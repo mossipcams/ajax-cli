@@ -245,7 +245,7 @@ Restrained dark console palette: neutrals do the work, and hue speaks only for t
 
 **The Mono Rule.** Monospace is for code, commands, paths, hardware tags and terminal output. Prose, titles, labels and buttons are never mono.
 
-**The No Side-Stripe Rule.** Never use `border-left` / `border-right` > 1px as a status accent — use `--tone` / section grouping.
+**The No Side-Stripe Rule.** Never use `border-left` / `border-right` > 1px as a status accent — use `--tone` / attention ordering.
 
 ## 4. Elevation
 
@@ -281,7 +281,7 @@ Square-shouldered and calm: 6px corners on every operator control, sparse hairli
 - **Status dot:** 9px circle filled with `--tone`, 7px in the dashboard list; running pulses (respects reduced motion). The only round element.
 - **Tone classes:** `tone-running|waiting|idle|error|ready|attention|danger|done|success|muted` set `--tone` / `--tone-bg` only.
 - **Filter chips:** 6px radius, transparent with a Rule border. The selected chip takes Soft Charcoal High fill, Ink Bright text and a Rule Strong border.
-- **Needs you:** Section grouping by attention band, plus tone on the status dot and on waiting/error label text — never a thick left stripe on the row.
+- **Needs you:** Attention ordering (needs-you rows list first), plus tone on the status dot and on waiting/error label text — never a thick left stripe on the row.
 
 ### Panels / Containers
 - **Corner Style:** 6px (`--radius-sm`) for panels, rows and insets. Not pill, not 20px.
@@ -312,9 +312,8 @@ A task looks the same on every screen: the dashboard row, the chat head, the ter
 
 ### Dashboard task list
 - One soft panel (`--paper-tint`, no border, 6px radius) with faint hairline separators between rows. No shadow, no card per task.
-- A **Needs you** group heading sits above rows in core's `needs-you` and `review` attention bands. An **Other tasks** heading sits above the rest, and appears only when both groups exist.
-- Group headings stay quiet: `--text-label`, weight 400, below the row titles in the hierarchy.
-- Grouping reads each row's `attention` band, not its status tone. Order inside each group is the task list's own order; the browser adds no ranking policy.
+- One unlabelled list: no group or section headings. Rows in core's `needs-you` and `review` attention bands list first, then the rest.
+- Ordering reads each row's `attention` band, not its status tone. Order inside each band is the task list's own order; the browser adds no ranking policy.
 - Row timestamps use Ink Muted.
 
 ### Signature: Task chat
