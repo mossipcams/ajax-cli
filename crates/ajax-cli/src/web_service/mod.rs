@@ -1,7 +1,7 @@
 use ajax_core::adapters::{
     CommandMode, CommandOutput, CommandRunner, CommandSpec, ProcessCommandRunner,
 };
-use ajax_web::adapters::server::{DEFAULT_STABLE_PORT, DEV_PROFILE};
+use ajax_web::adapters::server::{DEFAULT_STABLE_PORT, DEV_PROFILE, STABLE_PROFILE};
 use ajax_web::slices::dev_deploy::DEV_PORT;
 use ajax_web::slices::self_update;
 use clap::parser::ValueSource;
@@ -202,7 +202,9 @@ fn forwarded_env(
         .iter()
         .filter_map(|key| Some((key.to_string(), lookup(key)?)))
         .collect();
-    if let Some(script) = lookup(RESTART_SCRIPT_ENV).filter(|script| Path::new(script).is_file()) {
+    if let Some(script) = lookup(RESTART_SCRIPT_ENV)
+        .filter(|script| profile != STABLE_PROFILE && Path::new(script).is_file())
+    {
         env.push((RESTART_SCRIPT_ENV.to_string(), script));
     }
     env.push((RESTART_PROFILE_ENV.to_string(), profile.to_string()));

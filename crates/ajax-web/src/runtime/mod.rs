@@ -110,8 +110,9 @@ where
         .route("/api/version", get(axum_version))
         .route("/api/server/restart", post(axum_server_restart))
         .route(
-            "/api/server/test-in-stable",
-            post(axum_server_test_in_stable),
+            "/api/update",
+            get(crate::slices::self_update::axum_update_overview)
+                .post(crate::slices::self_update::axum_start_update),
         )
         .route(
             "/api/dev-deploy",
@@ -463,7 +464,8 @@ async fn axum_version() -> AxumResponse {
         200,
         serde_json::json!({
             "version": install::app_version(),
-            "test_in_stable": server::test_in_stable_enabled_from_env(),
+            "commit": crate::slices::self_update::BUILD_COMMIT,
+            "channel": crate::slices::self_update::BUILD_CHANNEL,
             "profile": server::resolved_web_profile_from_env(),
         }),
     )
@@ -607,10 +609,6 @@ async fn axum_server_restart() -> AxumResponse {
     handle_server_restart().into_axum_response()
 }
 
-async fn axum_server_test_in_stable() -> AxumResponse {
-    handle_server_test_in_stable().into_axum_response()
-}
-
 async fn axum_training_verb<C, B>(
     state: &WebAppState<C, B>,
     body: Bytes,
@@ -734,28 +732,6 @@ fn handle_server_restart() -> Response {
         status_code: 200,
         content_type: "application/json; charset=utf-8",
         body: br#"{"ok":true,"restarting":true}"#.to_vec(),
-    }
-}
-
-fn handle_server_test_in_stable() -> Response {
-    if !server::test_in_stable_enabled_from_env() {
-        return Response {
-            status_code: 404,
-            content_type: "application/json; charset=utf-8",
-            body: br#"{"ok":false,"error":"test in stable is not available"}"#.to_vec(),
-        };
-    }
-    let restarting = server::test_in_stable_restarts_current_instance();
-    server::schedule_test_in_stable();
-    let body = if restarting {
-        br#"{"ok":true,"restarting":true}"#.to_vec()
-    } else {
-        br#"{"ok":true,"restarting":false}"#.to_vec()
-    };
-    Response {
-        status_code: 200,
-        content_type: "application/json; charset=utf-8",
-        body,
     }
 }
 

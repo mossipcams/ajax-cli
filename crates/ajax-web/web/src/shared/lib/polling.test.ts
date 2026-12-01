@@ -8,7 +8,7 @@ import {
   VERSION_POLL_TERMINAL_MS,
   VERSION_POLL_HIDDEN_MS,
   RESTART_POLL_MS,
-  TEST_IN_STABLE_TIMEOUT_MS,
+  UPDATE_TIMEOUT_MS,
   cockpitRefreshIntervalMs,
   versionPollIntervalMs,
 } from "./polling";
@@ -115,7 +115,7 @@ describe("restart poll", () => {
     expect(RESTART_POLL_MS).toBe(500);
   });
 
-  it("test in stable timeout allows a full cargo install", () => {
-    expect(TEST_IN_STABLE_TIMEOUT_MS).toBe(900_000);
+  it("update timeout covers a download, restart, and rollback", () => {
+    expect(UPDATE_TIMEOUT_MS).toBe(600_000);
   });
 });

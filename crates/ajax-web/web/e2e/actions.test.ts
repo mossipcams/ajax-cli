@@ -100,25 +100,47 @@ test("settings Back returns to the dashboard", async ({ page }) => {
   await expect(dashboard(page)).toBeVisible();
 });
 
-test("settings Test in Stable confirms then pulls main and reloads", async ({ page }) => {
+test("settings Test in Stable confirms then requests the dev build", async ({ page }) => {
   await mockFetch(page, {
-    "/api/version": { version: "0.20.5", test_in_stable: true, profile: "stable" },
+    "/api/version": { version: "0.20.5", profile: "dev" },
   });
   await page.goto("/app.html#/settings");
-  await page.evaluate(() => sessionStorage.removeItem("ajax-e2e-test-in-stable-posted"));
+  await page.evaluate(() => sessionStorage.removeItem("ajax-e2e-update-posted"));
+  await expect(page.getByTestId("stable-installed")).toHaveText("0.20.5 (dev 0123456789ab)", {
+    timeout: 10_000,
+  });
+  await expect(page.getByTestId("stable-available")).toHaveText("0.21.0");
   const testInStable = page.getByRole("button", { name: /Test in Stable/i });
-  await expect(testInStable).toBeVisible({ timeout: 10_000 });
+  await expect(testInStable).toBeVisible();
 
   await testInStable.click();
   await expect(page.getByRole("button", { name: /Tap to confirm/i })).toBeVisible();
   await page.getByRole("button", { name: /Tap to confirm/i }).click();
 
   await expect
-    .poll(
-      () => page.evaluate(() => sessionStorage.getItem("ajax-e2e-test-in-stable-posted")),
-      { timeout: 15_000 },
-    )
-    .toBe("1");
+    .poll(() => page.evaluate(() => sessionStorage.getItem("ajax-e2e-update-posted")), {
+      timeout: 15_000,
+    })
+    .toBe(JSON.stringify({ channel: "dev" }));
+});
+
+test("settings Update available installs the newer release", async ({ page }) => {
+  await mockFetch(page, {
+    "/api/version": { version: "0.20.5", profile: "dev" },
+  });
+  await page.goto("/app.html#/settings");
+  await page.evaluate(() => sessionStorage.removeItem("ajax-e2e-update-posted"));
+  const update = page.getByRole("button", { name: "Update to 0.21.0" });
+  await expect(update).toBeVisible({ timeout: 10_000 });
+
+  await update.click();
+  await page.getByRole("button", { name: /Tap to confirm/i }).click();
+
+  await expect
+    .poll(() => page.evaluate(() => sessionStorage.getItem("ajax-e2e-update-posted")), {
+      timeout: 15_000,
+    })
+    .toBe(JSON.stringify({ channel: "release" }));
 });
 
 test("settings Copy diagnostics report renders a per-check summary", async ({ page }) => {

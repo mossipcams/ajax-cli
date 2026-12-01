@@ -760,11 +760,12 @@ install|uninstall|start|stop|status`. The job is `com.ajax.web.<profile>` in
   stopped until `start` or the next login. `uninstall` removes the plist.
 - Default port is 8788 for `dev` and 8787 otherwise; `--host`/`--port` are
   validated at install time.
-- `WorkingDirectory` is the directory `install` was run from. Run it from the
-  repo checkout so Restart/Test in Stable can find `scripts/dev-web-restart.sh`.
+- `WorkingDirectory` is the directory `install` was run from. For dev, run it
+  from the repo checkout so Restart can find `scripts/dev-web-restart.sh`.
 - The plist sets `AJAX_WEB_RESTART_PROFILE` and `AJAX_WEB_RESTART_PORT` from the
   installed profile and port, so restart always targets the installed job.
-  `AJAX_WEB_RESTART_SCRIPT` is set only if the script file exists.
+  `AJAX_WEB_RESTART_SCRIPT` is set only if the script file exists and the
+  profile is not `stable`.
 - Logs go to `~/Library/Logs/ajax-web-<profile>.log`. Restarts append a marker
   line; they never truncate the log.
 - The environment forwards `PATH`, `LANG`, `LC_ALL`, `LC_CTYPE`, `SHELL`,
@@ -1111,7 +1112,7 @@ before accepting the browser-session cookie. Cloudflare Access narrows the
 supported external exposure model; it does not make direct origin bypass safe,
 so operators must still protect the origin with Cloudflare Tunnel, firewalling,
 or equivalent origin access controls. Live-control API routes such as
-`/api/cockpit`, `/api/version`, `/api/server/restart`, `/api/operations`
+`/api/cockpit`, `/api/version`, `/api/server/restart`, `/api/update`, `/api/operations`
 (alias of `/api/actions`; same handler), `/api/tasks`, and the task terminal
 WebSocket route require the server-issued,
 HttpOnly, Secure, same-origin browser-session cookie. The HTML shell sets the
@@ -1167,39 +1168,53 @@ state database and default web port, while dev uses the development state
 database and dev web port. The browser shell must not merge profile state in
 browser storage.
 
-### Test in Stable process model
+### Stable updates (Test in Stable and releases)
 
-Settings **Test in Stable** (stable profile only) rebuilds and redeploys the
-stable Web Cockpit from `origin/main` without taking `https://127.0.0.1:8787`
-down during the build.
+Settings **Stable Cockpit** shows the stable service's installed build
+(`<version> (<channel> <commit>)`, where channel is `release`, `dev`, or
+`local`) and the newest stable GitHub Release. Both actions install a
+prebuilt, CI-published binary through one updater; nothing is built from a
+local checkout.
 
-Flow:
-
-1. Operator POSTs `/api/server/test-in-stable`. The live stable server spawns
-   `scripts/test-in-stable.sh` through a short delayed thread and **does not
-   exit**. The JSON response is `{ok:true,restarting:true}` so Settings waits
-   for cutover (version change or down-edge then two healthy checks). From dev,
-   the same POST returns `{ok:true,restarting:false}` because dev only triggers
-   stable rebuild remotely.
-2. `test-in-stable.sh` re-execs into a new session (`AJAX_TIS_DETACHED`), drops
-   inherited stdio, and starts `dev-web-restart.sh --profile stable` inside
-   tmux session `ajax-test-in-stable` with its own log under
-   `<host-clone>/.ajax-dev-web/test-in-stable.log`.
-3. `dev-web-restart.sh` fetches `origin/main` from the **host clone**
-   (`REPO_ROOT`, the checkout that launched stable web). Git reset/build uses a
-   **dedicated detached main worktree** (default
-   `~/.ajax-dev/worktrees/<repo-basename>-main`, override
-   `AJAX_STABLE_MAIN_WORKTREE`). The operator's current branch/checkout is
-   never reset. pid files and logs stay at `REPO_ROOT/.ajax-dev-web`.
-4. Build (`npm ci`, `web:build`, `cargo install --force` into `~/.cargo/bin`)
-   finishes **before** the script boots out launchd job `com.ajax.web.stable`.
-   A stale pid file after stop warns and continues instead of aborting.
-5. Cutover boots out the old launchd job (and removes any legacy tmux session
-   `ajax-web-stable` from before the launchd supervisor) and starts the new
-   binary via `web service install`. If
-   `start_web` fails, the script restores the previous `~/.cargo/bin/ajax-cli`
-   snapshot taken before `--force` install and retries so `:8787` is not left
-   empty.
+- **Publishing.** The `publish-binary` job in `release-please.yml` runs on
+  every push to `main` (which only accepts commits that passed the required CI
+  check). It builds `ajax-cli` on macOS with `AJAX_BUILD_COMMIT` and
+  `AJAX_BUILD_CHANNEL` embedded, smoke-runs `--version`, and uploads
+  `ajax-cli-aarch64-macos` plus `.sha256` (`scripts/publish-binary.sh`). A
+  normal push updates the rolling `dev` prerelease and moves the `dev` tag; a
+  release-please release uploads to that release's tag with channel `release`.
+- **Detection.** `GET /api/update` reads the stable plist
+  (`plutil -convert json`), runs its binary with `--version`, and queries
+  `releases/latest` (cached 10 minutes). Prereleases, drafts, the `dev` tag,
+  and releases without both assets are never offered. **Update to X** appears
+  only when that release's version is numerically newer than the installed one.
+- **Starting.** `POST /api/update {channel: "release"|"dev"}` writes a
+  `checking` status and spawns `ajax-cli [path flags] --profile stable update
+  --channel …` in its own process group with stdio sent to
+  `~/Library/Logs/ajax-update-stable.log`. Path env (`AJAX_HOME`,
+  `AJAX_STATE`, …) comes from the stable plist, not the caller, so a dev
+  Cockpit can update stable. Because launchd jobs set `AbandonProcessGroup`, the
+  updater survives the service restart it performs.
+- **Updater.** Holds `ajax-update-stable.lock`, then: refuses while any task in
+  the stable registry is running or waiting for approval; resolves the asset
+  (`releases/download/<tag>/…`); downloads next to the target binary; checks
+  SHA-256; marks it executable and requires `--version` to succeed; skips when
+  the commit is already installed; re-checks for active runs; copies the old
+  binary to `<bin>.prev` and renames the new one over it; `launchctl kickstart
+  -k`s `com.ajax.web.stable`; and waits up to 90s for a new launchd pid whose
+  `/api/health` stays healthy. On failure it renames `.prev` back, restarts,
+  and records `rolled_back`. Only the binary is replaced; config, credentials,
+  state databases, and session history are untouched.
+- **Progress.** Each step rewrites `~/Library/Logs/ajax-update-stable.json`
+  (`checking` → `downloading` → `verifying` → `installing` → `restarting` →
+  `succeeded`, or `failed` / `rolling_back` → `rolled_back`). An active status
+  whose updater pid is gone reads as `failed`. Settings polls `GET /api/update`,
+  ignores fetch errors while the server restarts, reloads when this Cockpit is
+  the one that was updated, and reports failures as errors.
+- **Stable is never built from source.** `dev-web-restart.sh` refuses
+  `--profile stable`, and `web service install` does not forward
+  `AJAX_WEB_RESTART_SCRIPT` into the stable plist, so Restart on stable is a
+  plain launchd respawn of the installed binary.
 
 Test in Dev (`--worktree`) keeps the same slot-binary install under
 `.ajax-dev-web/bin` and must never target profile stable.
