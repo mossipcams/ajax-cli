@@ -12,6 +12,7 @@ mod context;
 mod dispatch;
 mod execution_dispatch;
 mod render;
+mod self_update;
 mod session_shim;
 mod snapshot_dispatch;
 mod supervise;
@@ -133,6 +134,9 @@ pub fn run_with_args(
             subcommand.get_flag("json"),
         );
     }
+    if let Some(("update", subcommand)) = matches.subcommand() {
+        return self_update::run_update_command(subcommand, &paths);
+    }
     if let Some(service) = web_service::service_subcommand(&matches) {
         return web_service::run_web_service_command(
             service,
@@ -199,6 +203,11 @@ pub fn run_with_args_to_writer(
     ajax_core::logging::init_to_logs_dir(&paths.runtime_paths.logs_dir);
     let command = matches.subcommand().map(|(name, _)| name).unwrap_or("none");
     let profile = paths.runtime_paths.profile.clone();
+
+    if let Some(("update", subcommand)) = matches.subcommand() {
+        let output = self_update::run_update_command(subcommand, &paths)?;
+        return write_command_output(writer, &output);
+    }
 
     if let Some(service) = web_service::service_subcommand(&matches) {
         let output = web_service::run_web_service_command(

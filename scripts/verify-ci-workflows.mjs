@@ -464,6 +464,19 @@ function verifyReleasePlease(workflow, fail) {
     );
   }
 
+  const publish = workflow.jobs?.["publish-binary"];
+  const publishSteps = JSON.stringify(publish?.steps ?? []);
+  if (
+    publish?.needs !== "release-please" ||
+    !publishSteps.includes("scripts/publish-binary.sh") ||
+    !String(publish?.["runs-on"] ?? "").startsWith("macos-")
+  ) {
+    fail(
+      "release-please.yml publish-binary job must run scripts/publish-binary.sh on macOS " +
+        "after release-please: Test in Stable and Settings updates download its assets.",
+    );
+  }
+
   if (!steps.includes("RELEASE_PLEASE_TOKEN")) {
     fail(
       "release-please.yml must use RELEASE_PLEASE_TOKEN: a PR opened with the " +

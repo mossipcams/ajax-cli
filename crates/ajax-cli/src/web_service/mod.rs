@@ -3,6 +3,7 @@ use ajax_core::adapters::{
 };
 use ajax_web::adapters::server::{DEFAULT_STABLE_PORT, DEV_PROFILE};
 use ajax_web::slices::dev_deploy::DEV_PORT;
+use ajax_web::slices::self_update;
 use clap::parser::ValueSource;
 use clap::ArgMatches;
 use std::path::{Path, PathBuf};
@@ -50,13 +51,11 @@ struct ServiceConfig {
 
 impl ServiceConfig {
     fn label(&self) -> String {
-        format!("com.ajax.web.{}", self.profile)
+        self_update::service_label(&self.profile)
     }
 
     fn plist_path(&self) -> PathBuf {
-        self.home_dir
-            .join("Library/LaunchAgents")
-            .join(format!("{}.plist", self.label()))
+        self_update::service_plist_path(&self.home_dir, &self.profile)
     }
 
     fn log_path(&self) -> PathBuf {
@@ -436,7 +435,7 @@ fn service_target(domain: &str, label: &str) -> String {
     format!("{domain}/{label}")
 }
 
-fn current_launchd_domain(runner: &mut impl CommandRunner) -> Result<String, CliError> {
+pub(crate) fn current_launchd_domain(runner: &mut impl CommandRunner) -> Result<String, CliError> {
     let output = runner
         .run(&CommandSpec::new("id", ["-u"]))
         .map_err(|error| {
