@@ -1,12 +1,12 @@
 export const EDGE_ZONE_PX = 50;
-export const COMMIT_FLICK_VELOCITY = 0.2;
-export const COMMIT_DISTANCE_FRACTION = 0.5;
+const COMMIT_FLICK_VELOCITY = 0.2;
+const COMMIT_DISTANCE_FRACTION = 0.5;
 const ENGAGE_MIN = 48;
 const EDGE_ENGAGE_MIN = 10;
 const LOCK_RATIO = 1.15;
 export const RELEASE_VELOCITY_WINDOW_MS = 100;
 
-export type NavigateSwipeDirection = "none" | "left" | "right";
+type NavigateSwipeDirection = "none" | "left" | "right";
 
 export interface NavigateSwipeState {
   engaged: boolean;
@@ -43,7 +43,7 @@ export function crossSlideLeavingTarget(
   return direction === "left" ? -pageWidth : pageWidth;
 }
 
-export interface NavigateSwipeMoveOptions {
+interface NavigateSwipeMoveOptions {
   capRightCommit?: boolean;
   blockLeft?: boolean;
 }
@@ -81,7 +81,7 @@ export function navigateSwipeMove(
   return { engaged, direction, dx: clamped, engageDx, edgeStart: state.edgeStart };
 }
 
-export interface NavigateSwipeEndOptions {
+interface NavigateSwipeEndOptions {
   capRightCommit?: boolean;
   pageWidth: number;
   releaseVelocity: number;

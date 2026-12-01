@@ -24,7 +24,7 @@ import {
   connectionStateAllowsSend,
   initialConnectionState,
   useSessionConnection,
-  type ConnectionState,
+  type SessionConnectionState,
 } from "./connection/public";
 
 interface Options {
@@ -45,7 +45,7 @@ export function useChatSession({ handle, detail, onMutated, onConfigError }: Opt
     reduceChatSession,
     initialChatSessionReducerState,
   );
-  const [connectionState, setConnectionState] = useState<ConnectionState>(initialConnectionState());
+  const [connectionState, setConnectionState] = useState<SessionConnectionState>(initialConnectionState());
   const [everOpened, setEverOpened] = useState(false);
   const [activityAgeMs, setActivityAgeMs] = useState(0);
   const [restoreUnavailable, setRestoreUnavailable] = useState(false);
@@ -58,7 +58,7 @@ export function useChatSession({ handle, detail, onMutated, onConfigError }: Opt
   };
 
   const transportRef = useRef<WebSessionTransport | undefined>(undefined);
-  const connectionStateRef = useRef<ConnectionState>(initialConnectionState());
+  const connectionStateRef = useRef<SessionConnectionState>(initialConnectionState());
   const everOpenedRef = useRef(false);
   const detailRef = useRef(detail);
   const lastActivityAtRef = useRef(Date.now());

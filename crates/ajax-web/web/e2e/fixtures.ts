@@ -62,10 +62,9 @@ export const DETAIL_FIXTURE = {
   agent_attempts: [],
 };
 
-export const VERSION_A = { version: "0.20.5", test_in_stable: false };
-export const VERSION_B = { version: "0.21.0-new", test_in_stable: false };
+const VERSION_A = { version: "0.20.5", test_in_stable: false };
 
-export const SESSION_MODELS = {
+const SESSION_MODELS = {
   models: [
     { id: "auto", label: "Auto" },
     { id: "cursor-grok-4.6-high", label: "Cursor Grok 4.6" },
@@ -83,7 +82,7 @@ export const LONG_SESSION_MODELS = {
 };
 
 
-export const SESSION_PROTOCOL_VERSION = 2;
+const SESSION_PROTOCOL_VERSION = 2;
 
 export type SessionServerEvent = Record<string, unknown>;
 
@@ -491,7 +490,7 @@ export async function failLatestTerminalSocket(
   }, message);
 }
 
-export const terminalFrames = (page: Page) =>
+const terminalFrames = (page: Page) =>
   page.evaluate(() => (window as unknown as { __terminalFrames: unknown[] }).__terminalFrames);
 
 type TerminalInputFrame = { type: "input"; data: string };

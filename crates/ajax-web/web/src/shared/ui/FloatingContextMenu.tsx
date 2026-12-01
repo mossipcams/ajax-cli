@@ -14,15 +14,15 @@ import {
 import { Button } from "@/shared/ui/button";
 import { cn } from "@/shared/lib/utils";
 
-export type FloatingContextMenuItem = {
+type FloatingContextMenuItem = {
   id: string;
   label: string;
   onSelect: () => void;
 };
 
-export type FloatingContextMenuAnchor = { x: number; y: number } | DOMRect;
+type FloatingContextMenuAnchor = { x: number; y: number } | DOMRect;
 
-export type FloatingContextMenuProps = {
+type FloatingContextMenuProps = {
   open: boolean;
   anchor: FloatingContextMenuAnchor | null;
   items: FloatingContextMenuItem[];

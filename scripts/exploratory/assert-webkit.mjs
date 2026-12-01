@@ -56,7 +56,7 @@ async function loadWebkit() {
   }
 }
 
-export async function assertWebkitExecutable() {
+async function assertWebkitExecutable() {
   const webkit = await loadWebkit();
   const executablePath = webkit.executablePath();
   if (!existsSync(executablePath)) {

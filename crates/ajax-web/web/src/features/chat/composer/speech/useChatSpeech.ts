@@ -2,7 +2,7 @@ import { useMemo, type RefObject } from "react";
 import type { SpeechInsert } from "@/shared/lib/speechInsertLedger";
 import { useSpeechInput } from "@/shared/hooks/useSpeechInput";
 
-export type ChatSpeechDeps = {
+type ChatSpeechDeps = {
   handle: string;
   draftRef: RefObject<string>;
   setDraft: (value: string) => void;

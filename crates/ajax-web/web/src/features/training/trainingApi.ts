@@ -28,9 +28,9 @@ export const TRAINING_JOB_LABELS: Record<TrainingJobKind, string> = {
   "select-checkpoint": "Evaluate checkpoints",
 };
 
-export type TrainingDevice = "gpu" | "cpu";
+type TrainingDevice = "gpu" | "cpu";
 
-export interface TrainingProgress {
+interface TrainingProgress {
   step: number;
   total: number | null;
   loss: number | null;
@@ -46,7 +46,7 @@ export interface TrainingRun {
   log_tail: string[];
 }
 
-export interface TrainingGeneration {
+interface TrainingGeneration {
   rows: number | null;
   target: number | null;
   phase: string | null;
@@ -58,7 +58,7 @@ export type TrainingProfileDetails = Record<
   { label?: string; model?: string; serving?: string }
 >;
 
-export interface TrainingPipeline {
+interface TrainingPipeline {
   run_id: string;
   validated: boolean;
   canary_passed: boolean;
@@ -105,7 +105,7 @@ export interface TrainingDataset {
   final_eval_passed: boolean;
 }
 
-export interface TrainingDatasetsResponse {
+interface TrainingDatasetsResponse {
   datasets: TrainingDataset[];
   promoted_run_id: string | null;
   promoted_record_present: boolean;
@@ -138,13 +138,6 @@ export interface TrainingChampion {
 export interface TrainingEvals {
   evals: TrainingEval[];
   champion: TrainingChampion | null;
-}
-
-export interface TrainingModels {
-  ok: true;
-  profiles: string[];
-  active_profile: string | null;
-  running: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -337,19 +330,6 @@ function isEvalProgress(value: unknown): value is TrainingEvalProgress {
       Number.isFinite(value.elapsed_s) && value.elapsed_s >= 0));
 }
 
-function parseModels(payload: unknown): TrainingModels {
-  if (!isRecord(payload) || payload.ok !== true || !Array.isArray(payload.profiles)) {
-    throw new ApiError("incompatible", "invalid training models payload");
-  }
-  return {
-    ok: true,
-    profiles: optionalStringArray(payload.profiles),
-    active_profile:
-      typeof payload.active_profile === "string" ? payload.active_profile : null,
-    running: Boolean(payload.running),
-  };
-}
-
 async function getTraining(path: string): Promise<unknown> {
   const response = await protectedFetch(path, {
     cache: "no-store",
@@ -400,10 +380,6 @@ async function postTraining(path: string, body: unknown): Promise<void> {
 
 export async function fetchTrainingStatus(): Promise<TrainingStatus> {
   return parseStatus(await getTraining("/api/training/status"));
-}
-
-export async function fetchTrainingModels(): Promise<TrainingModels> {
-  return parseModels(await getTraining("/api/training/models"));
 }
 
 export async function fetchTrainingDatasets(): Promise<TrainingDatasetsResponse> {

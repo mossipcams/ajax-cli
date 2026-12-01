@@ -1,7 +1,7 @@
 import { statusMeta } from "@/shared/lib/state";
 import type { BrowserTaskDetail } from "@/shared/lib/types";
 
-export interface TaskWorkspaceHeaderProps {
+interface TaskWorkspaceHeaderProps {
   detail?: BrowserTaskDetail | null;
   handle?: string;
   showStatusPill?: boolean;

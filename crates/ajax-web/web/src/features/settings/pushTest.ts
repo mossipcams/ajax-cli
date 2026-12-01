@@ -9,7 +9,7 @@ import { isStandaloneDisplay } from "@/shared/lib/telemetry";
 
 export const PUSH_TEST_DELAY_MS = 20_000;
 
-export type PushStatusCallback = (status: string) => void;
+type PushStatusCallback = (status: string) => void;
 
 export type PushSubscriptionStatus = "enabled" | "disabled" | "unavailable";
 

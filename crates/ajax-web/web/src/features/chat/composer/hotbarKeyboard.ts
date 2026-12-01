@@ -5,7 +5,7 @@ const COMPOSER_HOTBAR_SELECTOR = "[data-testid='session-composer-hotbar']";
 const COMPOSER_HOTBAR_INTERACTIVE_SELECTOR =
   "button, a, input, textarea, select, [role='button'], summary";
 
-export function isComposerHotbarDeadSpace(target: EventTarget | null): boolean {
+function isComposerHotbarDeadSpace(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (!target.closest(COMPOSER_HOTBAR_SELECTOR)) return false;
   return !target.closest(COMPOSER_HOTBAR_INTERACTIVE_SELECTOR);

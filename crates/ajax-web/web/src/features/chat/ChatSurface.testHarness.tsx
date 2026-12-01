@@ -47,7 +47,7 @@ export function flushRaf() {
   });
 }
 
-export function stubSessionTransport() {
+function stubSessionTransport() {
   vi.spyOn(webSessionTransport, "connectWebSessionTransport").mockImplementation(
     (_handle, callbacks) => {
       chatH.emit = callbacks.onEvent;
@@ -65,10 +65,6 @@ export function openTaskDetails() {
 
 export function openSwitchPanel() {
   fireEvent.click(screen.getByTestId("harness-swap-open"));
-}
-
-export function openModelSwitchSheet() {
-  fireEvent.click(screen.getByTestId("session-model-open"));
 }
 
 export function ChatWithSheet(

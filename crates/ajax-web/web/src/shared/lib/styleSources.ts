@@ -129,7 +129,7 @@ export function stylesheetAtRulesInOrder(css: string): string[] {
   return rules;
 }
 
-export type StylesheetGraph = {
+type StylesheetGraph = {
   entryHtml: string;
   jsEntries: string[];
   cssEntries: string[];

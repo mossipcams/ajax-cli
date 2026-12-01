@@ -3,7 +3,7 @@ export type SpeechInsert = {
   bracketed: boolean;
 };
 
-export interface PrepareSpeechInsertOptions {
+interface PrepareSpeechInsertOptions {
   hasPriorInserts: boolean;
   textStartsWithWhitespace?: boolean;
   bracketed: boolean;

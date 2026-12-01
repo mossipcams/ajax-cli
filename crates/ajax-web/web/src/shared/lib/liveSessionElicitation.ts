@@ -1,6 +1,6 @@
-export type ElicitationFieldKind = "string" | "enum" | "boolean" | "number";
+type ElicitationFieldKind = "string" | "enum" | "boolean" | "number";
 
-export interface ElicitationEnumOption {
+interface ElicitationEnumOption {
   value: string;
   title: string;
   description?: string;
@@ -16,12 +16,6 @@ export interface ElicitationFormField {
   enumOptions?: ElicitationEnumOption[];
   minimum?: number;
   maximum?: number;
-}
-
-export interface PendingElicitationWire {
-  requestId: string;
-  message: string;
-  schema: unknown;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -125,18 +119,6 @@ export function parseElicitationFormSchema(schema: unknown): ElicitationFormFiel
   return Object.entries(properties)
     .map(([name, property]) => parseField(name, asRecord(property) ?? {}, required.includes(name)))
     .filter((field): field is ElicitationFormField => field !== null);
-}
-
-export function parsePendingElicitationWire(value: unknown): PendingElicitationWire | null {
-  const record = asRecord(value);
-  if (!record || typeof record.requestId !== "string" || typeof record.message !== "string") {
-    return null;
-  }
-  return {
-    requestId: record.requestId,
-    message: record.message,
-    schema: record.schema,
-  };
 }
 
 export function buildElicitationContent(

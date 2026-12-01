@@ -26,7 +26,7 @@ export function isKeyboardOpen(): boolean {
   );
 }
 
-export function blurSessionComposerIfFocused(): void {
+function blurSessionComposerIfFocused(): void {
   if (typeof document === "undefined") return;
   const composer = document.querySelector<HTMLTextAreaElement>(
     '[data-testid="session-composer"] textarea',

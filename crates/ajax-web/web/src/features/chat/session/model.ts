@@ -62,22 +62,22 @@ export interface Usage {
   size: number;
 }
 
-export interface ChatTurnState {
+interface ChatTurnState {
   busy: boolean;
   proseOpen: boolean;
 }
 
-export interface ChatPermissionState {
+interface ChatPermissionState {
   decision: Decision | null;
   resolvedIds: string[];
 }
 
-export interface ChatElicitationState {
+interface ChatElicitationState {
   decision: ElicitationDecision | null;
   resolvedIds: string[];
 }
 
-export interface ChatUsageState {
+interface ChatUsageState {
   context: Usage | null;
 }
 
@@ -159,7 +159,7 @@ export interface ChatSessionReducerState {
   seq: number;
 }
 
-export const initialChatSessionView: ChatSessionView = {
+const initialChatSessionView: ChatSessionView = {
   conversation: [],
   turn: { busy: false, proseOpen: true },
   permission: { decision: null, resolvedIds: [] },

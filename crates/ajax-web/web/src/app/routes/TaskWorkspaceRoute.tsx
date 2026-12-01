@@ -2,9 +2,9 @@ import type { BrowserCockpitView, BrowserTaskDetail, WebAction } from "@/shared/
 import type { RemoteResource } from "@/shared/lib/types";
 import { TaskWorkspace } from "@/features/task-workspace/public";
 
-export type TaskWorkspaceRouteKind = "task" | "session";
+type TaskWorkspaceRouteKind = "task" | "session";
 
-export interface TaskWorkspaceRouteProps {
+interface TaskWorkspaceRouteProps {
   kind: TaskWorkspaceRouteKind;
   handle: string;
   orchestrationChat: boolean;

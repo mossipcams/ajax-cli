@@ -55,7 +55,7 @@ export function computeSwipeCommitDurationMs(
   return maxMs;
 }
 
-export interface SwipePageTransitionOptions {
+interface SwipePageTransitionOptions {
   onLeft?: () => void;
   onRight?: () => void;
   shouldIgnoreTarget?: (target: EventTarget | null) => boolean;
@@ -65,9 +65,9 @@ export interface SwipePageTransitionOptions {
   to_routeRight?: string;
 }
 
-export type SwipePageCommitDirection = "left" | "right";
+type SwipePageCommitDirection = "left" | "right";
 
-export interface SwipePageTransitionResult {
+interface SwipePageTransitionResult {
   dragX: number;
   swiping: boolean;
   style: CSSProperties;
@@ -106,7 +106,7 @@ type ActiveCrossSlide = {
   settleStartedAt: number;
 };
 
-export type PageCrossSlideContextValue = {
+type PageCrossSlideContextValue = {
   active: boolean;
   isBusy: () => boolean;
   leavingRoute: Route | null;

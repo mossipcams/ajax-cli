@@ -1,4 +1,4 @@
-export type { ConnectionState } from "./connectionState";
+export type { SessionConnectionState } from "./connectionState";
 export {
   connectionStateAllowsSend,
   initialConnectionState,

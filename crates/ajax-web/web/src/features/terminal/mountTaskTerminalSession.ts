@@ -43,7 +43,7 @@ const DIRECTIONAL_REPEAT_INTERVAL_MS = 75;
 const DOUBLE_TAP_WINDOW_MS = 350;
 const DOUBLE_TAP_SLOP_PX = 24;
 
-export type MountTaskTerminalSessionDeps = {
+type MountTaskTerminalSessionDeps = {
   handle: string;
   hostElRef: RefObject<HTMLDivElement | null>;
   interactionElRef: RefObject<HTMLDivElement | null>;

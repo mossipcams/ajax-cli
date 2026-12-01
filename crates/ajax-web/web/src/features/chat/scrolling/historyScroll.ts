@@ -1,7 +1,7 @@
-export const HISTORY_PRELOAD_PX = 200;
+const HISTORY_PRELOAD_PX = 200;
 export const AUTO_LOAD_COOLDOWN_MS = 500;
 
-export interface AutoLoadState {
+interface AutoLoadState {
   armed: boolean;
   lastLoadAt: number;
 }

@@ -13,9 +13,9 @@ export function isWordChar(ch: string): boolean {
   );
 }
 
-export type BufferCell = { col: number; row: number };
+type BufferCell = { col: number; row: number };
 
-export function screenBounds(
+function screenBounds(
   term: Terminal,
   hostEl: HTMLElement,
 ): DOMRect | null {
@@ -109,24 +109,6 @@ export function selectRangeFromWordAnchor(
     currentCol,
     currentRow,
     anchorRow,
-    term.cols,
-  );
-  term.select(col, row, length);
-}
-
-export function selectRangeBetweenCells(
-  term: Terminal,
-  anchorCol: number,
-  anchorRow: number,
-  currentCol: number,
-  currentRow: number,
-): void {
-  if (term.cols <= 0) return;
-  const { col, row, length } = selectionRangeBetweenCells(
-    anchorCol,
-    anchorRow,
-    currentCol,
-    currentRow,
     term.cols,
   );
   term.select(col, row, length);

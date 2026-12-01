@@ -10,11 +10,11 @@ import {
 import { createTerminalSnapshot, type TerminalSnapshot } from "./terminalSnapshot";
 import { HTTP_URL_REGEX } from "./terminalLinkHitTest";
 
-export type AttachTerminalAddonsOptions = {
+type AttachTerminalAddonsOptions = {
   onLinkActivate: (activation: LinkActivation) => void;
 };
 
-export type TerminalAddons = {
+type TerminalAddons = {
   fitAddon: FitAddon;
   linkService: TerminalLinkService;
   snapshot: TerminalSnapshot;

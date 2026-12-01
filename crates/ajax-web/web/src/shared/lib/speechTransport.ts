@@ -19,7 +19,7 @@ export interface SpeechTransportSocket {
   removeEventListener(type: string, listener: SocketListener): void;
 }
 
-export interface SpeechAudioCapture {
+interface SpeechAudioCapture {
   stop(): void;
 }
 
@@ -233,7 +233,7 @@ export function createBrowserSpeechPlatform(): SpeechTransportPlatform {
   };
 }
 
-export type CreateSpeechTransportOptions = {
+type CreateSpeechTransportOptions = {
   sessionId?: string;
 };
 

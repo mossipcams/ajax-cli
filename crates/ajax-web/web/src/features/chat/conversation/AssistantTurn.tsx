@@ -1,6 +1,6 @@
 import type { ConversationItem } from "../session/public";
+import { OutputContentBlockView } from "../activity/public";
 import Markdown from "./Markdown";
-import OutputContentBlockView from "./OutputContentBlockView";
 import { settledText } from "./reveal";
 
 export default function AssistantTurn({

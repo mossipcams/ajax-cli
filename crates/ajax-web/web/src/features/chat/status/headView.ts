@@ -1,7 +1,7 @@
 import type { TaskStatus } from "@/shared/lib/types";
 import type { ChatSessionView, Decision, ElicitationDecision } from "../session/public";
 
-export type HeadState = "decision" | "working" | "attention" | "idle";
+type HeadState = "decision" | "working" | "attention" | "idle";
 
 export interface ChatTaskAttention {
   status: TaskStatus;

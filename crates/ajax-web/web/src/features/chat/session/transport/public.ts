@@ -5,9 +5,7 @@ export {
   SESSION_PROTOCOL_VERSION,
 } from "./contracts";
 export type {
-  ParsedServerFrame,
   SessionSnapshot,
-  ToolContent,
   WebSessionServerEvent,
   WebSessionSocket,
   WebSessionTransport,
@@ -19,16 +17,8 @@ export { parseServerEvent, parseServerFrame } from "./parse";
 export { fetchEarlierTranscript } from "./fetchEarlier";
 export type { TranscriptPage } from "./fetchEarlier";
 export {
-  clearSessionOutbox,
   clearSessionTransportState,
   readSessionCursor,
   writeSessionCursor,
 } from "./outbox";
 export { MessageBuffer } from "./messageBuffer";
-export {
-  eventJson,
-  FIXTURE_COMMANDS,
-  FIXTURE_EVENTS,
-  FIXTURE_SNAPSHOT,
-  snapshotJson,
-} from "./fixtures";

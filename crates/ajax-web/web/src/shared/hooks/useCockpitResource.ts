@@ -7,12 +7,12 @@ import {
 } from "@/shared/lib/cockpitPoll";
 import type { BrowserCockpitView, ConnectionState, RemoteResource } from "@/shared/lib/types";
 
-export type LoadCockpitOptions = {
+type LoadCockpitOptions = {
   trailing?: boolean;
   deferDuringGesture?: boolean;
 };
 
-export type CockpitResource = {
+type CockpitResource = {
   cockpit: RemoteResource<BrowserCockpitView>;
   connection: ConnectionState;
   connectionDetail: string | null;

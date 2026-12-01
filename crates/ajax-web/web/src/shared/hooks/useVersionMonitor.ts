@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { useFetchVersion } from "./useVersionQuery";
 
-export type VersionMonitor = {
+type VersionMonitor = {
   updateAvailable: boolean;
   checkVersion: () => Promise<boolean>;
 };

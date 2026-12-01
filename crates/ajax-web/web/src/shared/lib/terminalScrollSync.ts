@@ -1,13 +1,13 @@
 import type { Terminal } from "@xterm/xterm";
 
-export type TerminalScrollSyncDeps = {
+type TerminalScrollSyncDeps = {
   interactionEl: HTMLElement;
   spacerEl: HTMLElement | null;
   getTerminal: () => Terminal | undefined;
   onUnseenOutput: (unseen: boolean) => void;
 };
 
-export type TerminalScrollSync = {
+type TerminalScrollSync = {
   syncSpacer: () => void;
   scrollInteractionToBottom: () => void;
   refreshFollow: () => void;

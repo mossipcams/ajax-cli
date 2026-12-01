@@ -114,7 +114,7 @@ export function ChatScrollThread({ children }: { children: ReactNode }) {
   );
 }
 
-export function ChatScrollJump({ unseenSteps = 0 }: { unseenSteps?: number }) {
+function ChatScrollJump({ unseenSteps = 0 }: { unseenSteps?: number }) {
   const { behind, scrollToLatest } = useChatScroller();
   if (!behind) return null;
   return (

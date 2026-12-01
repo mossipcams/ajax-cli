@@ -1,6 +1,6 @@
 import type { LiveAvailableCommand } from "@/shared/lib/liveSessionCommands";
 
-export type SlashPrefixMatch = {
+type SlashPrefixMatch = {
   prefix: string;
 };
 

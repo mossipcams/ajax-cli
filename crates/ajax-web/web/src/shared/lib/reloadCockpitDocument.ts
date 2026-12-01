@@ -2,7 +2,7 @@ export const COCKPIT_RELOAD_PARAM = "_r";
 
 export const COCKPIT_RELOAD_WATCH_MS = 2_000;
 
-export type ReloadCockpitDocumentOptions = {
+type ReloadCockpitDocumentOptions = {
   onNavigationMissed?: () => void;
 };
 

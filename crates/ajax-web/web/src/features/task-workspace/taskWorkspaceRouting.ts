@@ -2,7 +2,7 @@ import { sessionHash, taskHash } from "@/shared/lib/routes";
 import type { BrowserCockpitView, BrowserTaskDetail } from "@/shared/lib/types";
 import { readTaskTerminalPreferred } from "./taskViewPreference";
 
-export function isAcpCapableAgent(agent: string | null | undefined): boolean {
+function isAcpCapableAgent(agent: string | null | undefined): boolean {
   if (!agent?.trim()) return false;
   switch (agent.trim().toLowerCase()) {
     case "codex":

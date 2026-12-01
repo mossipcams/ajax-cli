@@ -1,6 +1,6 @@
 import { ApiError } from "./api";
 
-export type RecoveryHint = "retry" | "open_terminal" | "reload_session" | "none";
+type RecoveryHint = "retry" | "open_terminal" | "reload_session" | "none";
 
 type ErrorInput =
   | { message?: string; error?: string | null; code?: string | null; kind?: string }

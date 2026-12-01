@@ -4,7 +4,7 @@ import {
   connectionStateAllowsSend,
   connectionStateIsActive,
   initialConnectionState,
-  type ConnectionState,
+  type SessionConnectionState,
 } from "./connectionState";
 
 describe("connectionState", () => {
@@ -13,7 +13,7 @@ describe("connectionState", () => {
   });
 
   it("covers every phase in the closed union", () => {
-    const states: ConnectionState[] = [
+    const states: SessionConnectionState[] = [
       "connecting",
       "connected",
       "waiting",

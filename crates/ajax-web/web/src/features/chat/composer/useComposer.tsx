@@ -60,7 +60,7 @@ import {
 import { failedTurnPromptToRestore } from "../session/public";
 import type { ConversationItem } from "../session/public";
 
-export type ComposerCommands = {
+type ComposerCommands = {
   sendPrompt: (
     text: string,
     contentBlocks?: PromptContentBlockWire[],
@@ -73,7 +73,7 @@ export type ComposerCommands = {
   markStopped: () => void;
 };
 
-export type ComposerProviderProps = ComposerCommands & {
+type ComposerProviderProps = ComposerCommands & {
   handle: string;
   connected: boolean;
   failed?: boolean;

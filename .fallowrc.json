@@ -1,0 +1,25 @@
+{
+  "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
+  "entry": [
+    "crates/ajax-web/sidecar/*.mjs",
+    "crates/ajax-web/testdata/**/*.{cjs,mjs,js}",
+    "crates/ajax-web/tests/fixtures/**/*.{cjs,mjs,js}"
+  ],
+  "ignoreDependencies": [
+    "typescript-7"
+  ],
+  "ignoreExports": [
+    {
+      "file": "crates/ajax-web/web/src/test/testing-library-shim.tsx",
+      "exports": [
+        "renderHook"
+      ]
+    },
+    {
+      "file": "crates/ajax-web/web/src/shared/lib/testQuery.tsx",
+      "exports": [
+        "renderHookWithQuery"
+      ]
+    }
+  ]
+}

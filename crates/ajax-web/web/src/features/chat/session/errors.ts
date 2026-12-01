@@ -1,6 +1,4 @@
-export { OPEN_FAILURE } from "./transport/contracts";
-
-export const CONNECTION_INTERRUPTED_MESSAGE =
+const CONNECTION_INTERRUPTED_MESSAGE =
   "The connection was interrupted. Try sending again.";
 
 export function explainAcpError(message: string): string {

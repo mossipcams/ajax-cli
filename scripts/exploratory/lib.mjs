@@ -54,7 +54,7 @@ function verifierEvidenceFileExists(path) {
   return existsSync(resolve(repoRoot, path));
 }
 
-export function findVerifierEntry(finding, verifierDoc) {
+function findVerifierEntry(finding, verifierDoc) {
   const findingId = finding?.id;
   if (!findingId) return null;
   return (verifierDoc?.verifications ?? []).find((entry) => entry?.findingId === findingId) ?? null;
@@ -514,7 +514,7 @@ export function missionAreaFromDoc(missionDoc, run = {}) {
   return null;
 }
 
-export function assessMissionCompletion({
+function assessMissionCompletion({
   missionDoc = null,
   run = {},
   memoryDelta = {},

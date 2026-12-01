@@ -4,7 +4,7 @@ export const HTTP_URL_REGEX = /(https?:\/\/[^\s"'<>]+)/i;
 
 const TRAILING_URL_PUNCTUATION = /[.,;:!?)}\]'"]+$/;
 
-export type HttpLinkHit = { url: string };
+type HttpLinkHit = { url: string };
 
 export function findHttpLinkAtClient(
   term: Terminal | undefined,

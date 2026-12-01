@@ -319,6 +319,9 @@ jobs:
       - name: ast-grep web sources
         run: npm run web:sg
 
+      - name: fallow dead-code gate
+        run: npm run web:fallow
+
       - name: Vitest
         run: npm run web:test -- --run
 
