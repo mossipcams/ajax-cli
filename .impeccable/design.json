@@ -381,7 +381,7 @@
       },
       {
         "name": "The No Side-Stripe Rule",
-        "body": "Never use `border-left` / `border-right` > 1px as a status accent — use `--tone` / section grouping.",
+        "body": "Never use `border-left` / `border-right` > 1px as a status accent — use `--tone` / attention ordering.",
         "section": "typography"
       },
       {

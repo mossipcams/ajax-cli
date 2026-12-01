@@ -1490,11 +1490,12 @@ Cards additionally carry `attention`, the operator attention band
 `ajax_core::ui_state::attention_band` from the operator status and lifecycle.
 It answers which of the operator's questions a task belongs to — what needs
 input, what is ready to review, what is merely active — and is the sole
-grouping key for the browser dashboard. Its precedence mirrors
+ordering key for the browser dashboard: `needs-you` and `review` rows list
+first in one unlabelled list. Its precedence mirrors
 `derive_task_status`: an actionable attention gate is classified before the
 lifecycle review boundary, and the band reads lifecycle directly so a task
 whose review boundary has been acknowledged stays in `review` rather than
-falling through to `idle`. Because grouping is headline status, the browser
+falling through to `idle`. Because this ordering is headline status, the browser
 must render this field and must never re-derive it from `status`,
 `status_explanation`, or any lifecycle value. Unsupported actions, legacy UI states, and
 action support-state records are absent. Raw live, lifecycle, pane, and runtime
