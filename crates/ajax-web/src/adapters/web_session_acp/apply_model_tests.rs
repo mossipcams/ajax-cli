@@ -1,6 +1,6 @@
 use super::apply_model::read_applied_model;
 use super::is_unspecified_model;
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     NewSessionResponse, SessionConfigOption, SessionConfigSelectOption,
 };
 use serde_json::json;
@@ -203,7 +203,7 @@ fn model_dependent_unsupported_setting_reports_confirmed_base_issue_1145() {
 
 #[test]
 fn unconfirmed_model_change_reports_refusal_1547() {
-    use agent_client_protocol::schema::v1::SessionConfigOptionValue;
+    use agent_client_protocol::v1::schema::SessionConfigOptionValue;
     use std::{fs, path::PathBuf};
 
     let dir = std::env::temp_dir().join(format!("ajax-sticky-model-{}", std::process::id()));

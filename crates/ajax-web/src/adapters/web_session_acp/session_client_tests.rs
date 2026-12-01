@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use agent_client_protocol::schema::v1::{ContentBlock, ImageContent, ResourceLink, TextContent};
+use agent_client_protocol::v1::schema::{ContentBlock, ImageContent, ResourceLink, TextContent};
 
 use super::agent_event::NativeEvent;
 use super::pi_rpc_client::PiRpcClient;
@@ -31,7 +31,7 @@ fn spawn_pi(extra_args: &[String]) -> SessionClient {
 }
 
 fn text_block(text: &str) -> ContentBlock {
-    ContentBlock::Text(agent_client_protocol::schema::v1::TextContent::new(text))
+    ContentBlock::Text(agent_client_protocol::v1::schema::TextContent::new(text))
 }
 
 fn is_agent_message_chunk(event: &AgentEvent) -> bool {

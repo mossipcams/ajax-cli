@@ -3,7 +3,7 @@ use super::output_content::{
     OutputContentBlockWire,
 };
 use super::ToolContent;
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     ContentBlock, EmbeddedResource, EmbeddedResourceResource, ImageContent, ResourceLink,
     TextResourceContents,
 };

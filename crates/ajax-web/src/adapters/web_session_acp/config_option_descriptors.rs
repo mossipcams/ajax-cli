@@ -1,5 +1,5 @@
 use super::config_options::category_name;
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     SessionConfigKind, SessionConfigOption, SessionConfigSelectOptions,
 };
 use serde::{Deserialize, Serialize};

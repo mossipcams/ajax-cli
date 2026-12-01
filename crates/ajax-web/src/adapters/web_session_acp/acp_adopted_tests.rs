@@ -2,7 +2,7 @@ use super::acp_adopted::{session_update_event, AcpAdoptedClient};
 use super::client::AcpClientEvent;
 use super::session_client::SessionClient;
 use crate::adapters::session_shim::answered_request_ids;
-use agent_client_protocol::schema::v1::SessionNotification;
+use agent_client_protocol::v1::schema::SessionNotification;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Cursor, Write};
@@ -119,7 +119,7 @@ fn replayed_agent_message_chunk_matches_live_mapping() {
         &events[0],
         AcpClientEvent::SessionUpdate(notification) if matches!(
             notification.update,
-            agent_client_protocol::schema::v1::SessionUpdate::AgentMessageChunk(_)
+            agent_client_protocol::v1::schema::SessionUpdate::AgentMessageChunk(_)
         )
     ));
     assert!(matches!(events[1], AcpClientEvent::Exited));
@@ -226,7 +226,7 @@ fn answered_agent_request_is_skipped_and_the_turn_finishes_on_stop_reason() {
         &events[0],
         AcpClientEvent::SessionUpdate(notification) if matches!(
             notification.update,
-            agent_client_protocol::schema::v1::SessionUpdate::AgentMessageChunk(_)
+            agent_client_protocol::v1::schema::SessionUpdate::AgentMessageChunk(_)
         )
     ));
     assert!(matches!(

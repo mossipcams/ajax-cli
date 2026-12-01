@@ -339,7 +339,7 @@ pub struct QueuedPrompt {
     pub transcript_text: String,
     pub prompt_text: String,
     pub wire_blocks: Vec<prompt_content::PromptContentBlockWire>,
-    pub blocks: Vec<agent_client_protocol::schema::v1::ContentBlock>,
+    pub blocks: Vec<agent_client_protocol::v1::schema::ContentBlock>,
 }
 
 pub fn clear_prompt_queue(queued: &mut VecDeque<QueuedPrompt>) {

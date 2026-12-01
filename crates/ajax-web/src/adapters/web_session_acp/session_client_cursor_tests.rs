@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use agent_client_protocol::schema::v1::{ContentBlock, ImageContent, TextContent};
+use agent_client_protocol::v1::schema::{ContentBlock, ImageContent, TextContent};
 
 use super::agent_event::{AgentEvent, NativeEvent};
 use super::cursor_sdk_spawn::{spawn_cursor_sdk, with_test_cursor_sdk_module};

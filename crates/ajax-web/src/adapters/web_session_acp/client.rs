@@ -21,7 +21,7 @@ use super::acp_launch::spawn_acp_process;
 use super::apply_model::{operator_pin_satisfied, ApplyModelOutcome};
 use super::jsonl_process::{request_shim_shutdown, wait_for_exit, SHIM_EXIT_GRACE};
 use super::sdk_connection::{self, ClientCommand, ConnectionReady, RunOptions};
-use agent_client_protocol::schema::v1::{ContentBlock, SessionConfigOption, SessionNotification};
+use agent_client_protocol::v1::schema::{ContentBlock, SessionConfigOption, SessionNotification};
 
 #[cfg(test)]
 use std::{cell::RefCell, path::PathBuf};
@@ -214,7 +214,7 @@ pub enum AcpClientEvent {
         config_options: Vec<SessionConfigOption>,
     },
     AvailableCommandsUpdated {
-        available_commands: Vec<agent_client_protocol::schema::v1::AvailableCommand>,
+        available_commands: Vec<agent_client_protocol::v1::schema::AvailableCommand>,
     },
     SessionInfoUpdated {
         title: Option<String>,
@@ -317,7 +317,7 @@ impl std::fmt::Display for RestoreFailure {
     }
 }
 
-pub struct SpawnReport<O = agent_client_protocol::schema::v1::SessionConfigOption> {
+pub struct SpawnReport<O = agent_client_protocol::v1::schema::SessionConfigOption> {
     pub load_session_advertised: bool,
     pub restore_advertised: bool,
     pub close_advertised: bool,
@@ -675,7 +675,7 @@ impl AcpStdioClient {
     pub fn respond_elicitation(
         &mut self,
         request_id: &str,
-        action: agent_client_protocol::schema::v1::ElicitationAction,
+        action: agent_client_protocol::v1::schema::ElicitationAction,
     ) -> Result<(), String> {
         let id = request_id.to_string();
         self.command_result(move |result| ClientCommand::RespondElicitation {
@@ -705,7 +705,7 @@ impl AcpStdioClient {
     pub fn apply_config_option(
         &self,
         config_id: &str,
-        value: agent_client_protocol::schema::v1::SessionConfigOptionValue,
+        value: agent_client_protocol::v1::schema::SessionConfigOptionValue,
     ) -> Result<ApplyModelOutcome, String> {
         let (result_tx, result_rx) = mpsc::channel();
         self.commands

@@ -9,7 +9,7 @@ use crate::adapters::web_session_acp::{
 };
 use crate::slices::web_session::acp_usage::UsageDeduper;
 use crate::slices::web_session::SessionServerEvent;
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     AvailableCommand, ConfigOptionUpdate, ContentBlock, ContentChunk, CurrentModeUpdate, Plan,
     PlanEntry, PlanEntryPriority, PlanEntryStatus, SessionInfoUpdate, SessionNotification,
     SessionUpdate, TextContent, ToolCall, ToolCallLocation, ToolCallUpdate, UsageUpdate,

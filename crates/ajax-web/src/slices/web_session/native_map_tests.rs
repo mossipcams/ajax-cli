@@ -1,4 +1,4 @@
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     Content, ContentBlock, ContentChunk, Plan as AcpPlan, PlanEntry as AcpPlanEntry,
     PlanEntryPriority, PlanEntryStatus, SessionNotification, SessionUpdate, TextContent,
     ToolCall as AcpToolCall, ToolCallStatus as AcpToolCallStatus, ToolKind as AcpToolKind,
@@ -94,12 +94,12 @@ fn tool_call_update_with_content_matches_acp_tool_call_update() {
             raw_input: None,
         }),
         acp_events(&SessionUpdate::ToolCallUpdate(
-            agent_client_protocol::schema::v1::ToolCallUpdate::new(
+            agent_client_protocol::v1::schema::ToolCallUpdate::new(
                 "t1",
-                agent_client_protocol::schema::v1::ToolCallUpdateFields::default()
+                agent_client_protocol::v1::schema::ToolCallUpdateFields::default()
                     .status(AcpToolCallStatus::Completed)
                     .content(vec![
-                        agent_client_protocol::schema::v1::ToolCallContent::Content(Content::new(
+                        agent_client_protocol::v1::schema::ToolCallContent::Content(Content::new(
                             ContentBlock::Text(TextContent::new("done"))
                         ),)
                     ]),
@@ -119,9 +119,9 @@ fn tool_call_update_without_content_matches_acp_tool_call_update() {
             raw_input: None,
         }),
         acp_events(&SessionUpdate::ToolCallUpdate(
-            agent_client_protocol::schema::v1::ToolCallUpdate::new(
+            agent_client_protocol::v1::schema::ToolCallUpdate::new(
                 "t1",
-                agent_client_protocol::schema::v1::ToolCallUpdateFields::default()
+                agent_client_protocol::v1::schema::ToolCallUpdateFields::default()
                     .status(AcpToolCallStatus::Failed),
             )
         )),
@@ -140,9 +140,9 @@ fn tool_call_update_with_raw_input_matches_acp_tool_call_update() {
             raw_input: Some(raw_input.clone()),
         }),
         acp_events(&SessionUpdate::ToolCallUpdate(
-            agent_client_protocol::schema::v1::ToolCallUpdate::new(
+            agent_client_protocol::v1::schema::ToolCallUpdate::new(
                 "t3",
-                agent_client_protocol::schema::v1::ToolCallUpdateFields::default()
+                agent_client_protocol::v1::schema::ToolCallUpdateFields::default()
                     .status(AcpToolCallStatus::InProgress)
                     .raw_input(raw_input),
             )

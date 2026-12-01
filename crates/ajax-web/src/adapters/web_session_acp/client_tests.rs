@@ -1,14 +1,14 @@
 use super::client::{AcpClientEvent, AcpStdioClient};
 use super::sdk_connection::preferred_permission_config;
 use super::{with_test_acp_extra_args, with_test_acp_program};
-use agent_client_protocol::schema::{
-    v1::{
+use agent_client_protocol::{
+    schema::ProtocolVersion,
+    v1::schema::{
         AgentCapabilities, ContentBlock, InitializeResponse, NewSessionRequest,
         RequestPermissionOutcome, RequestPermissionResponse, SelectedPermissionOutcome,
         SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
         SessionNotification, SessionUpdate, TextContent,
     },
-    ProtocolVersion,
 };
 use ajax_core::models::AgentClient;
 use serde_json::Value;
@@ -762,11 +762,11 @@ fn fake_form_elicitation_surfaces_request_and_accepts_with_schema_content() {
             client
                 .respond_elicitation(
                     &request_id,
-                    agent_client_protocol::schema::v1::ElicitationAction::Accept(
-                        agent_client_protocol::schema::v1::ElicitationAcceptAction::new().content(
+                    agent_client_protocol::v1::schema::ElicitationAction::Accept(
+                        agent_client_protocol::v1::schema::ElicitationAcceptAction::new().content(
                             std::collections::BTreeMap::from([(
                                 "target".to_string(),
-                                agent_client_protocol::schema::v1::ElicitationContentValue::String(
+                                agent_client_protocol::v1::schema::ElicitationContentValue::String(
                                     "staging".into(),
                                 ),
                             )]),
@@ -799,7 +799,7 @@ fn fake_form_elicitation_decline_and_cancel_end_turn() {
             client
                 .respond_elicitation(
                     &request_id,
-                    agent_client_protocol::schema::v1::ElicitationAction::Decline,
+                    agent_client_protocol::v1::schema::ElicitationAction::Decline,
                 )
                 .expect("decline elicitation");
             pump_until_elicitation_update(&client, "elicitation:decline", Duration::from_secs(5));
@@ -811,7 +811,7 @@ fn fake_form_elicitation_decline_and_cancel_end_turn() {
             client
                 .respond_elicitation(
                     &request_id,
-                    agent_client_protocol::schema::v1::ElicitationAction::Cancel,
+                    agent_client_protocol::v1::schema::ElicitationAction::Cancel,
                 )
                 .expect("cancel elicitation");
             pump_until_elicitation_update(&client, "elicitation:cancel", Duration::from_secs(5));

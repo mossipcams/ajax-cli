@@ -13,9 +13,9 @@ pub fn desired_pin_to_apply_steps(
 ) -> Result<Vec<ConfigApplyStep>, String> {
     super::config_options::map_pin_to_apply_steps(options, desired, model_pins_at_spawn)
 }
-use agent_client_protocol::schema::v1::SessionConfigOptionValue;
-use agent_client_protocol::schema::v1::{SessionConfigOption, SetSessionConfigOptionResponse};
-use agent_client_protocol::{Agent, ConnectionTo};
+use agent_client_protocol::v1::schema::SessionConfigOptionValue;
+use agent_client_protocol::v1::schema::{SessionConfigOption, SetSessionConfigOptionResponse};
+use agent_client_protocol::{v1::ConnectionTo, Agent};
 use serde_json::Value;
 
 use super::client::HANDSHAKE_TIMEOUT;
@@ -386,10 +386,10 @@ pub(super) fn sync_live_model_config(
         .iter_mut()
         .find(|option| super::config_options::model_option(std::slice::from_ref(option)).is_some())
     {
-        if let agent_client_protocol::schema::v1::SessionConfigKind::Select(select) =
+        if let agent_client_protocol::v1::schema::SessionConfigKind::Select(select) =
             &mut option.kind
         {
-            select.current_value = agent_client_protocol::schema::v1::SessionConfigValueId::from(
+            select.current_value = agent_client_protocol::v1::schema::SessionConfigValueId::from(
                 applied_model.to_string(),
             );
         }
@@ -397,10 +397,10 @@ pub(super) fn sync_live_model_config(
         .iter_mut()
         .find(|option| option.id.0.as_ref() == "model")
     {
-        if let agent_client_protocol::schema::v1::SessionConfigKind::Select(select) =
+        if let agent_client_protocol::v1::schema::SessionConfigKind::Select(select) =
             &mut option.kind
         {
-            select.current_value = agent_client_protocol::schema::v1::SessionConfigValueId::from(
+            select.current_value = agent_client_protocol::v1::schema::SessionConfigValueId::from(
                 applied_model.to_string(),
             );
         }
