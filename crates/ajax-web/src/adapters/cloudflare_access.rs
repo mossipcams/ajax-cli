@@ -136,7 +136,7 @@ impl CloudflareAccessConfig {
             "test-key".to_string(),
             AccessKey {
                 algorithm: Algorithm::HS256,
-                decoding_key: DecodingKey::from_secret(secret),
+                decoding_key: DecodingKey::from_secret(secret).expect("valid HMAC test secret"),
             },
         );
         Self {

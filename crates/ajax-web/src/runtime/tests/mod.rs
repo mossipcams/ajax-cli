@@ -473,7 +473,7 @@ pub(super) fn cloudflare_access_token_for_test(email: &str) -> String {
     jsonwebtoken::encode(
         &header,
         &claims,
-        &jsonwebtoken::EncodingKey::from_secret(TEST_CF_ACCESS_SECRET),
+        &jsonwebtoken::EncodingKey::from_secret(TEST_CF_ACCESS_SECRET).unwrap(),
     )
     .unwrap()
 }
