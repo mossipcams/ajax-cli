@@ -5,7 +5,7 @@ use crate::adapters::web_session_acp::{
     prompt_capability_descriptor, with_test_acp_extra_args, with_test_acp_program, AcpStdioClient,
     PromptCapabilityDescriptor,
 };
-use agent_client_protocol::schema::v1::PromptCapabilities;
+use agent_client_protocol::v1::schema::PromptCapabilities;
 use ajax_core::models::AgentClient;
 use base64::Engine;
 

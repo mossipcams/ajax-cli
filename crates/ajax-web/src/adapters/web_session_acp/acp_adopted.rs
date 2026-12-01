@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use agent_client_protocol::schema::v1::{SessionInfoUpdate, SessionNotification, SessionUpdate};
+use agent_client_protocol::v1::schema::{SessionInfoUpdate, SessionNotification, SessionUpdate};
 use serde_json::{json, Value};
 
 use super::client::AcpClientEvent;

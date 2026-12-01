@@ -3,7 +3,7 @@ use super::output_content::{
     OutputContentBlockWire,
 };
 use super::{PlanEntry, SessionServerEvent, ToolContent};
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     ContentBlock, ContentChunk, SessionNotification, SessionUpdate, ToolCall, ToolCallContent,
     ToolCallStatus, ToolCallUpdate, ToolKind, UsageUpdate,
 };
@@ -207,8 +207,8 @@ fn tool_status(status: ToolCallStatus) -> &'static str {
     }
 }
 
-fn plan_status(status: &agent_client_protocol::schema::v1::PlanEntryStatus) -> &'static str {
-    use agent_client_protocol::schema::v1::PlanEntryStatus;
+fn plan_status(status: &agent_client_protocol::v1::schema::PlanEntryStatus) -> &'static str {
+    use agent_client_protocol::v1::schema::PlanEntryStatus;
     match status {
         PlanEntryStatus::Pending => "pending",
         PlanEntryStatus::InProgress => "in_progress",

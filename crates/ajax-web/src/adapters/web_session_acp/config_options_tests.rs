@@ -1,6 +1,6 @@
 use super::config_option_descriptors::config_option_descriptors;
 use super::config_options::*;
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
     SessionConfigSelectOption, SessionConfigSelectOptions, SessionConfigValueId,
 };

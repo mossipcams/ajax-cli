@@ -1,5 +1,5 @@
 use crate::adapters::web_session_acp::PromptCapabilityDescriptor;
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     BlobResourceContents, ContentBlock, EmbeddedResource, EmbeddedResourceResource, ImageContent,
     ResourceLink, TextContent, TextResourceContents,
 };
@@ -319,7 +319,7 @@ fn image_magic_matches_mime(bytes: &[u8], mime_type: &str) -> bool {
 
 pub fn default_prompt_capabilities() -> PromptCapabilityDescriptor {
     crate::adapters::web_session_acp::prompt_capability_descriptor(
-        &agent_client_protocol::schema::v1::PromptCapabilities::default(),
+        &agent_client_protocol::v1::schema::PromptCapabilities::default(),
     )
 }
 

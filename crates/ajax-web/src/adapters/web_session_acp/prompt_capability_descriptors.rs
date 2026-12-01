@@ -1,4 +1,4 @@
-use agent_client_protocol::schema::v1::PromptCapabilities;
+use agent_client_protocol::v1::schema::PromptCapabilities;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

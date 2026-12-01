@@ -3,7 +3,7 @@ use super::prompt_content::{
     validate_prompt_content, PromptContentBlockWire, MAX_IMAGE_BLOCKS, MAX_PROMPT_FRAME_BYTES,
 };
 use crate::adapters::web_session_acp::PromptCapabilityDescriptor;
-use agent_client_protocol::schema::v1::{ContentBlock, PromptCapabilities};
+use agent_client_protocol::v1::schema::{ContentBlock, PromptCapabilities};
 use base64::Engine;
 
 fn caps(image: bool, embedded_context: bool) -> PromptCapabilityDescriptor {

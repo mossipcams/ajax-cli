@@ -7,7 +7,7 @@ use super::SessionServerEvent;
 use crate::adapters::web_session_acp::{
     with_test_acp_extra_args, with_test_acp_program, AcpStdioClient, AvailableCommandDescriptor,
 };
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     AvailableCommand, AvailableCommandsUpdate, SessionNotification, SessionUpdate,
 };
 use ajax_core::models::AgentClient;

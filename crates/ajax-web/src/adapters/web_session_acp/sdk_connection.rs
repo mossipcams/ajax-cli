@@ -13,22 +13,20 @@ use super::sdk_elicitation::{
     advertised_elicitation_capabilities, cancel_elicitations, handle_create_elicitation,
     respond_elicitation, PendingElicitations,
 };
+use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
     on_receive_notification, on_receive_request,
-    schema::{
-        v1::{
-            BooleanConfigOptionCapabilities, CancelNotification, ClientCapabilities,
-            ClientSessionCapabilities, CloseSessionRequest, ContentBlock, CreateElicitationRequest,
-            Implementation, InitializeRequest, LoadSessionRequest, NewSessionRequest,
-            PermissionOption, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
-            RequestPermissionRequest, RequestPermissionResponse, ResumeSessionRequest,
-            SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption,
-            SessionConfigOptionsCapabilities, SessionNotification, SessionUpdate,
-            SetSessionConfigOptionRequest,
-        },
-        ProtocolVersion,
+    schema::ProtocolVersion,
+    v1::schema::{
+        BooleanConfigOptionCapabilities, CancelNotification, ClientCapabilities,
+        ClientSessionCapabilities, CloseSessionRequest, ContentBlock, CreateElicitationRequest,
+        Implementation, InitializeRequest, LoadSessionRequest, NewSessionRequest, PermissionOption,
+        PermissionOptionKind, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
+        RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome,
+        SessionConfigKind, SessionConfigOption, SessionConfigOptionsCapabilities,
+        SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
     },
-    Agent, Client, ConnectionTo, Lines, Responder, UntypedMessage,
+    Agent, Client, Lines, UntypedMessage,
 };
 use ajax_core::{adapters::acp_launch_for_agent, models::AgentClient};
 use blocking::Unblock;
@@ -79,7 +77,7 @@ pub(super) enum ClientCommand {
     },
     RespondElicitation {
         request_id: String,
-        action: agent_client_protocol::schema::v1::ElicitationAction,
+        action: agent_client_protocol::v1::schema::ElicitationAction,
         result: Sender<Result<(), String>>,
     },
     ApplyModelPin {
@@ -88,7 +86,7 @@ pub(super) enum ClientCommand {
     },
     ApplyConfigOption {
         config_id: String,
-        value: agent_client_protocol::schema::v1::SessionConfigOptionValue,
+        value: agent_client_protocol::v1::schema::SessionConfigOptionValue,
         result: Sender<Result<ApplyModelOutcome, String>>,
     },
     CloseSession {
@@ -146,7 +144,7 @@ pub(super) struct RunOptions {
 }
 
 pub(super) fn client_capabilities() -> ClientCapabilities {
-    let mut meta = agent_client_protocol::schema::v1::Meta::new();
+    let mut meta = agent_client_protocol::v1::schema::Meta::new();
     meta.insert(
         "parameterizedModelPicker".to_string(),
         serde_json::Value::Bool(true),
@@ -205,7 +203,7 @@ async fn run_async(options: RunOptions) {
     let transport = traced_transport(stdin, stdout, events.clone());
 
     let connection_result = Client
-        .builder()
+        .v1()
         .name("ajax-web")
         .on_receive_notification(
             async move |notification: UntypedMessage, _connection| {
@@ -529,7 +527,7 @@ async fn send_resume(
     session_id: &str,
     cwd: &Path,
     deadline: std::time::Instant,
-) -> Result<agent_client_protocol::schema::v1::ResumeSessionResponse, RestoreFailure> {
+) -> Result<agent_client_protocol::v1::schema::ResumeSessionResponse, RestoreFailure> {
     tokio::time::timeout(
         deadline.saturating_duration_since(std::time::Instant::now()),
         connection
@@ -552,7 +550,7 @@ async fn send_load(
     session_id: &str,
     cwd: &Path,
     deadline: std::time::Instant,
-) -> Result<agent_client_protocol::schema::v1::LoadSessionResponse, RestoreFailure> {
+) -> Result<agent_client_protocol::v1::schema::LoadSessionResponse, RestoreFailure> {
     tokio::time::timeout(
         deadline.saturating_duration_since(std::time::Instant::now()),
         connection

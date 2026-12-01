@@ -3,9 +3,9 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use agent_client_protocol::schema::v1::ContentBlock;
+use agent_client_protocol::v1::schema::ContentBlock;
 #[cfg(test)]
-use agent_client_protocol::schema::v1::{ResourceLink, TextContent};
+use agent_client_protocol::v1::schema::{ResourceLink, TextContent};
 
 use super::acp_adopted::AcpAdoptedClient;
 use super::agent_event::{AgentEvent, NativeCommand, NativeImage};

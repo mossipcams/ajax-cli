@@ -1,7 +1,7 @@
 use super::available_command_descriptors::{
     available_command_descriptors, AvailableCommandDescriptor,
 };
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     AvailableCommand, AvailableCommandInput, UnstructuredCommandInput,
 };
 

@@ -1,11 +1,12 @@
 use super::client::AcpClientEvent;
+use agent_client_protocol::v1::Responder;
 use agent_client_protocol::{
-    schema::v1::{
+    v1::schema::{
         CreateElicitationRequest, CreateElicitationResponse, ElicitationAcceptAction,
         ElicitationAction, ElicitationContentValue, ElicitationFormCapabilities,
         ElicitationFormMode, ElicitationMode, ElicitationPropertySchema, ElicitationSchema,
     },
-    Error, Responder,
+    Error,
 };
 use serde_json::Value;
 use std::{
@@ -20,8 +21,8 @@ pub(super) struct PendingElicitation {
 pub(super) type PendingElicitations = Arc<Mutex<HashMap<String, PendingElicitation>>>;
 
 pub(super) fn advertised_elicitation_capabilities(
-) -> agent_client_protocol::schema::v1::ElicitationCapabilities {
-    agent_client_protocol::schema::v1::ElicitationCapabilities::new()
+) -> agent_client_protocol::v1::schema::ElicitationCapabilities {
+    agent_client_protocol::v1::schema::ElicitationCapabilities::new()
         .form(ElicitationFormCapabilities::new())
 }
 
@@ -200,7 +201,7 @@ fn json_to_content_value(value: &Value) -> Result<ElicitationContentValue, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_client_protocol::schema::v1::ElicitationSessionScope;
+    use agent_client_protocol::v1::schema::ElicitationSessionScope;
 
     #[test]
     fn rejects_secret_field_names_in_form_schema() {
