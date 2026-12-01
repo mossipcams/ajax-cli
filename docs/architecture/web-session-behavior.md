@@ -170,7 +170,11 @@ model, Cursor runs `CURSOR_DEFAULT_MODEL` and every other harness (Codex's ACP a
   backward compatible; omitted `contentBlocks` is text-only. The host validates block
   types against advertised capabilities, sends a real ACP `ContentBlock` array on
   `session/prompt`, and records only operator text plus attachment names in the stored transcript
-  (no base64 in the operator transcript).
+  (no base64 in the operator transcript). Tool-result images with mime
+  png/jpeg/gif/webp are stored as files under `web-session/<handle>.images` and
+  the transcript keeps only a `/api/tasks/<handle>/session/images/<file>` uri;
+  other image types stay inline. Files are deleted with the session. Images of
+  events pruned past `MAX_LOG_EVENTS` remain until the session is deleted.
 - Non-text **output** from ACP `session/update` (agent/user/thought chunks and tool-call
   content) maps `image`, `resource_link`, and embedded `resource` blocks into wire
   `message.contentBlocks` and extended `tool_call.content` (text chunks and diffs

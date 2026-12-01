@@ -1,8 +1,10 @@
+use super::task_session::offload_tool_images;
 use super::test_support::{fake_acp_fixture, scratch_dir, BlockingSessionDirectory};
-use super::SessionServerEvent;
+use super::{SessionServerEvent, ToolContent};
 use crate::adapters::web_session_acp::with_test_acp_program;
-use crate::adapters::web_session_store;
+use crate::adapters::web_session_store::{self, encode_handle, WEB_SESSION_DIR};
 use ajax_core::models::AgentClient;
+use base64::Engine;
 
 #[test]
 fn forced_ledger_failure_leaves_no_user_bubble() {
@@ -74,5 +76,82 @@ fn admitted_prompt_and_user_bubble_survive_a_restart() {
         );
     });
     drop(reloaded);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn offload_tool_images_rewrites_png_and_leaves_others_inline() {
+    let dir = scratch_dir("offload-tool-images");
+    let handle = "web/offload-tool-images";
+    let png_bytes = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    let png_b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
+    let svg_b64 = base64::engine::general_purpose::STANDARD.encode(b"<svg/>");
+    let existing_uri = "/api/tasks/example/session/images/0123456789abcdef0123456789abcdef.png";
+
+    let mut events = vec![SessionServerEvent::ToolCall {
+        call_id: "call_1".to_string(),
+        title: "screenshot".to_string(),
+        kind: "read".to_string(),
+        status: "completed".to_string(),
+        locations: Vec::new(),
+        content: vec![
+            ToolContent::Text {
+                text: "unchanged".to_string(),
+            },
+            ToolContent::Image {
+                mime_type: "image/png".to_string(),
+                uri: None,
+                data: Some(png_b64.clone()),
+            },
+            ToolContent::Image {
+                mime_type: "image/svg+xml".to_string(),
+                uri: None,
+                data: Some(svg_b64.clone()),
+            },
+            ToolContent::Image {
+                mime_type: "image/png".to_string(),
+                uri: Some(existing_uri.to_string()),
+                data: Some(png_b64),
+            },
+        ],
+    }];
+
+    offload_tool_images(&dir, handle, &mut events);
+
+    let SessionServerEvent::ToolCall { content, .. } = &events[0] else {
+        panic!("expected tool call");
+    };
+    assert!(matches!(&content[0], ToolContent::Text { text } if text == "unchanged"));
+    let ToolContent::Image {
+        mime_type,
+        uri,
+        data,
+    } = &content[1]
+    else {
+        panic!("expected png image block");
+    };
+    assert_eq!(mime_type, "image/png");
+    let uri = uri.as_ref().expect("uri for offloaded png");
+    assert!(uri.starts_with(&format!("/api/tasks/{handle}/session/images/")));
+    assert!(data.is_none());
+    let file_name = uri.rsplit('/').next().unwrap();
+    let file_path = dir
+        .join(WEB_SESSION_DIR)
+        .join(format!("{}.images", encode_handle(handle)))
+        .join(file_name);
+    assert_eq!(std::fs::read(&file_path).unwrap(), png_bytes);
+
+    let ToolContent::Image { data, uri, .. } = &content[2] else {
+        panic!("expected svg image block");
+    };
+    assert!(uri.is_none());
+    assert_eq!(data.as_deref(), Some(svg_b64.as_str()));
+
+    let ToolContent::Image { uri, data, .. } = &content[3] else {
+        panic!("expected uri-only image block");
+    };
+    assert_eq!(uri.as_deref(), Some(existing_uri));
+    assert!(data.is_some());
+
     let _ = std::fs::remove_dir_all(dir);
 }

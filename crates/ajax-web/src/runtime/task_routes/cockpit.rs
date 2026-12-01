@@ -19,8 +19,8 @@ use ajax_core::{
 };
 use axum::{
     extract::{rejection::JsonRejection, Json, Path as AxumPath, Request as AxumRequest, State},
-    http::{header, HeaderMap},
-    response::Response as AxumResponse,
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response as AxumResponse},
 };
 use std::{sync::Arc, time::Instant};
 
@@ -419,6 +419,27 @@ where
         };
         return axum_task_session_transcript(State(state), task_handle.to_string(), req).await;
     }
+    if req.uri().path().contains("/session/images/") {
+        let Some((task_handle, file_name)) = handle.rsplit_once("/session/images/") else {
+            return json_value_response(
+                404,
+                serde_json::json!({ "ok": false, "error": "not found" }),
+            );
+        };
+        if file_name.is_empty() {
+            return json_value_response(
+                404,
+                serde_json::json!({ "ok": false, "error": "not found" }),
+            );
+        }
+        return axum_task_session_image(
+            State(state),
+            task_handle.to_string(),
+            file_name.to_string(),
+            req,
+        )
+        .await;
+    }
     if req.uri().path().ends_with("/session") {
         let Some(task_handle) = handle.strip_suffix("/session") else {
             return json_value_response(
@@ -526,6 +547,74 @@ where
             "floor": page.floor,
         }),
     )
+}
+
+pub(crate) async fn axum_task_session_image<C, B>(
+    State(state): State<WebAppState<C, B>>,
+    handle: String,
+    file_name: String,
+    req: AxumRequest,
+) -> AxumResponse
+where
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
+{
+    if !transcript_origin_allowed(req.headers()) {
+        return json_value_response(
+            403,
+            serde_json::json!({ "ok": false, "error": "origin forbidden" }),
+        );
+    }
+
+    let task_found = {
+        let guard = state.shared();
+        guard
+            .context
+            .registry
+            .list_tasks()
+            .into_iter()
+            .any(|task| task.qualified_handle() == handle)
+    };
+    if !task_found {
+        return json_value_response(
+            404,
+            serde_json::json!({ "ok": false, "error": "task not found" }),
+        );
+    }
+
+    let state_dir = (*state.state_dir).clone();
+    let loaded = match tokio::task::spawn_blocking(move || {
+        crate::slices::web_session::SessionStorage::under(state_dir).tool_image(&handle, &file_name)
+    })
+    .await
+    {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            return web_error_response(WebError::CommandFailed(format!(
+                "session image read worker failed: {error}"
+            )));
+        }
+    };
+    let Some((bytes, content_type)) = loaded else {
+        return json_value_response(
+            404,
+            serde_json::json!({ "ok": false, "error": "not found" }),
+        );
+    };
+
+    let mut response = (StatusCode::OK, bytes).into_response();
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response.headers_mut().insert(
+        header::HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=31536000, immutable"),
+    );
+    response
 }
 
 enum QueryParam {
