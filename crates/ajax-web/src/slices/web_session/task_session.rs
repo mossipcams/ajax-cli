@@ -12,7 +12,7 @@ use super::task_session_spawn;
 use super::transcript::{rate_limit_note, TranscriptLog};
 use super::{
     acp_drain::{drain_acp_events_with_prompt_cancel, normalize_session_events},
-    SessionError, SessionServerEvent, SessionStorage,
+    SessionError, SessionServerEvent, SessionStorage, ToolContent,
 };
 use crate::adapters::web_session_store::{self, prompt_ledger::PromptLedger};
 use ajax_core::models::AgentClient;
@@ -341,6 +341,12 @@ impl TaskSessionState {
         if filtered.is_empty() {
             return Ok(());
         }
+
+        offload_tool_images(
+            &self.storage.state_dir,
+            &self.qualified_handle,
+            &mut filtered,
+        );
 
         let cursors = self.log.superseded_cursors_for(&filtered);
         let rewrites: Vec<(usize, SessionServerEvent)> = cursors
@@ -747,6 +753,41 @@ async fn handle_command(state: &mut TaskSessionState, command: TaskSessionComman
             let _ = reply.send(());
         }
         TaskSessionCommand::Shutdown { .. } => {}
+    }
+}
+
+pub(crate) fn offload_tool_images(
+    state_dir: &std::path::Path,
+    handle: &str,
+    events: &mut [SessionServerEvent],
+) {
+    for event in events.iter_mut() {
+        let SessionServerEvent::ToolCall { content, .. } = event else {
+            continue;
+        };
+        for block in content.iter_mut() {
+            let ToolContent::Image {
+                mime_type,
+                uri,
+                data,
+            } = block
+            else {
+                continue;
+            };
+            if uri.is_some() {
+                continue;
+            }
+            let Some(b64) = data.as_deref() else {
+                continue;
+            };
+            let Some(file_name) =
+                web_session_store::try_store_inline_image(state_dir, handle, mime_type, b64)
+            else {
+                continue;
+            };
+            *uri = Some(web_session_store::image_uri_for(handle, &file_name));
+            *data = None;
+        }
     }
 }
 

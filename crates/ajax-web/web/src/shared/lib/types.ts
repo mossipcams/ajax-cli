@@ -204,8 +204,43 @@ export interface OperationResponse {
 
 export interface VersionResponse {
   version: string;
-  test_in_stable?: boolean;
+  commit?: string | null;
+  channel?: string | null;
   profile?: string | null;
+}
+
+export type UpdateChannel = "release" | "dev";
+
+export type UpdatePhase =
+  | "idle"
+  | "checking"
+  | "downloading"
+  | "verifying"
+  | "installing"
+  | "restarting"
+  | "rolling_back"
+  | "succeeded"
+  | "failed"
+  | "rolled_back";
+
+export interface InstalledBuild {
+  version: string;
+  channel: string;
+  commit: string | null;
+}
+
+export interface UpdateStatus {
+  phase: UpdatePhase;
+  channel: UpdateChannel | null;
+  message: string | null;
+}
+
+export interface UpdateOverview {
+  installed: InstalledBuild | null;
+  available: { version: string; tag: string } | null;
+  update_available: boolean;
+  check_error: string | null;
+  status: UpdateStatus;
 }
 
 export interface PushVapidResponse {

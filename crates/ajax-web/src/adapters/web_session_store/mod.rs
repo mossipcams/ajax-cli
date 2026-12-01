@@ -9,8 +9,11 @@ use std::{
 
 pub const MAX_LOG_EVENTS: usize = 2000;
 pub(crate) const WEB_SESSION_DIR: &str = "web-session";
+mod images;
 mod legacy;
 pub mod prompt_ledger;
+
+pub(crate) use images::{image_uri_for, load_session_image, try_store_inline_image};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredSession<T> {
@@ -456,6 +459,10 @@ pub fn delete_session(store: &SqliteRegistryStore, state_dir: &Path, handle: &st
         }
     }
 
+    if images::delete_images_dir(state_dir, handle) {
+        deleted = true;
+    }
+
     let ledger_deleted = prompt_ledger::delete_ledger(state_dir, handle);
     if database_failed {
         false
@@ -509,6 +516,9 @@ pub fn append_events<T: Serialize + DeserializeOwned>(
     )
     .unwrap();
 }
+
+#[cfg(test)]
+mod images_tests;
 
 #[cfg(test)]
 mod tests;

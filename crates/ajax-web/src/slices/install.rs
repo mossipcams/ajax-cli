@@ -171,7 +171,7 @@ mod tests {
             "/api/operations",
             "/api/presence",
             "/api/push",
-            "/api/server/test-in-stable",
+            "/api/update",
             "#/settings",
             "request_id",
             "no-store",

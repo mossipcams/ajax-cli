@@ -9,7 +9,7 @@ const script = readFileSync(
   "utf8",
 );
 
-test("default (Test in Stable) path rebuilds web then force-installs ajax-cli", () => {
+test("default restart path rebuilds web then force-installs ajax-cli", () => {
   assert.match(script, /rebuild_web\(\)/);
   assert.match(script, /npm --prefix "\$source_root" run web:build/);
   assert.match(script, /touch "\$embed_rs"/);
@@ -27,7 +27,7 @@ test("worktree (Test in Dev) path also force-installs into the slot", () => {
   );
 });
 
-test("Test in Stable uses a dedicated main worktree, not the host checkout", () => {
+test("default restart uses a dedicated main worktree, not the host checkout", () => {
   assert.match(script, /AJAX_STABLE_MAIN_WORKTREE/);
   assert.match(script, /\[\[ ! -e "\$MAIN_WORKTREE\/\.git" \]\]/);
   assert.match(script, /git -C "\$REPO_ROOT" worktree add --detach/);
@@ -59,7 +59,7 @@ test("stale pid file after tmux stop warns and continues", () => {
   assert.doesNotMatch(script, /refusing to stop pid-file process/);
 });
 
-test("failed stable start restores previous ~/.cargo/bin/ajax-cli snapshot", () => {
+test("failed default start restores previous ~/.cargo/bin/ajax-cli snapshot", () => {
   assert.match(script, /CARGO_BIN_PREV/);
   assert.match(script, /restore_previous_cargo_bin/);
   assert.match(script, /Restoring previous ~\/\.cargo\/bin\/ajax-cli/);
@@ -135,4 +135,8 @@ test("foreground exec releases the restart lock before replacing the process", (
     script,
     /release_restart_lock\n    exec "\$bin_path"/,
   );
+});
+
+test("stable is never built from source; it installs verified CI builds", () => {
+  assert.match(script, /if \[\[ "\$PROFILE" == "stable" \]\]; then\n  echo "refusing to build profile=stable from source/);
 });

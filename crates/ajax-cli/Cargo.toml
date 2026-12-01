@@ -22,6 +22,7 @@ clap = { workspace = true }
 nix = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = "0.10"
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time"] }
 tracing = { workspace = true }
 

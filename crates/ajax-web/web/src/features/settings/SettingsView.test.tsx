@@ -5,7 +5,6 @@ import * as api from "@/shared/lib/api";
 import * as diagnostics from "./diagnostics";
 import * as clipboard from "@/shared/lib/clipboard";
 import * as pushTest from "./pushTest";
-import { TEST_IN_STABLE_TIMEOUT_MS } from "@/shared/lib/polling";
 
 const okCheck: diagnostics.DiagnosticCheck = { ok: true, status: 200, error: null, body: null };
 
@@ -24,6 +23,7 @@ function diagnosticsReport(
 
 beforeEach(() => {
   vi.spyOn(api, "fetchAgentAuthStatus").mockResolvedValue({ harnesses: [] });
+  vi.spyOn(api, "fetchUpdateOverview").mockRejectedValue(new Error("not under test"));
 });
 
 afterEach(() => {
@@ -33,179 +33,9 @@ afterEach(() => {
 });
 
 describe("SettingsView", () => {
-  it("hides Test in Stable when fetchVersion returns test_in_stable false", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-      test_in_stable: false,
-    });
-    render(<SettingsView />);
-    await vi.waitFor(() => expect(api.fetchVersion).toHaveBeenCalledOnce());
-    expect(screen.queryByRole("button", { name: "Test in Stable" })).not.toBeInTheDocument();
-  });
-
-  it("requires confirmation before Test in Stable", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-      test_in_stable: true,
-      profile: "stable",
-    });
-    const spy = vi.spyOn(api, "startTestInStable").mockResolvedValue({
-      ok: true,
-      restarting: true,
-    });
-    vi.spyOn(api, "waitForServerRestart").mockResolvedValue(true);
-    render(<SettingsView />);
-    await vi.waitFor(() =>
-      expect(screen.getByRole("button", { name: "Test in Stable" })).toBeInTheDocument(),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Test in Stable" }));
-    expect(spy).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Tap to confirm" })).toBeInTheDocument();
-  });
-
-  it("waits and replaces when Test in Stable POST fails on stable profile #850", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-      test_in_stable: true,
-      profile: "stable",
-    });
-    const startSpy = vi.spyOn(api, "startTestInStable").mockRejectedValue(new Error("Failed to fetch"));
-    const waitSpy = vi.spyOn(api, "waitForServerRestart").mockResolvedValue(true);
-    const replace = vi.fn();
-    vi.stubGlobal("location", {
-      ...window.location,
-      origin: "https://ajax.local:8787",
-      hash: "#/settings",
-      replace,
-    });
-    const onResult = vi.fn();
-
-    render(<SettingsView onResult={onResult} />);
-    await vi.waitFor(() =>
-      expect(screen.getByRole("button", { name: "Test in Stable" })).toBeInTheDocument(),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Test in Stable" }));
-    fireEvent.click(screen.getByRole("button", { name: "Tap to confirm" }));
-    await vi.waitFor(() => expect(startSpy).toHaveBeenCalledOnce());
-    await vi.waitFor(() =>
-      expect(waitSpy).toHaveBeenCalledWith({
-        timeoutMs: TEST_IN_STABLE_TIMEOUT_MS,
-        previousVersion: "1.0.0",
-      }),
-    );
-    await vi.waitFor(() =>
-      expect(replace).toHaveBeenCalledWith("https://ajax.local:8787#/settings"),
-    );
-    expect(onResult).not.toHaveBeenCalledWith("Test in Stable failed", null, true);
-
-    vi.unstubAllGlobals();
-  });
-
-  it("starts Test in Stable and replaces location on success #850", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-      test_in_stable: true,
-      profile: "stable",
-    });
-    const startSpy = vi.spyOn(api, "startTestInStable").mockResolvedValue({
-      ok: true,
-      restarting: true,
-    });
-    const waitSpy = vi.spyOn(api, "waitForServerRestart").mockResolvedValue(true);
-    const replace = vi.fn();
-    const reload = vi.fn();
-    vi.stubGlobal("location", {
-      ...window.location,
-      origin: "https://ajax.local:8787",
-      hash: "#/settings",
-      replace,
-      reload,
-    });
-
-    render(<SettingsView />);
-    await vi.waitFor(() =>
-      expect(screen.getByRole("button", { name: "Test in Stable" })).toBeInTheDocument(),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Test in Stable" }));
-    fireEvent.click(screen.getByRole("button", { name: "Tap to confirm" }));
-    await vi.waitFor(() => expect(startSpy).toHaveBeenCalledOnce());
-    await vi.waitFor(() =>
-      expect(waitSpy).toHaveBeenCalledWith({
-        timeoutMs: TEST_IN_STABLE_TIMEOUT_MS,
-        previousVersion: "1.0.0",
-      }),
-    );
-    await vi.waitFor(() =>
-      expect(replace).toHaveBeenCalledWith("https://ajax.local:8787#/settings"),
-    );
-    expect(reload).not.toHaveBeenCalled();
-
-    vi.unstubAllGlobals();
-  });
-
-  it("starts Test in Stable on dev without waiting for restart", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-      test_in_stable: true,
-      profile: "dev",
-    });
-    const startSpy = vi.spyOn(api, "startTestInStable").mockResolvedValue({
-      ok: true,
-      restarting: false,
-    });
-    const waitSpy = vi.spyOn(api, "waitForServerRestart");
-    const replace = vi.fn();
-    vi.stubGlobal("location", {
-      ...window.location,
-      replace,
-    });
-    const onResult = vi.fn();
-
-    render(<SettingsView onResult={onResult} />);
-    await vi.waitFor(() =>
-      expect(screen.getByRole("button", { name: "Test in Stable" })).toBeInTheDocument(),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Test in Stable" }));
-    fireEvent.click(screen.getByRole("button", { name: "Tap to confirm" }));
-    await vi.waitFor(() => expect(startSpy).toHaveBeenCalledOnce());
-    expect(waitSpy).not.toHaveBeenCalled();
-    expect(replace).not.toHaveBeenCalled();
-    expect(onResult).toHaveBeenCalledWith(
-      "Test in Stable started on stable Cockpit",
-      null,
-      false,
-    );
-
-    vi.unstubAllGlobals();
-  });
-
-  it("reports a timeout when the server does not return after Test in Stable #850", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-      test_in_stable: true,
-      profile: "stable",
-    });
-    vi.spyOn(api, "startTestInStable").mockResolvedValue({
-      ok: true,
-      restarting: true,
-    });
-    vi.spyOn(api, "waitForServerRestart").mockResolvedValue(false);
-    const onResult = vi.fn();
-    render(<SettingsView onResult={onResult} />);
-    await vi.waitFor(() =>
-      expect(screen.getByRole("button", { name: "Test in Stable" })).toBeInTheDocument(),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Test in Stable" }));
-    fireEvent.click(screen.getByRole("button", { name: "Tap to confirm" }));
-    await vi.waitFor(() =>
-      expect(onResult).toHaveBeenCalledWith("Server did not come back in time", null, true),
-    );
-  });
-
   it("copies diagnostics only once under same-turn double click", async () => {
     vi.spyOn(api, "fetchVersion").mockResolvedValue({
       version: "1.0.0",
-      test_in_stable: false,
     });
     let release!: () => void;
     const pending = new Promise((resolve) => {
@@ -225,7 +55,6 @@ describe("SettingsView", () => {
   it("copies diagnostics with a clipboard fallback message", async () => {
     vi.spyOn(api, "fetchVersion").mockResolvedValue({
       version: "1.0.0",
-      test_in_stable: false,
     });
     vi.spyOn(diagnostics, "buildDiagnosticsReport").mockResolvedValue(diagnosticsReport());
     vi.spyOn(clipboard, "copyText").mockResolvedValue(false);
@@ -240,7 +69,6 @@ describe("SettingsView", () => {
   it("renders a per-check summary with ok and failure rows after copying", async () => {
     vi.spyOn(api, "fetchVersion").mockResolvedValue({
       version: "1.0.0",
-      test_in_stable: false,
     });
     vi.spyOn(diagnostics, "buildDiagnosticsReport").mockResolvedValue(
       diagnosticsReport({
@@ -266,7 +94,6 @@ describe("SettingsView", () => {
   it("keeps the full report JSON in a collapsed details element after copying", async () => {
     vi.spyOn(api, "fetchVersion").mockResolvedValue({
       version: "1.0.0",
-      test_in_stable: false,
     });
     vi.spyOn(diagnostics, "buildDiagnosticsReport").mockResolvedValue(diagnosticsReport());
     vi.spyOn(clipboard, "copyText").mockResolvedValue(false);
@@ -283,7 +110,6 @@ describe("SettingsView", () => {
   it("renders Diagnostics debug info", async () => {
     vi.spyOn(api, "fetchVersion").mockResolvedValue({
       version: "1.0.0",
-      test_in_stable: false,
     });
     render(<SettingsView />);
     expect(screen.getByTestId("dev-settings")).toBeInTheDocument();
@@ -293,7 +119,6 @@ describe("SettingsView", () => {
   it("toggles orchestration chat preference", async () => {
     vi.spyOn(api, "fetchVersion").mockResolvedValue({
       version: "1.0.0",
-      test_in_stable: false,
     });
     render(<SettingsView />);
     expect(
@@ -314,7 +139,6 @@ describe("SettingsView", () => {
   it("shows the app version once in the Diagnostics section", async () => {
     vi.spyOn(api, "fetchVersion").mockResolvedValue({
       version: "1.0.0",
-      test_in_stable: false,
     });
     const meta = document.createElement("meta");
     meta.name = "ajax-app-version";
@@ -332,7 +156,6 @@ describe("SettingsView", () => {
   it("runs the declarative push test flow from the Actions button", async () => {
     vi.spyOn(api, "fetchVersion").mockResolvedValue({
       version: "1.0.0",
-      test_in_stable: false,
     });
     const runSpy = vi.spyOn(pushTest, "runPushNotificationTest").mockImplementation(
       async (onStatus) => {
@@ -352,7 +175,6 @@ describe("SettingsView", () => {
   it("enables and disables push from Settings", async () => {
     vi.spyOn(api, "fetchVersion").mockResolvedValue({
       version: "1.0.0",
-      test_in_stable: false,
     });
     vi.spyOn(pushTest, "enablePushNotifications").mockResolvedValue({ ok: true });
     vi.spyOn(pushTest, "disablePushNotifications").mockResolvedValue({ ok: true });
@@ -380,7 +202,6 @@ describe("SettingsView", () => {
   it("shows unavailable push status when pushManager is missing", async () => {
     vi.spyOn(api, "fetchVersion").mockResolvedValue({
       version: "1.0.0",
-      test_in_stable: false,
     });
     vi.spyOn(pushTest, "getPushSubscriptionStatus").mockResolvedValue("unavailable");
 
@@ -393,7 +214,6 @@ describe("SettingsView", () => {
   it("shows push test errors from the helper", async () => {
     vi.spyOn(api, "fetchVersion").mockResolvedValue({
       version: "1.0.0",
-      test_in_stable: false,
     });
     vi.spyOn(pushTest, "runPushNotificationTest").mockResolvedValue({
       ok: false,
