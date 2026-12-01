@@ -216,6 +216,42 @@ html[data-session-viewport="owned"]:not(.keyboard-open) .app-viewport {
   flex-direction: column;
 }
 
+.page-stack-below.is-push {
+  visibility: visible;
+  animation: page-stack-push-out var(--dur-sheet) var(--ease-spring) forwards;
+}
+
+.page-stack-below.is-push > .page-stack-below-scrim {
+  animation: page-stack-push-dim var(--dur-sheet) var(--ease-spring) forwards;
+}
+
+@keyframes page-stack-push-out {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-30%, 0, 0);
+  }
+}
+
+@keyframes page-stack-push-dim {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 0.1;
+  }
+}
+
+.page-stack-below-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: #000;
+  opacity: 0.1;
+}
+
 .page-stack-below-content {
   flex: 1 1 auto;
   min-height: 0;
@@ -235,6 +271,7 @@ html[data-session-viewport="owned"]:not(.keyboard-open) .app-viewport {
   z-index: 1;
 }
 
-.page-stack-below ~ [data-testid="route-scroll"] :is(.is-diff-swiping, .page-cross-slide-leaving) {
+.page-stack-below ~ [data-testid="route-scroll"] :is(.is-diff-swiping, .page-cross-slide-leaving, [data-outlet].ajax-swipe-enter-left) {
   background: var(--paper);
+  box-shadow: -6px 0 20px rgba(0, 0, 0, 0.34);
 }

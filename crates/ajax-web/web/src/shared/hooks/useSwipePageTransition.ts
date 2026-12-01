@@ -116,6 +116,7 @@ export type PageCrossSlideContextValue = {
   belowActive: boolean;
   showBelow: () => void;
   hideBelow: () => void;
+  belowElRef: { current: HTMLElement | null };
 };
 
 const PageCrossSlideContext = createContext<PageCrossSlideContextValue | null>(null);
@@ -128,6 +129,44 @@ function swipeVelocity(distance_px: number, duration_ms: number): number {
 function isListRouteHash(hash: string): boolean {
   const kind = parseRoute(hash).kind;
   return kind === "dashboard" || kind === "project";
+}
+
+const BELOW_REST_OFFSET_RATIO = 0.3;
+const BELOW_SCRIM_MAX_OPACITY = 0.1;
+
+function belowLayerX(progress: number, width: number): number {
+  const p = Math.max(0, Math.min(1, progress));
+  return -BELOW_REST_OFFSET_RATIO * width + BELOW_REST_OFFSET_RATIO * width * p;
+}
+
+function writeBelowLayer(
+  el: HTMLElement | null,
+  progress: number,
+  width: number,
+  durationMs: number | null,
+): void {
+  if (!el) return;
+  const p = Math.max(0, Math.min(1, progress));
+  el.style.transition = durationMs === null ? "none" : `transform ${durationMs}ms var(--ease-spring)`;
+  el.style.willChange = "transform";
+  el.style.transform = `translate3d(${belowLayerX(p, width)}px, 0, 0)`;
+  const scrim = el.querySelector<HTMLElement>(".page-stack-below-scrim");
+  if (scrim) {
+    scrim.style.transition = durationMs === null ? "none" : `opacity ${durationMs}ms var(--ease-spring)`;
+    scrim.style.opacity = String(BELOW_SCRIM_MAX_OPACITY * (1 - p));
+  }
+}
+
+function clearBelowLayer(el: HTMLElement | null): void {
+  if (!el) return;
+  el.style.transition = "";
+  el.style.willChange = "";
+  el.style.transform = "";
+  const scrim = el.querySelector<HTMLElement>(".page-stack-below-scrim");
+  if (scrim) {
+    scrim.style.transition = "";
+    scrim.style.opacity = "";
+  }
 }
 
 function readTouch(event: TouchEvent): { x: number; y: number } | null {
@@ -158,6 +197,7 @@ export function scheduleCrossSlideAnimatingFlip(callback: () => void): void {
 export function PageCrossSlideProvider({ children }: { children: ReactNode }) {
   const [active, setActive] = useState<ActiveCrossSlide | null>(null);
   const [belowActive, setBelowActive] = useState(false);
+  const belowElRef = useRef<HTMLElement | null>(null);
   const activeRef = useRef<ActiveCrossSlide | null>(null);
   activeRef.current = active;
   const settleHeldRef = useRef(false);
@@ -204,6 +244,7 @@ export function PageCrossSlideProvider({ children }: { children: ReactNode }) {
       from_route: slide.fromRoute,
       ...(slide.swipeOutcome.to_route ? { to_route: slide.swipeOutcome.to_route } : {}),
     });
+    clearBelowLayer(belowElRef.current);
     activeRef.current = null;
     setActive(null);
     setBelowActive(false);
@@ -253,6 +294,11 @@ export function PageCrossSlideProvider({ children }: { children: ReactNode }) {
 
     const flip = () => scheduleCrossSlideAnimatingFlip(() => {
       if (activeRef.current !== nextActive) return;
+      if (nextActive.direction === "right" && belowElRef.current) {
+        writeBelowLayer(belowElRef.current, params.dragX / params.pageWidth, params.pageWidth, null);
+        belowElRef.current.getBoundingClientRect();
+        writeBelowLayer(belowElRef.current, 1, params.pageWidth, commitMs);
+      }
       setActive((current) => {
         if (!current || current.phase !== "armed") return current;
         const animating = {
@@ -314,6 +360,7 @@ export function PageCrossSlideProvider({ children }: { children: ReactNode }) {
     belowActive,
     showBelow,
     hideBelow,
+    belowElRef,
   };
 
   return createElement(PageCrossSlideContext.Provider, { value }, children);
@@ -415,17 +462,31 @@ export function useSwipePageTransition(
 
     const writeTrack = () => {
       trackFrame = null;
+      const x = fingerX();
       root.style.transition = "none";
-      root.style.transform = trackTransform(fingerX());
+      root.style.transform = trackTransform(x);
+      writeBelowLayer(
+        crossSlideRef.current?.belowElRef.current ?? null,
+        x / pageWidth(),
+        pageWidth(),
+        null,
+      );
     };
 
     const pinAndSettle = (targetX: number, durationMs: number) => {
       cancelTrackFrame();
+      const x = fingerX();
       root.style.transition = "none";
-      root.style.transform = trackTransform(fingerX());
+      root.style.transform = trackTransform(x);
       root.getBoundingClientRect();
       root.style.transition = `transform ${durationMs}ms var(--ease-spring)`;
       root.style.transform = trackTransform(targetX);
+      writeBelowLayer(
+        crossSlideRef.current?.belowElRef.current ?? null,
+        targetX / pageWidth(),
+        pageWidth(),
+        durationMs,
+      );
     };
 
     const reset = () => {
@@ -437,6 +498,9 @@ export function useSwipePageTransition(
       cancelTrackFrame();
       root.style.transform = "";
       root.style.transition = "";
+      if (!crossSlideRef.current?.isBusy()) {
+        clearBelowLayer(crossSlideRef.current?.belowElRef.current ?? null);
+      }
       crossSlideRef.current?.hideBelow();
       setDragX(0);
       setDragging(false);

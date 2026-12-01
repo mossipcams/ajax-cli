@@ -35,6 +35,7 @@ test("operator action and reload project authoritative task state", async ({ pag
 
   await page.getByText("web/fix-login", { exact: true }).first().click();
   await expect(page.locator("[data-outlet='task']")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId("page-stack-below")).toHaveCount(0);
   await expect(page.getByText("Waiting for review")).toBeVisible();
   await page.getByRole("button", { name: "Review" }).click();
 
