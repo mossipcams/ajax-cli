@@ -2,7 +2,7 @@ import type { LiveAvailableCommand } from "@/shared/lib/liveSessionCommands";
 
 export const BUILT_IN_CLEAR_COMMAND = "/clear";
 
-export const BUILT_IN_SLASH_COMMANDS: LiveAvailableCommand[] = [
+const BUILT_IN_SLASH_COMMANDS: LiveAvailableCommand[] = [
   {
     name: "clear",
     description: "Start a fresh agent context in this chat",

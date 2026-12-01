@@ -11,7 +11,7 @@ import {
 } from "./telemetryContext";
 import { sanitizeTelemetryProps, type TelemetryProps } from "./telemetryFilter";
 
-export const POSTHOG_AUTOCAPTURE_IGNORELIST = [
+const POSTHOG_AUTOCAPTURE_IGNORELIST = [
   ".ph-no-autocapture",
   "[data-ph-no-autocapture]",
   "[data-sensitive]",
@@ -46,8 +46,6 @@ function resolvePostHogKey(): string | undefined {
 }
 
 let initialized = false;
-
-export type { TelemetryProps };
 
 export function resetTelemetryForTests(): void {
   initialized = false;
@@ -221,11 +219,7 @@ export function endTapToOperationComplete(
   });
 }
 
-export function cancelInteraction(id: string): void {
-  pendingInteractions.delete(id);
-}
-
-export type SwipeTelemetryProps = {
+type SwipeTelemetryProps = {
   direction: "left" | "right";
   duration_ms: number;
   distance_px: number;
@@ -315,7 +309,7 @@ export function capturePwaLaunch(duration_ms?: number): void {
   });
 }
 
-export type PwaResumeTelemetryProps = {
+type PwaResumeTelemetryProps = {
   hidden_ms: number;
   resume_to_visible_ms: number;
   resume_to_cockpit_ms: number;

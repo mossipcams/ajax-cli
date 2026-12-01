@@ -2,7 +2,7 @@ import { Button } from "@/shared/ui/button";
 
 import * as trainingApi from "./trainingApi";
 
-export interface TrainingProfileListProps {
+interface TrainingProfileListProps {
   runtimeUp: boolean;
   activeProfile: string | null;
   busy: boolean;

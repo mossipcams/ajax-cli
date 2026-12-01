@@ -5,7 +5,7 @@ import type {
 import { formatBytes } from "./TrainingDatasets";
 import { evalGroupLabelParts, formatEta, pathBasename, shortRunId } from "./trainingPageModel";
 
-export type StageState = "done" | "active" | "next" | "pending" | "failed";
+type StageState = "done" | "active" | "next" | "pending" | "failed";
 
 export interface FlowStage {
   label: string;
@@ -23,7 +23,7 @@ export interface FlowStage {
   hint?: string;
 }
 
-export interface FlowPoint {
+interface FlowPoint {
   id: string;
   label: string;
   title: string;

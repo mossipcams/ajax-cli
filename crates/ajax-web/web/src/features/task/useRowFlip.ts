@@ -4,7 +4,7 @@ import type { BrowserTaskCard } from "@/shared/lib/types";
 const FLIP_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
 const FLIP_DURATION_MS = 180;
 
-export interface LeavingRow {
+interface LeavingRow {
   card: BrowserTaskCard;
   index: number;
 }

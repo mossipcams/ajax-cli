@@ -1,6 +1,6 @@
 import type { BrowserTaskCard, TaskStatus } from "./types";
 
-export interface StatusMeta {
+interface StatusMeta {
   tone: TaskStatus;
   label: string;
 }

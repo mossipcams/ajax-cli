@@ -10,10 +10,6 @@ export const MAX_QUEUED_PROMPTS = 8;
 
 export const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 
-export const MAX_IMAGE_BLOCKS = 8;
-
-export const PROMPT_FRAME_HEADROOM_BYTES = 4096;
-
 export const PROMPT_TOO_LONG = "That message is too long to send. Shorten it and try again.";
 export const OPEN_FAILURE = "Session WebSocket failed to open";
 
@@ -30,8 +26,6 @@ export interface WebSessionSocket {
 export interface WebSessionTransportPlatform {
   openSocket(url: string): WebSessionSocket;
 }
-
-export type { OutputContentBlock, ToolContent } from "@/shared/lib/liveSessionOutputContent";
 
 export type WebSessionServerEvent =
   | { type: "ready"; model?: string; busy?: boolean; reset?: boolean }

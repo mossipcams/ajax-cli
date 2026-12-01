@@ -4,9 +4,9 @@ import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 export const BASELINE = {
-  sourceStylesCssBytes: 146_330,
-  builtAppCssBytes: 121_514,
-  builtAppCssGzipBytes: 20_108,
+  sourceStylesCssBytes: 146_355,
+  builtAppCssBytes: 121_535,
+  builtAppCssGzipBytes: 20_116,
   classSelectorLines: 845,
   hasSelectors: 22,
 } as const;
@@ -129,7 +129,7 @@ export function stylesheetAtRulesInOrder(css: string): string[] {
   return rules;
 }
 
-export type StylesheetGraph = {
+type StylesheetGraph = {
   entryHtml: string;
   jsEntries: string[];
   cssEntries: string[];

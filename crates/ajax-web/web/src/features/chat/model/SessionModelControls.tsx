@@ -200,7 +200,7 @@ export function SessionModelPickers({
   );
 }
 
-export interface SessionModelSheetProps {
+interface SessionModelSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   panelId: string;
@@ -304,7 +304,7 @@ export default function SessionModelControls({
   );
 }
 
-export interface SessionModelOpenButtonProps {
+interface SessionModelOpenButtonProps {
   panelId: string;
   label: string;
   disabled: boolean;

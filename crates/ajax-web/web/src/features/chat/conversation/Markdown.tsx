@@ -173,7 +173,7 @@ function safeLink(href: string, label: string, key: string): ReactNode {
   }
 }
 
-export function renderInline(text: string, keyPrefix: string): ReactNode[] {
+function renderInline(text: string, keyPrefix: string): ReactNode[] {
   return text.split(INLINE).map((part, index) => {
     const key = `${keyPrefix}-${index}`;
     if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {

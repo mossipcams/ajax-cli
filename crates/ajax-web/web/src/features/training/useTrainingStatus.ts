@@ -3,7 +3,7 @@ import { fetchTrainingStatus, type TrainingStatus } from "./trainingApi";
 
 const TRAINING_STATUS_POLL_MS = 3000;
 
-export interface UseTrainingStatus {
+interface UseTrainingStatus {
   status: TrainingStatus | null;
   error: string | null;
   refresh: () => Promise<void>;

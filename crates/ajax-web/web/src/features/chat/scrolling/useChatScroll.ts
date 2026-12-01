@@ -78,6 +78,7 @@ export function useChatScroll({
     pendingReadingRef.current = null;
     ignoreScrollIntentRef.current = true;
     node.scrollTop = -distance;
+    contentScrollHeightRef.current = node.scrollHeight;
     ignoreScrollIntentRef.current = false;
     settlingAfterRestoreRef.current = true;
     requestAnimationFrame(() =>
@@ -152,6 +153,7 @@ export function useChatScroll({
     }
     ignoreScrollIntentRef.current = true;
     restoreScrollAfterTopGrowth(node, pending.scrollTop, pending.scrollHeight);
+    contentScrollHeightRef.current = node.scrollHeight;
     ignoreScrollIntentRef.current = false;
     pendingTopRestoreRef.current = null;
 
@@ -233,6 +235,9 @@ export function useChatScroll({
         contentScrollHeightRef.current = node.scrollHeight;
         return;
       }
+      const grown = node.scrollHeight - contentScrollHeightRef.current;
+      contentScrollHeightRef.current = node.scrollHeight;
+      if (grown > 0) node.scrollTop -= grown;
     });
     observer.observe(node, { childList: true, subtree: true, characterData: true });
     return () => observer.disconnect();
@@ -243,11 +248,11 @@ export function useChatScroll({
     if (!node || typeof ResizeObserver === "undefined") return;
 
     contentScrollHeightRef.current = node.scrollHeight;
-    let lastTop = node.getBoundingClientRect().top;
+    let lastBottom = node.getBoundingClientRect().top + node.clientHeight;
     const observer = new ResizeObserver(() => {
-      const top = node.getBoundingClientRect().top;
-      const delta = top - lastTop;
-      lastTop = top;
+      const bottom = node.getBoundingClientRect().top + node.clientHeight;
+      const delta = bottom - lastBottom;
+      lastBottom = bottom;
       if (layoutTransitionRef?.current) return;
       if (pendingTopRestoreRef.current) return;
       if (pendingReadingRef.current !== null) {

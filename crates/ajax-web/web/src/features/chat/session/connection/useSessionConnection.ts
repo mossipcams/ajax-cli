@@ -20,7 +20,7 @@ import {
   RECONNECT_MAX_MS,
 } from "../../sessionChatSeed";
 import { isSessionModelChangeFailure, isSessionConfigChangeFailure } from "../../model/public";
-import type { ConnectionState } from "./connectionState";
+import type { SessionConnectionState } from "./connectionState";
 
 const STABLE_CONNECTION_MS = 5000;
 
@@ -48,10 +48,10 @@ interface Options {
   dispatch: Dispatch;
   detailRef: RefObject<BrowserTaskDetail | null>;
   transportRef: MutableRefObject<WebSessionTransport | undefined>;
-  connectionStateRef: MutableRefObject<ConnectionState>;
+  connectionStateRef: MutableRefObject<SessionConnectionState>;
   everOpenedRef: MutableRefObject<boolean>;
   onActivity: () => void;
-  setConnectionState: (state: ConnectionState) => void;
+  setConnectionState: (state: SessionConnectionState) => void;
   setEverOpened: (everOpened: boolean) => void;
   onSessionInvalidated?: () => void;
   onSessionModel?: (model: string) => void;
@@ -99,7 +99,7 @@ export function useSessionConnection({
     everOpenedRef.current = false;
     setEverOpened(false);
 
-    const setState = (state: ConnectionState) => {
+    const setState = (state: SessionConnectionState) => {
       connectionStateRef.current = state;
       setConnectionState(state);
     };

@@ -6,7 +6,7 @@ import { REFRESH_INTERVAL_TERMINAL_MS } from "@/shared/lib/polling";
 import type { BrowserCockpitView, BrowserTaskDetail, RemoteResource } from "@/shared/lib/types";
 import { useTaskOperationMutation } from "./useTaskOperationMutation";
 
-export type TaskDetailResourceDeps = {
+type TaskDetailResourceDeps = {
   applyCockpit: (next: BrowserCockpitView) => void;
   applyConnectionError: (error: unknown) => void;
   markConnected: () => void;

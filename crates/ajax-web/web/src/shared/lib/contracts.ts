@@ -7,6 +7,7 @@ import type {
 } from "./types";
 
 export class IncompatibleResponseError extends Error {
+  // fallow-ignore-next-line unused-class-member
   readonly kind = "incompatible" as const;
   constructor(detail: string) {
     super(`Incompatible server response: ${detail}`);

@@ -1,6 +1,6 @@
 import type { BrowserCockpitView } from "./types";
 
-export type GestureBusyGate = {
+type GestureBusyGate = {
   begin(): void;
   end(): void;
   isBusy(): boolean;
@@ -75,7 +75,7 @@ export function createCockpitApplyGate(): {
   };
 }
 
-export type InFlightRunOptions = {
+type InFlightRunOptions = {
   trailing?: boolean;
 };
 

@@ -220,7 +220,7 @@ export function touchMissionMemory(memory, missionId, sha, at = new Date().toISO
   return memory;
 }
 
-export function missionArea(missionId) {
+function missionArea(missionId) {
   const mission = MISSIONS.find((item) => item.id === missionId);
   if (!mission) return "other";
   return FINDING_AREAS.has(mission.area) ? mission.area : "other";

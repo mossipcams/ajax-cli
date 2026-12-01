@@ -1,18 +1,9 @@
-import { vi } from "vitest";
-import {
-  pinTranscriptToLiveEdge,
-  transcriptAtLiveEdge,
-  transcriptScrollBottom,
-} from "@/shared/lib/sessionViewport";
+import { transcriptAtLiveEdge } from "@/shared/lib/sessionViewport";
 
 export function syncTranscriptLayoutRects(_thread: HTMLDivElement): void {}
 
 export function installTranscriptScrollIntoViewMock(): () => void {
   return () => {};
-}
-
-export function pinThreadToLiveEdge(thread: HTMLDivElement): void {
-  pinTranscriptToLiveEdge(thread);
 }
 
 export function expectThreadAtLiveEdge(thread: HTMLDivElement): void {
@@ -58,17 +49,4 @@ export function mockScrollByToAdjustScrollTop(): () => void {
   return () => {
     HTMLElement.prototype.scrollBy = previous;
   };
-}
-
-export function mockPinSpy() {
-  return vi.spyOn({ pinTranscriptToLiveEdge }, "pinTranscriptToLiveEdge");
-}
-
-export function expectScrollBottomNear(
-  thread: HTMLDivElement,
-  threshold = 16,
-): void {
-  expect(
-    transcriptScrollBottom(thread.scrollTop, thread.scrollHeight, thread.clientHeight),
-  ).toBeLessThanOrEqual(threshold);
 }

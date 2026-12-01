@@ -1,4 +1,4 @@
-export type TerminalSnapshotTarget = {
+type TerminalSnapshotTarget = {
   reset: () => void;
   write: (data: string) => void;
 };

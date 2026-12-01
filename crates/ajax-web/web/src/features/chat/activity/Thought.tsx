@@ -24,4 +24,3 @@ export default function Thought({ text }: { text: string }) {
   );
 }
 
-export { Thought as ReasoningRow };

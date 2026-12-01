@@ -1,6 +1,6 @@
 import type { WebSessionServerEvent } from "./contracts";
 
-export const SESSION_PROTOCOL_VERSION = 2;
+const SESSION_PROTOCOL_VERSION = 2;
 
 export function snapshotJson(
   overrides: Partial<{

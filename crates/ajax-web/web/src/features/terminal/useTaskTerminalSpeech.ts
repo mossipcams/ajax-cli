@@ -4,7 +4,7 @@ import type { TerminalConnection } from "@/shared/lib/terminalConnection";
 import { undoPayload, type SpeechInsert } from "@/shared/lib/speechInsertLedger";
 import { useSpeechInput } from "@/shared/hooks/useSpeechInput";
 
-export type TaskTerminalSpeechDeps = {
+type TaskTerminalSpeechDeps = {
   handle: string;
   termRef: RefObject<Terminal | undefined>;
   connectionRef: RefObject<TerminalConnection | undefined>;

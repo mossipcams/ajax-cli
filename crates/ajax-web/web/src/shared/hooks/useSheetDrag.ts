@@ -7,7 +7,7 @@ import {
   type SheetSample,
 } from "@/shared/gestures/sheetDrag";
 
-export interface SheetDragOptions {
+interface SheetDragOptions {
   onDismiss: () => void;
   target: RefObject<HTMLElement | null>;
   enabled?: boolean;

@@ -45,7 +45,7 @@ function pushPermissionMarker(
   });
 }
 
-export function resolvePermission(
+function resolvePermission(
   state: ChatSessionReducerState,
   requestId: string,
 ): ChatSessionReducerState {

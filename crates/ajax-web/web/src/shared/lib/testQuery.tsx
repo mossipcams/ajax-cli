@@ -3,7 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { render, renderHook, type RenderHookOptions, type RenderOptions } from "@testing-library/react-original";
 import { createQueryClient } from "./queryClient";
 
-export function QueryTestProvider({ children }: { children: ReactNode }) {
+function QueryTestProvider({ children }: { children: ReactNode }) {
   const clientRef = useRef(createQueryClient());
   return <QueryClientProvider client={clientRef.current}>{children}</QueryClientProvider>;
 }

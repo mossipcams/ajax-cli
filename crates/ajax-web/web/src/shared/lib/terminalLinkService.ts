@@ -6,7 +6,7 @@ export type LinkActivation = {
   clientY: number;
 };
 
-export type LinkClickEvent = {
+type LinkClickEvent = {
   preventDefault?: () => void;
   clientX: number;
   clientY: number;

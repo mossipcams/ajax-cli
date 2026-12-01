@@ -1,4 +1,4 @@
-export type TelemetryPropValue = string | number | boolean | null | undefined;
+type TelemetryPropValue = string | number | boolean | null | undefined;
 
 export type TelemetryProps = Record<string, TelemetryPropValue>;
 

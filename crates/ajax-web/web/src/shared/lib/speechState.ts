@@ -2,15 +2,13 @@ export const DEFAULT_SPEECH_CONFIG = {
   pauseGracePeriodMs: 9000,
 } as const;
 
-export type SpeechInputState =
+type SpeechInputState =
   | "idle"
   | "connecting"
   | "listening"
   | "pause_pending"
   | "finalizing"
   | "error";
-
-export type SpeechState = SpeechInputState;
 
 export interface SpeechInputModel {
   state: SpeechInputState;
@@ -26,7 +24,7 @@ export interface SpeechInputModel {
   nextPauseTimerToken: number;
 }
 
-export type SpeechAction =
+type SpeechAction =
   | { type: "start"; sessionId: string }
   | { type: "provider_ready"; sessionId: string; pauseGracePeriodMs: number }
   | { type: "partial"; sessionId: string; sequence: number; text: string }
@@ -87,7 +85,7 @@ function buildFinalTranscript(
   return parts.join(" ").trim();
 }
 
-export function advanceContiguousFinals(
+function advanceContiguousFinals(
   finalSegments: Record<number, string>,
   nextExpectedSequence: number,
 ): { nextExpectedSequence: number; finalTranscript: string } {

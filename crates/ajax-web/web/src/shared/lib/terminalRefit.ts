@@ -1,12 +1,12 @@
 const RESIZE_DEBOUNCE_MS = 100;
 
-export type RefitControllerDeps = {
+type RefitControllerDeps = {
   fit: () => void;
   readSize: () => { cols: number; rows: number } | null;
   sendResize: (cols: number, rows: number) => void;
 };
 
-export type RefitController = {
+type RefitController = {
   requestRefit: () => void;
   noteReconnect: () => void;
   dispose: () => void;

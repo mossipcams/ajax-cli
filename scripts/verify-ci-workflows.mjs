@@ -234,7 +234,7 @@ function verifyCi(ci, fail, root) {
       "ci.yml web-unit job must fail when crates/ajax-web/web/dist is stale after web:build:check.",
     );
   }
-  for (const command of ["web:check", "web:lint", "web:sg", "web:test"]) {
+  for (const command of ["web:check", "web:lint", "web:sg", "web:fallow", "web:test"]) {
     if (!webUnitSteps.includes(command)) {
       fail(`ci.yml web-unit job must run npm run ${command}.`);
     }

@@ -6,7 +6,7 @@ export type TerminalConnectionStatus =
   | "reconnecting"
   | "unavailable";
 
-export interface TerminalConnectionEvents {
+interface TerminalConnectionEvents {
   onOutput(text: string): void;
   onServerError(message: string): void;
   onStatus(status: TerminalConnectionStatus): void;

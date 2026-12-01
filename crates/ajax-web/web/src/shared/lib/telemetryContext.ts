@@ -89,7 +89,7 @@ export function nextSequence(): number {
   return next;
 }
 
-export function readViewport(): { viewport_w: number; viewport_h: number } {
+function readViewport(): { viewport_w: number; viewport_h: number } {
   if (typeof window === "undefined") {
     return { viewport_w: 0, viewport_h: 0 };
   }
@@ -99,7 +99,7 @@ export function readViewport(): { viewport_w: number; viewport_h: number } {
   };
 }
 
-export function readIosVersion(): string | undefined {
+function readIosVersion(): string | undefined {
   if (typeof navigator === "undefined") {
     return undefined;
   }
@@ -112,7 +112,7 @@ export function readIosVersion(): string | undefined {
   return match[1].replace(/_/g, ".");
 }
 
-export function readRoute(): string {
+function readRoute(): string {
   if (typeof window === "undefined") {
     return "";
   }
@@ -137,25 +137,25 @@ export function readHost(): string {
   return window.location.hostname;
 }
 
-export function readRouteKind(): string {
+function readRouteKind(): string {
   return parseRoute(readRoute()).kind;
 }
 
-export function readOnline(): boolean {
+function readOnline(): boolean {
   if (typeof navigator === "undefined") {
     return true;
   }
   return navigator.onLine;
 }
 
-export function readVisibility(): DocumentVisibilityState {
+function readVisibility(): DocumentVisibilityState {
   if (typeof document === "undefined") {
     return "visible";
   }
   return document.visibilityState;
 }
 
-export function readConnectionType(): string | undefined {
+function readConnectionType(): string | undefined {
   if (typeof navigator === "undefined") {
     return undefined;
   }
@@ -166,14 +166,14 @@ export function readConnectionType(): string | undefined {
   return effectiveType || undefined;
 }
 
-export function readPixelRatio(): number {
+function readPixelRatio(): number {
   if (typeof window === "undefined") {
     return 0;
   }
   return Math.round(window.devicePixelRatio * 100) / 100;
 }
 
-export interface EventContext {
+interface EventContext {
   event_id: string;
   session_id: string;
   install_id: string;

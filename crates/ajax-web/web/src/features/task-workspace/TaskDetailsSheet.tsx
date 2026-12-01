@@ -14,7 +14,7 @@ import {
 } from "@/features/task/public";
 import { taskOffersOrchestrationChat } from "./taskWorkspaceRouting";
 
-export interface TaskDetailsSheetProps {
+interface TaskDetailsSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   panelId: string;

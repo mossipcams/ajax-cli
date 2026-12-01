@@ -1,4 +1,4 @@
-export type ConnectionState =
+export type SessionConnectionState =
   | "connecting"
   | "connected"
   | "starting"
@@ -6,11 +6,11 @@ export type ConnectionState =
   | "failed"
   | "disposed";
 
-export function initialConnectionState(): ConnectionState {
+export function initialConnectionState(): SessionConnectionState {
   return "connecting";
 }
 
-export function connectionStateIsActive(state: ConnectionState): boolean {
+export function connectionStateIsActive(state: SessionConnectionState): boolean {
   return (
     state === "connecting" ||
     state === "connected" ||
@@ -19,11 +19,11 @@ export function connectionStateIsActive(state: ConnectionState): boolean {
   );
 }
 
-export function connectionStateAllowsSend(state: ConnectionState): boolean {
+export function connectionStateAllowsSend(state: SessionConnectionState): boolean {
   return state === "connected";
 }
 
-const ALL_CONNECTION_STATES: ConnectionState[] = [
+const ALL_CONNECTION_STATES: SessionConnectionState[] = [
   "connecting",
   "connected",
   "starting",
@@ -32,7 +32,7 @@ const ALL_CONNECTION_STATES: ConnectionState[] = [
   "disposed",
 ];
 
-export function assertConnectionState(value: ConnectionState): ConnectionState {
+export function assertConnectionState(value: SessionConnectionState): SessionConnectionState {
   if (!ALL_CONNECTION_STATES.includes(value)) {
     throw new Error(`Unknown connection state: ${String(value)}`);
   }

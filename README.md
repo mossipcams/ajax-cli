@@ -620,6 +620,7 @@ cargo test --doc
 npm run web:check
 npm run web:lint
 npm run web:sg
+npm run web:fallow
 npm run web:test -- --run
 ```
 

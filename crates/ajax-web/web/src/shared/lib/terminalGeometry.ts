@@ -44,7 +44,7 @@ export function persistFontSize(size: number) {
   }
 }
 
-export interface TerminalGeometryInput {
+interface TerminalGeometryInput {
   proposedCols: number;
   proposedRows: number;
   hostWidth: number;
@@ -54,7 +54,7 @@ export interface TerminalGeometryInput {
   fontSize: number;
 }
 
-export interface TerminalGeometryResult {
+interface TerminalGeometryResult {
   cols: number;
   rows: number;
   scale: number;

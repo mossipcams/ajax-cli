@@ -2,7 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import { swipeStart, swipeMove, swipeEnd, type SwipeState } from "@/shared/gestures/swipeReveal";
 import { gestureBusyGate } from "@/shared/lib/cockpitPoll";
 
-export interface SwipeOptions {
+interface SwipeOptions {
   onOffset?: (offset: number) => void;
   onOpenChange?: (open: boolean) => void;
   getInitialOffset?: () => number;

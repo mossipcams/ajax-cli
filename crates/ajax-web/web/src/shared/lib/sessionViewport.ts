@@ -1,29 +1,14 @@
-export const SESSION_KEYBOARD_OPEN_PX = 100;
-export const MIN_USABLE_VIEWPORT_PX = 50;
+const SESSION_KEYBOARD_OPEN_PX = 100;
+const MIN_USABLE_VIEWPORT_PX = 50;
 export const SESSION_PIN_THRESHOLD_PX = 16;
 export const SESSION_VIEWPORT_ATTR = "data-session-viewport";
-export const LAYOUT_STABLE_FRAMES = 2;
+const LAYOUT_STABLE_FRAMES = 2;
 export const LIVE_EDGE_PIN_BAND_PX = 2;
 const LIVE_EDGE_PIN_MAX_ATTEMPTS = 3;
-export const LAYOUT_POLL_MAX_FRAMES = 20;
-
-const THREAD_INNER_SELECTOR = ":scope > .session-thread-inner";
+const LAYOUT_POLL_MAX_FRAMES = 20;
 
 function layoutKey(node: HTMLDivElement): string {
   return `${node.scrollHeight}:${node.clientHeight}`;
-}
-
-export function getThreadInner(thread: HTMLDivElement): HTMLElement {
-  return thread.querySelector<HTMLElement>(THREAD_INNER_SELECTOR) ?? thread;
-}
-
-export function findLiveEdgeAnchor(thread: HTMLDivElement): HTMLElement | null {
-  const inner = getThreadInner(thread);
-  for (let i = inner.children.length - 1; i >= 0; i -= 1) {
-    const child = inner.children[i];
-    if (child instanceof HTMLElement) return child;
-  }
-  return null;
 }
 
 export function transcriptScrollBottom(

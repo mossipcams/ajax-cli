@@ -18,11 +18,11 @@ import {
 } from "./taskViewPreference";
 import { shouldRedirectSessionToTerminal } from "./taskWorkspaceRouting";
 
-export type TaskWorkspaceMode = "chat" | "terminal";
+type TaskWorkspaceMode = "chat" | "terminal";
 
 const SESSION_CONVERGE_MS = 1000;
 
-export interface TaskWorkspaceProps {
+interface TaskWorkspaceProps {
   handle: string;
   mode: TaskWorkspaceMode;
   detail: RemoteResource<BrowserTaskDetail>;

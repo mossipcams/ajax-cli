@@ -4,7 +4,7 @@ import { ApiError, fetchTaskDiff, fetchTaskPullRequests } from "@/shared/lib/api
 import { queryKeys, type TaskDiffSource } from "@/shared/lib/queryClient";
 import type { PullRequestView, TaskDiffView } from "@/shared/lib/types";
 
-export type DiffReviewLoadState =
+type DiffReviewLoadState =
   | { status: "loading"; phase: "pull-requests" | "diff" }
   | { status: "error"; message: string }
   | {

@@ -1,6 +1,6 @@
 import type { PointerEvent, RefObject } from "react";
 
-export const COMPOSER_KEYBOARD_DISMISS_EXEMPT_SELECTOR =
+const COMPOSER_KEYBOARD_DISMISS_EXEMPT_SELECTOR =
   "button, a, input, textarea, select, [role='button'], summary, [data-testid='session-composer-hotbar']";
 
 const COMPOSER_HOTBAR_INTERACTIVE_SELECTOR =

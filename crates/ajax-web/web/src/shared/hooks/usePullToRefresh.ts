@@ -7,7 +7,7 @@ import {
   type PullState,
 } from "@/shared/gestures/pullToRefresh";
 
-export interface PullToRefreshOptions {
+interface PullToRefreshOptions {
   onRefresh: () => void | Promise<void>;
   onDistance?: (distance: number, dragging: boolean) => void;
   scrollTop?: () => number;

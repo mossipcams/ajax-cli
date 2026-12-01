@@ -9,7 +9,7 @@ export const TOOL_TONES: Record<string, string> = {
   fetch: "muted",
 };
 
-export const TOOL_MARKS: Record<string, string> = {
+const TOOL_MARKS: Record<string, string> = {
   read: "◦",
   edit: "±",
   delete: "×",
@@ -25,17 +25,13 @@ export function toolMark(kind: string): string {
   return TOOL_MARKS[kind] ?? "•";
 }
 
-export const TOOL_STATUS_LABELS: Record<string, string> = {
+const TOOL_STATUS_LABELS: Record<string, string> = {
   pending: "queued",
   in_progress: "running",
   completed: "done",
   failed: "failed",
   cancelled: "stopped",
 };
-
-export function toolStatusLabel(status: string): string {
-  return TOOL_STATUS_LABELS[status] ?? status;
-}
 
 export function toolStatusNote(status: string): string | null {
   return status === "completed" ? null : (TOOL_STATUS_LABELS[status] ?? status);
@@ -56,13 +52,13 @@ const GENERIC_TOOL_TITLES = new Set([
   "mcp tool",
 ]);
 
-export function isGenericToolTitle(title: string): boolean {
+function isGenericToolTitle(title: string): boolean {
   const normalized = cleanTitle(title).toLowerCase();
   if (GENERIC_TOOL_TITLES.has(normalized)) return true;
   return normalized === "tool" || normalized === "mcp";
 }
 
-export function mcpToolNameFromTitle(title: string): string | null {
+function mcpToolNameFromTitle(title: string): string | null {
   const match = cleanTitle(title).match(/^mcp:\s*(.+)$/i);
   if (!match) return null;
   const name = match[1]?.trim() ?? "";
@@ -70,7 +66,7 @@ export function mcpToolNameFromTitle(title: string): string | null {
   return name;
 }
 
-export function shortCommand(command: string): string {
+function shortCommand(command: string): string {
   const firstLine = command.trim().split("\n")[0]?.trim() ?? command.trim();
   const firstClause = firstLine.split(/\s&&\s|\s;\s|\s\|\s/)[0]?.trim() ?? firstLine;
   const max = 96;
@@ -215,7 +211,7 @@ export function shortPath(path: string): string {
   return `…/${parts.slice(-2).join("/")}`;
 }
 
-export type DiffLine = { sign: " " | "-" | "+"; text: string };
+type DiffLine = { sign: " " | "-" | "+"; text: string };
 
 export function diffLines(oldText: string, newText: string): DiffLine[] {
   const before = oldText.length ? oldText.split("\n") : [];

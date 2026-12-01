@@ -4,7 +4,7 @@ export type TurnRow =
   | { kind: "work"; id: string; items: ConversationItem[] }
   | { kind: "item"; id: string; item: ConversationItem };
 
-export interface ConversationTurn {
+interface ConversationTurn {
   id: string;
   user: ConversationItem | null;
   rows: TurnRow[];

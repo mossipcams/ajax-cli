@@ -46,7 +46,7 @@ function pushElicitationMarker(
   });
 }
 
-export function resolveElicitation(
+function resolveElicitation(
   state: ChatSessionReducerState,
   requestId: string,
 ): ChatSessionReducerState {

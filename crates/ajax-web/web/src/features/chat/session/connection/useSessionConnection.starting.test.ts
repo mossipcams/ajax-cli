@@ -4,7 +4,7 @@ import * as webSessionTransport from "../transport/public";
 import {
   connectionStateAllowsSend,
   initialConnectionState,
-  type ConnectionState,
+  type SessionConnectionState,
 } from "./connectionState";
 import { useSessionConnection } from "./useSessionConnection";
 
@@ -46,8 +46,8 @@ describe("useSessionConnection starting state", () => {
         return transport;
       },
     );
-    const states: ConnectionState[] = [];
-    const setConnectionState = vi.fn((state: ConnectionState) => states.push(state));
+    const states: SessionConnectionState[] = [];
+    const setConnectionState = vi.fn((state: SessionConnectionState) => states.push(state));
 
     const { unmount } = renderHook(() =>
       useSessionConnection(hookOptions({ setConnectionState })),

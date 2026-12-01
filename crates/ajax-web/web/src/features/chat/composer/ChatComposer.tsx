@@ -7,7 +7,7 @@ import { autoGrow } from "./autoGrow";
 import { isBuiltInClearCommand } from "./builtInCommands";
 import { useComposerContext } from "./useComposer";
 
-export type ChatComposerProps = {
+type ChatComposerProps = {
   notice?: ReactNode;
   modelControl?: ReactNode;
   transcriptError?: string;

@@ -20,12 +20,12 @@ export interface PullRequestView {
   head_sha: string | null;
 }
 
-export interface DiffHunkView {
+interface DiffHunkView {
   header: string;
   lines: string[];
 }
 
-export type DiffFileRole = "signal" | "noise";
+type DiffFileRole = "signal" | "noise";
 
 export interface DiffFileView {
   path: string;
@@ -36,7 +36,7 @@ export interface DiffFileView {
   hunks: DiffHunkView[];
 }
 
-export interface DiffTotalsView {
+interface DiffTotalsView {
   files: number;
   signal: number;
   noise: number;
@@ -52,7 +52,7 @@ export type DiffFlagKind =
   | "dependency_manifest"
   | "deleted_check_path";
 
-export type DiffFlagSeverity = "info" | "warn" | "critical";
+type DiffFlagSeverity = "info" | "warn" | "critical";
 
 export interface DiffFlagView {
   kind: DiffFlagKind;
@@ -87,27 +87,27 @@ export interface RepoSummary {
   [key: string]: unknown;
 }
 
-export interface ReposResponse {
+interface ReposResponse {
   repos: RepoSummary[];
 }
 
-export interface AnnotationItem {
+interface AnnotationItem {
   task_handle: string;
   severity: number;
   [key: string]: unknown;
 }
 
-export interface InboxResponse {
+interface InboxResponse {
   items: AnnotationItem[];
 }
 
-export interface BrowserBackend {
+interface BrowserBackend {
   authority: string;
   control_enabled: boolean;
   warning?: string | null;
 }
 
-export type AttentionBand = "needs-you" | "review" | "active" | "idle";
+type AttentionBand = "needs-you" | "review" | "active" | "idle";
 export interface BrowserTaskCard {
   id: string;
   qualified_handle: string;
@@ -128,16 +128,16 @@ export interface BrowserCockpitView {
   inbox: InboxResponse;
 }
 
-export interface GitStatus {
+interface GitStatus {
   unpushed_commits?: number;
   [key: string]: unknown;
 }
 
-export interface TmuxStatus {
+interface TmuxStatus {
   [key: string]: unknown;
 }
 
-export interface BrowserAgentAttempt {
+interface BrowserAgentAttempt {
   started_unix_secs: number;
   completed_unix_secs?: number | null;
   outcome: string;
@@ -256,14 +256,14 @@ export interface PushTestSubscription {
   delay_ms?: number;
 }
 
-export type DevDeployPhase =
+type DevDeployPhase =
   | "ready_to_deploy"
   | "building"
   | "restarting"
   | "dev_ready"
   | "failed";
 
-export interface DevSlotOccupant {
+interface DevSlotOccupant {
   task_handle: string;
   title: string;
   branch: string;

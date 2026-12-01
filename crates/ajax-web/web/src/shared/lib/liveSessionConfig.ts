@@ -3,7 +3,7 @@ import {
   encodeModelSelection,
 } from "@/shared/lib/sessionModelSelection";
 
-export interface LiveConfigOptionChoice {
+interface LiveConfigOptionChoice {
   value: string;
   name: string;
 }
@@ -55,7 +55,7 @@ export function parseLiveConfigOptions(raw: unknown): LiveSessionConfigOption[] 
   return parsed.length ? parsed : undefined;
 }
 
-export function findLiveOptionByCategory(
+function findLiveOptionByCategory(
   options: LiveSessionConfigOption[],
   category: string,
   fallbackIds: string[],
@@ -81,7 +81,7 @@ export function thoughtLevelLiveOption(
   );
 }
 
-export function fastOptionAdvertised(option: LiveSessionConfigOption): boolean {
+function fastOptionAdvertised(option: LiveSessionConfigOption): boolean {
   if (option.type === "boolean") return true;
   if (option.type !== "select") return false;
   const values = new Set(option.choices.map((choice) => choice.value));

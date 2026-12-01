@@ -22,9 +22,9 @@ import {
   type UpdateOverview,
 } from "./types";
 
-export { ApiError, type ApiErrorKind };
+export { ApiError };
 
-export interface CursorAuthStatus {
+interface CursorAuthStatus {
   present: boolean;
   valid: boolean | null;
   email: string | null;
@@ -39,7 +39,7 @@ export interface AgentAuthStatus {
   detail: string | null;
 }
 
-export interface AgentAuthReport {
+interface AgentAuthReport {
   harnesses: AgentAuthStatus[];
 }
 
@@ -77,7 +77,7 @@ function getOptions(timeoutMs: number = GET_REQUEST_TIMEOUT_MS, querySignal?: Ab
   };
 }
 
-export const AJAX_FOREGROUND_HEADER = "X-Ajax-Foreground";
+const AJAX_FOREGROUND_HEADER = "X-Ajax-Foreground";
 
 export const AJAX_PROTECTED_HEADERS = { "X-Requested-With": "XMLHttpRequest" };
 
@@ -416,7 +416,7 @@ function operationErrorCode(payload: OperationResponse): string | null {
   return typeof payload.code === "string" && payload.code.length > 0 ? payload.code : null;
 }
 
-export interface MutationResult {
+interface MutationResult {
   ok: boolean;
   response: OperationResponse;
   error?: ApiError;
@@ -505,18 +505,6 @@ export async function checkHealth(): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-export async function waitForServerOnline(
-  timeoutMs: number = RESTART_TIMEOUT_MS,
-  pollMs: number = RESTART_POLL_MS,
-): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await checkHealth()) return true;
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
-  }
-  return false;
 }
 
 async function peekVersion(): Promise<string | null> {

@@ -8,10 +8,9 @@ import {
   composerQueuedContentBlocks,
   composerQueuedText,
   queueFollowUp,
-  restoreQueuedDraft,
 } from "./composerState";
 
-export type ApplySubmitStateArgs = {
+type ApplySubmitStateArgs = {
   connected: boolean;
   busy: boolean;
   draft: string;
@@ -19,7 +18,7 @@ export type ApplySubmitStateArgs = {
   contentBlocks?: PromptContentBlockWire[];
 };
 
-export type SubmitComposerResult =
+type SubmitComposerResult =
   | { action: "none" }
   | { action: "send"; text: string; clearDraft: true }
   | { action: "queue"; text: string; clearDraft: true }
@@ -93,25 +92,14 @@ export function applySubmitResult(
   }
 }
 
-export function editQueuedFollowUp(composerState: ComposerState): {
-  state: ComposerState;
-  draft: string;
-} | null {
-  return restoreQueuedDraft(composerState);
-}
-
-export function removeQueuedFollowUp(state: ComposerState): ComposerState {
-  return clearQueue(state);
-}
-
 export function composerQueuedClientMessageId(state: ComposerState): string | undefined {
   if (state.status === "idle") return undefined;
   return state.clientMessageId;
 }
 
-export type FlushQueuedFollowUpIntent = { type: "mark_stopped" };
+type FlushQueuedFollowUpIntent = { type: "mark_stopped" };
 
-export type FlushQueuedFollowUpResult = {
+type FlushQueuedFollowUpResult = {
   state: ComposerState;
   intents: FlushQueuedFollowUpIntent[];
 };

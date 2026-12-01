@@ -1,5 +1,3 @@
-import { useCallback, useEffect, useState } from "react";
-
 import { AJAX_PROTECTED_HEADERS, fetchProtectedWithSessionRenewal } from "@/shared/lib/api";
 import {
   DEFAULT_SESSION_MODEL,
@@ -37,29 +35,6 @@ export function writeSessionModel(model: string): void {
   }
 }
 
-export function subscribeSessionModel(listener: () => void): () => void {
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === SESSION_MODEL_STORAGE_KEY) listener();
-  };
-  const onCustom = () => listener();
-  window.addEventListener("storage", onStorage);
-  window.addEventListener(SESSION_MODEL_EVENT, onCustom);
-  return () => {
-    window.removeEventListener("storage", onStorage);
-    window.removeEventListener(SESSION_MODEL_EVENT, onCustom);
-  };
-}
-
-export function useSessionModelPreference(): [string, (model: string) => void] {
-  const [model, setModel] = useState(readSessionModel);
-  useEffect(() => subscribeSessionModel(() => setModel(readSessionModel())), []);
-  const setPreference = useCallback((next: string) => {
-    writeSessionModel(next);
-    setModel(readSessionModel());
-  }, []);
-  return [model, setPreference];
-}
-
 export interface SessionModelOption {
   id: string;
   label: string;
@@ -67,7 +42,7 @@ export interface SessionModelOption {
   hasFast?: boolean;
 }
 
-export interface SessionModelGroup {
+interface SessionModelGroup {
   id: string;
   label: string;
   options: SessionModelOption[];
@@ -81,15 +56,15 @@ export interface SessionModelCatalog {
   error?: string;
 }
 
-export const CURSOR_EFFORT_SUFFIXES = ["xhigh", "high", "medium", "low", "none", "max"] as const;
+const CURSOR_EFFORT_SUFFIXES = ["xhigh", "high", "medium", "low", "none", "max"] as const;
 
-export interface CursorModelIntent {
+interface CursorModelIntent {
   base: string;
   effort?: string;
   fast: boolean;
 }
 
-export interface CursorDisplayModel {
+interface CursorDisplayModel {
   base: string;
   label: string;
   efforts: readonly string[];
@@ -310,7 +285,7 @@ export function effortOptionLabel(effort: string): string {
   return effort.charAt(0).toUpperCase() + effort.slice(1);
 }
 
-export interface CursorEffortChoice {
+interface CursorEffortChoice {
   value: string;
   label: string;
 }
