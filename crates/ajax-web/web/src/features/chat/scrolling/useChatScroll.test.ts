@@ -116,6 +116,49 @@ describe("useChatScroll", () => {
     expect(thread.scrollTop).toBe(-120);
   });
 
+  it("keeps the reading position when content lands at the live edge while unpinned (#1716)", async () => {
+    const { thread, view } = mountScroll("s1", 0);
+    stubScrollMetrics(thread, 1200, 400, -120);
+    act(() => {
+      view.result.current.onThreadScroll({ currentTarget: thread } as UIEvent<HTMLDivElement>);
+    });
+
+    Object.defineProperty(thread, "scrollHeight", { configurable: true, value: 1278 });
+    await act(async () => {
+      thread.firstElementChild!.appendChild(document.createElement("article"));
+    });
+
+    expect(thread.scrollTop).toBe(-198);
+  });
+
+  it("keeps the reading position when the head grows from the thread's top edge (#1716)", () => {
+    const resizeCallbacks: Array<() => void> = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resizeCallbacks.push(callback);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    let top = 0;
+    vi.spyOn(HTMLDivElement.prototype, "getBoundingClientRect").mockImplementation(
+      () => ({ top }) as DOMRect,
+    );
+    const { thread, view } = mountScroll("s1", 0);
+    stubScrollMetrics(thread, 1200, 400, -120);
+    act(() => {
+      view.result.current.onThreadScroll({ currentTarget: thread } as UIEvent<HTMLDivElement>);
+    });
+
+    top = 26;
+    Object.defineProperty(thread, "clientHeight", { configurable: true, value: 374 });
+    act(() => resizeCallbacks[resizeCallbacks.length - 1]());
+    expect(thread.scrollTop).toBe(-120);
+  });
+
   it("keeps the reading position when the head above the thread resizes (#1636)", () => {
     const resizeCallbacks: Array<() => void> = [];
     vi.stubGlobal(
