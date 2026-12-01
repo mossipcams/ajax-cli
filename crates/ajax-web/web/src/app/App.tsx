@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   dashboardHash,
   parseRoute,
@@ -152,7 +152,11 @@ function AppContent() {
   useRouteFocus(route, crossSlide?.active ?? false);
   const crossSlideActive = crossSlide?.active ?? false;
   const leavingRoute = crossSlide?.leavingRoute ?? null;
-  const { belowRoute, leavingStackHandle } = usePageStackBelow({ route, listRouteRef, crossSlide });
+  const [swipeEnter, setSwipeEnter] = useState<SwipeEnterDirection | "none" | null>(null);
+  const [pushDone, setPushDone] = useState(true);
+  const pushing =
+    !crossSlideActive && !pushDone && swipeEnter === "left" && (route.kind === "task" || route.kind === "session");
+  const { belowRoute, leavingStackHandle } = usePageStackBelow({ route, listRouteRef, crossSlide, pushing });
   const taskOpenHandle = (() => {
     if (leavingStackHandle) return leavingStackHandle;
     if (route.kind === "task" || route.kind === "diff" || route.kind === "session") {
@@ -180,7 +184,6 @@ function AppContent() {
   const [documentVisibility, setDocumentVisibility] = useState<DocumentVisibilityState>(
     typeof document !== "undefined" ? document.visibilityState : "visible",
   );
-  const [swipeEnter, setSwipeEnter] = useState<SwipeEnterDirection | "none" | null>(null);
   const crossSlideRef = useRef(crossSlide);
   crossSlideRef.current = crossSlide;
   const cockpitRef = useRef(cockpit);
@@ -561,7 +564,7 @@ function AppContent() {
     }
   }, [route, detail.status, detail.data, cockpit.data]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const direction = consumeSwipeEnterDirection();
     // The page cross-slide already animates the workspace surfaces it enters; replaying the
     // swipe-enter on their outlet plays the same motion again once the slide finishes (#1601).
@@ -574,6 +577,7 @@ function AppContent() {
       (route.kind === "dashboard" || route.kind === "project") &&
       (crossSlideRef.current.leavingRoute?.kind === "task" || crossSlideRef.current.leavingRoute?.kind === "session");
     setSwipeEnter(crossSlideOwnsOutlet || popOwnsOutlet ? "none" : direction);
+    setPushDone(direction !== "left");
   }, [route]);
 
   const swipeOutletClass = crossSlideActive ? "" : swipeOutletClassName(swipeEnter);
@@ -897,7 +901,7 @@ function AppContent() {
   );
   const { isChatWorkspace, belowLayer } = usePageStackBelowChrome({
     route, leavingRoute, leavingStackHandle, orchestrationChat, detail, cockpit,
-    belowRoute, chrome, bottomNav, renderRouteOutlet,
+    belowRoute, chrome, bottomNav, renderRouteOutlet, pushing, onPushEnd: () => setPushDone(true),
   });
   const nav = isChatWorkspace ? null : bottomNav;
 

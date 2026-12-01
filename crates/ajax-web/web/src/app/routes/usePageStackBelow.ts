@@ -14,10 +14,12 @@ export function usePageStackBelow({
   route,
   listRouteRef,
   crossSlide,
+  pushing,
 }: {
   route: Route;
   listRouteRef: RefObject<string>;
   crossSlide: PageCrossSlideContextValue | null;
+  pushing: boolean;
 }): { belowRoute: Route | null; leavingStackHandle: string | null } {
   const crossSlideActive = crossSlide?.active ?? false;
   const leavingRoute = crossSlide?.leavingRoute ?? null;
@@ -29,7 +31,7 @@ export function usePageStackBelow({
       ? leavingRoute.handle
       : null;
   const belowRoute = (() => {
-    if (!crossSlide?.belowActive) return null;
+    if (!crossSlide?.belowActive && !pushing) return null;
     if (crossSlideActive && leavingRoute) {
       return (
         (route.kind === "dashboard" || route.kind === "project") &&
@@ -56,6 +58,8 @@ export function usePageStackBelowChrome({
   chrome,
   bottomNav,
   renderRouteOutlet,
+  pushing,
+  onPushEnd,
 }: {
   route: Route;
   leavingRoute: Route | null;
@@ -67,6 +71,8 @@ export function usePageStackBelowChrome({
   chrome: ReactNode;
   bottomNav: ReactNode;
   renderRouteOutlet: (activeRoute: Route) => ReactNode;
+  pushing: boolean;
+  onPushEnd: () => void;
 }): { isChatWorkspace: boolean; belowLayer: ReactNode } {
   const chromeRoute = leavingStackHandle && leavingRoute ? leavingRoute : route;
   const taskSessionLoaded =
@@ -87,6 +93,8 @@ export function usePageStackBelowChrome({
       route: belowRoute,
       chrome: isChatWorkspace ? chrome : null,
       nav: isChatWorkspace ? bottomNav : null,
+      pushing,
+      onPushEnd,
       children: belowRoute ? renderRouteOutlet(belowRoute) : null,
     },
   );

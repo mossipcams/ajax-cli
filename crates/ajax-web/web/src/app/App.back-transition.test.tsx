@@ -123,4 +123,21 @@ describe("App back navigation transition", () => {
     expect(outlet).toHaveClass("ajax-swipe-enter-left");
     expect(outlet).not.toHaveClass("ajax-swipe-enter-right");
   });
+
+  it("keeps the dashboard under the incoming task until the push settles (#1615)", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByText("Fix login"));
+
+    await screen.findByTestId("outlet-task");
+    const below = await screen.findByTestId("page-stack-below");
+    expect(below).toHaveClass("is-push");
+    expect(within(below).getByTestId("outlet-dashboard")).toBeTruthy();
+
+    fireEvent.animationEnd(screen.getByTestId("page-stack-below-scrim"));
+    expect(screen.getByTestId("page-stack-below")).toBeTruthy();
+
+    fireEvent.animationEnd(below);
+    await waitFor(() => expect(screen.queryByTestId("page-stack-below")).toBeNull());
+    expect(within(screen.getByTestId("route-scroll")).getByTestId("outlet-task")).toBeTruthy();
+  });
 });
