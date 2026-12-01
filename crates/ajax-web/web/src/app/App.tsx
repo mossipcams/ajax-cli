@@ -3,7 +3,6 @@ import {
   dashboardHash,
   parseRoute,
   projectHash,
-  sessionHash,
   settingsHash,
   taskDiffHash,
   taskHash,
@@ -40,7 +39,7 @@ import AppViewport from "./AppViewport";
 import AppShell from "./AppShell";
 import RouteScroll from "./RouteScroll";
 import WorkspaceStack from "./routes/WorkspaceStack";
-import PageStackBelow from "./routes/PageStackBelow";
+import { usePageStackBelow, usePageStackBelowChrome } from "./routes/usePageStackBelow";
 import TaskWorkspaceRoute from "./routes/TaskWorkspaceRoute";
 import { PULL_THRESHOLD } from "@/shared/gestures/pullToRefresh";
 import { useHashRoute } from "@/shared/hooks/useHashRoute";
@@ -153,27 +152,7 @@ function AppContent() {
   useRouteFocus(route, crossSlide?.active ?? false);
   const crossSlideActive = crossSlide?.active ?? false;
   const leavingRoute = crossSlide?.leavingRoute ?? null;
-  const leavingStackHandle =
-    crossSlideActive &&
-    (route.kind === "dashboard" || route.kind === "project") &&
-    leavingRoute?.handle &&
-    (leavingRoute.kind === "task" || leavingRoute.kind === "session" || leavingRoute.kind === "diff")
-      ? leavingRoute.handle
-      : null;
-  const belowRoute = (() => {
-    if (!crossSlide?.belowActive) return null;
-    if (crossSlideActive && leavingRoute) {
-      return (
-        (route.kind === "dashboard" || route.kind === "project") &&
-        (leavingRoute.kind === "task" || leavingRoute.kind === "session") ? route : null
-      );
-    }
-    return (
-      (route.kind === "task" || route.kind === "session") && route.handle
-        ? parseRoute(listRouteRef.current)
-        : null
-    );
-  })();
+  const { belowRoute, leavingStackHandle } = usePageStackBelow({ route, listRouteRef, crossSlide });
   const taskOpenHandle = (() => {
     if (leavingStackHandle) return leavingStackHandle;
     if (route.kind === "task" || route.kind === "diff" || route.kind === "session") {
@@ -898,20 +877,6 @@ function AppContent() {
   // Chat and the Diff that Back returns to Chat are one chrome-less workspace (#1604).
   // Until the cockpit and this task's detail load, treat the task as session-capable so a cold
   // Diff load never flashes chrome (#1606).
-  const chromeRoute = leavingStackHandle && leavingRoute ? leavingRoute : route;
-  const taskSessionLoaded =
-    detail.data?.qualified_handle === chromeRoute.handle &&
-    (cockpit.data !== null || detail.data?.session_capable === false);
-  const diffReturnsToChat =
-    chromeRoute.kind === "diff" &&
-    chromeRoute.handle != null &&
-    resolveTaskWorkspaceHash(chromeRoute.handle, {
-      orchestrationChat,
-      sessionCapable:
-        !taskSessionLoaded || detailSessionCapable(detail.data, chromeRoute.handle, cockpit.data),
-    }) === sessionHash(chromeRoute.handle);
-  const isChatWorkspace = (chromeRoute.kind === "session" && orchestrationChat) || diffReturnsToChat;
-  const hideBottomNav = isChatWorkspace;
   const bottomNav = (
     <nav className="bottom-nav" aria-label="Mobile navigation">
       <button
@@ -930,7 +895,11 @@ function AppContent() {
       </button>
     </nav>
   );
-  const nav = hideBottomNav ? null : bottomNav;
+  const { isChatWorkspace, belowLayer } = usePageStackBelowChrome({
+    route, leavingRoute, leavingStackHandle, orchestrationChat, detail, cockpit,
+    belowRoute, chrome, bottomNav, renderRouteOutlet,
+  });
+  const nav = isChatWorkspace ? null : bottomNav;
 
   return (
     <AppViewport>
@@ -939,13 +908,7 @@ function AppContent() {
         nav={nav}
         className={isChatWorkspace ? "app-shell--session" : undefined}
       >
-        <PageStackBelow
-          route={belowRoute}
-          chrome={isChatWorkspace ? chrome : null}
-          nav={isChatWorkspace ? bottomNav : null}
-        >
-          {belowRoute ? renderRouteOutlet(belowRoute) : null}
-        </PageStackBelow>
+        {belowLayer}
         <RouteScroll restoreKey={leavingStackHandle}>{routeOutlet}</RouteScroll>
       </AppShell>
 
