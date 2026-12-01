@@ -62,8 +62,8 @@ export const DETAIL_FIXTURE = {
   agent_attempts: [],
 };
 
-export const VERSION_A = { version: "0.20.5", test_in_stable: false };
-export const VERSION_B = { version: "0.21.0-new", test_in_stable: false };
+export const VERSION_A = { version: "0.20.5" };
+export const VERSION_B = { version: "0.21.0-new" };
 
 export const SESSION_MODELS = {
   models: [
@@ -147,7 +147,13 @@ export async function mockFetch(page: Page, extra: Record<string, unknown> = {})
     },
     "/api/operations": { cockpit: COCKPIT_FIXTURE, output: "ok", error: null },
     "/api/server/restart": {},
-    "/api/server/test-in-stable": { ok: true, restarting: true },
+    "/api/update": {
+      installed: { version: "0.20.5", channel: "dev", commit: "0123456789abcdef" },
+      available: { version: "0.21.0", tag: "ajax-cli-v0.21.0" },
+      update_available: true,
+      check_error: null,
+      status: { phase: "idle", channel: null, message: null },
+    },
     "__detail__":      DETAIL_FIXTURE,
     ...extra,
   };
@@ -199,13 +205,11 @@ export async function mockFetch(page: Page, extra: Record<string, unknown> = {})
         }
       }
 
-      if (path === "/api/server/test-in-stable" && method === "POST") {
+      if (path === "/api/update" && method === "POST") {
         try {
-          sessionStorage.setItem("ajax-e2e-test-in-stable-posted", "1");
+          sessionStorage.setItem("ajax-e2e-update-posted", String(init?.body ?? ""));
         } catch {
         }
-        (globalThis as unknown as { __testInStablePosted?: boolean }).__testInStablePosted =
-          true;
       }
 
       if (Object.prototype.hasOwnProperty.call(routeMap, path)) {

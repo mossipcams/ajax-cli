@@ -91,6 +91,22 @@ fn restart_script_is_forwarded_only_when_it_is_an_existing_file() {
 }
 
 #[test]
+fn stable_service_never_restarts_through_the_source_build_script() {
+    let existing = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("Cargo.toml")
+        .display()
+        .to_string();
+
+    let env = forwarded_env(
+        "stable",
+        "8787",
+        env_from(&[("AJAX_WEB_RESTART_SCRIPT", existing.as_str())]),
+    );
+
+    assert!(!env.iter().any(|(key, _)| key == "AJAX_WEB_RESTART_SCRIPT"));
+}
+
+#[test]
 fn forwarded_env_includes_locale_and_shell_when_present() {
     let env = forwarded_env(
         "dev",

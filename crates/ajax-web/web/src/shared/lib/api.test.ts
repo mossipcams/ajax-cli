@@ -4,7 +4,7 @@ import {
   postOperation,
   restartServer,
   startDevDeploy,
-  startTestInStable,
+  startUpdate,
   startTask,
   fetchCockpit,
   fetchDetail,
@@ -553,8 +553,8 @@ describe("POST transport options", () => {
       if (path === "/api/server/restart") {
         return Promise.resolve(json({ ok: true, restarting: true }));
       }
-      if (path === "/api/server/test-in-stable") {
-        return Promise.resolve(json({ ok: true, restarting: true }));
+      if (path === "/api/update") {
+        return Promise.resolve(json({ ok: true }));
       }
       return Promise.reject(new Error(`unexpected fetch: ${path}`));
     });
@@ -562,7 +562,7 @@ describe("POST transport options", () => {
     await postOperation(operationRequest);
     await startTask(startRequest);
     await restartServer();
-    await startTestInStable();
+    await startUpdate("dev");
 
     expect(fetch).toHaveBeenCalledWith("/api/operations", {
       method: "POST",
@@ -588,13 +588,13 @@ describe("POST transport options", () => {
       redirect: "manual",
       body: JSON.stringify({}),
     });
-    expect(fetch).toHaveBeenCalledWith("/api/server/test-in-stable", {
+    expect(fetch).toHaveBeenCalledWith("/api/update", {
       method: "POST",
       headers: { "X-Requested-With": "XMLHttpRequest", "content-type": "application/json" },
       cache: "no-store",
       credentials: "same-origin",
       redirect: "manual",
-      body: JSON.stringify({}),
+      body: JSON.stringify({ channel: "dev" }),
     });
   });
 });
@@ -635,27 +635,34 @@ describe("startDevDeploy", () => {
   });
 });
 
-describe("startTestInStable", () => {
-  it("posts to /api/server/test-in-stable", async () => {
+describe("startUpdate", () => {
+  it("posts the channel to /api/update", async () => {
     mockFetch((input) => {
       const path = String(input);
-      if (path === "/api/server/test-in-stable") {
-        return Promise.resolve(json({ ok: true, restarting: true }));
+      if (path === "/api/update") {
+        return Promise.resolve(json({ ok: true }));
       }
       return Promise.reject(new Error(`unexpected fetch: ${path}`));
     });
 
-    const response = await startTestInStable();
+    await startUpdate("dev");
 
-    expect(response.ok).toBe(true);
-    expect(fetch).toHaveBeenCalledWith("/api/server/test-in-stable", {
+    expect(fetch).toHaveBeenCalledWith("/api/update", {
       method: "POST",
       headers: { "X-Requested-With": "XMLHttpRequest", "content-type": "application/json" },
       cache: "no-store",
       credentials: "same-origin",
       redirect: "manual",
-      body: JSON.stringify({}),
+      body: JSON.stringify({ channel: "dev" }),
     });
+  });
+
+  it("surfaces the server refusal message", async () => {
+    mockFetch(() =>
+      Promise.resolve(json({ ok: false, error: "an update is already in progress" }, 409)),
+    );
+
+    await expect(startUpdate("release")).rejects.toThrow("an update is already in progress");
   });
 });
 
