@@ -19,6 +19,11 @@
   height: 0;
 }
 
+/* useRouteFocus parks focus on the outlet for screen readers; it is not a control. */
+[data-outlet]:focus {
+  outline: none;
+}
+
 @media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
   [data-testid="route-scroll"]:has([data-outlet="task"]) {
     display: flex;
