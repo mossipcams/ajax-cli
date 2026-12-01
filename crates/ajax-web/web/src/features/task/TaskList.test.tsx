@@ -906,4 +906,71 @@ describe("TaskList", () => {
     );
     expect(rowOrder()).toEqual(["web/z", "web/y", "web/x"]);
   });
+
+  it("#1617 animates inserted rows in and removed rows out", () => {
+    const proto = Element.prototype as unknown as { animate?: unknown };
+    const animations = new Map<Element, { onfinish: (() => void) | null }>();
+    const originalAnimate = proto.animate;
+    proto.animate = vi.fn(function (this: Element) {
+      const animation = { onfinish: null as (() => void) | null };
+      animations.set(this, animation);
+      return animation;
+    });
+    try {
+      const cards = [
+        ...cockpit.cards,
+        rowCard("web/d", "idle", NOW_SECS - 5),
+      ].filter((card) => card.qualified_handle !== "api/c");
+      const rerenderCockpit = { ...cockpit, cards };
+
+      const { rerender } = render(<TaskList cockpit={cockpit} />);
+      rerender(<TaskList cockpit={rerenderCockpit} />);
+
+      const inserted = screen.getByTestId("task-row-wrap-web/d");
+      expect(animations.has(inserted)).toBe(true);
+
+      const removed = screen.getByTestId("task-row-wrap-api/c");
+      expect(animations.has(removed)).toBe(true);
+      expect(removed).toHaveAttribute("inert");
+      act(() => {
+        animations.get(removed)?.onfinish?.();
+      });
+      expect(screen.queryByTestId("task-row-wrap-api/c")).not.toBeInTheDocument();
+    } finally {
+      if (originalAnimate === undefined) delete proto.animate;
+      else proto.animate = originalAnimate;
+    }
+  });
+
+  it("#1617 restores a row removed then re-added before its animation finishes", () => {
+    const proto = Element.prototype as unknown as { animate?: unknown };
+    const animations = new Map<Element, { onfinish: (() => void) | null }>();
+    const originalAnimate = proto.animate;
+    proto.animate = vi.fn(function (this: Element) {
+      const animation = { onfinish: null as (() => void) | null };
+      animations.set(this, animation);
+      return animation;
+    });
+    try {
+      const withoutApiC = {
+        ...cockpit,
+        cards: cockpit.cards.filter((card) => card.qualified_handle !== "api/c"),
+      };
+      const { rerender } = render(<TaskList cockpit={cockpit} />);
+      rerender(<TaskList cockpit={withoutApiC} />);
+
+      const removed = screen.getByTestId("task-row-wrap-api/c");
+      expect(animations.has(removed)).toBe(true);
+      expect(removed).toHaveAttribute("inert");
+
+      rerender(<TaskList cockpit={cockpit} />);
+
+      const restored = screen.getAllByTestId("task-row-wrap-api/c");
+      expect(restored).toHaveLength(1);
+      expect(restored[0]).not.toHaveAttribute("inert");
+    } finally {
+      if (originalAnimate === undefined) delete proto.animate;
+      else proto.animate = originalAnimate;
+    }
+  });
 });
