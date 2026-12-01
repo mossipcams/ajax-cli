@@ -216,6 +216,15 @@ html[data-session-viewport="owned"]:not(.keyboard-open) .app-viewport {
   flex-direction: column;
 }
 
+.page-stack-below-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: #000;
+  opacity: 0.1;
+}
+
 .page-stack-below-content {
   flex: 1 1 auto;
   min-height: 0;
@@ -237,4 +246,5 @@ html[data-session-viewport="owned"]:not(.keyboard-open) .app-viewport {
 
 .page-stack-below ~ [data-testid="route-scroll"] :is(.is-diff-swiping, .page-cross-slide-leaving) {
   background: var(--paper);
+  box-shadow: -6px 0 20px rgba(0, 0, 0, 0.34);
 }

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { Route } from "@/shared/lib/routes";
+import { usePageCrossSlide } from "@/shared/hooks/useSwipePageTransition";
 import { readRouteScrollOffset } from "../RouteScroll";
 
 export default function PageStackBelow({
@@ -13,10 +14,19 @@ export default function PageStackBelow({
   nav?: ReactNode;
   children: ReactNode;
 }) {
+  const crossSlide = usePageCrossSlide();
+  const belowElRef = crossSlide?.belowElRef ?? null;
   if (!route) return null;
 
+  const ref = belowElRef
+    ? (el: HTMLElement | null) => {
+        belowElRef.current = el;
+      }
+    : undefined;
+
   return (
-    <div className="page-stack-below" data-testid="page-stack-below" inert aria-hidden="true">
+    <div ref={ref} className="page-stack-below" data-testid="page-stack-below" inert aria-hidden="true">
+      <div className="page-stack-below-scrim" data-testid="page-stack-below-scrim" aria-hidden="true" />
       {chrome}
       <div className="page-stack-below-content">
         <div
