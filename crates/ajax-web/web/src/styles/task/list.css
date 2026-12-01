@@ -19,15 +19,6 @@
   border-radius: var(--radius);
 }
 
-/* Group headings align with row content and sit on the panel fill. */
-.task-group-heading {
-  margin: 0;
-  padding: var(--space-3) var(--space-4) var(--space-1);
-  font-size: var(--text-label);
-  font-weight: 400;
-  color: #8a8a8e;
-}
-
 /* Rows sit flush in the panel; hairline separators inset from the edges. */
 .task-row-wrap {
   position: relative;

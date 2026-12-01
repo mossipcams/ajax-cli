@@ -532,11 +532,7 @@ export default function TaskList({
           onPointerDown={() => setPointerHeld(true)}
         >
           <div className="task-list">
-            {needsYou.length > 0 ? <h2 className="task-group-heading">Needs you</h2> : null}
             {needsYou.map(renderRow)}
-            {needsYou.length > 0 && otherTasks.length > 0 ? (
-              <h2 className="task-group-heading">Other tasks</h2>
-            ) : null}
             {otherTasks.map(renderRow)}
           </div>
         </section>

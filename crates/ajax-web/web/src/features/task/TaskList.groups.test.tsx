@@ -47,8 +47,8 @@ function listSequence(): string[] {
     .map((item) => item.label);
 }
 
-describe("TaskList attention groups", () => {
-  it("puts needs-you and review rows under Needs you and the rest under Other tasks, keeping sort order in each group", () => {
+describe("TaskList attention order", () => {
+  it("lists needs-you and review rows first with no group headings, keeping sort order within each band", () => {
     render(
       <TaskList
         cockpit={cockpitWith([
@@ -63,26 +63,19 @@ describe("TaskList attention groups", () => {
     );
 
     expect(listSequence()).toEqual([
-      "heading:Needs you",
       "row:api/wait",
       "row:web/error",
       "row:web/review",
-      "heading:Other tasks",
       "row:web/run",
       "row:web/wait-active",
       "row:api/idle",
     ]);
 
     const tasks = screen.getByRole("region", { name: "Tasks" });
-    expect(
-      within(tasks).getByRole("heading", { name: "Needs you", level: 2 }),
-    ).toBeInTheDocument();
-    expect(
-      within(tasks).getByRole("heading", { name: "Other tasks", level: 2 }),
-    ).toBeInTheDocument();
+    expect(within(tasks).queryAllByRole("heading")).toEqual([]);
   });
 
-  it("keeps a waiting task with active attention under Other tasks", () => {
+  it("keeps a waiting task with active attention below needs-you rows", () => {
     render(
       <TaskList
         cockpit={cockpitWith([
@@ -93,14 +86,12 @@ describe("TaskList attention groups", () => {
     );
 
     expect(listSequence()).toEqual([
-      "heading:Needs you",
       "row:api/wait",
-      "heading:Other tasks",
       "row:web/wait-active",
     ]);
   });
 
-  it("puts cards without an attention field under Other tasks", () => {
+  it("lists cards without an attention field after needs-you rows", () => {
     render(
       <TaskList
         cockpit={cockpitWith([
@@ -111,14 +102,12 @@ describe("TaskList attention groups", () => {
     );
 
     expect(listSequence()).toEqual([
-      "heading:Needs you",
       "row:api/wait",
-      "heading:Other tasks",
       "row:web/plain",
     ]);
   });
 
-  it("omits Other tasks when every row needs the operator", () => {
+  it("renders no headings when every row needs the operator", () => {
     render(
       <TaskList
         cockpit={cockpitWith([
@@ -128,12 +117,8 @@ describe("TaskList attention groups", () => {
       />,
     );
 
-    expect(
-      screen.getByRole("heading", { name: "Needs you" }),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Other tasks" })).toBeNull();
+    expect(screen.queryAllByRole("heading")).toEqual([]);
     expect(listSequence()).toEqual([
-      "heading:Needs you",
       "row:web/error",
       "row:api/review",
     ]);
