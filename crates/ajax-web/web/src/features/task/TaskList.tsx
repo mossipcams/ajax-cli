@@ -13,6 +13,7 @@ import type { BrowserCockpitView, BrowserTaskCard } from "@/shared/lib/types";
 import { filterByProject, relativeTime, sortCards, taskRowStatus } from "@/shared/lib/state";
 import { visibleTaskActions } from "./taskActions";
 import ActionBar from "./ActionBar";
+import { useRowFlip } from "./useRowFlip";
 import type { PendingConfirmRequest } from "./ActionBar";
 import { useSwipeReveal } from "@/shared/hooks/useSwipeReveal";
 import {
@@ -67,6 +68,7 @@ interface TaskRowProps extends ActionProps {
   revealedElsewhere: boolean;
   onDismissReveals: () => void;
   onOpenTask?: (handle: string) => void;
+  leaving?: boolean;
 }
 
 const TaskRow = memo(function TaskRow({
@@ -78,6 +80,7 @@ const TaskRow = memo(function TaskRow({
   revealedElsewhere,
   onDismissReveals,
   onOpenTask,
+  leaving = false,
   onCockpit,
   onResult,
   onMutated,
@@ -99,7 +102,7 @@ const TaskRow = memo(function TaskRow({
   const revealAction = visibleActions.find((action) => action.action === "drop");
   const [dragging, setDragging] = useState(false);
 
-  useSwipeReveal(wrapRef, revealAction
+  useSwipeReveal(wrapRef, revealAction && !leaving
     ? {
         getInitialOffset: () => offset,
         onOffset: (next) => onOffset(card.qualified_handle, next),
@@ -142,7 +145,7 @@ const TaskRow = memo(function TaskRow({
   };
 
   const wrapRevealDismiss =
-    offset > 0
+    !leaving && offset > 0
       ? {
           role: "button" as const,
           tabIndex: 0,
@@ -165,10 +168,13 @@ const TaskRow = memo(function TaskRow({
         revealAction ? "has-reveal" : "",
         offset > 0 ? "is-revealed-wrap" : "",
         dragging ? "is-dragging" : "",
+        leaving ? "is-leaving" : "",
       ]
         .filter(Boolean)
         .join(" ")}
       data-handle={card.qualified_handle}
+      inert={leaving ? true : undefined}
+      aria-hidden={leaving ? true : undefined}
       data-testid={`task-row-wrap-${card.qualified_handle}`}
       style={wrapStyle}
       {...wrapRevealDismiss}
@@ -259,6 +265,7 @@ export default function TaskList({
   onCancelPendingConfirm,
 }: Props) {
   const [offsets, setOffsets] = useState<Record<string, number>>({});
+  const listRef = useRef<HTMLDivElement>(null);
   const [pendingConfirmHandle, setPendingConfirmHandle] = useState<string | null>(null);
   const [nowSecs, setNowSecs] = useState(() => Math.floor(Date.now() / 1000));
   const [stableOrder, setStableOrder] = useState<string[]>([]);
@@ -483,10 +490,21 @@ export default function TaskList({
     });
   }, [calm]);
 
+  const { leaving, isLeaving } = useRowFlip(listRef, calm);
+
+  const combined = useMemo(() => {
+    if (leaving.length === 0) return calm;
+    const merged = [...calm];
+    for (const row of [...leaving].sort((a, b) => a.index - b.index)) {
+      merged.splice(Math.min(row.index, merged.length), 0, row.card);
+    }
+    return merged;
+  }, [calm, leaving]);
+
   const { needsYou, otherTasks } = useMemo(() => {
     const needs: BrowserTaskCard[] = [];
     const others: BrowserTaskCard[] = [];
-    for (const card of calm) {
+    for (const card of combined) {
       if (card.attention === "needs-you" || card.attention === "review") {
         needs.push(card);
       } else {
@@ -494,7 +512,7 @@ export default function TaskList({
       }
     }
     return { needsYou: needs, otherTasks: others };
-  }, [calm]);
+  }, [combined]);
 
   const projectKnown = selectedProject
     ? cockpit.repos.repos.some((repo) => repo.name === selectedProject)
@@ -519,26 +537,27 @@ export default function TaskList({
       card={card}
       offset={offsets[card.qualified_handle] ?? 0}
       revealedElsewhere={revealedHandle !== null && revealedHandle !== card.qualified_handle}
+      leaving={isLeaving(card.qualified_handle)}
       {...rowProps}
     />
   );
 
   return (
     <>
-      {calm.length > 0 ? (
+      {combined.length > 0 ? (
         <section
           className="tasks"
           aria-label="Tasks"
           onPointerDown={() => setPointerHeld(true)}
         >
-          <div className="task-list">
+          <div className="task-list" ref={listRef}>
             {needsYou.map(renderRow)}
             {otherTasks.map(renderRow)}
           </div>
         </section>
       ) : null}
 
-      {calm.length === 0 ? (
+      {combined.length === 0 ? (
         <p className="empty">
           {selectedProject && !projectKnown
             ? `Project ${selectedProject} doesn't exist.`

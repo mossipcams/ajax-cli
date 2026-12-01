@@ -711,6 +711,17 @@ springs back. Button Back
 uses the same cross-slide commit path; list-to-task opens still use the
 one-shot CSS enter class when no swipe gesture is in flight; other chrome
 navigations may stay instant.
+Stack navigation between the list route and a task or chat workspace moves both
+pages in that one movement. `app/routes/PageStackBelow.tsx` renders an inert,
+`aria-hidden` copy of the list route behind `route-scroll`, offset by its saved
+scroll position. During a back swipe it sits at `translateX(-30% + 30% *
+progress)` under a black scrim fading from 0.1 to 0, and the moving page carries
+a leading-edge shadow; on release both finish with the top page's settle
+duration and easing. A tap Back pop slides the copy in from -30% the same way.
+A list-to-task push (row tap) keeps the copy mounted under the incoming page
+while it slides to -30% and dims over `--dur-sheet`, then unmounts on its own
+`animationend`. Under reduced motion the global transition and animation
+override makes every release and push instant; drags still track the finger.
 Diff Review must not steal terminal horizontal pans. The browser submits only an
 Ajax task handle; `ajax-web` resolves that handle to the registered
 `tmux_session` and attaches to the fixed ` task window` target. The browser
@@ -1528,7 +1539,12 @@ status, attention, and relative time only — not Fix CI/Drop/Repair chips.
 Confirmation taps use `.task-row.is-revealed { pointer-events: none }` so the
 revealed `ActionBar` receives the hit. Close animations honor
 `prefers-reduced-motion` via the global motion stylesheet. Drop and other
-actions remain on task details/workspace.
+actions remain on task details/workspace. When a cockpit refresh changes the
+row list, `features/task/useRowFlip.ts` animates it with WAAPI (transform and
+opacity only, 180ms on the `--ease-spring` curve): an inserted row fades and
+slides in, a removed row stays mounted `inert` and `aria-hidden` while it fades
+out, and surviving rows FLIP from their previous offsets. The first render,
+reduced motion, and rows mid-swipe (`.is-dragging`) are not animated.
 
 ### `ajax-web::slices::operate`
 

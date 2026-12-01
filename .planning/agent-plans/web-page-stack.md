@@ -1,6 +1,6 @@
 # Web Cockpit page stack: interactive, native-feel navigation
 
-Status: **Approved 2026-11-12 ("Continue the plan"). D1–D4 decided. Slice 1 merged (#1619). Slice 2 in PR #1621. Slice 3 done 2026-11-13, local commits only.**
+Status: **Approved 2026-11-12 ("Continue the plan"). D1–D4 decided. Slices 1–3 merged (#1619, #1621, #1622). Slices 4, 5 and 7 done 2026-12-01 on `ajax/remaining-defects`. Slice 6 not done: Terminal-agent surfaces are frozen (see Deviations).**
 Issues: [#1614](https://github.com/mossipcams/ajax-cli/issues/1614) (interactive back), [#1615](https://github.com/mossipcams/ajax-cli/issues/1615) (push/pop moves both pages), [#1608](https://github.com/mossipcams/ajax-cli/issues/1608) (commit threshold).
 Branches: slice 1 merged as #1619 (4791de60). Slice 2 is on `refactor/web/page-stack-extract` (PR #1621), from `origin/main` at f21cca09. Slice 3 is on `feat/web/page-stack-below`, stacked on slice 2; retarget it to main once #1621 merges.
 
@@ -131,10 +131,10 @@ Each slice builds, tests and is reviewed on its own. Delegated through the model
    - Add the fixed, inert below layer behind `route-scroll`. Mount it on edge touchstart, on swipe engage, or in the `armed` phase of a pop; unmount it on settle or cancel.
    - Keep the leaving workspace stack in `route-scroll` through the pop settle.
    - Tests: the below layer exists during a drag with the correct offset; no pull-to-refresh attaches to it; it unmounts when the swipe is cancelled.
-4. [ ] **Interactive back.** Reveal below with parallax, dim and edge shadow. Release from the current offsets with velocity. Rewrite the `App.back-transition` contracts.
-5. [ ] **Tap push/pop.** Same two-layer animation from rest. Remove the one-shot enter classes for stack routes. Keep the #1600/#1601 invariants (rewritten tests).
-6. [ ] **Forward interactive Chat/Terminal → Diff.** The entering pane follows the finger.
-7. [ ] **Docs.** Update `web-cockpit.md` (swipe navigation at 645-655, pointer policy at 100-114) and `DESIGN.md:172` per D1.
+4. [x] **Interactive back.** Reveal below with parallax, dim and edge shadow. Release from the current offsets with velocity. Rewrite the `App.back-transition` contracts.
+5. [x] **Tap push/pop.** Same two-layer animation from rest. Remove the one-shot enter classes for stack routes. Keep the #1600/#1601 invariants (rewritten tests).
+6. [ ] **Forward interactive Chat/Terminal → Diff.** Not done (see Deviations). The entering pane follows the finger.
+7. [x] **Docs.** Update `web-cockpit.md` (swipe navigation at 645-655, pointer policy at 100-114) and `DESIGN.md:172` per D1.
 
 ## Verification
 
@@ -210,3 +210,15 @@ Each slice builds, tests and is reviewed on its own. Delegated through the model
     - From Chat, the copy shows the header and nav at 99.3px during the drag, and the dashboard lands at 99.3px.
   - The fixture dashboard does not scroll, so the offset path is covered only by unit tests.
   - Local Playwright e2e cannot launch Chromium on this host (segfault); rely on CI Web E2E.
+- **Slice 4, result (2026-12-01).**
+  - The below-layer logic moved out of App.tsx into `app/routes/usePageStackBelow.ts` first (b0419df5); App.tsx went from 988 to 951 lines.
+  - `PageCrossSlideProvider` exposes `belowElRef`. The swipe hook writes the below layer's `translate3d(-30% + 30% * progress)` and the `.page-stack-below-scrim` opacity (0.1 to 0) on each drag frame, and hands both the top page's settle duration on release. A cross-slide pop writes the start offset, forces layout, then animates to 0 with `commitMs`, so a tap Back pop also slides the copy in from -30%.
+  - `reset()` leaves the below layer alone while a cross-slide is busy; clearing it there snapped the parallax to 0 on a swipe-commit release. A test records the layer's transforms and fails without that guard.
+  - The leading-edge shadow is CSS on the existing `.page-stack-below ~ route-scroll :is(.is-diff-swiping, .page-cross-slide-leaving)` rule, so it lasts through the settle with no JS.
+  - Reduced motion needed no code: `motion.css` forces every transition and animation to 0.001ms `!important`, which also beats inline styles.
+- **Slice 5, result (2026-12-01).**
+  - A row-tap push sets `pushing` in App (from `swipeEnter === "left"` on a task or session route). `usePageStackBelow` then returns the list route, and `PageStackBelow` gets `is-push`: `page-stack-push-out` (0 to -30%) and `page-stack-push-dim` (0 to 0.1) over `--dur-sheet` on `--ease-spring`, the same timing as the incoming outlet's `swipe-enter-from-right`. The incoming outlet gets the paper background and edge shadow.
+  - The push ends on the layer's own native `animationend`. React's `onAnimationEnd` listens for `webkitAnimationEnd` under jsdom (no `AnimationEvent`), so the native listener keeps tests and browsers on one path.
+  - `e2e/smoke.test.ts` now waits for `page-stack-below` to unmount after opening a task. During the 220ms push the inert copy repeats the row text, and Playwright fails a strict-mode match at once instead of retrying.
+- **Slice 6, deviation.** Swipe-left from Chat was removed (#1645/#1668), so only `TaskTerminalView` still swipes forward to Diff. AGENTS.md freezes terminal-agent surfaces to breakage fixes, and #1614 is an enhancement, so this slice was not built. It would also mount DiffReview on every left-swipe engagement.
+
