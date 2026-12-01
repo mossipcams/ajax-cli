@@ -106,6 +106,7 @@ if [[ "$PROFILE" == "stable" ]]; then
 fi
 
 PID_FILE="$RUN_DIR/${PROFILE}-web.pid"
+# shellcheck disable=SC2034  # pinned by scripts/dev-web-restart.test.mjs
 LOG_FILE="$RUN_DIR/${PROFILE}-web.log"
 TMUX_SESSION="ajax-web-${PROFILE}"
 LAUNCHD_LABEL="com.ajax.web.${PROFILE}"
