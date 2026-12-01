@@ -64,7 +64,7 @@ describe("App route focus", () => {
     sessionStorage.clear();
   });
 
-  it("moves focus to the task outlet after opening a row with Enter, and back to the row on Back", async () => {
+  it("moves focus to the task outlet after opening a row with Enter, and to the dashboard outlet, not the row, on Back", async () => {
     window.location.hash = "#/";
     render(<App />);
     const row = await screen.findByRole("button", { name: /Web A/ });
@@ -77,7 +77,8 @@ describe("App route focus", () => {
 
     fireEvent.click(screen.getAllByRole("button", { name: /back/i })[0]);
 
-    await waitFor(() => expect(webARow()).toHaveFocus());
+    await waitFor(() => expect(screen.getByTestId("outlet-dashboard")).toHaveFocus());
+    expect(webARow()).not.toHaveFocus();
   });
 
   it("does not move focus on initial load", async () => {

@@ -83,27 +83,20 @@ describe("useRouteFocus 1632", () => {
     expect(screen.getByTestId("task")).toHaveFocus();
   });
 
-  it("focuses the originating task row when returning to the dashboard", () => {
+  it("focuses the dashboard outlet, not the originating task row, when returning", () => {
     const rows = ["web/a", "web/b"];
     const { rerender } = render(<Harness route={{ kind: "dashboard" }} rows={rows} />);
     rerender(<Harness route={{ kind: "task", handle: "web/a" }} rows={rows} />);
+    const rowFocus = vi.spyOn(screen.getByTestId("row-web/a"), "focus");
+
     rerender(<Harness route={{ kind: "dashboard" }} rows={rows} />);
 
-    expect(screen.getByTestId("row-web/a")).toHaveFocus();
-    expect(screen.getByTestId("row-web/b")).not.toHaveFocus();
+    expect(screen.getByTestId("dashboard")).toHaveFocus();
+    expect(rowFocus).not.toHaveBeenCalled();
+    expect(screen.getByTestId("row-web/a")).not.toHaveFocus();
   });
 
-  it("focuses the originating row without scrolling", () => {
-    const { rerender } = render(<Harness route={{ kind: "dashboard" }} rows={["web/a"]} />);
-    rerender(<Harness route={{ kind: "task", handle: "web/a" }} rows={["web/a"]} />);
-    const focus = vi.spyOn(screen.getByTestId("row-web/a"), "focus");
-
-    rerender(<Harness route={{ kind: "dashboard" }} rows={["web/a"]} />);
-
-    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
-  });
-
-  it("falls back to the dashboard outlet when the originating row is gone", () => {
+  it("focuses the dashboard outlet when the originating row is gone", () => {
     const { rerender } = render(<Harness route={{ kind: "task", handle: "web/gone" }} />);
 
     rerender(<Harness route={{ kind: "dashboard" }} rows={["web/a"]} />);
