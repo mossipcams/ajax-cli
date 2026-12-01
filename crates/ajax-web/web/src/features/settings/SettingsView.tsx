@@ -1,17 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  startTestInStable,
-  TEST_IN_STABLE_TIMEOUT_MS,
-  waitForServerRestart,
-} from "@/shared/lib/api";
-import { useFetchVersion, useVersionQuery } from "@/shared/hooks/useVersionQuery";
+import { useVersionQuery } from "@/shared/hooks/useVersionQuery";
 import {
   buildDiagnosticsReport,
   summarizeDiagnosticChecks,
   type DiagnosticCheckSummary,
 } from "./diagnostics";
 import { copyText } from "@/shared/lib/clipboard";
-import { CONFIRM_TIMEOUT_MS } from "@/shared/lib/polling";
 import { readAppVersion } from "@/shared/lib/telemetry";
 import {
   readOrchestrationChatEnabled,
@@ -19,6 +13,7 @@ import {
 } from "./orchestrationChatPreference";
 import { Button } from "@/shared/ui/button";
 import AgentSignIn from "./AgentSignIn";
+import StableUpdates from "./StableUpdates";
 import {
   runPushNotificationTest,
   enablePushNotifications,
@@ -39,10 +34,6 @@ export default function SettingsView({
   onResult,
   onBack,
 }: Props) {
-  const [testInStableAvailable, setTestInStableAvailable] = useState(false);
-  const [confirmingTestInStable, setConfirmingTestInStable] = useState(false);
-  const [testInStableStatus, setTestInStableStatus] = useState<string | null>(null);
-  const [testingInStable, setTestingInStable] = useState(false);
   const [diagnosticChecks, setDiagnosticChecks] = useState<DiagnosticCheckSummary[] | null>(null);
   const [diagnosticReportJson, setDiagnosticReportJson] = useState<string | null>(null);
   const [pushTestStatus, setPushTestStatus] = useState<string | null>(null);
@@ -50,10 +41,8 @@ export default function SettingsView({
     useState<PushSubscriptionStatus>("disabled");
   const [testingPush, setTestingPush] = useState(false);
   const [orchestrationChat, setOrchestrationChat] = useState(readOrchestrationChatEnabled);
-  const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const diagnosticsLatchRef = useRef(false);
   const { data: versionInfo } = useVersionQuery();
-  const fetchVersion = useFetchVersion();
 
   async function refreshPushSubscriptionStatus() {
     setPushSubscriptionStatus(await getPushSubscriptionStatus());
@@ -70,69 +59,6 @@ export default function SettingsView({
       cancelled = true;
     };
   }, []);
-
-  useEffect(() => {
-    setTestInStableAvailable(versionInfo?.test_in_stable === true);
-  }, [versionInfo]);
-
-  const testInStableRestartsThisInstance = versionInfo?.profile === "stable";
-
-  async function testInStable() {
-    if (!confirmingTestInStable) {
-      setConfirmingTestInStable(true);
-      confirmTimer.current = setTimeout(
-        () => setConfirmingTestInStable(false),
-        CONFIRM_TIMEOUT_MS,
-      );
-      return;
-    }
-    if (confirmTimer.current) clearTimeout(confirmTimer.current);
-    setConfirmingTestInStable(false);
-    setTestingInStable(true);
-    setTestInStableStatus(
-      testInStableRestartsThisInstance
-        ? "Pulling main and rebuilding…"
-        : "Pulling main and rebuilding stable Cockpit…",
-    );
-    try {
-      const response = await startTestInStable();
-      if (!response.restarting) {
-        setTestingInStable(false);
-        setTestInStableStatus(null);
-        onResult?.("Test in Stable started on stable Cockpit", null, false);
-        return;
-      }
-    } catch {
-      if (!testInStableRestartsThisInstance) {
-        setTestingInStable(false);
-        setTestInStableStatus(null);
-        onResult?.("Test in Stable failed", null, true);
-        return;
-      }
-    }
-    const resumeOrigin = window.location.origin;
-    const resumeHash = window.location.hash;
-    const resumeOriginOk =
-      resumeOrigin.startsWith("http://") || resumeOrigin.startsWith("https://");
-    let previousVersion: string | null = null;
-    try {
-      const version = await fetchVersion();
-      previousVersion = version.version;
-    } catch {
-    }
-    const online = await waitForServerRestart({
-      timeoutMs: TEST_IN_STABLE_TIMEOUT_MS,
-      previousVersion,
-    });
-    setTestingInStable(false);
-    if (online && resumeOriginOk) {
-      setTestInStableStatus(null);
-      window.location.replace(`${resumeOrigin}${resumeHash}`);
-      return;
-    }
-    setTestInStableStatus(null);
-    onResult?.("Server did not come back in time", null, true);
-  }
 
   async function copyDiagnostics() {
     if (diagnosticsLatchRef.current) return;
@@ -266,25 +192,7 @@ export default function SettingsView({
         {pushTestStatus ? <p className="settings-status">{pushTestStatus}</p> : null}
       </div>
 
-      {testInStableAvailable ? (
-        <div className="settings-section" data-testid="stable-cockpit-settings">
-          <h3>Stable Cockpit</h3>
-          <p className="settings-note">
-            {testInStableRestartsThisInstance
-              ? "Pulls origin/main, rebuilds, and restarts this stable Cockpit."
-              : "Pulls origin/main, rebuilds, and restarts stable Cockpit on port 8787."}
-          </p>
-          <Button
-            type="button"
-            variant="secondary"
-            disabled={testingInStable}
-            onClick={testInStable}
-          >
-            {confirmingTestInStable ? "Tap to confirm" : "Test in Stable"}
-          </Button>
-          {testInStableStatus ? <p className="settings-status">{testInStableStatus}</p> : null}
-        </div>
-      ) : null}
+      <StableUpdates restartsThisInstance={versionInfo?.profile === "stable"} onResult={onResult} />
 
       <div className="settings-section" data-testid="dev-settings">
         <h3>Diagnostics</h3>

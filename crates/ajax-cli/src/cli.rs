@@ -12,6 +12,7 @@ pub enum ParsedArgs {
 
 pub fn build_cli() -> Command {
     Command::new("ajax-cli")
+        .version(build_version())
         .about("Semi-agentic operator console for isolated AI coding tasks")
         .arg(Arg::new("profile").long("profile").value_name("NAME"))
         .arg(Arg::new("home").long("home").value_name("PATH"))
@@ -64,6 +65,7 @@ pub fn build_cli() -> Command {
         .subcommand(agent_event_command())
         .subcommand(agent_hooks_command())
         .subcommand(web_command())
+        .subcommand(update_command())
         .subcommand(cockpit_alias_command("stable"))
         .subcommand(cockpit_alias_command("dev"))
         .subcommand(cockpit_command())
@@ -144,6 +146,23 @@ fn supervise_command() -> Command {
                 .long("cursor-bin")
                 .value_name("PATH")
                 .hide(true),
+        )
+}
+
+fn build_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION.get_or_init(|| ajax_web::slices::self_update::build_label(env!("CARGO_PKG_VERSION")))
+}
+
+fn update_command() -> Command {
+    Command::new("update")
+        .about("Install a verified prebuilt build into the launchd web service and restart it")
+        .arg(
+            Arg::new("channel")
+                .long("channel")
+                .value_parser(["release", "dev"])
+                .default_value("release")
+                .help("release: newest stable GitHub release; dev: latest main build"),
         )
 }
 

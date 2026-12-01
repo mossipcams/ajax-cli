@@ -17,7 +17,10 @@ usage() {
   cat <<'EOF'
 Usage: scripts/dev-web-restart.sh [OPTIONS]
 
-Default (Test in Stable): fetch origin/main from the host clone, force-sync a
+Stable is never built here: it installs verified CI builds through Settings
+(Test in Stable / Update) or `ajax-cli --profile stable update`.
+
+Default (dev restart): fetch origin/main from the host clone, force-sync a
 dedicated detached main worktree to origin/main (branch tip, not a release
 tag), run npm web:build from that tree, install ajax-cli into ~/.cargo/bin
 (unless --no-install), reinstall client agent hooks when agent_hooks.rs
@@ -39,7 +42,7 @@ Options:
   -h, --help         Show this help
 
 Environment:
-  AJAX_STABLE_MAIN_WORKTREE  Dedicated main worktree for Test in Stable
+  AJAX_STABLE_MAIN_WORKTREE  Dedicated main worktree for the default dev restart
                              (default: ~/.ajax-dev/worktrees/<repo-basename>-main)
 
 Background mode runs under launchd job com.ajax.web.<profile> (ajax web service ...).
@@ -96,8 +99,8 @@ if [[ -z "$PORT" ]]; then
   esac
 fi
 
-if [[ -n "$WORKTREE" && "$PROFILE" == "stable" ]]; then
-  echo "refusing --worktree deploy for profile=stable" >&2
+if [[ "$PROFILE" == "stable" ]]; then
+  echo "refusing to build profile=stable from source; use Settings > Test in Stable or ajax-cli --profile stable update" >&2
   exit 2
 fi
 

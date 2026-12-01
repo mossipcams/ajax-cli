@@ -25,6 +25,14 @@ impl SessionStorage {
             None => store,
         }
     }
+
+    pub(crate) fn tool_image(
+        &self,
+        handle: &str,
+        file_name: &str,
+    ) -> Option<(Vec<u8>, &'static str)> {
+        crate::adapters::web_session_store::load_session_image(&self.state_dir, handle, file_name)
+    }
 }
 
 impl From<PathBuf> for SessionStorage {

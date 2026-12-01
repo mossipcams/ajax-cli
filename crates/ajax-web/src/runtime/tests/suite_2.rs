@@ -330,7 +330,14 @@ async fn axum_router_reports_shell_version() {
     let version = value["version"].as_str().expect("version string");
     assert!(version.starts_with(env!("CARGO_PKG_VERSION")));
     assert_eq!(version, crate::slices::install::app_version());
-    assert_eq!(value["test_in_stable"], false);
+    assert_eq!(
+        value["commit"].as_str(),
+        crate::slices::self_update::BUILD_COMMIT
+    );
+    assert_eq!(
+        value["channel"].as_str(),
+        crate::slices::self_update::BUILD_CHANNEL
+    );
     assert_eq!(value["profile"], "prod");
 }
 

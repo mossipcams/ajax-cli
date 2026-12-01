@@ -118,7 +118,7 @@ mod tests {
     };
     use std::path::{Path, PathBuf};
 
-    const SLICES: [&str; 13] = [
+    const SLICES: [&str; 14] = [
         "agent_auth",
         "cockpit",
         "cursor_auth",
@@ -127,6 +127,7 @@ mod tests {
         "install",
         "operate",
         "push",
+        "self_update",
         "session_models",
         "stt",
         "terminal",

@@ -13,7 +13,9 @@ export const RESULT_AUTO_DISMISS_MS = 12000;
 export const RESULT_SUCCESS_DISMISS_MS = 4000;
 export const RESTART_POLL_MS = 500;
 export const RESTART_TIMEOUT_MS = 30000;
-export const TEST_IN_STABLE_TIMEOUT_MS = 900_000;
+export const UPDATE_TIMEOUT_MS = 600_000;
+export const UPDATE_POLL_MS = 1500;
+export const UPDATE_CHECK_TIMEOUT_MS = 30000;
 export const GET_REQUEST_TIMEOUT_MS = 10000;
 export const DIFF_REQUEST_TIMEOUT_MS = 45000;
 

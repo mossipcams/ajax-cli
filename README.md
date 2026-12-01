@@ -74,11 +74,27 @@ ajax-cli [--profile P] web service uninstall
 `install` is idempotent: it replaces the job and starts it using the invoking
 binary. `stop` stays stopped until `start` or the next login. Logs are in
 `~/Library/Logs/ajax-web-<profile>.log`. Dev defaults to port 8788 and stable to
-8787. Run `install` from the repo checkout: the job's working directory is the
-directory `install` ran from, which is how Restart/Test in Stable find
+8787. For dev, run `install` from the repo checkout: the job's working
+directory is the directory `install` ran from, which is how Restart finds
 `scripts/dev-web-restart.sh`. Re-run `install` after changing `PATH` or
 toolchains, because the job captures the environment at install time. See
 [Server supervision](docs/architecture/web-cockpit.md#server-supervision-launchd).
+
+The stable service is updated from verified CI builds, never from source.
+Settings → Stable Cockpit shows the installed and latest release versions,
+offers **Update** when a newer release exists, and **Test in Stable** installs
+the latest `main` build. The same updater runs from the shell:
+
+```sh
+ajax-cli --profile stable update                 # newest stable release
+ajax-cli --profile stable update --channel dev   # latest main build
+ajax-cli --version                               # 0.61.0 (release <commit>)
+```
+
+It refuses while agent runs are active, checks SHA-256, swaps the binary
+atomically, restarts the launchd job, and rolls back if it does not come up
+healthy. See
+[Stable updates](docs/architecture/web-cockpit.md#stable-updates-test-in-stable-and-releases).
 
 WireGuard or an equivalent private network is the access boundary for Web
 Cockpit. Public internet exposure is unsupported. Bind the server to a trusted

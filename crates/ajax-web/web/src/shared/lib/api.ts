@@ -3,7 +3,7 @@ import {
   assertDetail,
   assertOperationResponse,
 } from "./contracts";
-import { RESTART_POLL_MS, RESTART_TIMEOUT_MS, TEST_IN_STABLE_TIMEOUT_MS, GET_REQUEST_TIMEOUT_MS, DIFF_REQUEST_TIMEOUT_MS } from "./polling";
+import { RESTART_POLL_MS, RESTART_TIMEOUT_MS, UPDATE_CHECK_TIMEOUT_MS, GET_REQUEST_TIMEOUT_MS, DIFF_REQUEST_TIMEOUT_MS } from "./polling";
 import {
   ApiError,
   type ApiErrorKind,
@@ -18,6 +18,8 @@ import {
   type StartTaskRequest,
   type TaskDiffView,
   type VersionResponse,
+  type UpdateChannel,
+  type UpdateOverview,
 } from "./types";
 
 export { ApiError };
@@ -575,22 +577,25 @@ export async function restartServer(): Promise<OperationResponse> {
   return payload;
 }
 
-export async function startTestInStable(): Promise<OperationResponse> {
-  const { response, payload: rawPayload } = await postJson("/api/server/test-in-stable", {});
-  const payload = assertOperationResponse(rawPayload);
+export async function fetchUpdateOverview(): Promise<UpdateOverview> {
+  const value = await getJsonPreferringErrorBody("/api/update", UPDATE_CHECK_TIMEOUT_MS);
+  if (typeof value !== "object" || value === null || !("status" in value)) {
+    throw new ApiError("incompatible", "invalid update payload");
+  }
+  return value as UpdateOverview;
+}
+
+export async function startUpdate(channel: UpdateChannel): Promise<void> {
+  const { response, payload } = await postJson("/api/update", { channel });
   if (!response.ok) {
     throw new ApiError(
       classifyStatus(response.status),
-      payload.error || `HTTP ${response.status}`,
+      errorMessage(payload, `HTTP ${response.status}`),
       response.status,
-      payload,
-      operationErrorCode(payload),
     );
   }
-  return payload;
 }
 
-export { TEST_IN_STABLE_TIMEOUT_MS };
 
 export async function fetchCursorAuthStatus(): Promise<CursorAuthStatus> {
   const value = await getJson("/api/cursor/auth");
