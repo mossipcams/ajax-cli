@@ -2,6 +2,13 @@
 
 All notable Ajax CLI changes should be recorded here.
 
+## [0.62.1](https://github.com/mossipcams/ajax-cli/compare/ajax-cli-v0.62.0...ajax-cli-v0.62.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **deps:** bundle sqlite for release binary ([#1717](https://github.com/mossipcams/ajax-cli/issues/1717)) ([c28323c](https://github.com/mossipcams/ajax-cli/commit/c28323c0c3c6b43c8ffe390c5e8555dc66def7e6))
+
 ## [0.62.0](https://github.com/mossipcams/ajax-cli/compare/ajax-cli-v0.61.0...ajax-cli-v0.62.0) (2026-12-01)
 
 
