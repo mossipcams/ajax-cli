@@ -22,7 +22,8 @@ Stable is never built here: it installs verified CI builds through Settings
 
 Default (dev restart): fetch origin/main from the host clone, force-sync a
 dedicated detached main worktree to origin/main (branch tip, not a release
-tag), run npm web:build from that tree, install ajax-cli into ~/.cargo/bin
+tag), run npm web:build from that tree, install ajax-cli into the dev slot
+binary (.ajax-dev-web/bin/ajax-cli)
 (unless --no-install), reinstall client agent hooks when agent_hooks.rs
 changed, stop the previous managed web server for the selected profile, and
 start ajax-cli web as launchd job com.ajax.web.<profile>. Never resets the host
@@ -34,7 +35,7 @@ selected profile. Does not modify the task worktree.
 
 Options:
   --foreground       Run the server in the foreground (do not detach)
-  --no-install       Skip cargo install
+  --no-install       Skip cargo install (use the existing slot binary)
   --worktree PATH    Build/install from this Ajax-managed worktree (no git sync)
   --host HOST        Bind address (default: 0.0.0.0)
   --port PORT        Listen port (default: 8788 for dev, 8787 for stable)
@@ -105,6 +106,7 @@ if [[ "$PROFILE" == "stable" ]]; then
 fi
 
 PID_FILE="$RUN_DIR/${PROFILE}-web.pid"
+# shellcheck disable=SC2034  # pinned by scripts/dev-web-restart.test.mjs
 LOG_FILE="$RUN_DIR/${PROFILE}-web.log"
 TMUX_SESSION="ajax-web-${PROFILE}"
 LAUNCHD_LABEL="com.ajax.web.${PROFILE}"
@@ -112,9 +114,6 @@ SERVICE_LOG="$HOME/Library/Logs/ajax-web-${PROFILE}.log"
 SLOT_BIN_DIR="$RUN_DIR/bin"
 SLOT_BIN="$SLOT_BIN_DIR/ajax-cli"
 SLOT_BIN_PREV="$SLOT_BIN_DIR/ajax-cli.prev"
-CARGO_BIN_DIR="$RUN_DIR/cargo-bin"
-CARGO_BIN="${CARGO_HOME:-$HOME/.cargo}/bin/ajax-cli"
-CARGO_BIN_PREV="$CARGO_BIN_DIR/ajax-cli.prev"
 
 RESTART_LOCK="$RUN_DIR/${PROFILE}-restart.lock"
 
@@ -221,9 +220,6 @@ fi
 
 mkdir -p "$RUN_DIR"
 
-BIN_CMD=(ajax-cli)
-USE_SLOT_BIN=0
-
 rebuild_web() {
   local source_root="$1"
   local embed_rs="$source_root/crates/ajax-web/src/adapters/assets.rs"
@@ -245,44 +241,28 @@ rebuild_web() {
 }
 
 if [[ "$INSTALL" -eq 1 ]]; then
-  if [[ -n "$WORKTREE" ]]; then
-    rebuild_web "$SOURCE_ROOT"
+  rebuild_web "$SOURCE_ROOT"
 
-    mkdir -p "$SLOT_BIN_DIR"
-    if [[ -x "$SLOT_BIN" ]]; then
-      cp -f "$SLOT_BIN" "$SLOT_BIN_PREV"
-    fi
-
-    echo "Installing ajax-cli from $SOURCE_ROOT into $RUN_DIR ..."
-    cargo install --path "$SOURCE_ROOT/crates/ajax-cli" --locked --root "$RUN_DIR" --force
-    if [[ ! -x "$SLOT_BIN" ]]; then
-      echo "slot binary missing after install: $SLOT_BIN" >&2
-      exit 1
-    fi
-    BIN_CMD=("$SLOT_BIN")
-    USE_SLOT_BIN=1
-  else
-    rebuild_web "$SOURCE_ROOT"
-    mkdir -p "$CARGO_BIN_DIR"
-    if [[ -x "$CARGO_BIN" ]]; then
-      cp -f "$CARGO_BIN" "$CARGO_BIN_PREV"
-    fi
-    echo "Installing ajax-cli from $SOURCE_ROOT ..."
-    cargo install --path "$SOURCE_ROOT/crates/ajax-cli" --locked --force
+  mkdir -p "$SLOT_BIN_DIR"
+  if [[ -x "$SLOT_BIN" ]]; then
+    cp -f "$SLOT_BIN" "$SLOT_BIN_PREV"
   fi
-elif [[ -n "$WORKTREE" && -x "$SLOT_BIN" ]]; then
-  BIN_CMD=("$SLOT_BIN")
-  USE_SLOT_BIN=1
+
+  echo "Installing ajax-cli from $SOURCE_ROOT into $RUN_DIR ..."
+  cargo install --path "$SOURCE_ROOT/crates/ajax-cli" --locked --root "$RUN_DIR" --force
+  if [[ ! -x "$SLOT_BIN" ]]; then
+    echo "slot binary missing after install: $SLOT_BIN" >&2
+    exit 1
+  fi
+elif [[ ! -x "$SLOT_BIN" ]]; then
+  echo "no dev slot binary at $SLOT_BIN (--no-install); run without --no-install to install it" >&2
+  exit 1
 fi
 
 if [[ "$HOOKS_CHANGED" -eq 1 ]]; then
   if [[ "$INSTALL" -eq 1 ]]; then
     echo "Agent hook definitions changed; reinstalling client hooks ..."
-    if [[ "$USE_SLOT_BIN" -eq 1 ]]; then
-      "$SLOT_BIN" agent-hooks install
-    else
-      ajax-cli agent-hooks install
-    fi
+    "$SLOT_BIN" agent-hooks install
   else
     echo "warning: agent hook definitions changed but --no-install; skipping hook reinstall" >&2
   fi
@@ -374,46 +354,21 @@ start_web() {
 }
 
 restore_previous_binary() {
-  if [[ "$USE_SLOT_BIN" -eq 1 && -x "$SLOT_BIN_PREV" ]]; then
+  if [[ -x "$SLOT_BIN_PREV" ]]; then
     echo "Restoring previous dev slot binary ..."
     mv -f "$SLOT_BIN_PREV" "$SLOT_BIN"
     RESTORE_BIN="$SLOT_BIN"
     return 0
   fi
-  if [[ "$USE_SLOT_BIN" -eq 0 && -x "$CARGO_BIN_PREV" ]]; then
-    local cargo_bin
-    cargo_bin="$(command -v ajax-cli 2>/dev/null || echo "$HOME/.cargo/bin/ajax-cli")"
-    echo "Restoring previous cargo-installed ajax-cli binary ..."
-    cp -f "$CARGO_BIN_PREV" "$cargo_bin"
-    RESTORE_BIN="$cargo_bin"
-    return 0
-  fi
   return 1
 }
-
-restore_previous_cargo_bin() {
-  if [[ "$USE_SLOT_BIN" -eq 0 && -x "$CARGO_BIN_PREV" ]]; then
-    echo "Restoring previous ~/.cargo/bin/ajax-cli ..."
-    cp -f "$CARGO_BIN_PREV" "$CARGO_BIN"
-    return 0
-  fi
-  return 1
-}
-
-if [[ "$USE_SLOT_BIN" -eq 0 ]] && ! command -v ajax-cli >/dev/null 2>&1; then
-  echo "ajax-cli not found on PATH after install" >&2
-  exit 1
-fi
 
 RESTART_SCRIPT="$REPO_ROOT/scripts/dev-web-restart.sh"
 export AJAX_WEB_RESTART_SCRIPT="$RESTART_SCRIPT"
 export AJAX_WEB_RESTART_PROFILE="$PROFILE"
 export AJAX_WEB_RESTART_PORT="$PORT"
 
-BIN_PATH="${BIN_CMD[0]}"
-if [[ "$USE_SLOT_BIN" -eq 0 ]]; then
-  BIN_PATH="$(command -v ajax-cli)"
-fi
+BIN_PATH="$SLOT_BIN"
 
 if [[ -n "$WORKTREE" ]]; then
   echo "AJAX_DEV_DEPLOY_PHASE=restarting"
@@ -445,17 +400,6 @@ if ! start_web "$BIN_PATH"; then
       echo "  Log:  $SERVICE_LOG"
       exit 1
     fi
-  elif restore_previous_cargo_bin; then
-    echo "Retrying previous ${PROFILE} web binary ..."
-    stop_tmux_session
-    stop_launchd_job
-    stop_pid_file
-    if start_web "$CARGO_BIN"; then
-      echo "${PROFILE} web restored previous artifact (pid $(cat "$PID_FILE"), launchd $LAUNCHD_LABEL)"
-      echo "  URL:  https://127.0.0.1:$PORT"
-      echo "  Log:  $SERVICE_LOG"
-      exit 1
-    fi
   fi
   exit 1
 fi
@@ -475,11 +419,6 @@ if command -v curl >/dev/null 2>&1; then
       stop_launchd_job
       stop_pid_file
       start_web "$RESTORE_BIN" || true
-    elif restore_previous_cargo_bin; then
-      stop_tmux_session
-      stop_launchd_job
-      stop_pid_file
-      start_web "$CARGO_BIN" || true
     fi
     exit 1
   fi
