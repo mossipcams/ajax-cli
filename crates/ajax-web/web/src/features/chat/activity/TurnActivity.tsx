@@ -1,18 +1,24 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ConversationItem } from "../session/public";
 import { activitySummary } from "./activitySummary";
 import { currentOperation } from "./currentOperation";
 import { cleanTitle } from "./presentation";
 import PlanChecklist from "./PlanChecklist";
 import Thought from "./Thought";
-import ToolCard, { ActivityRow } from "./ToolCard";
+import ToolCard, { ActivityRow, shouldAutoOpenTool } from "./ToolCard";
 
-function WorkRow({ item }: { item: ConversationItem }) {
+function WorkRow({
+  item,
+  wasAutoOpened,
+}: {
+  item: ConversationItem;
+  wasAutoOpened: boolean;
+}) {
   switch (item.kind) {
     case "thought":
       return <Thought text={item.text} />;
     case "tool":
-      return <ToolCard call={item.call} />;
+      return <ToolCard call={item.call} wasAutoOpened={wasAutoOpened} />;
     case "plan":
       return <PlanChecklist entries={item.entries} />;
     case "permission":
@@ -55,12 +61,30 @@ export default function TurnActivity({
 }) {
   const [turnOverride, setTurnOverride] = useState<boolean | null>(null);
   const [heldOpen, setHeldOpen] = useState(false);
-  if (attention && !heldOpen) setHeldOpen(true);
-  if (items.length === 0) return null;
+  const [autoOpenedIds, setAutoOpenedIds] = useState<Set<string>>(() => new Set());
 
   const failed = items.some((item) => item.kind === "tool" && item.call.status === "failed");
-  const expanded =
-    turnOverride ?? (failed || attention || heldOpen);
+  const expanded = turnOverride ?? (failed || attention || heldOpen);
+
+  useEffect(() => {
+    if (!expanded) return;
+    setAutoOpenedIds((prev) => {
+      const next = new Set(prev);
+      let changed = false;
+      for (const item of items) {
+        if (item.kind === "tool" && shouldAutoOpenTool(item.call) && item.call.content.length > 0) {
+          if (!next.has(item.id)) {
+            next.add(item.id);
+            changed = true;
+          }
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [items, expanded]);
+
+  if (attention && !heldOpen) setHeldOpen(true);
+  if (items.length === 0) return null;
   const visibleItems = expanded ? items : [];
 
   return (
@@ -84,7 +108,11 @@ export default function TurnActivity({
         }}
       />
       {visibleItems.map((item) => (
-        <WorkRow key={item.id} item={item} />
+        <WorkRow
+          key={item.id}
+          item={item}
+          wasAutoOpened={autoOpenedIds.has(item.id)}
+        />
       ))}
     </div>
   );

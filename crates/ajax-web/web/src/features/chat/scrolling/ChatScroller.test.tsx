@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { fireEvent, screen, act, waitFor } from "@testing-library/react";
+import { fireEvent, screen, act, waitFor, render } from "@testing-library/react";
+import ChatSurface from "../ChatSurface";
+import taskDetail from "@/fixtures/task-detail.json";
+import type { BrowserTaskDetail } from "@/shared/lib/types";
 import { mountChat, prepareChatSurface, send, transport, flushRaf, ChatWithSheet, chatH } from "../ChatSurface.testHarness";
 import { stylesSource } from "../ChatSurface.testHarness";
 import {
@@ -53,6 +56,18 @@ describe("ChatScroller integration", () => {
 
   it("blurs the composer when tapping the transcript scroller", () => {
     mountChat();
+    const composer = screen.getByLabelText("Message");
+    composer.focus();
+    tapAt(screen.getByTestId("session-thread"));
+    expect(composer).not.toHaveFocus();
+  });
+
+  it("blurs the composer when tapping the transcript after handle mounts from null", () => {
+    const detail = taskDetail as BrowserTaskDetail;
+    const { rerender } = render(
+      <ChatSurface handle={null} detail={detail} detailStatus="ready" />,
+    );
+    rerender(<ChatSurface handle="web/fix-login" detail={detail} detailStatus="ready" />);
     const composer = screen.getByLabelText("Message");
     composer.focus();
     tapAt(screen.getByTestId("session-thread"));

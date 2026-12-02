@@ -17,7 +17,7 @@ import {
   ChatTranscriptTail,
   ComposerProvider,
 } from "./composer/public";
-import { useComposerContext } from "./composer/useComposer";
+import { useComposerStopping } from "./composer/useComposer";
 import type { LiveSessionConfigOption } from "@/shared/lib/liveSessionConfig";
 import type { ChatTaskAttention } from "./status/public";
 
@@ -25,7 +25,7 @@ const CHAT_TRANSCRIPT_TEXT_SELECTOR =
   ".session-said, .session-reply, .session-note-text, .session-thread-empty";
 
 function SessionLiveHead(props: ComponentProps<typeof ChatLiveHead>) {
-  const { stopping } = useComposerContext();
+  const stopping = useComposerStopping();
   return <ChatLiveHead {...props} stopping={stopping} />;
 }
 
@@ -339,10 +339,11 @@ export default function ChatSurface({
   }, [sessionModel, sessionConfigOptions, view.turn.busy, restartAgent, onSessionActivity]);
 
   useEffect(() => {
+    if (!handle) return;
     const root = rootRef.current;
     if (!root) return;
     return attachComposerKeyboardDismiss(root, composerRef);
-  }, []);
+  }, [handle]);
 
   if (!handle) return null;
 

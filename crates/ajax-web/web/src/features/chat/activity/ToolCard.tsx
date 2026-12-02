@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { ToolCall, ToolContent } from "../session/public";
 import OutputContentBlockView from "./OutputContentBlockView";
 import {
@@ -150,18 +150,28 @@ function ContentBlock({
   );
 }
 
-function defaultExpanded(call: ToolCall): boolean {
+export function shouldAutoOpenTool(call: ToolCall): boolean {
   if (call.content.some((content) => content.type === "image")) return true;
   if (call.status === "completed") return false;
   return call.content.length > 0;
 }
 
-export default function ToolCard({ call }: { call: ToolCall }) {
+export default function ToolCard({
+  call,
+  wasAutoOpened = false,
+}: {
+  call: ToolCall;
+  wasAutoOpened?: boolean;
+}) {
   const [open, setOpen] = useState<boolean | null>(null);
-  const autoOpened = useRef(false);
-  const auto = defaultExpanded(call) && call.content.length > 0;
-  if (auto) autoOpened.current = true;
-  const expanded = (open ?? (autoOpened.current || auto)) && call.content.length > 0;
+  const [rememberedAutoOpen, setRememberedAutoOpen] = useState(wasAutoOpened);
+  const auto = shouldAutoOpenTool(call) && call.content.length > 0;
+
+  useEffect(() => {
+    if (wasAutoOpened || auto) setRememberedAutoOpen(true);
+  }, [wasAutoOpened, auto]);
+
+  const expanded = (open ?? (rememberedAutoOpen || auto)) && call.content.length > 0;
   const tone = TOOL_TONES[call.kind] ?? "muted";
   const rowLabel = toolRowLabel(call);
   const target = toolTarget(call);

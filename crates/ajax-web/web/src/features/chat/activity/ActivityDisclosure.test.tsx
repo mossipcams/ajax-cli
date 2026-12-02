@@ -332,6 +332,93 @@ describe("ActivityDisclosure", () => {
       /padding:[^;]*24px/,
     );
   });
+
+  it("#1707: keeps a completed tool body collapsed when it finished while the turn stayed collapsed", () => {
+    const running: ConversationItem[] = [
+      userProse("u1", "Run tests"),
+      tool("e1", {
+        kind: "execute",
+        title: "cargo test",
+        status: "in_progress",
+        locations: [],
+        content: [{ type: "text", text: "running output" }],
+      }),
+    ];
+    const view = render(<Conversation items={running} busy />);
+
+    expect(screen.queryByTestId("session-tool-card")).not.toBeInTheDocument();
+
+    view.rerender(
+      <Conversation
+        items={[
+          userProse("u1", "Run tests"),
+          tool("e1", {
+            kind: "execute",
+            title: "cargo test",
+            status: "completed",
+            locations: [],
+            content: [{ type: "text", text: "running output" }],
+          }),
+          agentProse("a1", "Done."),
+        ]}
+        busy={false}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("session-turn-work-summary"));
+    expect(screen.getByRole("button", { name: /cargo test/i })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(screen.queryByTestId("session-tool-output")).not.toBeInTheDocument();
+  });
+
+  it("#1707: keeps an auto-opened tool body open after turn collapse, completion, and re-expand", () => {
+    const running: ConversationItem[] = [
+      userProse("u1", "Run tests"),
+      tool("e1", {
+        kind: "execute",
+        title: "cargo test",
+        status: "in_progress",
+        locations: [],
+        content: [{ type: "text", text: "running output" }],
+      }),
+    ];
+    const view = render(<Conversation items={running} busy />);
+
+    fireEvent.click(screen.getByTestId("session-turn-work-summary"));
+    expect(screen.getByRole("button", { name: /cargo test/i })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+
+    fireEvent.click(screen.getByTestId("session-turn-work-summary"));
+    expect(screen.queryByTestId("session-tool-card")).not.toBeInTheDocument();
+
+    view.rerender(
+      <Conversation
+        items={[
+          userProse("u1", "Run tests"),
+          tool("e1", {
+            kind: "execute",
+            title: "cargo test",
+            status: "completed",
+            locations: [],
+            content: [{ type: "text", text: "running output" }],
+          }),
+          agentProse("a1", "Done."),
+        ]}
+        busy={false}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("session-turn-work-summary"));
+    expect(screen.getByRole("button", { name: /cargo test/i })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.getByTestId("session-tool-output")).toHaveTextContent("running output");
+  });
 });
 
 describe("ActivityDisclosure — #1706 independence", () => {
