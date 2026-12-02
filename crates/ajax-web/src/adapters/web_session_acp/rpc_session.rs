@@ -36,6 +36,7 @@ pub struct RpcSession {
     queued: VecDeque<Value>,
     pub(super) prompt_id: Option<String>,
     run_active: bool,
+    unprompted_turn: bool,
     ended_aborted: bool,
     pending_error: Option<String>,
     exited: bool,
@@ -73,6 +74,7 @@ impl RpcSession {
             process,
             prompt_id: None,
             run_active,
+            unprompted_turn: false,
             ended_aborted: false,
             pending_error: None,
             exited: false,
@@ -97,6 +99,10 @@ impl RpcSession {
 
     pub fn run_active(&self) -> bool {
         self.run_active
+    }
+
+    pub fn abortable(&self) -> bool {
+        self.run_active || self.unprompted_turn
     }
 
     #[cfg(test)]
@@ -143,7 +149,7 @@ impl RpcSession {
     }
 
     pub fn abort(&mut self) -> Result<(), String> {
-        if !self.run_active {
+        if !self.abortable() {
             return Err("no active prompt run to abort".to_owned());
         }
         let _id = self.process.send("abort", json!({}))?;
@@ -215,6 +221,7 @@ impl RpcSession {
         if self.exited {
             self.exited = false;
             self.run_active = false;
+            self.unprompted_turn = false;
             self.prompt_id = None;
             self.ended_aborted = false;
             self.pending_error = None;
@@ -242,6 +249,7 @@ impl RpcSession {
                 JsonlRecord::Error(text) => return RpcStep::Error(text),
                 JsonlRecord::Exited => {
                     self.run_active = false;
+                    self.unprompted_turn = false;
                     self.prompt_id = None;
                     self.ended_aborted = false;
                     self.pending_error = None;
@@ -273,6 +281,7 @@ impl RpcSession {
         }
         fold_pending_error(&mut self.pending_error, value, &mut mapping);
         if mapping.finished {
+            self.unprompted_turn = false;
             let aborted = self.ended_aborted;
             if mapping.events.is_empty() {
                 self.run_active = false;
@@ -286,6 +295,7 @@ impl RpcSession {
             return Some(RpcStep::Events(mapping.events));
         }
         if !mapping.events.is_empty() {
+            self.unprompted_turn |= !self.run_active;
             return Some(RpcStep::Events(mapping.events));
         }
         None

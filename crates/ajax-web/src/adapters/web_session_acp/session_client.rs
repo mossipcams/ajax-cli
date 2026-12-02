@@ -427,7 +427,7 @@ impl SessionClient {
             TransportMut::Acp(client) => return client.cancel(),
             TransportMut::Adopted(client) => client.shutdown(),
             TransportMut::Native(core) => {
-                if core.prompt_in_flight() || core.host_exited() {
+                if core.abortable() || core.host_exited() {
                     core.cancel()?;
                 }
             }

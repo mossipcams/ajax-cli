@@ -147,6 +147,11 @@ impl RpcClientCore {
         g.session.as_ref().is_some_and(|s| s.run_active())
     }
 
+    pub fn abortable(&self) -> bool {
+        let g = self.inner.lock().expect("rpc_client mutex poisoned");
+        g.session.as_ref().is_some_and(|s| s.abortable())
+    }
+
     pub fn poll_event(&self) -> Option<AgentEvent> {
         self.wait_event(Duration::ZERO)
     }

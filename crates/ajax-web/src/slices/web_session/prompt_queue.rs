@@ -2,6 +2,7 @@ use super::acp_drain::PromptTerminal;
 use super::QueuedPrompt;
 use crate::adapters::web_session_store::prompt_ledger::PromptLedger;
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 pub(super) struct PendingExitInterruption {
@@ -16,6 +17,7 @@ pub(crate) struct ActivePrompt {
     pub(super) terminal: Option<PromptTerminal>,
     pub(super) persist_error_reported: bool,
     cancel_requested: bool,
+    stop_deadline: Option<Instant>,
 }
 
 impl ActivePrompt {
@@ -26,11 +28,27 @@ impl ActivePrompt {
             terminal: None,
             persist_error_reported: false,
             cancel_requested: false,
+            stop_deadline: None,
         }
     }
 
     pub(super) fn mark_cancel_requested(&mut self) {
         self.cancel_requested = true;
+    }
+
+    pub(super) fn arm_stop_deadline(&mut self, grace: Duration) {
+        self.stop_deadline.get_or_insert(Instant::now() + grace);
+    }
+
+    pub(super) fn take_overdue_stop(&mut self) -> bool {
+        let overdue = self.terminal.is_none()
+            && self
+                .stop_deadline
+                .is_some_and(|deadline| Instant::now() >= deadline);
+        if overdue {
+            self.stop_deadline = None;
+        }
+        overdue
     }
 
     pub(super) fn drain_cancel_context(&self) -> (u64, bool) {

@@ -538,6 +538,7 @@ pub(crate) fn spawn_task_session(
                 }
                 _ = poll.tick() => {
                     retry_pending_exit_interruption(&mut state);
+                    super::task_session_restart::force_stop_overdue_turn(&mut state).await;
                     state.evidence.retry_pending_activity_report(
                         &state.qualified_handle,
                         std::time::Instant::now(),
