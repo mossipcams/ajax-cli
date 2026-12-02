@@ -6,8 +6,8 @@ const COMPOSER_KEYBOARD_DISMISS_EXEMPT_SELECTOR =
 const COMPOSER_HOTBAR_INTERACTIVE_SELECTOR =
   "button, a, input, textarea, select, [role='button'], summary";
 
-export const COMPOSER_TAP_MOVEMENT_THRESHOLD_PX = 10;
-export const COMPOSER_DOWNWARD_DRAG_THRESHOLD_PX = 24;
+const COMPOSER_TAP_MOVEMENT_THRESHOLD_PX = 10;
+const COMPOSER_DOWNWARD_DRAG_THRESHOLD_PX = 24;
 
 export function isComposerKeyboardDismissTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
