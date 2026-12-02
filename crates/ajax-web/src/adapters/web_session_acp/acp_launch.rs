@@ -66,7 +66,6 @@ fn native_acp_advertised(program: &str) -> bool {
     let Some(mut probe) = crate::adapters::program::harness_command(program) else {
         return false;
     };
-    #[allow(clippy::let_and_return)]
     let advertised = probe
         .arg("--help")
         .stdin(Stdio::null())

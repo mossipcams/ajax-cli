@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
@@ -9,12 +7,20 @@ use super::jsonl_process::{JsonlProcess, JsonlRecord};
 #[derive(Debug)]
 pub struct RpcHandshake {
     pub session_id: String,
+    #[allow(
+        dead_code,
+        reason = "parsed from the pi handshake; asserted by pi_rpc_handshake_tests"
+    )]
     pub session_file: Option<String>,
     pub model_id: Option<String>,
     pub thinking_level: Option<String>,
     pub models: Vec<RpcModel>,
     pub thinking_levels: Vec<String>,
     pub commands: Vec<RpcCommand>,
+    #[allow(
+        dead_code,
+        reason = "parsed from the pi handshake; asserted by pi_rpc_handshake_tests"
+    )]
     pub context_window: Option<u64>,
     pub pending: Vec<Value>,
 }
@@ -24,6 +30,10 @@ pub struct RpcModel {
     pub id: String,
     pub name: String,
     pub provider: String,
+    #[allow(
+        dead_code,
+        reason = "parsed from the pi handshake; asserted by pi_rpc_handshake_tests"
+    )]
     pub reasoning: bool,
 }
 

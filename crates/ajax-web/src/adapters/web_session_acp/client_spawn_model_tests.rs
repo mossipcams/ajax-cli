@@ -57,7 +57,7 @@ fn every_bridge_harness_names_the_cli_that_could_speak_acp_natively() {
         None,
         "cursor's candidates are already its own binary"
     );
-    #[allow(clippy::single_element_loop)]
+    #[allow(clippy::single_element_loop, reason = "more ACP rows")]
     for (agent, program) in [(AgentClient::Codex, "codex")] {
         assert_eq!(
             acp_launch_for_agent(agent).expect("bridge").native_program,

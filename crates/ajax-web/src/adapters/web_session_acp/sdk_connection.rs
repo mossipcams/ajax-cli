@@ -366,7 +366,7 @@ fn traced_transport(
     Lines::new(outgoing, incoming)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "ACP handshake inputs")]
 async fn initialize_session(
     connection: &ConnectionTo<Agent>,
     agent: AgentClient,

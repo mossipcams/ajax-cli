@@ -10,7 +10,6 @@ fn task_exec_id(run_id: &str, key: &str) -> String {
     format!("{run_id}:prompt:{key}")
 }
 
-#[allow(dead_code)]
 fn entry_content_json(entry: &PromptLedgerEntry) -> String {
     serde_json::json!({
         "transcript_text": entry.transcript_text,

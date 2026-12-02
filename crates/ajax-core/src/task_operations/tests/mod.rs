@@ -1,4 +1,3 @@
-#![allow(unused_imports)]
 pub(super) use std::collections::VecDeque;
 
 pub(super) use super::drop_task::{

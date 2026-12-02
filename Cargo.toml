@@ -49,6 +49,7 @@ toml = "1.0"
 unsafe_op_in_unsafe_fn = "deny"
 
 [profile.release]
+overflow-checks = true
 lto = "thin"
 codegen-units = 1
 strip = "symbols"

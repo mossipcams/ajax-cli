@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 #[cfg(test)]
 use std::cell::Cell;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -126,6 +124,7 @@ impl JsonlProcess {
         })
     }
 
+    #[cfg(test)]
     pub fn child_id(&self) -> u32 {
         self.pid
     }
@@ -134,6 +133,7 @@ impl JsonlProcess {
         self.pid
     }
 
+    #[cfg(test)]
     pub fn recv(&self) -> Result<JsonlRecord, mpsc::RecvError> {
         self.records.recv()
     }

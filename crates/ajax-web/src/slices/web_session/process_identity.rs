@@ -8,14 +8,12 @@ pub(super) fn start_token(pid: i64) -> Option<String> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(super) enum Verdict {
     Gone,
     Reused,
     Same,
 }
 
-#[allow(dead_code)]
 pub(super) fn judge(recorded: &str, live: Option<&str>) -> Verdict {
     match live {
         None => Verdict::Gone,

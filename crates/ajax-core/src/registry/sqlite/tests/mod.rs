@@ -1,18 +1,12 @@
-#![allow(unused_imports)]
-pub(super) use super::{
-    parse_agent_client, parse_agent_runtime_status, parse_lifecycle_status, parse_live_status_kind,
-    parse_registry_event_kind, parse_side_flag, SqliteRegistryStore,
-};
+pub(super) use super::SqliteRegistryStore;
 pub(super) use crate::models::{
     AgentAttempt, AgentClient, AgentRuntimeStatus, GitStatus, LifecycleStatus, LiveObservation,
     LiveStatusKind, RuntimeHealth, RuntimeObservationSource, RuntimeProjection, SideFlag,
     StepReceipt, Task, TaskId, TaskOperationKind, TaskWindowStatus, TmuxStatus,
 };
-pub(super) use crate::registry::{
-    InMemoryRegistry, Registry, RegistryEvent, RegistryEventKind, RegistrySnapshotError,
-};
+pub(super) use crate::registry::{InMemoryRegistry, Registry, RegistryEvent, RegistryEventKind};
 pub(super) use rstest::rstest;
-pub(super) use std::time::{Duration, SystemTime};
+pub(super) use std::time::SystemTime;
 
 mod activity;
 mod connection_reuse;

@@ -1,4 +1,4 @@
-#![allow(unused_imports)]
+#![allow(unused_imports, reason = "reexports")]
 pub(super) use super::{
     check_task_plan, clean_task_plan, cockpit, cockpit_inbox, diff_task_plan,
     doctor_with_environment, inbox, inspect_task, list_repos, list_tasks, merge_task_plan,

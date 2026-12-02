@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -101,6 +99,7 @@ impl RpcSession {
         self.run_active
     }
 
+    #[cfg(test)]
     pub fn begin_prompt(&mut self, text: &str) -> Result<(), String> {
         self.begin_prompt_with_images(text, &[])
     }
@@ -127,7 +126,6 @@ impl RpcSession {
         self.begin_run("prompt", fields)
     }
 
-    #[allow(dead_code)]
     pub fn begin_command(&mut self, command: &str, fields: Value) -> Result<(), String> {
         self.begin_run(command, fields)
     }

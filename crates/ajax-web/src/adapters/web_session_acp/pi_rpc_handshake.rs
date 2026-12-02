@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -10,6 +8,7 @@ use super::rpc_handshake::{RpcCommand, RpcHandshake, RpcModel};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
+#[cfg(test)]
 pub fn handshake(process: &mut JsonlProcess, timeout: Duration) -> Result<RpcHandshake, String> {
     handshake_with_model_provider(process, timeout).map(|(handshake, _)| handshake)
 }

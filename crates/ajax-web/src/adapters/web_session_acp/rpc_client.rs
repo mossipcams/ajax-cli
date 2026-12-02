@@ -40,7 +40,6 @@ impl RpcClientCore {
         }
     }
 
-    #[allow(dead_code)]
     pub(crate) fn adopt(
         session: RpcSession,
         active_request_id: u64,
@@ -107,7 +106,6 @@ impl RpcClientCore {
         Ok(id)
     }
 
-    #[allow(dead_code)]
     pub fn begin_command(&self, command: &str, fields: Value) -> Result<u64, String> {
         let mut g = self.inner.lock().expect("rpc_client mutex poisoned");
         let session = g
@@ -134,7 +132,6 @@ impl RpcClientCore {
         session.abort().map_err(|e| format!("cancel failed: {e}"))
     }
 
-    #[allow(dead_code)]
     pub fn respond(
         &self,
         command_type: &str,
