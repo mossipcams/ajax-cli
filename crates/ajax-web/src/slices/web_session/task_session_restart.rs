@@ -6,7 +6,7 @@ use super::task_session_spawn;
 use super::{SessionActivity, SessionError, SessionServerEvent, TaskSessionDirectory};
 use crate::adapters::web_session_store::prompt_ledger::PromptPhase;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(super) const STOP_GRACE: Duration = Duration::from_secs(3);
 
@@ -100,23 +100,52 @@ pub(super) async fn restart_child(
 }
 
 pub(super) async fn force_stop_overdue_turn(state: &mut TaskSessionState) {
-    let overdue = state
+    if state
+        .prompts
+        .stop_deadline
+        .is_none_or(|deadline| Instant::now() < deadline)
+    {
+        return;
+    }
+    state.prompts.stop_deadline = None;
+    let prompted = state
         .prompts
         .active_prompt
-        .as_mut()
-        .is_some_and(|active| active.take_overdue_stop());
-    let Some(worktree) = state.worktree_path.clone().filter(|_| overdue) else {
+        .as_ref()
+        .is_some_and(|active| active.terminal.is_none());
+    let unprompted = !prompted
+        && state
+            .acp
+            .agent
+            .client()
+            .is_some_and(|client| client.abortable());
+    let Some(worktree) = state
+        .worktree_path
+        .clone()
+        .filter(|_| prompted || unprompted)
+    else {
         return;
     };
     tracing::warn!(handle = %state.qualified_handle, "turn ignored Stop; restarting the agent");
     let model = state.acp.model.clone();
-    let event = match task_session_spawn::respawn(state, &worktree, &model, true).await {
-        Ok(_) => host_note("The agent didn't stop, so Ajax restarted it.", state),
-        Err(error) => SessionServerEvent::Error {
+    let mut events = Vec::new();
+    match task_session_spawn::respawn(state, &worktree, &model, true).await {
+        Ok(_) => {
+            if unprompted {
+                events.push(SessionServerEvent::TurnEnd {
+                    stop_reason: Some("cancelled".to_string()),
+                });
+            }
+            events.push(host_note(
+                "The agent didn't stop, so Ajax restarted it.",
+                state,
+            ));
+        }
+        Err(error) => events.push(SessionServerEvent::Error {
             message: error.to_string(),
-        },
-    };
-    let _ = state.append_to_log(vec![event]);
+        }),
+    }
+    let _ = state.append_to_log(events);
     try_dispatch_next_if_idle(state);
 }
 

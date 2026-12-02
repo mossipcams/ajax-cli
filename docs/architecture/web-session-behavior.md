@@ -362,10 +362,13 @@ append the same authentication error repeatedly.
 - Claude SDK cancel uses a bounded interrupt deadline; when the harness does not
   answer interrupt in time, the sidecar finishes the in-flight turn as failed and
   exits so host-crash recovery can restart the sidecar and resume the session.
-- For every harness, if the in-flight turn still has no terminal 3 s after an
-  operator cancel, the host respawns the agent (killing its process tree and
-  resuming the session), ends the turn as `cancelled`, marks the prompt
-  interrupted, and adds a "restarted" note. It never re-sends the prompt.
+- For every harness (ACP, Claude SDK, Pi, Cursor), if the turn that was running
+  at an operator cancel (a host-dispatched prompt or a turn the harness started
+  itself) has not ended 3 s later, the host respawns the agent (killing its
+  process tree and resuming the session), ends the turn as `cancelled`, marks
+  any prompt interrupted, and adds a "restarted" note. It never re-sends the
+  prompt. Any turn end clears the deadline, so a Stop & send follow-up is never
+  killed by it.
 - Native harnesses (Claude SDK, Pi, Cursor) forward cancel during turns the
   harness started itself (for example Claude wake-ups), not only during
   host-dispatched prompts.
