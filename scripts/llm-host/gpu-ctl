@@ -152,30 +152,89 @@ def active():
         return None
 
 
+ETA_WINDOW_STEPS = 200
+RESUME_JUMP_STEPS = 20
+
+
+def _parse_duration(s):
+    if not s or s == "?":
+        return None
+    parts = s.split(":")
+    if len(parts) == 2:
+        return int(parts[0]) * 60 + int(parts[1])
+    if len(parts) == 3:
+        return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
+    return None
+
+
+def _is_main_bar(ln):
+    if not re.match(r"^\s*\d+%\|", ln):
+        return False
+    m = re.search(r"\[[^\]<]*<[^,\]]+,\s*[^\]]*\]", ln)
+    if not m:
+        return False
+    end = m.end()
+    return end >= len(ln) or ln[end:end + 3] != "\x1b[A"
+
+
+def _parse_main_bar(ln):
+    if not _is_main_bar(ln):
+        return None
+    m = re.search(r"^\s*\d+%\|.*?(\d+)/(\d+)\s*\[([^\]<]*)<((?:\d+:)?\d+:\d+|\?)", ln)
+    if not m:
+        return None
+    step, total = int(m.group(1)), int(m.group(2))
+    elapsed = _parse_duration(m.group(3))
+    remaining = m.group(4)
+    rem_s = _parse_duration(remaining) if remaining != "?" else None
+    return step, total, elapsed, rem_s
+
+
 def progress(lines):
-    step = total = loss = eta = None
+    has_tqdm = any(re.search(r"\d+/\d+ \[", ln) for ln in lines)
+    main_bars = []
+    loss = None
     for ln in reversed(lines):
-        if step is None:
-            m = re.search(r"(\d+)/(\d+) \[[^\]<]*<(?:(\d+):)?(\d+):(\d+)", ln) or re.search(r"(\d+)/(\d+)", ln)
+        if loss is None:
+            m = re.search(r"(?<!\w)loss['\"]?\s*[:=]\s*['\"]?([-+]?[\d.]+(?:[eE][-+]?\d+)?)", ln)
+            if m:
+                try:
+                    loss = float(m.group(1))
+                except ValueError:
+                    pass
+    for ln in lines:
+        parsed = _parse_main_bar(ln)
+        if parsed:
+            main_bars.append(parsed)
+
+    step = total = eta = None
+    if main_bars:
+        last = main_bars[-1]
+        step, total, last_elapsed, rem_last = last
+        j = len(main_bars) - 1
+        while j > 0 and main_bars[j - 1][0] >= step - ETA_WINDOW_STEPS and 0 <= main_bars[j][0] - main_bars[j - 1][0] <= RESUME_JUMP_STEPS:
+            j -= 1
+        first_step, _, first_elapsed, _ = main_bars[j]
+        if step > first_step and first_elapsed is not None and last_elapsed is not None:
+            eta = round((last_elapsed - first_elapsed) / (step - first_step) * (total - step))
+        elif rem_last is not None:
+            eta = rem_last
+    elif has_tqdm:
+        return None
+    else:
+        for ln in reversed(lines):
+            m = re.search(r"(\d+)/(\d+)", ln)
             if m and int(m.group(2)) > 0:
                 step, total = int(m.group(1)), int(m.group(2))
-                if m.lastindex and m.lastindex >= 5:
-                    h, mi, s = (int(m.group(3) or 0), int(m.group(4)), int(m.group(5)))
-                    eta = h * 3600 + mi * 60 + s
-        if loss is None:
-            m = re.search(r"loss['\"]?\s*[:=]\s*([0-9.]+)", ln)
-            if m:
-                loss = float(m.group(1))
-        if step is not None and loss is not None:
-            break
+                break
     return None if step is None else {"step": step, "total": total, "loss": loss, "eta_s": eta}
 
 
-def tail(path, n=40):
+def tail(path, n=40, nbytes=1 << 18):
     try:
         with open(path, "rb") as f:
             f.seek(0, 2)
-            f.seek(max(0, f.tell() - 16384))
+            f.seek(max(0, f.tell() - nbytes))
             data = f.read().decode("utf-8", "replace")
     except OSError:
         return []
@@ -189,7 +248,7 @@ def host_run():
         return None
     label = parts[0][len("train:"):]
     logs = sorted(RUN.glob(f"train-{label}-*.log"), key=lambda p: p.stat().st_mtime)
-    lines = tail(logs[-1]) if logs else []
+    lines = tail(logs[-1], n=5000) if logs else []
     started = time.strftime("%Y%m%dT%H%M%S", time.localtime(int(parts[3]))) if len(parts) > 3 and parts[3].isdigit() else ""
     return {"kind": f"{label}-train", "started": started, "running": True,
             "progress": progress(lines), "log_tail": lines[-12:], "external": False}
@@ -239,7 +298,7 @@ def status():
     j = job()
     run = None
     if j:
-        lines = tail(j["log"])
+        lines = tail(j["log"], n=5000)
         run = {"kind": j["kind"], "started": j["started"], "running": j["running"],
                "progress": progress(lines), "log_tail": lines[-12:], "external": False}
     if not (run and run["running"]):

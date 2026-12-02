@@ -393,6 +393,28 @@ describe("TrainingPage run stats", () => {
     expect(screen.getByRole("figure", { name: "Loss trend" })).toBeTruthy();
   });
 
+  it("shows speed from eta_s when total and remaining time are known", async () => {
+    mockedUseTrainingStatus.mockImplementation(() => ({
+      status: baseStatus({
+        device: "gpu", pipeline,
+        run: {
+          kind: "canary",
+          started: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+          running: true,
+          external: false,
+          progress: { step: 100, total: 400, loss: 0.47, eta_s: 600 },
+          log_tail: [],
+        },
+      }),
+      error: null,
+      refresh: refreshStatus,
+    }));
+    mountPage();
+    const stats = await screen.findByLabelText("Run stats");
+    expect(within(stats).getByText("30.0")).toBeTruthy();
+    expect(within(stats).getByText("steps/min", { exact: false })).toBeTruthy();
+  });
+
   it("omits the loss trend figure with fewer than 3 loss lines", async () => {
     mockedUseTrainingStatus.mockImplementation(() => ({
       status: baseStatus({
