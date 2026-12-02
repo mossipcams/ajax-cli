@@ -10,7 +10,7 @@ import {
   type CSSProperties,
 } from "react";
 import type { BrowserCockpitView, BrowserTaskCard } from "@/shared/lib/types";
-import { filterByProject, relativeTime, sortCards, taskRowStatus } from "@/shared/lib/state";
+import { filterByProject, relativeTime, sortCards, statusMeta, taskRowStatus } from "@/shared/lib/state";
 import { visibleTaskActions } from "./taskActions";
 import ActionBar from "./ActionBar";
 import { useRowFlip } from "./useRowFlip";
@@ -505,7 +505,8 @@ export default function TaskList({
     const needs: BrowserTaskCard[] = [];
     const others: BrowserTaskCard[] = [];
     for (const card of combined) {
-      if (card.attention === "needs-you" || card.attention === "review") {
+      const isRunning = statusMeta(card.status).tone === "running";
+      if (!isRunning && (card.attention === "needs-you" || card.attention === "review")) {
         needs.push(card);
       } else {
         others.push(card);

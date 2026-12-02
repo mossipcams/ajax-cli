@@ -137,4 +137,28 @@ describe("TaskList attention order", () => {
     expect(screen.queryByRole("heading")).toBeNull();
     expect(listSequence()).toEqual(["row:web/run", "row:api/idle"]);
   });
+
+  it("keeps running cards in calm order when attention shifts between active and review", () => {
+    const { rerender } = render(
+      <TaskList
+        cockpit={cockpitWith([
+          card("web/a", "running", "active"),
+          card("web/b", "running", "review"),
+        ])}
+      />,
+    );
+
+    expect(listSequence()).toEqual(["row:web/a", "row:web/b"]);
+
+    rerender(
+      <TaskList
+        cockpit={cockpitWith([
+          card("web/a", "running", "review"),
+          card("web/b", "running", "active"),
+        ])}
+      />,
+    );
+
+    expect(listSequence()).toEqual(["row:web/a", "row:web/b"]);
+  });
 });
