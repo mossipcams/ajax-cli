@@ -2,6 +2,13 @@
 
 All notable Ajax CLI changes should be recorded here.
 
+## [0.62.2](https://github.com/mossipcams/ajax-cli/compare/ajax-cli-v0.62.1...ajax-cli-v0.62.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* **web:** serve shell assets from build directory ([#1722](https://github.com/mossipcams/ajax-cli/issues/1722)) ([e3c1716](https://github.com/mossipcams/ajax-cli/commit/e3c1716cb953ba535c9547a542942f03a5c88a21))
+
 ## [0.62.1](https://github.com/mossipcams/ajax-cli/compare/ajax-cli-v0.62.0...ajax-cli-v0.62.1) (2026-12-01)
 
 
