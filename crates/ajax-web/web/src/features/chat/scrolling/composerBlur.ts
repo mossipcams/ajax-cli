@@ -8,6 +8,7 @@ const COMPOSER_HOTBAR_INTERACTIVE_SELECTOR =
 
 const COMPOSER_TAP_MOVEMENT_THRESHOLD_PX = 10;
 const COMPOSER_DOWNWARD_DRAG_THRESHOLD_PX = 24;
+const COMPOSER_TAP_CLICK_SUPPRESS_MS = 500;
 
 export function isComposerKeyboardDismissTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -55,16 +56,36 @@ export function attachComposerKeyboardDismiss(
   let startY = 0;
   let active = false;
   let movedBeyondTap = false;
+  let qualifiedDownwardDrag = false;
   let dismissed = false;
   let suppressNextClick = false;
+  let suppressClickTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const clearSuppressClickTimer = () => {
+    if (suppressClickTimer !== undefined) {
+      clearTimeout(suppressClickTimer);
+      suppressClickTimer = undefined;
+    }
+  };
+
+  const armSuppressNextClick = () => {
+    clearSuppressClickTimer();
+    suppressNextClick = true;
+    suppressClickTimer = setTimeout(() => {
+      suppressNextClick = false;
+      suppressClickTimer = undefined;
+    }, COMPOSER_TAP_CLICK_SUPPRESS_MS);
+  };
 
   const resetTouch = () => {
     active = false;
     movedBeyondTap = false;
+    qualifiedDownwardDrag = false;
     dismissed = false;
   };
 
   const onTouchStart = (event: TouchEvent) => {
+    clearSuppressClickTimer();
     suppressNextClick = false;
     if (event.touches.length !== 1) {
       resetTouch();
@@ -78,6 +99,7 @@ export function attachComposerKeyboardDismiss(
     active = true;
     dismissed = false;
     movedBeyondTap = false;
+    qualifiedDownwardDrag = false;
     startX = touch.clientX;
     startY = touch.clientY;
   };
@@ -91,25 +113,26 @@ export function attachComposerKeyboardDismiss(
       movedBeyondTap = true;
     }
     if (composerGestureShouldDismissOnDownwardDrag(dx, dy)) {
-      blurComposer(composerRef);
-      dismissed = true;
+      qualifiedDownwardDrag = true;
     }
   };
 
   const onTouchEnd = () => {
-    suppressNextClick = true;
-    if (!active || dismissed) {
+    if (!active) {
       resetTouch();
       return;
     }
-    if (!movedBeyondTap) {
+    if (qualifiedDownwardDrag) {
+      blurComposer(composerRef);
+      dismissed = true;
+    } else if (!movedBeyondTap) {
+      armSuppressNextClick();
       blurComposer(composerRef);
     }
     resetTouch();
   };
 
   const onTouchCancel = () => {
-    suppressNextClick = true;
     resetTouch();
   };
 
@@ -131,6 +154,7 @@ export function attachComposerKeyboardDismiss(
   root.addEventListener("click", onClick);
 
   return () => {
+    clearSuppressClickTimer();
     root.removeEventListener("touchstart", onTouchStart);
     root.removeEventListener("touchmove", onTouchMove);
     root.removeEventListener("touchend", onTouchEnd);

@@ -290,6 +290,110 @@ describe("useChatViewport", () => {
     expect(thread.scrollTop).toBe(-350);
   });
 
+  it("does not treat post-momentum scroll as user-driven while keyboard is open", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { view, thread } = mountHook(false);
+      stubScrollMetrics(thread, 1200, 400, -200);
+      thread.dispatchEvent(new Event("scroll"));
+
+      keyboardState.keyboardOpen = true;
+      keyboardState.keyboardHeight = 300;
+      view.rerender();
+      flushLayoutSettle();
+
+      thread.dispatchEvent(new Event("touchstart", { bubbles: true }));
+      thread.scrollTop = -400;
+      syncTranscriptLayoutRects(thread);
+      thread.dispatchEvent(new Event("scroll"));
+      thread.dispatchEvent(new Event("touchend", { bubbles: true }));
+
+      vi.setSystemTime(Date.now() + 350);
+
+      thread.scrollTop = -567;
+      syncTranscriptLayoutRects(thread);
+      thread.dispatchEvent(new Event("scroll"));
+
+      keyboardState.keyboardOpen = false;
+      keyboardState.keyboardHeight = 0;
+      view.rerender();
+      flushLayoutSettle();
+
+      expect(thread.scrollTop).toBe(-400);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not update pre-keyboard geometry while ignoreScrollIntentRef is true", () => {
+    const { view, thread, ignoreScrollIntentRef } = mountHook(false);
+    stubScrollMetrics(thread, 1200, 400, -200);
+    thread.dispatchEvent(new Event("scroll"));
+
+    keyboardState.keyboardOpen = true;
+    keyboardState.keyboardHeight = 300;
+    view.rerender();
+    flushLayoutSettle();
+
+    thread.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    thread.scrollTop = -400;
+    syncTranscriptLayoutRects(thread);
+    thread.dispatchEvent(new Event("scroll"));
+    thread.dispatchEvent(new Event("touchend", { bubbles: true }));
+
+    ignoreScrollIntentRef.current = true;
+    thread.scrollTop = -567;
+    syncTranscriptLayoutRects(thread);
+    thread.dispatchEvent(new Event("scroll"));
+    ignoreScrollIntentRef.current = false;
+
+    keyboardState.keyboardOpen = false;
+    keyboardState.keyboardHeight = 0;
+    view.rerender();
+    flushLayoutSettle();
+
+    expect(thread.scrollTop).toBe(-400);
+  });
+
+  it("clears non-touch pointer gesture when pointerup fires on window", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { view, thread } = mountHook(false);
+      stubScrollMetrics(thread, 1200, 400, -200);
+      thread.dispatchEvent(new Event("scroll"));
+
+      keyboardState.keyboardOpen = true;
+      keyboardState.keyboardHeight = 300;
+      view.rerender();
+      flushLayoutSettle();
+
+      thread.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse", isPrimary: true }),
+      );
+      thread.scrollTop = -400;
+      syncTranscriptLayoutRects(thread);
+      thread.dispatchEvent(new Event("scroll"));
+      window.dispatchEvent(
+        new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse", isPrimary: true }),
+      );
+
+      vi.setSystemTime(Date.now() + 350);
+
+      thread.scrollTop = -567;
+      syncTranscriptLayoutRects(thread);
+      thread.dispatchEvent(new Event("scroll"));
+
+      keyboardState.keyboardOpen = false;
+      keyboardState.keyboardHeight = 0;
+      view.rerender();
+      flushLayoutSettle();
+
+      expect(thread.scrollTop).toBe(-400);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("#1705: preserves momentum scroll position after touchend when keyboard closes", () => {
     const { view, thread } = mountHook(false);
     stubScrollMetrics(thread, 1200, 400, -200);

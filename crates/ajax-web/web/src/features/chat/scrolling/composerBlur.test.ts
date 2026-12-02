@@ -144,10 +144,19 @@ describe("#1704: composer keyboard dismiss gestures", () => {
     detach();
   });
 
-  it("blurs on a downward drag past the threshold", () => {
+  it("does not blur during touchmove on a downward drag past the threshold", () => {
     const { paragraph, blur, detach } = setupComposerDismissHarness();
     paragraph.dispatchEvent(touch("touchstart", 100, 100, paragraph));
     paragraph.dispatchEvent(touch("touchmove", 102, 130, paragraph));
+    expect(blur).not.toHaveBeenCalled();
+    detach();
+  });
+
+  it("blurs on touchend after a downward drag past the threshold", () => {
+    const { paragraph, blur, detach } = setupComposerDismissHarness();
+    paragraph.dispatchEvent(touch("touchstart", 100, 100, paragraph));
+    paragraph.dispatchEvent(touch("touchmove", 102, 130, paragraph));
+    paragraph.dispatchEvent(touch("touchend", 102, 130, paragraph));
     expect(blur).toHaveBeenCalledOnce();
     detach();
   });
@@ -172,6 +181,34 @@ describe("#1704: composer keyboard dismiss gestures", () => {
 
   it("blurs on a mouse click without movement", () => {
     const { paragraph, blur, detach } = setupComposerDismissHarness();
+    paragraph.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
+    );
+    expect(blur).toHaveBeenCalledOnce();
+    detach();
+  });
+
+  it("blurs on a mouse click after a scrolling touch", () => {
+    const { paragraph, blur, detach } = setupComposerDismissHarness();
+    paragraph.dispatchEvent(touch("touchstart", 100, 200, paragraph));
+    paragraph.dispatchEvent(touch("touchmove", 100, 150, paragraph));
+    paragraph.dispatchEvent(touch("touchend", 100, 150, paragraph));
+    expect(blur).not.toHaveBeenCalled();
+
+    blur.mockClear();
+    paragraph.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
+    );
+    expect(blur).toHaveBeenCalledOnce();
+    detach();
+  });
+
+  it("does not double-blur when a synthetic click follows a tap touchend", () => {
+    const { paragraph, blur, detach } = setupComposerDismissHarness();
+    paragraph.dispatchEvent(touch("touchstart", 100, 200, paragraph));
+    paragraph.dispatchEvent(touch("touchend", 100, 200, paragraph));
+    expect(blur).toHaveBeenCalledOnce();
+
     paragraph.dispatchEvent(
       new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
     );

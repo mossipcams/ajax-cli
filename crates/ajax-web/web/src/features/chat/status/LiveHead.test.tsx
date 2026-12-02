@@ -1,6 +1,6 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { ReactNode } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import LiveHead from "./LiveHead";
 import { buildHeadView, headState, isTaskLevelAttention } from "./headView";
 import { initialHeadViewForTests } from "./headView.testHelpers";
@@ -280,6 +280,55 @@ describe("LiveHead stop control (#1709)", () => {
     expect(stop).toHaveTextContent("Stopping…");
     expect(stop).toBeDisabled();
     expect(onStop).not.toHaveBeenCalled();
+  });
+
+  describe("stop window expiry", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("#1709: re-enables Stop after 5s while still working and allows another cancel", () => {
+      const onStop = vi.fn();
+      const working = initialHeadViewForTests({ state: "working", tone: "running", hasActivity: true });
+      render(<LiveHead view={working} permission={null} onStop={onStop} />);
+      const stop = screen.getByTestId("session-cancel");
+      fireEvent.click(stop);
+      expect(stop).toHaveTextContent("Stopping…");
+      expect(stop).toBeDisabled();
+      expect(onStop).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+
+      expect(stop).toHaveTextContent("Stop");
+      expect(stop).toBeEnabled();
+      fireEvent.click(stop);
+      expect(onStop).toHaveBeenCalledTimes(2);
+    });
+
+    it("#1709: re-enables Stop after 5s when composer stopping prop stays true", () => {
+      const onStop = vi.fn();
+      const working = initialHeadViewForTests({ state: "working", tone: "running", hasActivity: true });
+      render(<LiveHead view={working} permission={null} onStop={onStop} stopping />);
+      const stop = screen.getByTestId("session-cancel");
+      expect(stop).toHaveTextContent("Stopping…");
+      expect(stop).toBeDisabled();
+      expect(onStop).not.toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+
+      expect(stop).toHaveTextContent("Stop");
+      expect(stop).toBeEnabled();
+      fireEvent.click(stop);
+      expect(onStop).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("clears attention Stop pending when streamBusy ends", () => {
