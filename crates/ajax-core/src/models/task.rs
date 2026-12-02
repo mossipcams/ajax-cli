@@ -58,7 +58,7 @@ pub const SKIP_INTERACTIVE_AGENT_KEY: &str = "skip_interactive_agent";
 pub const SESSION_MODEL_KEY: &str = "session_model";
 
 impl Task {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "persisted fields")]
     pub fn new(
         id: TaskId,
         repo: impl Into<String>,

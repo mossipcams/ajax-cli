@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use serde_json::Value;
 
 use super::agent_event::{is_limit_error_text, AgentEvent, NativeEvent};

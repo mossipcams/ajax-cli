@@ -23,7 +23,6 @@ pub struct ConfigApplyStep {
     pub value: SessionConfigOptionValue,
 }
 
-#[allow(dead_code)]
 pub fn category_name(category: &SessionConfigOptionCategory) -> &str {
     match category {
         SessionConfigOptionCategory::Mode => "mode",

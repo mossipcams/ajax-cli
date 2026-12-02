@@ -1,13 +1,10 @@
-#![allow(unused_imports)]
 pub(super) use std::{
     cell::Cell,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub(super) use super::{
-    apply_github_checks_observation, clear_github_ci_evidence, github_probe_is_retired,
-    refresh_runtime_context, refresh_runtime_context_with_tier, AgentStatusSource,
-    NoAgentStatusSource, RefreshTier, CI_PROBE_ERROR_KEY, PRIMARY_RUN_ID,
+    refresh_runtime_context, refresh_runtime_context_with_tier, AgentStatusSource, PRIMARY_RUN_ID,
 };
 pub(super) use crate::{
     adapters::{
