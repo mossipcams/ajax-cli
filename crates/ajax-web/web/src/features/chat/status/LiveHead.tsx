@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { ContextUsageMeter } from "./UsageIndicators";
 import { headStateLabel, type ChatHeadView } from "./headView";
 
+const STOP_WINDOW_MS = 5000;
+
 interface Props {
   view: ChatHeadView;
   permission?: ReactNode;
@@ -17,27 +19,58 @@ export default function LiveHead({
   onStop,
   stopping: composerStopping = false,
 }: Props) {
-  const [cancelPending, setCancelPending] = useState(false);
-  const cancelPendingRef = useRef(false);
+  const [stopWindowActive, setStopWindowActive] = useState(false);
+  const stopWindowActiveRef = useRef(false);
+  const stopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevComposerStoppingRef = useRef(false);
   const stopVisible =
     view.state === "working" ||
     (view.state === "attention" && view.streamBusy === true);
 
+  const clearStopTimer = useCallback(() => {
+    if (stopTimerRef.current !== null) {
+      clearTimeout(stopTimerRef.current);
+      stopTimerRef.current = null;
+    }
+  }, []);
+
+  const expireStopWindow = useCallback(() => {
+    stopTimerRef.current = null;
+    stopWindowActiveRef.current = false;
+    setStopWindowActive(false);
+  }, []);
+
+  const startStopWindow = useCallback(() => {
+    clearStopTimer();
+    stopWindowActiveRef.current = true;
+    setStopWindowActive(true);
+    stopTimerRef.current = setTimeout(expireStopWindow, STOP_WINDOW_MS);
+  }, [clearStopTimer, expireStopWindow]);
+
   useEffect(() => {
     if (!stopVisible || !view.connected) {
-      cancelPendingRef.current = false;
-      setCancelPending(false);
+      clearStopTimer();
+      stopWindowActiveRef.current = false;
+      setStopWindowActive(false);
     }
-  }, [stopVisible, view.connected]);
+  }, [stopVisible, view.connected, clearStopTimer]);
 
-  const stopping = cancelPending || composerStopping;
+  useEffect(() => {
+    if (composerStopping && !prevComposerStoppingRef.current) {
+      startStopWindow();
+    }
+    prevComposerStoppingRef.current = composerStopping;
+  }, [composerStopping, startStopWindow]);
+
+  useEffect(() => () => clearStopTimer(), [clearStopTimer]);
+
+  const stopping = stopWindowActive;
 
   const handleStop = useCallback(() => {
-    if (cancelPendingRef.current || composerStopping) return;
-    cancelPendingRef.current = true;
-    setCancelPending(true);
+    if (stopWindowActiveRef.current) return;
+    startStopWindow();
     onStop(true);
-  }, [composerStopping, onStop]);
+  }, [startStopWindow, onStop]);
 
   const quiet = view.state === "working" && view.streamBusy === true && view.activityAgeMs >= 60_000;
   const showThinking = view.state === "working" && !view.hasActivity;

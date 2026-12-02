@@ -130,11 +130,16 @@ type ComposerContextValue = {
 };
 
 const ComposerContext = createContext<ComposerContextValue | null>(null);
+const ComposerStoppingContext = createContext(false);
 
 export function useComposerContext(): ComposerContextValue {
   const value = useContext(ComposerContext);
   if (!value) throw new Error("useComposerContext requires ComposerProvider");
   return value;
+}
+
+export function useComposerStopping(): boolean {
+  return useContext(ComposerStoppingContext);
 }
 
 export function ComposerProvider({
@@ -677,5 +682,9 @@ export function ComposerProvider({
     draftRestoreGeneration,
   };
 
-  return <ComposerContext.Provider value={value}>{children}</ComposerContext.Provider>;
+  return (
+    <ComposerStoppingContext.Provider value={stopping}>
+      <ComposerContext.Provider value={value}>{children}</ComposerContext.Provider>
+    </ComposerStoppingContext.Provider>
+  );
 }
