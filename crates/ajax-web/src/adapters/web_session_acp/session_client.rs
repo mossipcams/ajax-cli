@@ -438,6 +438,13 @@ impl SessionClient {
         })
     }
 
+    pub(crate) fn abortable(&self) -> bool {
+        match self.transport() {
+            Transport::Native(core) => core.abortable(),
+            _ => self.prompt_in_flight(),
+        }
+    }
+
     pub(crate) fn prompt_in_flight(&self) -> bool {
         match self.transport() {
             Transport::Acp(client) => client.prompt_in_flight(),

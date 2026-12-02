@@ -228,6 +228,7 @@ impl TaskSessionState {
                 pending_exit_interruption: None,
                 suppress_exit_evidence: false,
                 child_exit_reconciled: false,
+                stop_deadline: None,
             },
             evidence: SessionEvidence {
                 activity_reporter: super::SessionActivityReporter::default(),
@@ -451,6 +452,7 @@ impl TaskSessionState {
         }
         if turn_ended {
             self.stream_normalizer.close_reply_lanes();
+            self.prompts.stop_deadline = None;
         }
         if host_gone && !self.prompts.child_exit_reconciled {
             reconcile_unexpected_child_exit(self, host_exit_from_drain);
