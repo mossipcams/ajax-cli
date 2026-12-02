@@ -72,7 +72,7 @@ pub(super) fn task_summary(task: &Task) -> TaskSummary {
         title: task.title.clone(),
         lifecycle_status: format!("{:?}", task.lifecycle_status),
         status: operator_status.status,
-        status_explanation: operator_status.explanation.clone(),
+        status_explanation: operator_status.explanation,
         runtime_observation_error: task.runtime_projection.observation_error.clone(),
         needs_attention: !annotate(task).is_empty(),
         live_status: task.live_status.clone(),

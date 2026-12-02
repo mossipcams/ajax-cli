@@ -482,7 +482,7 @@ pub(crate) fn spawn_task_session(
     tokio::task::JoinHandle<()>,
 ) {
     let (tx, mut rx) = mpsc::channel(COMMAND_CAPACITY);
-    let handle = qualified_handle.clone();
+    let handle = qualified_handle;
     let (prompt_ledger, ledger_unusable) = match web_session_store::prompt_ledger::try_load(
         &storage.registry_store(),
         &storage.state_dir,

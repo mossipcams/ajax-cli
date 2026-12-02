@@ -196,9 +196,7 @@ pub fn resolve_ajax_dev_deploy_source<R: Registry>(
         .ok_or_else(|| DevDeployError::TaskNotFound(task_handle.to_string()))?;
 
     if task.repo != AJAX_SELF_REPO {
-        return Err(DevDeployError::NotAjaxRepo {
-            repo: task.repo.clone(),
-        });
+        return Err(DevDeployError::NotAjaxRepo { repo: task.repo });
     }
 
     let managed = configured_ajax_repo(context).ok_or(DevDeployError::RepoNotConfigured)?;
@@ -209,7 +207,7 @@ pub fn resolve_ajax_dev_deploy_source<R: Registry>(
         task_handle: task.qualified_handle(),
         title: task.title.clone(),
         branch: task.branch.clone(),
-        worktree_path: task.worktree_path.clone(),
+        worktree_path: task.worktree_path,
         commit_sha,
         dirty,
     })

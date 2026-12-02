@@ -415,11 +415,11 @@ pub fn acp_args_for_candidate(
     match args.iter().position(|arg| arg == "acp") {
         Some(acp_at) => {
             args.insert(acp_at, "--model".to_string());
-            args.insert(acp_at + 1, model.to_string());
+            args.insert(acp_at + 1, model);
         }
         None => {
             args.push("--model".to_string());
-            args.push(model.to_string());
+            args.push(model);
         }
     }
     args

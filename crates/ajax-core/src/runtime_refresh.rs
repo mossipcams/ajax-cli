@@ -262,7 +262,7 @@ fn refresh_runtime_substrate<R: Registry>(
                 changed |= task_snapshot.tmux_status.as_ref() != Some(&session_status);
                 context
                     .registry
-                    .update_tmux_status(&task_id, Some(session_status.clone()))
+                    .update_tmux_status(&task_id, Some(session_status))
                     .map_err(CommandError::Registry)?;
                 changed |= task_snapshot.task_window_status.as_ref() != Some(&missing_tmux);
                 context
@@ -300,7 +300,7 @@ fn refresh_runtime_substrate<R: Registry>(
             changed |= task_snapshot.tmux_status.as_ref() != Some(&session_status);
             context
                 .registry
-                .update_tmux_status(&task_id, Some(session_status.clone()))
+                .update_tmux_status(&task_id, Some(session_status))
                 .map_err(CommandError::Registry)?;
             let missing_task = TaskWindowStatus::missing(
                 task_snapshot.task_window.clone(),
@@ -345,7 +345,7 @@ fn refresh_runtime_substrate<R: Registry>(
         if tmux_status_changed || had_stale_tmux_missing {
             context
                 .registry
-                .update_tmux_status(&task_id, Some(session_status.clone()))
+                .update_tmux_status(&task_id, Some(session_status))
                 .map_err(CommandError::Registry)?;
         }
 
@@ -756,7 +756,7 @@ fn recover_missing_tasks_from_substrate<R: Registry>(
             let tmux_status = TmuxAdapter::parse_session_status(&tmux_session, sessions_output);
 
             let mut task = Task::new(
-                task_id.clone(),
+                task_id,
                 repo.name.clone(),
                 handle.to_string(),
                 handle.replace('-', " "),

@@ -66,7 +66,7 @@ fn deliver_jobs(
             match deliver(request) {
                 Ok(()) => {}
                 Err(error) if is_gone_endpoint(&error) => {
-                    dead.push(job.subscription.endpoint.clone());
+                    dead.push(job.subscription.endpoint);
                 }
                 Err(error) => {
                     eprintln!("declarative push delivery failed: {error}");

@@ -316,7 +316,7 @@ pub fn collapse_cursor_catalog(models: Vec<SessionModelOption>) -> Vec<SessionMo
         let Some(intent) = parse_cursor_model_intent(&model.id) else {
             if !grouped.contains_key(&model.id) {
                 order.push(model.id.clone());
-                grouped.insert(model.id.clone(), (model.label.clone(), Vec::new(), false));
+                grouped.insert(model.id.clone(), (model.label, Vec::new(), false));
             }
             continue;
         };

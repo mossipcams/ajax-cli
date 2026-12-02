@@ -76,7 +76,7 @@ fn execute_ship_plan<R: Registry>(
             let error = CommandError::CommandRun(CommandRunError::NonZeroExit {
                 program: command.program.clone(),
                 status_code: output.status_code,
-                stderr: output.stderr.clone(),
+                stderr: output.stderr,
                 cwd: command.cwd.clone(),
             });
             let state_changed = if index > 0 {

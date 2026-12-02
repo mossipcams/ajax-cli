@@ -343,7 +343,7 @@ pub async fn apply_model_pin(
 
     match apply_in_band(connection, session_id, &steps, stored.clone()).await {
         Ok((next, options)) => {
-            applied = next.clone();
+            applied = next;
             replace_config_options(&mut stored, options);
         }
         Err(error) => {

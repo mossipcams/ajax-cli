@@ -82,7 +82,7 @@ impl StreamNormalizer {
                 lane.text = if continuation {
                     merge_stream_text(&lane.text, &text)
                 } else {
-                    text.clone()
+                    text
                 };
                 for block in content_blocks {
                     if !lane.content_blocks.contains(&block) {
