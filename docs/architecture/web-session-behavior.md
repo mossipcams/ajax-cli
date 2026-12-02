@@ -1108,7 +1108,11 @@ appends nothing.
   regions with a void between them. The head shows `Thinking…` only until the
   turn's first thought, plan or tool arrives — before that the transcript has
   nothing to show — and otherwise carries state, Stop, freshness and context
-  usage alone.
+  usage alone. Tapping Stop immediately shows a disabled `Stopping…` label and
+  sends one `session/cancel` with `keepQueue: true`; repeated taps are ignored.
+  The pending state clears when the turn is no longer working or the session
+  disconnects. The composer stop-and-send path surfaces the same `Stopping…`
+  state on the queued row and live-head Stop control.
 
 ## ACP run-state as task evidence
 
@@ -1239,8 +1243,9 @@ dividers for cancellations, reconnects, harness switches and context resets.
 - The activity disclosure carries thoughts, plans, tool calls, command output and
   diffs. Tool call rows follow the disclosure: collapsed settled and live turns
   show the summary only (#1180); expanded turns show the full work log. Bodies
-  stay collapsed by default for completed calls and open only when a call is
-  running or failed with content. The row target is the first explicit location
+  collapse by default only for calls first shown already completed; a body that
+  auto-opened while running stays open after completion. Open by default when a
+  call is running or failed with content. The row target is the first explicit location
   when present; otherwise the host derives one from `rawInput` path, then
   query/pattern/glob, then tool name, then command, then a diff path in tool
   content; the label strips generic tool titles (`Read File`, `Edit File`,
@@ -1251,8 +1256,10 @@ dividers for cancellations, reconnects, harness switches and context resets.
   2 tools · 38s`); if the agent is only thinking or planning, the summary shows
   the current operation instead so the turn is not silent. Once the turn
   settles, the summary is always the counted line.
-- It expands itself for failed, blocked and approval-required activity; a manual
-  open or close by the operator wins from then on.
+- Each activity disclosure is independent: toggling one never changes another,
+  and there is no conversation-wide disclosure preference. It expands itself
+  for failed, blocked and approval-required activity; a manual open or close on
+  that turn wins from then on.
 - Reasoning is a row on the activity grid inside that disclosure, never an italic
   message in the conversation.
 - The transcript opens positioned at its latest content (the `scrollTop = 0`
@@ -1366,9 +1373,13 @@ dividers for cancellations, reconnects, harness switches and context resets.
   keep assigning `scrollTop = 0` each frame so growing `clientHeight`
   does not paint a keyboard-sized gap; history mode leaves scroll untouched
   until settle completes. Then restore once: pinned → stick-to-bottom (`scrollTop = 0`);
-  reading history → same distance from the live edge plus any growth above the
-  viewport (scrollTop minus the `scrollHeight` delta, staying negative). Ignore
-  Safari resize-generated scroll events as user scrolling during the transition.
+  reading history → if the operator scrolled the transcript while the keyboard
+  was open (touch, wheel, or momentum after touchend), the position they reached
+  wins; otherwise same distance from the live edge plus any growth above the
+  viewport (scrollTop minus the `scrollHeight` delta, staying negative). Scroll
+  drift without a user gesture still restores the pre-keyboard geometry
+  ([#930](https://github.com/mossipcams/ajax-cli/issues/930)). Ignore Safari
+  resize-generated scroll events as user scrolling during the transition.
   Live-edge intent comes from the reversed scrollTop metrics (zero at Bottom,
   negative away), not layout rects.
 - Composer height changes re-pin with stick-to-bottom only when the pre-resize
@@ -1383,9 +1394,13 @@ dividers for cancellations, reconnects, harness switches and context resets.
   No stale `keyboard-open`, `--app-height`, bottom padding, or fixed positioning after
   dismissal; safe-area is preserved without a second blank strip below the
   composer.
-- Tapping anywhere on the session page outside the composer controls (textarea,
-  Mic, Send, and other interactive targets) blurs the composer so iOS can
-  dismiss the keyboard without leaving it stranded mid-viewport.
+- Starting a scroll on the transcript does not close the keyboard. A tap on a
+  non-interactive area outside the composer controls (textarea, Mic, Send, and
+  other interactive targets) still blurs the composer
+  ([#877](https://github.com/mossipcams/ajax-cli/issues/877)); a deliberate
+  downward drag (~24px, mostly vertical, tracked with touch events) also blurs
+  it, while upward or sideways scroll keeps the keyboard open. The web surface
+  has no interactive keyboard-dismiss gesture.
 - Clearing `keyboard-open` blurs a focused session composer textarea and resets
   document scroll so iOS does not keep `visualViewport.offsetTop` on a
   still-focused input.

@@ -146,6 +146,28 @@ describe("ToolCard", () => {
     expect(screen.getByTestId("session-output-image")).toBeInTheDocument();
   });
 
+  it("#1707: keeps an auto-opened body expanded when the call completes", () => {
+    const running = call({
+      kind: "execute",
+      title: "cargo test",
+      status: "in_progress",
+      locations: [],
+      content: [{ type: "text", text: "running output" }],
+    });
+    const { rerender } = render(<ToolCard call={running} />);
+    expect(screen.getByRole("button", { name: /cargo test/i })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+
+    rerender(<ToolCard call={{ ...running, status: "completed" }} />);
+    expect(screen.getByRole("button", { name: /cargo test/i })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.getByTestId("session-tool-output")).toBeInTheDocument();
+  });
+
   it("previews the head for non-failed output and expands on demand", () => {
     const lines = Array.from({ length: CONTENT_PREVIEW_LINES + 3 }, (_, i) => `line ${i + 1}`).join(
       "\n",

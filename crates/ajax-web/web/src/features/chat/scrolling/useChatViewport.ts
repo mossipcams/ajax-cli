@@ -31,9 +31,14 @@ export function useChatViewport({
   const { keyboardOpen, keyboardHeight, innerHeight, visualViewportHeight } = useMobileKeyboard();
   const geometryRef = useRef<TranscriptGeometry | null>(null);
   const preKeyboardGeometryRef = useRef<TranscriptGeometry | null>(null);
+  const keyboardOpenRef = useRef(keyboardOpen);
+  const userGestureActiveRef = useRef(false);
+  const keyboardUserScrolledRef = useRef(false);
   const keyboardTransitionInitRef = useRef(true);
   const prevKeyboardOpenRef = useRef<boolean | null>(null);
   const composerHeightRef = useRef(0);
+
+  keyboardOpenRef.current = keyboardOpen;
 
   useEffect(() => {
     claimSessionViewportOwnership();
@@ -45,12 +50,68 @@ export function useChatViewport({
     if (!node) return;
 
     geometryRef.current = captureTranscriptGeometry(node);
+    let wheelScrollPending = false;
+
     const onScroll = () => {
+      const geometry = captureTranscriptGeometry(node);
+      if (keyboardOpenRef.current) {
+        const userDriven =
+          userGestureActiveRef.current ||
+          wheelScrollPending ||
+          keyboardUserScrolledRef.current;
+        if (userDriven) {
+          preKeyboardGeometryRef.current = geometry;
+          if (userGestureActiveRef.current || wheelScrollPending) {
+            keyboardUserScrolledRef.current = true;
+          }
+        }
+      }
+      wheelScrollPending = false;
       if (ignoreScrollIntentRef.current) return;
-      geometryRef.current = captureTranscriptGeometry(node);
+      geometryRef.current = geometry;
     };
-    node.addEventListener("scroll", onScroll, { passive: true });
-    return () => node.removeEventListener("scroll", onScroll);
+
+    const onTouchStart = () => {
+      userGestureActiveRef.current = true;
+    };
+    const onTouchEnd = () => {
+      userGestureActiveRef.current = false;
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.isPrimary && event.pointerType !== "touch") {
+        userGestureActiveRef.current = true;
+      }
+    };
+    const onPointerUp = (event: PointerEvent) => {
+      if (event.isPrimary && event.pointerType !== "touch") {
+        userGestureActiveRef.current = false;
+      }
+    };
+    const onWheel = () => {
+      wheelScrollPending = true;
+    };
+
+    const passive = { passive: true } as const;
+    node.addEventListener("scroll", onScroll, passive);
+    node.addEventListener("touchstart", onTouchStart, passive);
+    node.addEventListener("touchend", onTouchEnd, passive);
+    node.addEventListener("touchcancel", onTouchEnd, passive);
+    node.addEventListener("pointerdown", onPointerDown, passive);
+    node.addEventListener("pointerup", onPointerUp, passive);
+    node.addEventListener("pointercancel", onPointerUp, passive);
+    node.addEventListener("wheel", onWheel, passive);
+    return () => {
+      node.removeEventListener("scroll", onScroll);
+      node.removeEventListener("touchstart", onTouchStart);
+      node.removeEventListener("touchend", onTouchEnd);
+      node.removeEventListener("touchcancel", onTouchEnd);
+      node.removeEventListener("pointerdown", onPointerDown);
+      node.removeEventListener("pointerup", onPointerUp);
+      node.removeEventListener("pointercancel", onPointerUp);
+      node.removeEventListener("wheel", onWheel);
+      userGestureActiveRef.current = false;
+      keyboardUserScrolledRef.current = false;
+    };
   }, [threadRef, ignoreScrollIntentRef]);
 
   useEffect(() => {
@@ -72,6 +133,7 @@ export function useChatViewport({
     if (opening) {
       preKeyboardGeometryRef.current =
         geometryRef.current ?? captureTranscriptGeometry(node);
+      keyboardUserScrolledRef.current = false;
     }
 
     const before =
@@ -96,7 +158,10 @@ export function useChatViewport({
         geometryRef.current = captureTranscriptGeometry(node);
         ignoreScrollIntentRef.current = false;
         layoutTransitionRef.current = false;
-        if (closing) preKeyboardGeometryRef.current = null;
+        if (closing) {
+          preKeyboardGeometryRef.current = null;
+          keyboardUserScrolledRef.current = false;
+        }
       },
       { ignoreProgrammaticScroll: ignoreScrollIntentRef, pinnedRef },
     );

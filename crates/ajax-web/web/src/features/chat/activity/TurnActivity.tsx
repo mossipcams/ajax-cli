@@ -1,6 +1,5 @@
 import { useState } from "react";
 import type { ConversationItem } from "../session/public";
-import { useActivityDisclosurePreference } from "./activityDisclosurePreference";
 import { activitySummary } from "./activitySummary";
 import { currentOperation } from "./currentOperation";
 import { cleanTitle } from "./presentation";
@@ -54,8 +53,6 @@ export default function TurnActivity({
   live: boolean;
   attention: boolean;
 }) {
-  const { preference: sessionPreference, setPreference: setSessionPreference } =
-    useActivityDisclosurePreference();
   const [turnOverride, setTurnOverride] = useState<boolean | null>(null);
   const [heldOpen, setHeldOpen] = useState(false);
   if (attention && !heldOpen) setHeldOpen(true);
@@ -63,7 +60,7 @@ export default function TurnActivity({
 
   const failed = items.some((item) => item.kind === "tool" && item.call.status === "failed");
   const expanded =
-    turnOverride ?? (failed || attention || heldOpen || (sessionPreference ?? false));
+    turnOverride ?? (failed || attention || heldOpen);
   const visibleItems = expanded ? items : [];
 
   return (
@@ -84,7 +81,6 @@ export default function TurnActivity({
         onClick={() => {
           const next = !expanded;
           setTurnOverride(next);
-          setSessionPreference(next);
         }}
       />
       {visibleItems.map((item) => (
