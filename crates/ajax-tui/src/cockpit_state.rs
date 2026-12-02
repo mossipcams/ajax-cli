@@ -34,7 +34,7 @@ pub(crate) const NOTICE_TICKS_SUCCESS: u8 = 8;
 pub(crate) const NOTICE_TICKS_ERROR: u8 = 20;
 pub(crate) const NOTICE_TICKS_CONFIRM: u8 = u8::MAX;
 
-pub(crate) fn lifetime_for(severity: Severity) -> u8 {
+fn lifetime_for(severity: Severity) -> u8 {
     match severity {
         Severity::Hint => NOTICE_TICKS_HINT,
         Severity::Success => NOTICE_TICKS_SUCCESS,
@@ -71,7 +71,7 @@ pub(crate) enum AppView {
 }
 
 impl SelectableKind {
-    pub(crate) fn as_action(&self) -> CockpitActionItem {
+    fn as_action(&self) -> CockpitActionItem {
         match self {
             SelectableKind::Project(repo) => CockpitActionItem {
                 task_id: TaskId::new(format!("__project__{}", repo.name)),

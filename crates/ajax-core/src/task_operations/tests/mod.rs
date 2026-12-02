@@ -30,12 +30,12 @@ pub(super) use crate::{
 };
 
 #[derive(Default)]
-pub(super) struct FirstCommandFailsRunner {
+struct FirstCommandFailsRunner {
     commands: Vec<CommandSpec>,
 }
 
 #[derive(Default)]
-pub(super) struct RecordingQueuedRunner {
+struct RecordingQueuedRunner {
     outputs: VecDeque<CommandOutput>,
     commands: Vec<CommandSpec>,
 }
@@ -114,7 +114,7 @@ pub(super) fn output(
     }
 }
 
-pub(super) fn present_drop_observation_outputs() -> Vec<CommandOutput> {
+fn present_drop_observation_outputs() -> Vec<CommandOutput> {
     vec![
         output(0, "ajax-web-fix-login\n", ""),
         output(
@@ -127,7 +127,7 @@ pub(super) fn present_drop_observation_outputs() -> Vec<CommandOutput> {
     ]
 }
 
-pub(super) fn absent_drop_observation_outputs() -> Vec<CommandOutput> {
+fn absent_drop_observation_outputs() -> Vec<CommandOutput> {
     vec![
         output(0, "", ""),
         output(0, "", ""),
@@ -183,7 +183,7 @@ pub(super) fn context_with_cleanable_task() -> CommandContext<InMemoryRegistry> 
     context
 }
 
-pub(super) fn context_with_reviewable_task() -> CommandContext<InMemoryRegistry> {
+fn context_with_reviewable_task() -> CommandContext<InMemoryRegistry> {
     let mut context = CommandContext::new(
         Config {
             repos: vec![ManagedRepo::new("web", "/repo/web", "main")],
@@ -227,7 +227,7 @@ pub(super) fn context_with_reviewable_task() -> CommandContext<InMemoryRegistry>
     context
 }
 
-pub(super) fn context_with_two_cleanable_tasks() -> CommandContext<InMemoryRegistry> {
+fn context_with_two_cleanable_tasks() -> CommandContext<InMemoryRegistry> {
     let mut context = context_with_cleanable_task();
     if let Some(task) = context.registry.get_task_mut(&TaskId::new("web/fix-login")) {
         task.tmux_status = None;
@@ -269,9 +269,7 @@ mod suite_3;
 mod suite_4;
 mod suite_5;
 
-pub(super) fn sweep_success_runner_outputs(
-    context: &CommandContext<InMemoryRegistry>,
-) -> Vec<CommandOutput> {
+fn sweep_success_runner_outputs(context: &CommandContext<InMemoryRegistry>) -> Vec<CommandOutput> {
     let candidates = crate::commands::sweep_cleanup_candidates(context);
     let trash_sweeps = crate::commands::sweep_trash_commands(context);
     let total_plan_commands = candidates

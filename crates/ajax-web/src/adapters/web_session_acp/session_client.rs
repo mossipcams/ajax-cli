@@ -784,7 +784,7 @@ where
     result
 }
 
-pub(super) fn prompt_parts(blocks: &[ContentBlock]) -> (String, Vec<NativeImage>) {
+fn prompt_parts(blocks: &[ContentBlock]) -> (String, Vec<NativeImage>) {
     let mut parts: Vec<String> = Vec::new();
     let mut images = Vec::new();
     for block in blocks {

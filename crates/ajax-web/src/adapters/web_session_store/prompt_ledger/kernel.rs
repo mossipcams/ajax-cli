@@ -11,7 +11,7 @@ fn task_exec_id(run_id: &str, key: &str) -> String {
 }
 
 #[allow(dead_code)]
-pub(super) fn entry_content_json(entry: &PromptLedgerEntry) -> String {
+fn entry_content_json(entry: &PromptLedgerEntry) -> String {
     serde_json::json!({
         "transcript_text": entry.transcript_text,
         "prompt_text": entry.prompt_text,

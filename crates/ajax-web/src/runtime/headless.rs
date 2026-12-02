@@ -16,7 +16,7 @@ use crate::slices::web_session::{
 const CLAIM_RETRIES: usize = 6;
 const MAX_WAIT_PER_CHAT: Duration = Duration::from_secs(30 * 60);
 
-pub(crate) fn targets_for(
+fn targets_for(
     context: &CommandContext<InMemoryRegistry>,
     handles: &[String],
 ) -> Vec<HeadlessTarget> {

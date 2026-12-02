@@ -30,7 +30,7 @@ fn prompt_limit_error<'a>(method: &str, result: &'a Result<Value, String>) -> Op
     }
 }
 
-pub(crate) fn classify_prompt_terminal(
+fn classify_prompt_terminal(
     result: &Result<Value, String>,
     cancel_requested: bool,
 ) -> PromptTerminalOutcome {

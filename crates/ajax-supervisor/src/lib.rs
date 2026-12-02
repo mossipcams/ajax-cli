@@ -20,7 +20,7 @@ pub use runtime::{
 pub use status::SupervisorStatusMachine;
 
 #[cfg(test)]
-pub(crate) fn write_fake_agent(script: &std::path::Path, body: &str) {
+fn write_fake_agent(script: &std::path::Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
 
     std::fs::write(

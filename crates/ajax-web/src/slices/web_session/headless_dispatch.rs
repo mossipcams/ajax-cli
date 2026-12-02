@@ -13,7 +13,7 @@ pub(crate) struct HeadlessTarget {
     pub agent: AgentClient,
 }
 
-pub(crate) async fn run_queued_prompts(
+async fn run_queued_prompts(
     directory: &Arc<TaskSessionDirectory>,
     target: &HeadlessTarget,
     max_wait: Duration,

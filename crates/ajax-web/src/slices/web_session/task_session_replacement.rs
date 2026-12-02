@@ -48,7 +48,7 @@ fn discard_unsaved_client(state: &mut TaskSessionState) {
     }
 }
 
-pub(super) fn finalize_client_metadata(
+fn finalize_client_metadata(
     state: &mut TaskSessionState,
     session_id: &str,
     report: &SessionSpawnReport,

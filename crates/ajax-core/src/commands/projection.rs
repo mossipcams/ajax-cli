@@ -145,7 +145,7 @@ fn attention_reason(card: &TaskCard, annotation: &Annotation) -> String {
     evidence_label(&annotation.evidence).to_string()
 }
 
-pub(super) fn annotations_for_task(task: &Task) -> Vec<Annotation> {
+fn annotations_for_task(task: &Task) -> Vec<Annotation> {
     annotate(task)
 }
 

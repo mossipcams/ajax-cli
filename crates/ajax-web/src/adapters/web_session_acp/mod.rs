@@ -25,7 +25,7 @@ mod rpc_client;
 mod rpc_handshake;
 mod rpc_session;
 mod sdk_connection;
-pub(crate) mod sdk_elicitation;
+mod sdk_elicitation;
 mod session_client;
 
 pub use available_command_descriptors::{

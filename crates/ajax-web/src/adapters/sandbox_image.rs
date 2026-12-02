@@ -24,13 +24,13 @@ const STDERR_TAIL_LINES: usize = 12;
 
 static BUILD_STARTED: AtomicBool = AtomicBool::new(false);
 
-pub(crate) struct ImagePlan<'a> {
+struct ImagePlan<'a> {
     pub(crate) tag: &'a str,
-    pub(crate) uid: u32,
-    pub(crate) gid: u32,
+    uid: u32,
+    gid: u32,
     pub(crate) home: &'a Path,
     pub(crate) context: &'a Path,
-    pub(crate) pi_acp: fn() -> Option<PathBuf>,
+    pi_acp: fn() -> Option<PathBuf>,
 }
 
 pub fn ensure_image_in_background() {
@@ -70,7 +70,7 @@ fn build_missing_image() {
     }
 }
 
-pub(crate) fn ensure_image(
+fn ensure_image(
     docker: &Path,
     plan: &ImagePlan<'_>,
     run: impl Fn(&Path, &[&str], Option<&[u8]>) -> io::Result<Output>,

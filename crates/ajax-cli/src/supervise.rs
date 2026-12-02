@@ -7,7 +7,7 @@ use crate::CliError;
 
 const MAX_RETAINED_SUPERVISOR_EVENTS: usize = 256;
 
-pub(crate) fn supervise_event_log_path(logs_dir: &Path) -> Option<PathBuf> {
+fn supervise_event_log_path(logs_dir: &Path) -> Option<PathBuf> {
     if supervise_event_log_enabled() {
         Some(logs_dir.join("monitor/events.jsonl"))
     } else {

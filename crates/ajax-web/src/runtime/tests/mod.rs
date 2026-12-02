@@ -122,7 +122,7 @@ impl Default for TestBridge {
     }
 }
 
-pub(super) fn wait_for_release(release: &Option<Arc<(Mutex<bool>, Condvar)>>, call_index: usize) {
+fn wait_for_release(release: &Option<Arc<(Mutex<bool>, Condvar)>>, call_index: usize) {
     if call_index != 0 {
         return;
     }
@@ -364,7 +364,7 @@ impl CommandRunner for OkRunner {
 }
 
 #[derive(Clone)]
-pub(super) struct SlowDiffRunner {
+struct SlowDiffRunner {
     delay: Duration,
     entered: Option<Arc<Notify>>,
 }
@@ -384,7 +384,7 @@ impl CommandRunner for SlowDiffRunner {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct PanickingDiffRunner;
+struct PanickingDiffRunner;
 
 impl CommandRunner for PanickingDiffRunner {
     fn run(&mut self, _command: &CommandSpec) -> Result<CommandOutput, CommandRunError> {
@@ -396,11 +396,11 @@ pub(super) fn context_with_task() -> CommandContext<InMemoryRegistry> {
     crate::test_support::context_with_fix_login_task()
 }
 
-pub(super) fn context_with_web_repo() -> CommandContext<InMemoryRegistry> {
+fn context_with_web_repo() -> CommandContext<InMemoryRegistry> {
     crate::test_support::context_with_tasks(&["web"], vec![])
 }
 
-pub(super) fn context_with_two_tasks() -> CommandContext<InMemoryRegistry> {
+fn context_with_two_tasks() -> CommandContext<InMemoryRegistry> {
     crate::test_support::context_with_tasks(
         &["web", "api"],
         vec![
@@ -421,11 +421,11 @@ pub(super) fn scratch_dir(tag: &str) -> std::path::PathBuf {
     ))
 }
 
-pub(super) const TEST_CF_ACCESS_ISSUER: &str = "https://test.cloudflareaccess.com";
-pub(super) const TEST_CF_ACCESS_AUD: &str = "test-audience";
-pub(super) const TEST_CF_ACCESS_SECRET: &[u8] = b"ajax-test-cloudflare-access-secret";
+const TEST_CF_ACCESS_ISSUER: &str = "https://test.cloudflareaccess.com";
+const TEST_CF_ACCESS_AUD: &str = "test-audience";
+const TEST_CF_ACCESS_SECRET: &[u8] = b"ajax-test-cloudflare-access-secret";
 
-pub(super) fn cloudflare_access_config_for_test(
+fn cloudflare_access_config_for_test(
     allowed_emails: Option<&[&str]>,
 ) -> super::CloudflareAccessConfig {
     let allowed_emails = allowed_emails.map(|emails| {
@@ -443,7 +443,7 @@ pub(super) fn cloudflare_access_config_for_test(
 }
 
 #[derive(serde::Serialize)]
-pub(super) struct TestCloudflareAccessClaims {
+struct TestCloudflareAccessClaims {
     aud: Vec<String>,
     iss: String,
     exp: u64,
@@ -454,7 +454,7 @@ pub(super) struct TestCloudflareAccessClaims {
     token_type: String,
 }
 
-pub(super) fn cloudflare_access_token_for_test(email: &str) -> String {
+fn cloudflare_access_token_for_test(email: &str) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -482,7 +482,7 @@ pub(super) fn browser_session_cookie<C, B>(state: &super::WebAppState<C, B>) -> 
     state.browser_session.cookie_pair()
 }
 
-pub(super) fn authenticated_request(cookie: &str, uri: &str) -> axum::http::request::Builder {
+fn authenticated_request(cookie: &str, uri: &str) -> axum::http::request::Builder {
     AxumRequest::builder().uri(uri).header("cookie", cookie)
 }
 
@@ -501,7 +501,7 @@ pub(super) fn app_with(
     (state, cookie, app)
 }
 
-pub(super) async fn get_public(app: &axum::Router, path: &str) -> axum::response::Response {
+async fn get_public(app: &axum::Router, path: &str) -> axum::response::Response {
     app.clone()
         .oneshot(
             AxumRequest::builder()
@@ -513,7 +513,7 @@ pub(super) async fn get_public(app: &axum::Router, path: &str) -> axum::response
         .unwrap()
 }
 
-pub(super) fn set_cookie_pair(response: &axum::response::Response) -> String {
+fn set_cookie_pair(response: &axum::response::Response) -> String {
     response
         .headers()
         .get("set-cookie")
@@ -537,11 +537,7 @@ pub(super) async fn get(app: &axum::Router, cookie: &str, path: &str) -> axum::r
         .unwrap()
 }
 
-pub(super) async fn get_foreground(
-    app: &axum::Router,
-    cookie: &str,
-    path: &str,
-) -> axum::response::Response {
+async fn get_foreground(app: &axum::Router, cookie: &str, path: &str) -> axum::response::Response {
     app.clone()
         .oneshot(
             authenticated_request(cookie, path)
@@ -553,7 +549,7 @@ pub(super) async fn get_foreground(
         .unwrap()
 }
 
-pub(super) async fn get_with_access(
+async fn get_with_access(
     app: &axum::Router,
     cookie: &str,
     path: &str,
@@ -570,7 +566,7 @@ pub(super) async fn get_with_access(
         .unwrap()
 }
 
-pub(super) async fn websocket_get(
+async fn websocket_get(
     app: &axum::Router,
     cookie: &str,
     path: &str,
@@ -613,7 +609,7 @@ pub(super) async fn json_of(response: axum::response::Response) -> serde_json::V
     serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
 }
 
-pub(super) async fn assert_json_not_found(response: axum::response::Response, error: &str) {
+async fn assert_json_not_found(response: axum::response::Response, error: &str) {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         response.headers()["content-type"],
@@ -624,7 +620,7 @@ pub(super) async fn assert_json_not_found(response: axum::response::Response, er
     assert_eq!(body["error"], error);
 }
 
-pub(super) fn state_with_bridge_and_task(bridge: TestBridge) -> WebAppState<OkRunner, TestBridge> {
+fn state_with_bridge_and_task(bridge: TestBridge) -> WebAppState<OkRunner, TestBridge> {
     WebAppState::new(
         context_with_task(),
         OkRunner,

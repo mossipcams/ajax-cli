@@ -99,9 +99,7 @@ pub(crate) fn task_from_row(row: &Row<'_>) -> Result<Task, RegistrySnapshotError
     Ok(task)
 }
 
-pub(crate) fn runtime_projection_from_row(
-    row: &Row<'_>,
-) -> Result<RuntimeProjection, RegistrySnapshotError> {
+fn runtime_projection_from_row(row: &Row<'_>) -> Result<RuntimeProjection, RegistrySnapshotError> {
     let health = parse_runtime_health(&col::<String>(row, "runtime_health")?)?;
     let observed_at = timestamp_from_row(row, "runtime_observed_at")?;
     let source =
@@ -117,9 +115,7 @@ pub(crate) fn runtime_projection_from_row(
     })
 }
 
-pub(crate) fn live_status_from_row(
-    row: &Row<'_>,
-) -> Result<Option<LiveObservation>, RegistrySnapshotError> {
+fn live_status_from_row(row: &Row<'_>) -> Result<Option<LiveObservation>, RegistrySnapshotError> {
     let Some(kind) = col::<Option<String>>(row, "live_status_kind")? else {
         return Ok(None);
     };
@@ -132,9 +128,7 @@ pub(crate) fn live_status_from_row(
     )))
 }
 
-pub(crate) fn git_status_from_row(
-    row: &Row<'_>,
-) -> Result<Option<GitStatus>, RegistrySnapshotError> {
+fn git_status_from_row(row: &Row<'_>) -> Result<Option<GitStatus>, RegistrySnapshotError> {
     let Some(worktree_exists) = col::<Option<bool>>(row, "git_worktree_exists")? else {
         return Ok(None);
     };
@@ -154,9 +148,7 @@ pub(crate) fn git_status_from_row(
     }))
 }
 
-pub(crate) fn tmux_status_from_row(
-    row: &Row<'_>,
-) -> Result<Option<TmuxStatus>, RegistrySnapshotError> {
+fn tmux_status_from_row(row: &Row<'_>) -> Result<Option<TmuxStatus>, RegistrySnapshotError> {
     let Some(exists) = col::<Option<bool>>(row, "tmux_exists")? else {
         return Ok(None);
     };
@@ -166,7 +158,7 @@ pub(crate) fn tmux_status_from_row(
     }))
 }
 
-pub(crate) fn task_window_status_from_row(
+fn task_window_status_from_row(
     row: &Row<'_>,
 ) -> Result<Option<TaskWindowStatus>, RegistrySnapshotError> {
     let Some(exists) = col::<Option<bool>>(row, "task_window_exists")? else {
@@ -193,24 +185,18 @@ pub(crate) fn database_error(error: rusqlite::Error) -> RegistrySnapshotError {
     RegistrySnapshotError::Database(error.to_string())
 }
 
-pub(crate) fn col<T: rusqlite::types::FromSql>(
-    row: &Row<'_>,
-    name: &str,
-) -> Result<T, RegistrySnapshotError> {
+fn col<T: rusqlite::types::FromSql>(row: &Row<'_>, name: &str) -> Result<T, RegistrySnapshotError> {
     row.get(name).map_err(database_error)
 }
 
-pub(crate) fn timestamp_from_row(
-    row: &Row<'_>,
-    prefix: &str,
-) -> Result<SystemTime, RegistrySnapshotError> {
+fn timestamp_from_row(row: &Row<'_>, prefix: &str) -> Result<SystemTime, RegistrySnapshotError> {
     unix_parts_to_system_time(
         col(row, &format!("{prefix}_unix_seconds"))?,
         col(row, &format!("{prefix}_subsec_nanos"))?,
     )
 }
 
-pub(crate) fn optional_timestamp_from_row(
+fn optional_timestamp_from_row(
     row: &Row<'_>,
     prefix: &str,
     label: &str,

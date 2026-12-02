@@ -22,7 +22,7 @@ use crate::{
 #[cfg(test)]
 mod tests;
 
-pub(crate) struct UpdateEnv<'a, R: CommandRunner> {
+struct UpdateEnv<'a, R: CommandRunner> {
     pub runner: &'a mut R,
     pub home: PathBuf,
     pub profile: String,
@@ -82,7 +82,7 @@ pub(crate) fn run_update_command(
         .map_err(CliError::CommandFailed)
 }
 
-pub(crate) fn active_agent_runs<'a>(tasks: impl IntoIterator<Item = &'a Task>) -> Vec<String> {
+fn active_agent_runs<'a>(tasks: impl IntoIterator<Item = &'a Task>) -> Vec<String> {
     tasks
         .into_iter()
         .filter(|task| {
@@ -102,7 +102,7 @@ pub(crate) fn active_agent_runs<'a>(tasks: impl IntoIterator<Item = &'a Task>) -
         .collect()
 }
 
-pub(crate) fn run_update<R: CommandRunner>(env: &mut UpdateEnv<'_, R>) -> Result<String, String> {
+fn run_update<R: CommandRunner>(env: &mut UpdateEnv<'_, R>) -> Result<String, String> {
     let status_path = shared::status_path(&env.home, &env.profile);
     let _lock = UpdateLock::acquire(status_path.with_extension("lock"))?;
     let mut status = UpdateStatus {
@@ -328,7 +328,7 @@ fn download_and_verify<R: CommandRunner>(
     Ok(shared::installed_build(env.runner, staged)?)
 }
 
-pub(crate) fn sha256_hex(path: &Path) -> Result<String, String> {
+fn sha256_hex(path: &Path) -> Result<String, String> {
     let read = |error: std::io::Error| format!("could not read download: {error}");
     let mut file = std::fs::File::open(path).map_err(read)?;
     let mut hasher = Sha256::new();

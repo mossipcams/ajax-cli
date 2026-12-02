@@ -213,7 +213,7 @@ pub(crate) fn resize_settle_deadline(last_resize_at: Instant, now: Instant) -> O
     }
 }
 
-pub(crate) async fn send_error_and_close(socket: &mut WebSocket, error: String) {
+async fn send_error_and_close(socket: &mut WebSocket, error: String) {
     let _ = socket
         .send(Message::Text(
             serde_json::json!({ "type": "error", "error": error })
