@@ -146,7 +146,7 @@ extern "C" fn handle_winch(_: nix::libc::c_int) {
 }
 
 pub(super) struct TaskWinchGuard {
-    pub(super) previous: SigAction,
+    previous: SigAction,
 }
 
 impl TaskWinchGuard {
@@ -169,7 +169,7 @@ impl Drop for TaskWinchGuard {
     }
 }
 
-pub(super) fn read_operator_winsize(fd: i32) -> Option<nix::libc::winsize> {
+fn read_operator_winsize(fd: i32) -> Option<nix::libc::winsize> {
     let mut raw: nix::libc::winsize = unsafe { std::mem::zeroed() };
     let result = unsafe { nix::libc::ioctl(fd, nix::libc::TIOCGWINSZ, &mut raw) };
     (result == 0).then_some(raw)
@@ -235,13 +235,13 @@ impl Drop for TaskScreenGuard {
     }
 }
 
-pub(super) fn duplicate_task_terminal_fd(fd: i32, context: &'static str) -> Result<File, CliError> {
+fn duplicate_task_terminal_fd(fd: i32, context: &'static str) -> Result<File, CliError> {
     let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
     let duplicate = dup(borrowed).map_err(tty_error(context))?;
     Ok(File::from(duplicate))
 }
 
-pub(super) fn pump_task_pty(
+fn pump_task_pty(
     terminal_input: &mut File,
     terminal_output: &mut File,
     master: OwnedFd,
@@ -384,7 +384,7 @@ pub(super) fn pump_task_pty(
     }
 }
 
-pub(super) fn append_recent_output(output: &mut Vec<u8>, bytes: &[u8]) {
+fn append_recent_output(output: &mut Vec<u8>, bytes: &[u8]) {
     output.extend_from_slice(bytes);
     if output.len() > ATTACH_OUTPUT_BUFFER_LIMIT {
         let excess = output.len() - ATTACH_OUTPUT_BUFFER_LIMIT;
@@ -392,7 +392,7 @@ pub(super) fn append_recent_output(output: &mut Vec<u8>, bytes: &[u8]) {
     }
 }
 
-pub(super) fn attach_client_exit(
+fn attach_client_exit(
     child: nix::unistd::Pid,
     output: Vec<u8>,
     attached_for: Duration,
@@ -414,9 +414,7 @@ pub(super) fn attach_client_exit(
     }))
 }
 
-pub(super) fn wait_for_attach_child_status(
-    child: nix::unistd::Pid,
-) -> Result<Option<WaitStatus>, CliError> {
+fn wait_for_attach_child_status(child: nix::unistd::Pid) -> Result<Option<WaitStatus>, CliError> {
     let started = Instant::now();
     loop {
         match waitpid(child, Some(WaitPidFlag::WNOHANG)) {
@@ -436,7 +434,7 @@ pub(super) fn wait_for_attach_child_status(
     }
 }
 
-pub(super) fn detach_task_child(
+fn detach_task_child(
     master: File,
     child: nix::unistd::Pid,
     open_new_task: bool,
@@ -446,12 +444,12 @@ pub(super) fn detach_task_child(
     Ok(PtyAttachResult::Detached { open_new_task })
 }
 
-pub(super) fn request_task_child_exit(child: nix::unistd::Pid) -> Result<(), CliError> {
+fn request_task_child_exit(child: nix::unistd::Pid) -> Result<(), CliError> {
     let _ = kill(child, Signal::SIGHUP);
     wait_for_task_child_exit(child)
 }
 
-pub(super) fn wait_for_task_child_exit(child: nix::unistd::Pid) -> Result<(), CliError> {
+fn wait_for_task_child_exit(child: nix::unistd::Pid) -> Result<(), CliError> {
     let started = Instant::now();
     let mut sent_terminate = false;
     let mut sent_kill = false;
@@ -568,7 +566,7 @@ impl PreparedTaskCommand {
     }
 }
 
-pub(super) fn command_needs_detached_tmux_environment(command: &CommandSpec) -> bool {
+fn command_needs_detached_tmux_environment(command: &CommandSpec) -> bool {
     command.program == "tmux"
         && command
             .args
@@ -577,8 +575,8 @@ pub(super) fn command_needs_detached_tmux_environment(command: &CommandSpec) -> 
 }
 
 pub(super) struct TtyTermiosGuard {
-    pub(super) tty: File,
-    pub(super) original: Termios,
+    tty: File,
+    original: Termios,
 }
 
 impl Drop for TtyTermiosGuard {
@@ -591,14 +589,14 @@ pub(super) fn tty_error(context: &'static str) -> impl FnOnce(nix::errno::Errno)
     move |error| CliError::CommandFailed(format!("{context}: {error}"))
 }
 
-pub(super) fn io_error(context: &'static str) -> impl FnOnce(io::Error) -> CliError {
+fn io_error(context: &'static str) -> impl FnOnce(io::Error) -> CliError {
     move |error| CliError::CommandFailed(format!("{context}: {error}"))
 }
 
-pub(super) fn pty_was_closed(error: &io::Error) -> bool {
+fn pty_was_closed(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::UnexpectedEof || error.raw_os_error() == Some(nix::libc::EIO)
 }
 
-pub(super) fn exit_child_after_exec_failure() -> ! {
+fn exit_child_after_exec_failure() -> ! {
     unsafe { nix::libc::_exit(127) }
 }

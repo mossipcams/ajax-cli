@@ -615,6 +615,7 @@ Before release-sensitive changes, run the strongest applicable local checks:
 ```sh
 cargo fmt --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
+npm run rust:fallow
 cargo nextest run --all-features
 cargo test --doc
 npm run web:check

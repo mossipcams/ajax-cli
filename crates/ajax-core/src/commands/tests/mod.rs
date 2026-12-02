@@ -27,7 +27,7 @@ pub(super) use proptest::prelude::*;
 pub(super) use rstest::rstest;
 pub(super) use std::cell::Cell;
 
-pub(super) fn context_with_tasks() -> CommandContext<InMemoryRegistry> {
+fn context_with_tasks() -> CommandContext<InMemoryRegistry> {
     let config = Config {
         repos: vec![
             ManagedRepo::new("web", "/Users/matt/projects/web", "main"),
@@ -56,7 +56,7 @@ pub(super) fn context_with_tasks() -> CommandContext<InMemoryRegistry> {
 }
 
 #[derive(Default)]
-pub(super) struct CountingRegistry {
+struct CountingRegistry {
     inner: InMemoryRegistry,
     list_tasks_calls: Cell<u32>,
 }
@@ -162,7 +162,7 @@ impl Registry for CountingRegistry {
     }
 }
 
-pub(super) fn counting_context_with_tasks() -> CommandContext<CountingRegistry> {
+fn counting_context_with_tasks() -> CommandContext<CountingRegistry> {
     let context = context_with_tasks();
     CommandContext::new(
         context.config,
@@ -170,7 +170,7 @@ pub(super) fn counting_context_with_tasks() -> CommandContext<CountingRegistry> 
     )
 }
 
-pub(super) fn context_with_cleanable_task() -> CommandContext<InMemoryRegistry> {
+fn context_with_cleanable_task() -> CommandContext<InMemoryRegistry> {
     let mut context = context_with_tasks();
     let task_id = TaskId::new("task-1");
     let task = context.registry.get_task(&task_id).cloned().unwrap();
@@ -198,7 +198,7 @@ pub(super) fn context_with_cleanable_task() -> CommandContext<InMemoryRegistry> 
     context
 }
 
-pub(super) fn context_with_test_command() -> CommandContext<InMemoryRegistry> {
+fn context_with_test_command() -> CommandContext<InMemoryRegistry> {
     let mut context = context_with_tasks();
     context.config.test_commands = vec![TestCommand::new("web", "cargo test")];
     context
@@ -236,7 +236,7 @@ pub(super) fn output(status_code: i32, stdout: &str) -> CommandOutput {
     }
 }
 
-pub(super) fn shell_words(command: &str) -> Vec<String> {
+fn shell_words(command: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut current = String::new();
     let mut chars = command.chars().peekable();

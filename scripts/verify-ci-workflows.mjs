@@ -296,6 +296,9 @@ function verifyCi(ci, fail, root) {
   if (!rustLintSteps.includes("cargo clippy --locked")) {
     fail("ci.yml rust-lint job must run cargo clippy --locked.");
   }
+  if (!rustLintSteps.includes("rust:fallow")) {
+    fail("ci.yml rust-lint job must run npm run rust:fallow.");
+  }
 
   const rustTestSteps = JSON.stringify(jobs["rust-test"]?.steps ?? []);
   if (!rustTestSteps.includes("cargo nextest run --all-features")) {

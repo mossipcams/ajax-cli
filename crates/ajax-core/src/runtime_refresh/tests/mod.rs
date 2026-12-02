@@ -28,7 +28,7 @@ pub(super) use crate::{
     },
 };
 
-pub(super) struct ObsSource {
+struct ObsSource {
     observations: Vec<StatusObservation>,
     liveness: Option<ProcessLiveness>,
 }
@@ -47,7 +47,7 @@ impl ObsSource {
     }
 }
 
-pub(super) fn lifecycle_obs(kind: ActivityKind, age_secs: u64, ttl_secs: u64) -> StatusObservation {
+fn lifecycle_obs(kind: ActivityKind, age_secs: u64, ttl_secs: u64) -> StatusObservation {
     let observed_at = SystemTime::now() - Duration::from_secs(age_secs);
     StatusObservation {
         source: ObservationSource::ProviderLifecycle,
@@ -60,7 +60,7 @@ pub(super) fn lifecycle_obs(kind: ActivityKind, age_secs: u64, ttl_secs: u64) ->
     }
 }
 
-pub(super) fn exit_obs(kind: ActivityKind, age_secs: u64) -> StatusObservation {
+fn exit_obs(kind: ActivityKind, age_secs: u64) -> StatusObservation {
     let observed_at = SystemTime::now() - Duration::from_secs(age_secs);
     StatusObservation {
         source: ObservationSource::ProcessExit,
@@ -73,14 +73,14 @@ pub(super) fn exit_obs(kind: ActivityKind, age_secs: u64) -> StatusObservation {
     }
 }
 
-pub(super) const BASE_BRANCH: &str = "main";
-pub(super) const REPO_NAME: &str = "web";
+const BASE_BRANCH: &str = "main";
+const REPO_NAME: &str = "web";
 pub(super) const REPO_PATH: &str = "/Users/matt/projects/web";
 pub(super) const TASK_BRANCH: &str = "ajax/fix-login";
-pub(super) const TASK_ID: &str = "task-1";
-pub(super) const TASK_SESSION: &str = "ajax-web-fix-login";
-pub(super) const TASK_WORKTREE: &str = "/tmp/worktrees/web-fix-login";
-pub(super) const TASK_WINDOW: &str = "task";
+const TASK_ID: &str = "task-1";
+const TASK_SESSION: &str = "ajax-web-fix-login";
+const TASK_WORKTREE: &str = "/tmp/worktrees/web-fix-login";
+const TASK_WINDOW: &str = "task";
 
 impl AgentStatusSource for ObsSource {
     fn observations_for_task(&self, _task_id: &TaskId) -> Vec<StatusObservation> {
@@ -93,7 +93,7 @@ impl AgentStatusSource for ObsSource {
 }
 
 #[derive(Default)]
-pub(super) struct RuntimeRefreshRunner;
+struct RuntimeRefreshRunner;
 
 impl CommandRunner for RuntimeRefreshRunner {
     fn run(&mut self, command: &CommandSpec) -> Result<CommandOutput, CommandRunError> {
@@ -107,7 +107,7 @@ impl CommandRunner for RuntimeRefreshRunner {
     }
 }
 
-pub(super) fn runtime_stdout(args: &[String]) -> &'static str {
+fn runtime_stdout(args: &[String]) -> &'static str {
     match arg(args, 0) {
         "list-sessions" => "ajax-web-fix-login\n",
         "-C" if git_worktree_list(args) => {
@@ -124,14 +124,14 @@ pub(super) fn arg(args: &[String], index: usize) -> &str {
     args.get(index).map(String::as_str).unwrap_or_default()
 }
 
-pub(super) fn git_worktree_list(args: &[String]) -> bool {
+fn git_worktree_list(args: &[String]) -> bool {
     arg(args, 1) == REPO_PATH
         && arg(args, 2) == "worktree"
         && arg(args, 3) == "list"
         && arg(args, 4) == "--porcelain"
 }
 
-pub(super) fn git_branch_list(args: &[String]) -> bool {
+fn git_branch_list(args: &[String]) -> bool {
     arg(args, 1) == REPO_PATH
         && arg(args, 2) == "branch"
         && arg(args, 3) == "--format=%(refname:short)"
@@ -186,7 +186,7 @@ pub(super) fn task_fixture() -> Task {
     )
 }
 
-pub(super) fn clean_git_status() -> GitStatus {
+fn clean_git_status() -> GitStatus {
     GitStatus {
         worktree_exists: true,
         branch_exists: true,
@@ -203,7 +203,7 @@ pub(super) fn clean_git_status() -> GitStatus {
 }
 
 #[derive(Default)]
-pub(super) struct HealthyRefreshRunner {
+struct HealthyRefreshRunner {
     commands: Vec<CommandSpec>,
 }
 
@@ -224,7 +224,7 @@ impl CommandRunner for HealthyRefreshRunner {
 }
 
 #[derive(Default)]
-pub(super) struct CountingRegistry {
+struct CountingRegistry {
     inner: InMemoryRegistry,
     list_tasks_calls: Cell<u32>,
     get_task_calls: Cell<u32>,
@@ -337,7 +337,7 @@ impl Registry for CountingRegistry {
     }
 }
 
-pub(super) fn context_with_unchanged_running_task() -> CommandContext<InMemoryRegistry> {
+fn context_with_unchanged_running_task() -> CommandContext<InMemoryRegistry> {
     let mut context = context_with_active_task();
     let task = context
         .registry
@@ -360,7 +360,7 @@ pub(super) fn context_with_unchanged_running_task() -> CommandContext<InMemoryRe
     context
 }
 
-pub(super) fn seed_fresh_ci_probe<R: Registry>(context: &mut CommandContext<R>) {
+fn seed_fresh_ci_probe<R: Registry>(context: &mut CommandContext<R>) {
     let now = unix_seconds_for_test(SystemTime::now()).to_string();
     let task_ids = context
         .registry
@@ -378,7 +378,7 @@ pub(super) fn seed_fresh_ci_probe<R: Registry>(context: &mut CommandContext<R>) 
     }
 }
 
-pub(super) fn context_with_task_for_missing_session() -> CommandContext<CountingRegistry> {
+fn context_with_task_for_missing_session() -> CommandContext<CountingRegistry> {
     let config = Config {
         repos: vec![ManagedRepo::new(REPO_NAME, REPO_PATH, BASE_BRANCH)],
         ..Config::default()
@@ -394,7 +394,7 @@ pub(super) fn context_with_task_for_missing_session() -> CommandContext<Counting
     CommandContext::new(config, CountingRegistry::from_registry(registry))
 }
 
-pub(super) fn context_with_teardown_incomplete_task() -> CommandContext<CountingRegistry> {
+fn context_with_teardown_incomplete_task() -> CommandContext<CountingRegistry> {
     let mut context = context_with_task_for_missing_session();
     let task = context
         .registry
@@ -415,7 +415,7 @@ pub(super) fn context_with_teardown_incomplete_task() -> CommandContext<Counting
 }
 
 #[derive(Default)]
-pub(super) struct MissingSessionRunner {
+struct MissingSessionRunner {
     commands: Vec<CommandSpec>,
 }
 
@@ -440,7 +440,7 @@ impl CommandRunner for MissingSessionRunner {
 }
 
 #[derive(Default)]
-pub(super) struct OrphanRecoveryRunner {
+struct OrphanRecoveryRunner {
     commands: Vec<CommandSpec>,
     sessions_output: Option<String>,
 }
@@ -485,7 +485,7 @@ mod suite_3;
 mod suite_4;
 
 #[derive(Default)]
-pub(super) struct GitSkippingRunner {
+struct GitSkippingRunner {
     commands: Vec<CommandSpec>,
 }
 
@@ -506,7 +506,7 @@ impl CommandRunner for GitSkippingRunner {
 }
 
 #[derive(Default)]
-pub(super) struct CiChecksRunner {
+struct CiChecksRunner {
     commands: Vec<CommandSpec>,
     gh_stdout: String,
     gh_stderr: String,
@@ -550,17 +550,17 @@ impl CommandRunner for CiChecksRunner {
     }
 }
 
-pub(super) fn ci_failed_stdout(check_name: &str) -> String {
+fn ci_failed_stdout(check_name: &str) -> String {
     format!(r#"[{{"name":"{check_name}","state":"FAILURE","link":"x"}}]"#)
 }
 
-pub(super) fn unix_seconds_for_test(time: SystemTime) -> u64 {
+fn unix_seconds_for_test(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
 }
 
-pub(super) fn task_with_live(kind: LiveStatusKind, summary: &str) -> Task {
+fn task_with_live(kind: LiveStatusKind, summary: &str) -> Task {
     let mut task = task_fixture();
     task.lifecycle_status = LifecycleStatus::Active;
     task.git_status = Some(clean_git_status());
@@ -575,11 +575,11 @@ pub(super) fn task_with_live(kind: LiveStatusKind, summary: &str) -> Task {
     task
 }
 
-pub(super) const CLAUDE_PERMISSION_MENU: &str =
+const CLAUDE_PERMISSION_MENU: &str =
     "Do you want to proceed?\n\n❯ 1. Yes\n  2. No\n\nEsc to cancel";
 
 #[derive(Default)]
-pub(super) struct PermissionMenuRunner {
+struct PermissionMenuRunner {
     commands: Vec<CommandSpec>,
 }
 

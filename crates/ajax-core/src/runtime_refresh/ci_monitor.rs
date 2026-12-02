@@ -218,7 +218,7 @@ fn refresh_merge_conflict(
     store_state(task, &state);
 }
 
-pub(crate) fn checks_due(state: &CiMonitorState, now: u64) -> bool {
+fn checks_due(state: &CiMonitorState, now: u64) -> bool {
     if state.status == CiAttemptStatus::Unobserved && state.last_check_probe_at.is_none() {
         return true;
     }

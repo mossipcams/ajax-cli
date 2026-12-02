@@ -29,7 +29,7 @@ use super::sandbox::axum_task_sandbox_get;
 
 pub(crate) const AJAX_FOREGROUND_HEADER: &str = "x-ajax-foreground";
 
-pub(crate) fn request_marks_foreground_presence(headers: &HeaderMap) -> bool {
+fn request_marks_foreground_presence(headers: &HeaderMap) -> bool {
     headers
         .get(AJAX_FOREGROUND_HEADER)
         .and_then(|value| value.to_str().ok())
@@ -137,7 +137,7 @@ where
 /// the lane while this refresh is in flight; only brief session writes can, and
 /// a probe whose base revision moved because of one is discarded and redone by
 /// the next poll.
-pub(crate) fn refresh_cockpit_and_cache_locked<C, B>(
+fn refresh_cockpit_and_cache_locked<C, B>(
     state: &WebAppState<C, B>,
     tier: RefreshTier,
     deliver_notifications: bool,
@@ -354,7 +354,7 @@ where
     changed
 }
 
-pub(crate) async fn axum_task_detail<C, B>(
+async fn axum_task_detail<C, B>(
     State(state): State<WebAppState<C, B>>,
     handle: String,
 ) -> AxumResponse
@@ -480,7 +480,7 @@ fn transcript_origin_allowed(headers: &HeaderMap) -> bool {
     origin_authority(origin).is_some_and(|authority| authority.eq_ignore_ascii_case(host))
 }
 
-pub(crate) async fn axum_task_session_transcript<C, B>(
+async fn axum_task_session_transcript<C, B>(
     State(state): State<WebAppState<C, B>>,
     handle: String,
     req: AxumRequest,
@@ -549,7 +549,7 @@ where
     )
 }
 
-pub(crate) async fn axum_task_session_image<C, B>(
+async fn axum_task_session_image<C, B>(
     State(state): State<WebAppState<C, B>>,
     handle: String,
     file_name: String,
@@ -643,7 +643,7 @@ fn invalid_query_param_response(key: &str) -> AxumResponse {
     )
 }
 
-pub(crate) async fn axum_task_pull_requests<C, B>(
+async fn axum_task_pull_requests<C, B>(
     State(state): State<WebAppState<C, B>>,
     handle: String,
 ) -> AxumResponse
@@ -701,7 +701,7 @@ where
     response.into_axum_response()
 }
 
-pub(crate) async fn axum_task_diff<C, B>(
+async fn axum_task_diff<C, B>(
     State(state): State<WebAppState<C, B>>,
     handle: String,
     req: AxumRequest,

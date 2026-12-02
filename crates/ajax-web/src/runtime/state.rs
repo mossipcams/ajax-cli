@@ -42,8 +42,8 @@ use std::{
 pub(crate) const COCKPIT_REFRESH_CACHE_TTL: Duration = Duration::from_millis(750);
 pub(crate) const BROWSER_CONNECTED_TTL: Duration = Duration::from_secs(45);
 pub(crate) const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-pub(crate) const MAX_COMPLETED_OPERATIONS: usize = 128;
-pub(crate) const SESSION_MODEL_PERSIST_RUNTIME_ERROR: &str =
+const MAX_COMPLETED_OPERATIONS: usize = 128;
+const SESSION_MODEL_PERSIST_RUNTIME_ERROR: &str =
     "Could not save the session model. Try again in a moment.";
 const CONTROL_LANE_BUSY_ERROR: &str = "control lane busy; session activity report deferred";
 const SESSION_ATTACH_ATTEMPTS: usize = 2;
@@ -63,7 +63,7 @@ pub(crate) fn deferred_activity_pending(
     }
 }
 
-pub(crate) fn moonshine_provider_from_config(config: &Config) -> Arc<Mutex<MoonshineProvider>> {
+fn moonshine_provider_from_config(config: &Config) -> Arc<Mutex<MoonshineProvider>> {
     Arc::new(Mutex::new(MoonshineProvider::new(
         config.stt.provider_command.clone(),
         config.stt.max_buffered_audio_ms,
@@ -81,7 +81,7 @@ pub struct WebAppState<C, B> {
     pub(crate) push: Arc<PushHub>,
     pub(crate) browser_session: Arc<BrowserSession>,
     pub(crate) cloudflare_access: Arc<Option<CloudflareAccessConfig>>,
-    pub(crate) last_browser_cockpit_at: Arc<Mutex<Option<Instant>>>,
+    last_browser_cockpit_at: Arc<Mutex<Option<Instant>>>,
     pub(crate) dev_deploy: Arc<dev_deploy::SharedDevDeploySlot>,
     pub(crate) stt_provider: Arc<Mutex<MoonshineProvider>>,
     pub(crate) stt_finalization_timeout_ms: u64,

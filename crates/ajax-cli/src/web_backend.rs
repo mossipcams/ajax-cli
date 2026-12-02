@@ -37,17 +37,15 @@ use crate::{
 };
 
 #[cfg(test)]
-pub(crate) type HttpResponse = runtime::Response;
+type HttpResponse = runtime::Response;
 
 #[cfg(test)]
-pub(crate) fn cockpit_json(
-    context: &CommandContext<InMemoryRegistry>,
-) -> Result<String, serde_json::Error> {
+fn cockpit_json(context: &CommandContext<InMemoryRegistry>) -> Result<String, serde_json::Error> {
     web_cockpit::browser_cockpit_json(context)
 }
 
 #[cfg(test)]
-pub(crate) fn handle_http_request(
+fn handle_http_request(
     method: &str,
     path: &str,
     body: &str,
@@ -66,7 +64,7 @@ pub(crate) fn handle_http_request(
 }
 
 #[cfg(test)]
-pub(crate) fn handle_http_request_with_runner_and_paths(
+fn handle_http_request_with_runner_and_paths(
     method: &str,
     path: &str,
     body: &str,

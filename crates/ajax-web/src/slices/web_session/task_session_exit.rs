@@ -12,7 +12,7 @@ use crate::adapters::web_session_store::prompt_ledger::{
 };
 
 pub(super) const ACP_PROCESS_EXITED: &str = "ACP process exited";
-pub(super) const AGENT_PROCESS_EXITED: &str = "Agent process exited";
+const AGENT_PROCESS_EXITED: &str = "Agent process exited";
 
 pub(super) fn is_acp_exit_error(event: &SessionServerEvent) -> bool {
     matches!(
@@ -41,7 +41,7 @@ pub(super) fn persist_prompt_ledger(state: &TaskSessionState) -> Result<(), Sess
     .map_err(|error| SessionError::persist(format!("failed to persist prompt ownership: {error}")))
 }
 
-pub(super) fn persist_ledger_update(
+fn persist_ledger_update(
     state: &mut TaskSessionState,
     update: impl FnOnce(&mut PromptLedger),
 ) -> Result<(), SessionError> {
@@ -538,7 +538,7 @@ fn dispatch_shim_offset(state: &TaskSessionState) -> Option<u64> {
         .and_then(session_shim::spawn::log_offset)
 }
 
-pub(super) fn dispatch_queued_prompt(
+fn dispatch_queued_prompt(
     state: &mut TaskSessionState,
     next: &super::QueuedPrompt,
 ) -> Result<(), SessionError> {

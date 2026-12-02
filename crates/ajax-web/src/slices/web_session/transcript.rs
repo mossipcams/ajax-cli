@@ -5,7 +5,7 @@ use std::{collections::HashSet, time::Duration};
 
 pub(crate) const MAX_IDLE_SESSIONS: usize = 8;
 
-pub(crate) const IDLE_RELEASE_GRACE: Duration = Duration::from_secs(15 * 60);
+const IDLE_RELEASE_GRACE: Duration = Duration::from_secs(15 * 60);
 
 pub(crate) fn idle_release_grace() -> Duration {
     #[cfg(test)]

@@ -15,7 +15,7 @@ fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
-pub(crate) fn skill_search_roots(home: &Path) -> Vec<PathBuf> {
+fn skill_search_roots(home: &Path) -> Vec<PathBuf> {
     let mut roots = vec![
         home.join(".codex").join("skills"),
         home.join(".cursor").join("skills-cursor"),

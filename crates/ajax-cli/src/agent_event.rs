@@ -17,7 +17,7 @@ use crate::{agent_runtime, CliError};
 static EVENT_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct CanonicalAgentEvent {
+struct CanonicalAgentEvent {
     pub kind: CanonicalEventKind,
     pub detail: Option<CanonicalEventDetail>,
 }
@@ -124,7 +124,7 @@ pub(crate) fn run_agent_event(
     Ok(AgentEventOutcome::Appended)
 }
 
-pub(crate) fn translate_native_event(
+fn translate_native_event(
     client: &str,
     event: &str,
     payload: &serde_json::Value,
@@ -442,7 +442,7 @@ fn read_agent_event_identity() -> Option<AgentEventIdentity> {
     })
 }
 
-pub(crate) fn resolve_agent_event_identity(
+fn resolve_agent_event_identity(
     client: &str,
     payload: &serde_json::Value,
 ) -> Option<AgentEventIdentity> {
@@ -516,7 +516,7 @@ fn cwd_index_entry_to_identity(entry: agent_runtime::CwdIndexEntry) -> AgentEven
     }
 }
 
-pub(crate) fn resolve_cursor_identity(
+fn resolve_cursor_identity(
     project_dir: &str,
     _payload: &serde_json::Value,
     home: Option<&Path>,
@@ -547,7 +547,7 @@ fn cursor_identity_discovery_roots(
     roots
 }
 
-pub(crate) fn session_start_env_stdout(identity: &AgentEventIdentity) -> String {
+fn session_start_env_stdout(identity: &AgentEventIdentity) -> String {
     serde_json::json!({
         "env": {
             "AJAX_TASK_ID": identity.task_id,

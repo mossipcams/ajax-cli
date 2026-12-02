@@ -153,7 +153,7 @@ impl SessionActivityReporter {
         self.reduce_activity(now)
     }
 
-    pub(crate) fn turn_running(&self) -> bool {
+    fn turn_running(&self) -> bool {
         self.state.turn() == RootTurnState::Running
     }
 

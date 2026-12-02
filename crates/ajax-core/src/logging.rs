@@ -70,7 +70,7 @@ fn init_to_logs_dir_inner(logs_dir: &Path) -> Result<(), ()> {
     Ok(())
 }
 
-pub(crate) fn open_append_log(path: &Path) -> Option<std::fs::File> {
+fn open_append_log(path: &Path) -> Option<std::fs::File> {
     match OpenOptions::new().create(true).append(true).open(path) {
         Ok(file) => Some(file),
         Err(error) => {

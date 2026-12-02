@@ -70,7 +70,7 @@ impl SessionEvidence {
         }
     }
 
-    pub(super) fn note_activity_report_failure(&mut self, error: &SessionError) {
+    fn note_activity_report_failure(&mut self, error: &SessionError) {
         let message = activity_report_transcript_error(error);
         if self.activity_report_fault.as_deref() != Some(message.as_str()) {
             self.pending_activity_report_error_snapshot = true;
@@ -118,11 +118,7 @@ impl SessionEvidence {
     }
 
     #[cfg(test)]
-    pub(super) fn report_activity_for_event(
-        &mut self,
-        qualified_handle: &str,
-        event: &SessionServerEvent,
-    ) {
+    fn report_activity_for_event(&mut self, qualified_handle: &str, event: &SessionServerEvent) {
         self.report_activity_for_event_with_probe(qualified_handle, event, &mut || Some(false));
     }
 

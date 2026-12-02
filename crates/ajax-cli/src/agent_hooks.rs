@@ -24,7 +24,7 @@ pub(crate) fn run_agent_hooks_command(matches: &ArgMatches) -> Result<String, Cl
     }
 }
 
-pub(crate) fn install_agent_hooks(home: &Path) -> Result<String, CliError> {
+fn install_agent_hooks(home: &Path) -> Result<String, CliError> {
     let claude = install_claude_hooks(home)?;
     let codex = install_codex_hooks(home)?;
     let cursor = install_cursor_hooks(home)?;

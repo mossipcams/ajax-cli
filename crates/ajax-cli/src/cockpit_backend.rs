@@ -418,7 +418,7 @@ pub(crate) fn refresh_cockpit_snapshot<R: CommandRunner>(
     }
 }
 
-pub(crate) fn refresh_cockpit_snapshot_with_paths<R: CommandRunner>(
+fn refresh_cockpit_snapshot_with_paths<R: CommandRunner>(
     context: &mut CommandContext<InMemoryRegistry>,
     runner: &mut R,
     state_changed: &mut bool,
@@ -465,7 +465,7 @@ fn reload_cockpit_context_if_stale(
     Ok(true)
 }
 
-pub(crate) fn save_cockpit_state_to_sqlite(
+fn save_cockpit_state_to_sqlite(
     paths: &CliContextPaths,
     context: &CommandContext<InMemoryRegistry>,
     save_state: &mut crate::context::ContextSaveState,

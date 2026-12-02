@@ -38,7 +38,7 @@ pub(crate) fn prune_old_agent_images(
     );
 }
 
-pub(crate) fn stale_agent_image_refs(listing: &str, current_tag: &str) -> Vec<String> {
+fn stale_agent_image_refs(listing: &str, current_tag: &str) -> Vec<String> {
     let mut refs = Vec::new();
     for line in listing.lines() {
         let Some((refname, since)) = line.split_once('\t') else {

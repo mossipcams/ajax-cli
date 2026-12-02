@@ -51,7 +51,7 @@ pub(crate) struct AgentStatusFiles {
 }
 
 impl AgentStatusFiles {
-    pub(crate) fn from_runtime_cache(cache_dir: &Path) -> Self {
+    fn from_runtime_cache(cache_dir: &Path) -> Self {
         Self {
             events_dir: cache_dir.join("agent-events"),
             runtime_dir: cache_dir.join("agent-runtime"),
@@ -74,7 +74,7 @@ impl AgentStatusFiles {
     }
 
     #[cfg(test)]
-    pub(crate) fn from_dirs(events_dir: PathBuf, runtime_dir: PathBuf) -> Self {
+    fn from_dirs(events_dir: PathBuf, runtime_dir: PathBuf) -> Self {
         Self {
             events_dir,
             runtime_dir,
