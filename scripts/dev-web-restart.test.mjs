@@ -9,15 +9,16 @@ const script = readFileSync(
   "utf8",
 );
 
-test("default restart path rebuilds web then force-installs ajax-cli", () => {
+test("default restart path rebuilds web then force-installs ajax-cli into the slot", () => {
   assert.match(script, /rebuild_web\(\)/);
   assert.match(script, /npm --prefix "\$source_root" run web:build/);
   assert.match(script, /touch "\$embed_rs"/);
 
   assert.match(
     script,
-    /cargo install --path "\$SOURCE_ROOT\/crates\/ajax-cli" --locked --force/,
+    /cargo install --path "\$SOURCE_ROOT\/crates\/ajax-cli" --locked --root "\$RUN_DIR" --force/,
   );
+  assert.doesNotMatch(script, /--locked --force/);
 });
 
 test("worktree (Test in Dev) path also force-installs into the slot", () => {
@@ -59,10 +60,10 @@ test("stale pid file after tmux stop warns and continues", () => {
   assert.doesNotMatch(script, /refusing to stop pid-file process/);
 });
 
-test("failed default start restores previous ~/.cargo/bin/ajax-cli snapshot", () => {
-  assert.match(script, /CARGO_BIN_PREV/);
-  assert.match(script, /restore_previous_cargo_bin/);
-  assert.match(script, /Restoring previous ~\/\.cargo\/bin\/ajax-cli/);
+test("failed default start restores previous dev slot binary", () => {
+  assert.match(script, /mv -f "\$SLOT_BIN_PREV" "\$SLOT_BIN"/);
+  assert.match(script, /Restoring previous dev slot binary/);
+  assert.doesNotMatch(script, /CARGO_BIN_PREV|restore_previous_cargo_bin/);
 });
 
 test("first-time dedicated worktree reinstalls agent hooks", () => {
