@@ -408,6 +408,8 @@ mod tests;
 mod fake_acp_tests;
 
 #[cfg(test)]
+mod stop_escalation_tests;
+#[cfg(test)]
 mod task_session_adopt_tests;
 #[cfg(test)]
 mod task_session_restore_tests;

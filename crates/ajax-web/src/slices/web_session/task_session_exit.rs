@@ -715,6 +715,7 @@ pub(super) fn cancel(state: &mut TaskSessionState, keep_queue: bool) -> Result<(
     let cancelled = client.cancel().map_err(SessionError::protocol)?;
     if let Some(active) = state.prompts.active_prompt.as_mut() {
         active.mark_cancel_requested();
+        active.arm_stop_deadline(super::task_session_restart::STOP_GRACE);
     }
     let mut resolved = Vec::new();
     for request_id in cancelled.permissions {

@@ -570,3 +570,29 @@ fn claude_error_result_finishes_prompt_as_failed_1275() {
 
     assert!(!client.core().prompt_in_flight());
 }
+
+#[test]
+fn cancel_reaches_harness_during_sdk_initiated_turn() {
+    let client = spawn_client(None, None);
+    client
+        .core()
+        .begin_prompt(&text_blocks("WAKEUP go"))
+        .expect("begin_prompt");
+    collect_until_finished(&client);
+    assert!(!client.core().prompt_in_flight());
+
+    loop {
+        let event = client
+            .core()
+            .wait_event(TIMEOUT)
+            .expect("SDK-initiated turn streams");
+        if matches!(&event, AgentEvent::Native(NativeEvent::AgentText(_))) {
+            break;
+        }
+    }
+
+    client
+        .core()
+        .cancel()
+        .expect("Stop during an SDK-initiated turn must reach the harness");
+}

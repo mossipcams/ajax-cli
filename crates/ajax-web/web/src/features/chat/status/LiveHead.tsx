@@ -105,7 +105,7 @@ export default function LiveHead({
                 type="button"
                 className="session-head-stop"
                 data-testid="session-cancel"
-                disabled={stopping}
+                disabled={stopping || !view.connected}
                 onClick={handleStop}
               >
                 {stopping ? "Stopping…" : "Stop"}
@@ -148,7 +148,7 @@ export default function LiveHead({
               type="button"
               className="session-head-stop"
               data-testid="session-cancel"
-              disabled={stopping}
+              disabled={stopping || !view.connected}
               onClick={handleStop}
             >
               {stopping ? "Stopping…" : "Stop"}

@@ -266,6 +266,21 @@ describe("LiveHead stop control (#1709)", () => {
     expect(stop).toBeEnabled();
   });
 
+  it("disables Stop while reconnecting so a tap is never silently dropped", () => {
+    const onStop = vi.fn();
+    render(
+      <LiveHead
+        view={initialHeadViewForTests({ state: "working", tone: "running", hasActivity: true, connected: false })}
+        permission={null}
+        onStop={onStop}
+      />,
+    );
+    const stop = screen.getByTestId("session-cancel");
+    expect(stop).toBeDisabled();
+    fireEvent.click(stop);
+    expect(onStop).not.toHaveBeenCalled();
+  });
+
   it("shows Stopping… while composer stopping prop is true", () => {
     const onStop = vi.fn();
     render(

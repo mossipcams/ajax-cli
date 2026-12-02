@@ -6,6 +6,9 @@ use super::task_session_spawn;
 use super::{SessionActivity, SessionError, SessionServerEvent, TaskSessionDirectory};
 use crate::adapters::web_session_store::prompt_ledger::PromptPhase;
 use std::path::Path;
+use std::time::Duration;
+
+pub(super) const STOP_GRACE: Duration = Duration::from_secs(3);
 
 impl TaskSessionDirectory {
     pub(super) async fn restart_agent(
@@ -94,6 +97,27 @@ pub(super) async fn restart_child(
         state.evidence.report(&state.qualified_handle, activity);
     }
     Ok(resent)
+}
+
+pub(super) async fn force_stop_overdue_turn(state: &mut TaskSessionState) {
+    let overdue = state
+        .prompts
+        .active_prompt
+        .as_mut()
+        .is_some_and(|active| active.take_overdue_stop());
+    let Some(worktree) = state.worktree_path.clone().filter(|_| overdue) else {
+        return;
+    };
+    tracing::warn!(handle = %state.qualified_handle, "turn ignored Stop; restarting the agent");
+    let model = state.acp.model.clone();
+    let event = match task_session_spawn::respawn(state, &worktree, &model, true).await {
+        Ok(_) => host_note("The agent didn't stop, so Ajax restarted it.", state),
+        Err(error) => SessionServerEvent::Error {
+            message: error.to_string(),
+        },
+    };
+    let _ = state.append_to_log(vec![event]);
+    try_dispatch_next_if_idle(state);
 }
 
 fn in_flight_prompt(state: &TaskSessionState) -> Option<InFlightPrompt> {
