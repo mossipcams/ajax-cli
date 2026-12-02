@@ -1097,11 +1097,22 @@ service worker, or offline cache. Safe standalone metadata
 (`apple-mobile-web-app-*`, theme-color) remains so operators can optionally Add
 to Home Screen for Declarative Web Push. The one icon, `/icons/apple-touch-icon.png`
 (source `web/public/icons/`, copied by Vite to `dist/icons/`), exists only for
-Home Screen. `/app.js`, `/app.css`, `/terminal.js`, and the icon are served with
+Home Screen. The shell loads `app.js` and `app.css` from a per-build directory,
+`/v/<app_version>/`, served with `Cache-Control: public, max-age=31536000,
+immutable`. `app_version` hashes every embedded asset, so the URL changes with
+the bytes and no cache layer (WebKit memory or disk cache, Cloudflare edge) can
+pair a fresh shell with a previous build's bundle. A directory, not a query
+string, keeps one module graph: `app.js` and `terminal.js` import each other by
+relative specifier, which resolves inside the same `/v/<app_version>/`
+directory with no bundle rewriting. The PR #595 and #633 `?v=` query strings
+split that graph because relative imports do not inherit a query. A request for
+another build's directory returns 404 rather than pairing an old `app.js` with
+a new `terminal.js`; the deferred terminal import reloads the document into the
+current build when that happens. The bare `/app.js`, `/app.css`,
+`/terminal.js`, and the icon remain for shells loaded before this layout, with
 `Cache-Control: no-cache` and weak `ETag: W/"<app_version>"`, returning 304 on
-`If-None-Match`. Their URLs stay bare (no `?v=`, no hashed names, no
-`immutable`) because of the PR #595 duplicate-React regression. The shell `/`
-and `/api/*` stay `no-store`. The browser shell must remain a live
+`If-None-Match`. The shell `/` and `/api/*` stay `no-store`, so the
+`ajax-app-version` meta tag always names the build the page is running. The browser shell must remain a live
 same-origin client for the host-native backend.
 
 Web Cockpit syncs server-authoritative Cockpit projections, not browser-owned

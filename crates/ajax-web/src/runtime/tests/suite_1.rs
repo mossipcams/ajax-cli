@@ -9,6 +9,7 @@ fn axum_api_access_policy_classifies_public_and_protected_routes() {
         ("GET", "/index.html"),
         ("GET", "/app.js"),
         ("GET", "/terminal.js"),
+        ("GET", "/v/0.0.0-0000000000000000/app.js"),
         ("GET", "/api/health"),
         ("POST", "/api/session"),
     ] {
@@ -341,39 +342,58 @@ async fn static_shell_assets_revalidate_with_if_none_match() {
 }
 
 #[tokio::test]
-async fn shell_uses_bare_static_asset_urls() {
+async fn shell_loads_assets_from_an_immutable_build_directory() {
     let context = CommandContext::new(Config::default(), InMemoryRegistry::default());
     let (_state, _cookie, app) =
         app_with(context, TestBridge::default(), "axum-static-version-urls");
+    let version = crate::slices::install::app_version();
 
     let shell_body = to_bytes(get_public(&app, "/").await.into_body(), usize::MAX)
         .await
         .unwrap();
     let shell = std::str::from_utf8(&shell_body).unwrap();
     assert!(
-        shell.contains("src=\"/app.js\""),
-        "shell must load app.js at a bare URL"
+        shell.contains(&format!("src=\"/v/{version}/app.js\"")),
+        "shell must load app.js from the build directory"
     );
     assert!(
-        shell.contains("href=\"/app.css\""),
-        "shell must load app.css at a bare URL"
+        shell.contains(&format!("href=\"/v/{version}/app.css\"")),
+        "shell must load app.css from the build directory"
     );
     assert!(
-        !shell.contains("src=\"/app.js?"),
-        "shell must not cache-bust app.js with a query string"
-    );
-    assert!(
-        !shell.contains("href=\"/app.css?"),
-        "shell must not cache-bust app.css with a query string"
+        !shell.contains("?v="),
+        "shell must not cache-bust with a query string"
     );
 
-    let app_js_body = to_bytes(get_public(&app, "/app.js").await.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    for file in ["app.js", "app.css", "terminal.js"] {
+        let path = format!("/v/{version}/{file}");
+        let response = get_public(&app, &path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(
+            response.headers()["cache-control"],
+            "public, max-age=31536000, immutable",
+            "{path}"
+        );
+        let stale = get_public(&app, &format!("/v/0.0.0-0000000000000000/{file}")).await;
+        assert_eq!(
+            stale.status(),
+            StatusCode::NOT_FOUND,
+            "old build {file} must 404"
+        );
+    }
+
+    let app_js_body = to_bytes(
+        get_public(&app, &format!("/v/{version}/app.js"))
+            .await
+            .into_body(),
+        usize::MAX,
+    )
+    .await
+    .unwrap();
     let app_js = std::str::from_utf8(&app_js_body).unwrap();
     assert!(
         app_js.contains("import(\"./terminal.js\")"),
-        "app.js must keep the deferred terminal.js import at a bare URL"
+        "app.js must keep the relative terminal.js import so it resolves inside /v/<version>/"
     );
     for versioned_edge in [
         "\"./app.js?v=",

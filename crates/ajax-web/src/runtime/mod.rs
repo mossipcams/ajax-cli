@@ -32,9 +32,9 @@ use tower_http::compression::CompressionLayer;
 pub use crate::adapters::http::Response;
 
 use crate::adapters::http::{
-    html_response, json_response, json_value_response, matches_if_none_match,
-    not_modified_response, response_from_web_error, revalidating_asset_response,
-    text_axum_response, weak_etag,
+    html_response, immutable_asset_response, json_response, json_value_response,
+    matches_if_none_match, not_modified_response, response_from_web_error,
+    revalidating_asset_response, text_axum_response, weak_etag,
 };
 
 mod bridge;
@@ -82,6 +82,7 @@ where
         .route("/app.css", get(axum_app_css))
         .route("/app.js", get(axum_app_js))
         .route("/terminal.js", get(axum_terminal_js))
+        .route("/v/{version}/{file}", get(axum_versioned_asset))
         .route("/icons/apple-touch-icon.png", get(axum_apple_touch_icon))
         .route("/api/health", get(axum_health))
         .route("/api/session", post(axum_browser_session::<C, B>))
@@ -425,6 +426,15 @@ async fn axum_app_js(headers: HeaderMap) -> AxumResponse {
 
 async fn axum_terminal_js(headers: HeaderMap) -> AxumResponse {
     static_asset_response("/terminal.js", &headers)
+}
+
+async fn axum_versioned_asset(
+    axum::extract::Path((version, file)): axum::extract::Path<(String, String)>,
+) -> AxumResponse {
+    match install::versioned_static_asset(&version, &file) {
+        Some(asset) => immutable_asset_response(asset.content_type, asset.body.to_vec()),
+        None => text_axum_response(404, "not found"),
+    }
 }
 
 async fn axum_apple_touch_icon(headers: HeaderMap) -> AxumResponse {

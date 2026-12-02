@@ -179,6 +179,15 @@ pub fn revalidating_asset_response(
     response
 }
 
+pub fn immutable_asset_response(content_type: &'static str, body: Vec<u8>) -> AxumResponse {
+    let mut response = bytes_axum_response(200, content_type, body);
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    response
+}
+
 pub fn not_modified_response(etag: &str) -> AxumResponse {
     let mut response = (StatusCode::NOT_MODIFIED, Vec::<u8>::new()).into_response();
     insert_etag(&mut response, etag);

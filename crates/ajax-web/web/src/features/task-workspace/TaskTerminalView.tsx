@@ -1,10 +1,16 @@
 import { lazy, Suspense, useRef } from "react";
 import type { BrowserCockpitView, BrowserTaskDetail } from "@/shared/lib/types";
 import { useSwipePageTransition } from "@/shared/hooks/useSwipePageTransition";
+import { reloadCockpitDocument } from "@/shared/lib/reloadCockpitDocument";
 import { ActionBar, visibleTaskActions } from "@/features/task/public";
 import TaskWorkspaceHeader from "./TaskWorkspaceHeader";
 
-const TaskTerminal = lazy(() => import("@/features/terminal/TaskTerminal"));
+const TaskTerminal = lazy(() =>
+  import("@/features/terminal/TaskTerminal").catch((error: unknown) => {
+    if (reloadCockpitDocument()) return new Promise<never>(() => {});
+    throw error;
+  }),
+);
 
 interface Props {
   detail: BrowserTaskDetail;

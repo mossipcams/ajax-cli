@@ -16,6 +16,15 @@ pub fn browser_shell_html() -> String {
             1,
         );
     }
+    html = html
+        .replace(
+            "src=\"/app.js\"",
+            &format!("src=\"{}\"", versioned_asset_path("app.js")),
+        )
+        .replace(
+            "href=\"/app.css\"",
+            &format!("href=\"{}\"", versioned_asset_path("app.css")),
+        );
     html = html.replace(
         "<title>Ajax Cockpit</title>",
         &format!("<title>Ajax Cockpit {version}</title>"),
@@ -53,6 +62,21 @@ pub fn app_version() -> &'static str {
     })
 }
 
+pub const VERSIONED_ASSET_PREFIX: &str = "/v/";
+
+const VERSIONED_ASSET_FILES: [&str; 3] = ["app.js", "app.css", "terminal.js"];
+
+pub fn versioned_asset_path(file: &str) -> String {
+    format!("{VERSIONED_ASSET_PREFIX}{}/{file}", app_version())
+}
+
+pub fn versioned_static_asset(version: &str, file: &str) -> Option<StaticAsset> {
+    if version != app_version() || !VERSIONED_ASSET_FILES.contains(&file) {
+        return None;
+    }
+    static_asset(&format!("/{file}"))
+}
+
 pub fn static_asset(path: &str) -> Option<StaticAsset> {
     match path {
         "/app.css" => Some(StaticAsset {
@@ -77,7 +101,34 @@ pub fn static_asset(path: &str) -> Option<StaticAsset> {
 
 #[cfg(test)]
 mod tests {
-    use super::{app_version, browser_shell_html, shell_version_from_assets, static_asset};
+    use super::{
+        app_version, browser_shell_html, shell_version_from_assets, static_asset,
+        versioned_asset_path, versioned_static_asset,
+    };
+
+    #[test]
+    fn shell_loads_entry_assets_from_the_build_directory() {
+        let shell = browser_shell_html();
+        let version = app_version();
+        assert!(shell.contains(&format!("src=\"/v/{version}/app.js\"")));
+        assert!(shell.contains(&format!("href=\"/v/{version}/app.css\"")));
+        assert!(!shell.contains("src=\"/app.js\""));
+        assert!(!shell.contains("href=\"/app.css\""));
+        assert!(!shell.contains("?v="));
+    }
+
+    #[test]
+    fn versioned_assets_resolve_only_for_the_embedded_build() {
+        let version = app_version();
+        for file in ["app.js", "app.css", "terminal.js"] {
+            let asset = versioned_static_asset(version, file).expect(file);
+            assert_eq!(asset.body, static_asset(&format!("/{file}")).unwrap().body);
+            assert_eq!(versioned_asset_path(file), format!("/v/{version}/{file}"));
+            assert!(versioned_static_asset("0.0.0-0000000000000000", file).is_none());
+        }
+        assert!(versioned_static_asset(version, "icons/apple-touch-icon.png").is_none());
+        assert!(versioned_static_asset(version, "../app.js").is_none());
+    }
 
     #[test]
     fn assets_adapter_embeds_browser_shell() {
