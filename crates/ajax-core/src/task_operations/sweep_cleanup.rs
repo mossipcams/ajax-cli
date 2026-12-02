@@ -68,7 +68,7 @@ pub fn execute_sweep_cleanup_operation<R: Registry>(
                     CommandError::CommandRun(CommandRunError::NonZeroExit {
                         program: command.program.clone(),
                         status_code: output.status_code,
-                        stderr: output.stderr.clone(),
+                        stderr: output.stderr,
                         cwd: command.cwd.clone(),
                     }),
                     state_changed,

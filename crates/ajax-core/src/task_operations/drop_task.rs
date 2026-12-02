@@ -239,7 +239,7 @@ pub fn execute_drop_task_operation<R: Registry>(
 
     if preserve_main_checkout {
         let final_task = task(context, qualified_handle)?.clone();
-        if let Some(task) = context.registry.get_task_mut(&final_task.id.clone()) {
+        if let Some(task) = context.registry.get_task_mut(&final_task.id) {
             if let Some(git_status) = task.git_status.as_mut() {
                 git_status.worktree_exists = false;
                 git_status.branch_exists = false;

@@ -200,7 +200,7 @@ where
                 state.cleanup_unowned_sessions();
             }
             guard.cockpit_cache = Some(CockpitCacheEntry {
-                response: response.clone(),
+                response,
                 cached_at: Instant::now(),
                 revision: guard.revision,
             });

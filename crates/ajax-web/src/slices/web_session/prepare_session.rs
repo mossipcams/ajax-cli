@@ -49,11 +49,7 @@ pub fn prepare_task_session<R: Registry>(
         .session_model()
         .filter(|stored| !is_unspecified_model(Some(stored)))
         .map(str::to_string)
-        .or_else(|| {
-            url_model
-                .filter(|model| model != &super::default_session_model())
-                .map(|model| model.to_string())
-        })
+        .or_else(|| url_model.filter(|model| model != &super::default_session_model()))
         .or_else(|| harness_default_model(task.selected_agent).map(str::to_string))
         .unwrap_or_default();
 

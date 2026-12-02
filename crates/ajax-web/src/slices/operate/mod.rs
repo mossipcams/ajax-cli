@@ -283,12 +283,12 @@ pub(crate) fn apply_start_task_delta(
             }
             if live_now {
                 if let Some(slot) = shared.registry.get_task_mut(&task_id) {
-                    *slot = task.clone();
+                    *slot = task;
                 }
             } else {
                 shared
                     .registry
-                    .create_task(task.clone())
+                    .create_task(task)
                     .map_err(CommandError::Registry)?;
                 delta.applied_events = working.registry.events_for_task(&task_id).len();
             }
