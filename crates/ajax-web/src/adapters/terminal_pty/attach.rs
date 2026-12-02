@@ -10,7 +10,7 @@ use ajax_core::adapters::{tmux_session_slot_target, tmux_session_target, tmux_wi
 use portable_pty::{Child, CommandBuilder};
 use std::time::Duration;
 
-pub(crate) const TERMINAL_CHILD_CLEANUP_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
+const TERMINAL_CHILD_CLEANUP_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) const RESIZE_WAIT_TIMEOUT: Duration = Duration::from_millis(500);
 pub(crate) const RESIZE_SETTLE_QUIET: Duration = Duration::from_millis(150);
 
@@ -18,7 +18,7 @@ pub const MAX_INPUT_FRAME_BYTES: usize = 4096;
 pub(crate) const PTY_READ_BUFFER_BYTES: usize = 8192;
 pub(crate) const TERMINAL_OUTPUT_FLUSH_MS: u64 = 16;
 pub(crate) const TERMINAL_OUTPUT_MAX_BYTES: usize = 16 * 1024;
-pub(crate) const BROWSER_TMUX_TERM: &str = "xterm-256color";
+const BROWSER_TMUX_TERM: &str = "xterm-256color";
 pub(crate) const SCROLLBACK_HOSTILE_SEQUENCES: &[&[u8]] = &[
     b"\x1b[?47h",
     b"\x1b[?47l",
@@ -168,7 +168,7 @@ pub fn ephemeral_client_token(client_id: &str) -> String {
     full[..12].to_string()
 }
 
-pub(crate) fn kill_session_command(session: &str) -> TmuxCommand {
+fn kill_session_command(session: &str) -> TmuxCommand {
     let target = tmux_session_target(session);
     TmuxCommand::new(["kill-session", "-t", &target])
 }
@@ -232,7 +232,7 @@ pub(crate) fn build_isolated_attach_plan_with_token(
     }
 }
 
-pub(crate) fn random_session_token() -> String {
+fn random_session_token() -> String {
     let mut bytes = [0_u8; 6];
     if getrandom::fill(&mut bytes).is_err() {
         let nanos = std::time::SystemTime::now()

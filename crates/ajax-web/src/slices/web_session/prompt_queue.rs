@@ -15,7 +15,7 @@ pub(crate) struct ActivePrompt {
     pub(super) client_message_id: Option<String>,
     pub(super) terminal: Option<PromptTerminal>,
     pub(super) persist_error_reported: bool,
-    pub(super) cancel_requested: bool,
+    cancel_requested: bool,
 }
 
 impl ActivePrompt {

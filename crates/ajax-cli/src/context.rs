@@ -59,7 +59,7 @@ type CliFlagOverride = (
     fn(RuntimePathRequest, &str) -> RuntimePathRequest,
 );
 
-pub(crate) fn context_paths_from_matches_and_env(
+fn context_paths_from_matches_and_env(
     matches: &ArgMatches,
     mut request: RuntimePathRequest,
 ) -> Result<CliContextPaths, CliError> {

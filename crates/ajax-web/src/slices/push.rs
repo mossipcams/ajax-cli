@@ -60,7 +60,7 @@ pub(crate) struct PushSubscriptionKeys {
 #[derive(Debug, Deserialize)]
 pub(crate) struct UnsubscribeRequest {
     #[serde(default)]
-    pub(crate) endpoint: Option<String>,
+    endpoint: Option<String>,
     #[serde(default)]
     pub(crate) all: bool,
 }
@@ -218,7 +218,7 @@ impl PushHub {
         self.flush_notify.notify_one();
     }
 
-    pub(crate) fn flush_if_dirty(&self) -> Result<(), String> {
+    fn flush_if_dirty(&self) -> Result<(), String> {
         let Some(disk) = self.disk.as_ref() else {
             return Ok(());
         };

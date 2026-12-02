@@ -12,7 +12,7 @@ mod architecture;
 mod architecture_web_session;
 
 #[cfg(test)]
-pub(crate) mod test_support {
+mod test_support {
     use ajax_core::{
         commands::CommandContext,
         config::{Config, ManagedRepo},

@@ -2,7 +2,7 @@ mod acp_drain;
 mod acp_execution_map;
 mod acp_map;
 mod acp_slot;
-pub(crate) mod acp_usage;
+mod acp_usage;
 mod agent_slot;
 mod background_jobs;
 #[path = "../ci_agent_delivery.rs"]

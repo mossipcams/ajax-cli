@@ -183,9 +183,9 @@ pub(crate) fn sandbox_docker_run(args: &[&str]) -> io::Result<Output> {
     (host.run)(&docker, args)
 }
 
-pub(crate) const SANDBOX_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+const SANDBOX_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub(crate) fn output_with_timeout(mut command: Command, timeout: Duration) -> io::Result<Output> {
+fn output_with_timeout(mut command: Command, timeout: Duration) -> io::Result<Output> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

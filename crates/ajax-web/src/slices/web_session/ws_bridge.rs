@@ -23,7 +23,7 @@ async fn release_slot(directory: &Arc<TaskSessionDirectory>, handle: &str) {
     directory.release(handle).await;
 }
 
-pub(crate) fn resume_cursor_after_early(
+fn resume_cursor_after_early(
     early: &SessionSnapshot,
     client_cursor: Option<usize>,
 ) -> Option<usize> {

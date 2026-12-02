@@ -40,7 +40,7 @@ pub(crate) struct AgentRuntimeSnapshot {
     pub message: Option<String>,
 }
 
-pub(crate) fn run_agent_runtime(
+fn run_agent_runtime(
     task_id: &str,
     state_root: &Path,
     program: &str,
@@ -355,7 +355,7 @@ pub(crate) struct CwdIndexEntry {
 
 const CWD_PATH_STEM_MAX_LEN: usize = 200;
 
-pub(crate) fn cwd_path_stem(path: &str) -> String {
+fn cwd_path_stem(path: &str) -> String {
     if path.len() <= CWD_PATH_STEM_MAX_LEN {
         path.replace(['/', '\\', ':'], "__")
     } else {
@@ -407,7 +407,7 @@ pub(crate) fn publish_cwd_index(
     })
 }
 
-pub(crate) fn clear_cwd_index(agent_events_dir: &Path, cwd: &Path) -> Result<(), CliError> {
+fn clear_cwd_index(agent_events_dir: &Path, cwd: &Path) -> Result<(), CliError> {
     let absolute_events_dir =
         fs::canonicalize(agent_events_dir).unwrap_or_else(|_| agent_events_dir.to_path_buf());
     let index_path = cwd_index_path(&absolute_events_dir, cwd);

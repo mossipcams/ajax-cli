@@ -214,10 +214,7 @@ fn delete_rows_not_in(
     Ok(())
 }
 
-pub(crate) fn save_task(
-    transaction: &Transaction<'_>,
-    task: &Task,
-) -> Result<(), RegistrySnapshotError> {
+fn save_task(transaction: &Transaction<'_>, task: &Task) -> Result<(), RegistrySnapshotError> {
     let task_id = task.id.as_str();
     let (created_at_seconds, created_at_nanos) = system_time_to_unix_parts(task.created_at)?;
     let (last_activity_seconds, last_activity_nanos) =
@@ -445,7 +442,7 @@ pub(crate) fn save_live_status(
     )
 }
 
-pub(crate) fn save_runtime_projection(
+fn save_runtime_projection(
     transaction: &Transaction<'_>,
     task_id: &str,
     projection: &RuntimeProjection,
@@ -474,7 +471,7 @@ pub(crate) fn save_runtime_projection(
     )
 }
 
-pub(crate) fn save_git_status(
+fn save_git_status(
     transaction: &Transaction<'_>,
     task_id: &str,
     git: Option<&GitStatus>,
@@ -516,7 +513,7 @@ pub(crate) fn save_git_status(
     )
 }
 
-pub(crate) fn save_tmux_status(
+fn save_tmux_status(
     transaction: &Transaction<'_>,
     task_id: &str,
     tmux: Option<&TmuxStatus>,
@@ -533,7 +530,7 @@ pub(crate) fn save_tmux_status(
     )
 }
 
-pub(crate) fn save_task_window_status(
+fn save_task_window_status(
     transaction: &Transaction<'_>,
     task_id: &str,
     task: Option<&TaskWindowStatus>,
@@ -561,7 +558,7 @@ pub(crate) fn save_task_window_status(
     )
 }
 
-pub(crate) fn save_step_receipt(
+fn save_step_receipt(
     transaction: &Transaction<'_>,
     receipt: &StepReceipt,
 ) -> Result<(), RegistrySnapshotError> {

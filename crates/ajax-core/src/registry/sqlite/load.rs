@@ -67,7 +67,7 @@ fn load_matching_tasks(
     Ok(tasks)
 }
 
-pub(crate) fn task_indexes_by_id(tasks: &[Task]) -> BTreeMap<TaskId, usize> {
+fn task_indexes_by_id(tasks: &[Task]) -> BTreeMap<TaskId, usize> {
     tasks
         .iter()
         .enumerate()
@@ -75,7 +75,7 @@ pub(crate) fn task_indexes_by_id(tasks: &[Task]) -> BTreeMap<TaskId, usize> {
         .collect()
 }
 
-pub(crate) fn load_task_side_flags_by_task(
+fn load_task_side_flags_by_task(
     connection: &Connection,
     tasks: &mut [Task],
 ) -> Result<(), RegistrySnapshotError> {
@@ -104,7 +104,7 @@ pub(crate) fn load_task_side_flags_by_task(
     Ok(())
 }
 
-pub(crate) fn load_task_metadata_by_task(
+fn load_task_metadata_by_task(
     connection: &Connection,
     tasks: &mut [Task],
 ) -> Result<(), RegistrySnapshotError> {
@@ -134,7 +134,7 @@ pub(crate) fn load_task_metadata_by_task(
     Ok(())
 }
 
-pub(crate) fn load_agent_attempts_by_task(
+fn load_agent_attempts_by_task(
     connection: &Connection,
     tasks: &mut [Task],
 ) -> Result<(), RegistrySnapshotError> {

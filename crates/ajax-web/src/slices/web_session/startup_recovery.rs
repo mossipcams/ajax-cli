@@ -13,7 +13,7 @@ pub(crate) struct RecoveryResult {
     pub(crate) complete: bool,
 }
 
-pub(super) fn interrupted_by_restart_event(prompt_id: &str) -> SessionServerEvent {
+fn interrupted_by_restart_event(prompt_id: &str) -> SessionServerEvent {
     SessionServerEvent::Error {
         message: format!("Prompt {prompt_id} was interrupted by host restart and was not retried."),
     }
@@ -148,7 +148,7 @@ fn settle_running_chats(
     }
 }
 
-pub(super) fn persisted_chat_running(task: &Task) -> bool {
+fn persisted_chat_running(task: &Task) -> bool {
     task.live_status.as_ref().is_some_and(|live| {
         matches!(
             live.kind,

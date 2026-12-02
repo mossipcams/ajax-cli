@@ -106,7 +106,7 @@ pub fn list_session_models(agent: &str) -> SessionModelsResponse {
 }
 
 #[cfg(test)]
-pub(crate) fn cached_versions() -> Vec<(String, String)> {
+fn cached_versions() -> Vec<(String, String)> {
     let guard = CACHE.lock().unwrap();
     guard
         .as_ref()

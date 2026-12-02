@@ -202,7 +202,7 @@ pub(crate) fn operation_error_response(
     )
 }
 
-pub(crate) fn unsupported_operate_action(action: &str) -> Option<ActionFailure> {
+fn unsupported_operate_action(action: &str) -> Option<ActionFailure> {
     let operator_action = OperatorAction::from_label(action)?;
     if supported_web_action(operator_action) {
         return None;

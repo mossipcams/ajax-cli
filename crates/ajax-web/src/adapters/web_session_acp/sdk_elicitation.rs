@@ -134,7 +134,7 @@ pub(super) fn cancel_elicitations(pending: &PendingElicitations) -> Vec<String> 
         .collect()
 }
 
-pub(crate) fn wire_content_from_json(
+fn wire_content_from_json(
     content: &Value,
 ) -> Result<BTreeMap<String, ElicitationContentValue>, String> {
     let Some(object) = content.as_object() else {
@@ -147,9 +147,7 @@ pub(crate) fn wire_content_from_json(
     Ok(mapped)
 }
 
-pub(crate) fn accept_action(
-    content: BTreeMap<String, ElicitationContentValue>,
-) -> ElicitationAction {
+fn accept_action(content: BTreeMap<String, ElicitationContentValue>) -> ElicitationAction {
     ElicitationAction::Accept(ElicitationAcceptAction::new().content(content))
 }
 

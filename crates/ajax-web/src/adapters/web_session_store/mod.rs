@@ -52,7 +52,7 @@ fn new_run(handle: &str, harness: &str, model: &str) -> NewRun {
     }
 }
 
-pub(super) fn load_run(
+fn load_run(
     store: &SqliteRegistryStore,
     state_dir: &Path,
     handle: &str,
@@ -153,7 +153,7 @@ pub fn try_load<T: DeserializeOwned + Serialize>(
     })
 }
 
-pub(super) fn ensure_run(
+fn ensure_run(
     store: &SqliteRegistryStore,
     state_dir: &Path,
     handle: &str,

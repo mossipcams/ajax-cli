@@ -43,7 +43,7 @@ pub(crate) enum TaskSessionEnd {
     OpenNewTask,
 }
 
-pub(crate) fn repo_from_task_handle(handle: &str) -> Option<String> {
+fn repo_from_task_handle(handle: &str) -> Option<String> {
     handle
         .split_once('/')
         .map(|(repo, _)| repo.to_string())
@@ -51,46 +51,46 @@ pub(crate) fn repo_from_task_handle(handle: &str) -> Option<String> {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct FilteredTaskInput {
+struct FilteredTaskInput {
     pub action: TaskInputAction,
     pub bytes: Vec<u8>,
 }
 
-pub(super) const STARTUP_INPUT_SUPPRESSION: Duration = Duration::from_millis(50);
-pub(super) const TERM_ATTACH_AFTER: Duration = Duration::from_millis(100);
-pub(super) const KILL_ATTACH_AFTER: Duration = Duration::from_millis(300);
-pub(super) const GIVE_UP_ATTACH_AFTER: Duration = Duration::from_millis(600);
-pub(super) const ATTACH_SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(10);
-pub(super) const MAX_INTERRUPTED_ATTACH_RETRIES: usize = 3;
-pub(super) const ATTACH_RETRY_STABLE_AFTER: Duration = Duration::from_secs(2);
-pub(super) const ATTACH_OUTPUT_BUFFER_LIMIT: usize = 8192;
-pub(super) const TASK_SESSION_TRACE_ENV: &str = "AJAX_TASK_SESSION_TRACE";
-pub(super) const TASK_SCREEN_ENTRY_SEQUENCE: &[u8] =
+const STARTUP_INPUT_SUPPRESSION: Duration = Duration::from_millis(50);
+const TERM_ATTACH_AFTER: Duration = Duration::from_millis(100);
+const KILL_ATTACH_AFTER: Duration = Duration::from_millis(300);
+const GIVE_UP_ATTACH_AFTER: Duration = Duration::from_millis(600);
+const ATTACH_SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const MAX_INTERRUPTED_ATTACH_RETRIES: usize = 3;
+const ATTACH_RETRY_STABLE_AFTER: Duration = Duration::from_secs(2);
+const ATTACH_OUTPUT_BUFFER_LIMIT: usize = 8192;
+const TASK_SESSION_TRACE_ENV: &str = "AJAX_TASK_SESSION_TRACE";
+const TASK_SCREEN_ENTRY_SEQUENCE: &[u8] =
     b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[2J\x1b[H";
-pub(super) const TASK_SCREEN_EXIT_SEQUENCE: &[u8] = b"\x1b[?25h";
+const TASK_SCREEN_EXIT_SEQUENCE: &[u8] = b"\x1b[?25h";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum TaskChildShutdownAction {
+enum TaskChildShutdownAction {
     Wait,
     Terminate,
     Kill,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum TaskPollAction {
+enum TaskPollAction {
     Pump { tty_ready: bool, master_ready: bool },
     Detach,
     Close,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum TaskPollErrorAction {
+enum TaskPollErrorAction {
     Retry,
     Fatal,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum TaskPollAttempt {
+enum TaskPollAttempt {
     Retry,
     Ready(TaskPollAction),
     Fatal(nix::errno::Errno),
@@ -152,7 +152,7 @@ pub(super) struct TaskAttachExit {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum TerminalOwnedSequence {
+enum TerminalOwnedSequence {
     FocusReport { len: usize },
     CsiReport { len: usize },
     SgrMouse { len: usize },
@@ -178,7 +178,7 @@ pub(super) struct TaskPtyForkConfig {
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum TaskDetachStep {
+enum TaskDetachStep {
     CloseAttachPty,
     SignalAttachChild,
     WaitForAttachChild,
@@ -234,7 +234,7 @@ pub(crate) fn execute_task_entry_plan<R: CommandRunner, S: TaskSessionRunner>(
     }
 }
 
-pub(crate) fn filter_task_input(input: &[u8]) -> FilteredTaskInput {
+fn filter_task_input(input: &[u8]) -> FilteredTaskInput {
     let mut bytes = Vec::with_capacity(input.len());
     let mut index = 0;
     while index < input.len() {
@@ -268,7 +268,7 @@ pub(crate) fn filter_task_input(input: &[u8]) -> FilteredTaskInput {
     }
 }
 
-pub(super) fn filter_task_input_after_startup_grace_period(
+fn filter_task_input_after_startup_grace_period(
     input: &[u8],
     elapsed_since_attach: Duration,
 ) -> FilteredTaskInput {
@@ -281,15 +281,15 @@ pub(super) fn filter_task_input_after_startup_grace_period(
     filter_task_input(input)
 }
 
-pub(super) fn is_startup_terminal_probe(input: &[u8]) -> bool {
+fn is_startup_terminal_probe(input: &[u8]) -> bool {
     terminal_owned_sequence_len(input) == Some(input.len())
 }
 
-pub(super) fn terminal_owned_sequence_len(input: &[u8]) -> Option<usize> {
+fn terminal_owned_sequence_len(input: &[u8]) -> Option<usize> {
     terminal_owned_sequence(input).map(TerminalOwnedSequence::len)
 }
 
-pub(super) fn terminal_owned_sequence(input: &[u8]) -> Option<TerminalOwnedSequence> {
+fn terminal_owned_sequence(input: &[u8]) -> Option<TerminalOwnedSequence> {
     if input.starts_with(b"\x1b[I") || input.starts_with(b"\x1b[O") {
         return Some(TerminalOwnedSequence::FocusReport { len: 3 });
     }
@@ -310,7 +310,7 @@ pub(super) fn terminal_owned_sequence(input: &[u8]) -> Option<TerminalOwnedSeque
     None
 }
 
-pub(super) fn terminal_csi_report_len(input: &[u8]) -> Option<usize> {
+fn terminal_csi_report_len(input: &[u8]) -> Option<usize> {
     for (offset, byte) in input.iter().enumerate().skip(3) {
         if byte.is_ascii_digit() || *byte == b';' {
             continue;
@@ -320,7 +320,7 @@ pub(super) fn terminal_csi_report_len(input: &[u8]) -> Option<usize> {
     None
 }
 
-pub(super) fn sgr_mouse_sequence(input: &[u8]) -> Option<(usize, usize)> {
+fn sgr_mouse_sequence(input: &[u8]) -> Option<(usize, usize)> {
     let mut offset = 3;
     let mut button_code = 0usize;
     let mut saw_digit = false;
@@ -347,11 +347,11 @@ pub(super) fn sgr_mouse_sequence(input: &[u8]) -> Option<(usize, usize)> {
     None
 }
 
-pub(super) fn is_scroll_mouse_button_code(button_code: usize) -> bool {
+fn is_scroll_mouse_button_code(button_code: usize) -> bool {
     button_code & 64 != 0
 }
 
-pub(super) fn task_child_shutdown_action(
+fn task_child_shutdown_action(
     elapsed: Duration,
     sent_terminate: bool,
     sent_kill: bool,
@@ -365,10 +365,7 @@ pub(super) fn task_child_shutdown_action(
     TaskChildShutdownAction::Wait
 }
 
-pub(super) fn classify_task_poll_events(
-    tty_flags: PollFlags,
-    master_flags: PollFlags,
-) -> TaskPollAction {
+fn classify_task_poll_events(tty_flags: PollFlags, master_flags: PollFlags) -> TaskPollAction {
     if tty_flags.contains(PollFlags::POLLNVAL) {
         return TaskPollAction::Detach;
     }
@@ -387,21 +384,21 @@ pub(super) fn classify_task_poll_events(
     }
 }
 
-pub(super) fn attach_exit_allows_retry(exit: &TaskAttachExit) -> bool {
+fn attach_exit_allows_retry(exit: &TaskAttachExit) -> bool {
     !attach_status_succeeded(exit.status.as_ref())
         && attach_output_mentions_interrupted(&exit.output)
 }
 
-pub(super) fn attach_status_succeeded(status: Option<&WaitStatus>) -> bool {
+fn attach_status_succeeded(status: Option<&WaitStatus>) -> bool {
     matches!(status, Some(WaitStatus::Exited(_, 0)))
 }
 
-pub(super) fn attach_output_mentions_interrupted(output: &[u8]) -> bool {
+fn attach_output_mentions_interrupted(output: &[u8]) -> bool {
     let output = String::from_utf8_lossy(output).to_ascii_lowercase();
     output.contains("eintr") || output.contains("interrupted system call")
 }
 
-pub(super) fn classify_task_poll_error(error: nix::errno::Errno) -> TaskPollErrorAction {
+fn classify_task_poll_error(error: nix::errno::Errno) -> TaskPollErrorAction {
     if error == nix::errno::Errno::EINTR {
         TaskPollErrorAction::Retry
     } else {
@@ -409,7 +406,7 @@ pub(super) fn classify_task_poll_error(error: nix::errno::Errno) -> TaskPollErro
     }
 }
 
-pub(super) fn classify_task_poll_attempt(
+fn classify_task_poll_attempt(
     result: Result<i32, nix::errno::Errno>,
     tty_flags: PollFlags,
     master_flags: PollFlags,
@@ -423,15 +420,11 @@ pub(super) fn classify_task_poll_attempt(
     }
 }
 
-pub(super) fn trace_path_from_env(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+fn trace_path_from_env(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
     value.filter(|path| !path.is_empty()).map(PathBuf::from)
 }
 
-pub(super) fn format_task_session_trace_line(
-    elapsed: Duration,
-    event: &str,
-    detail: &str,
-) -> String {
+fn format_task_session_trace_line(elapsed: Duration, event: &str, detail: &str) -> String {
     let event = trace_field(event);
     let detail = trace_detail(detail);
     format!(
@@ -442,7 +435,7 @@ pub(super) fn format_task_session_trace_line(
     )
 }
 
-pub(super) fn trace_field(value: &str) -> String {
+fn trace_field(value: &str) -> String {
     value
         .chars()
         .map(|character| {
@@ -455,11 +448,11 @@ pub(super) fn trace_field(value: &str) -> String {
         .collect()
 }
 
-pub(super) fn trace_detail(value: &str) -> String {
+fn trace_detail(value: &str) -> String {
     value.replace(['\r', '\n'], "\\n")
 }
 
-pub(super) fn command_for_trace(command: &CommandSpec) -> String {
+fn command_for_trace(command: &CommandSpec) -> String {
     std::iter::once(command.program.as_str())
         .chain(command.args.iter().map(String::as_str))
         .collect::<Vec<_>>()
@@ -467,7 +460,7 @@ pub(super) fn command_for_trace(command: &CommandSpec) -> String {
 }
 
 #[cfg(test)]
-pub(super) fn task_detach_sequence() -> &'static [TaskDetachStep] {
+fn task_detach_sequence() -> &'static [TaskDetachStep] {
     &[
         TaskDetachStep::CloseAttachPty,
         TaskDetachStep::SignalAttachChild,
@@ -488,7 +481,7 @@ impl TaskSessionRunner for PtyTaskSessionRunner {
     }
 }
 
-pub(super) fn run_pty_task_session(
+fn run_pty_task_session(
     command: &CommandSpec,
     context: &TaskSessionContext,
 ) -> Result<TaskSessionEnd, CliError> {

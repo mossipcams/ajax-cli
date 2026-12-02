@@ -61,7 +61,7 @@ pub enum CliError {
     ContextSave(String),
 }
 
-pub(crate) fn current_open_mode() -> commands::OpenMode {
+fn current_open_mode() -> commands::OpenMode {
     open_mode_from_tmux_env(std::env::var_os("TMUX").as_deref())
 }
 
@@ -421,8 +421,8 @@ pub fn run_with_context_paths_and_runner(
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RenderedCommand {
-    pub(crate) output: String,
-    pub(crate) state_changed: bool,
+    output: String,
+    state_changed: bool,
 }
 
 fn authorize_empty_registry_save_for_command(matches: &ArgMatches, tracked: &mut TrackedContext) {
@@ -500,7 +500,7 @@ fn write_command_output(writer: &mut impl Write, output: &str) -> Result<(), Cli
     }
 }
 
-pub(crate) fn new_task_request(matches: &ArgMatches) -> Result<commands::NewTaskRequest, CliError> {
+fn new_task_request(matches: &ArgMatches) -> Result<commands::NewTaskRequest, CliError> {
     let repo = matches
         .get_one::<String>("repo")
         .cloned()
@@ -527,14 +527,14 @@ pub(crate) fn new_task_request(matches: &ArgMatches) -> Result<commands::NewTask
     })
 }
 
-pub(crate) fn task_arg(matches: &ArgMatches) -> Result<&str, CliError> {
+fn task_arg(matches: &ArgMatches) -> Result<&str, CliError> {
     matches
         .get_one::<String>("task")
         .map(String::as_str)
         .ok_or_else(|| CliError::CommandFailed("task argument is required".to_string()))
 }
 
-pub(crate) fn command_error(error: CommandError) -> CliError {
+fn command_error(error: CommandError) -> CliError {
     match error {
         CommandError::TaskNotFound(task) => {
             CliError::CommandFailed(format!("task not found: {task}"))

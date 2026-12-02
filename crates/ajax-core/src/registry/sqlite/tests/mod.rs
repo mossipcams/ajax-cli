@@ -43,7 +43,7 @@ mod suite_2;
 mod suite_3;
 mod suite_4;
 
-pub(super) fn table_columns(connection: &rusqlite::Connection, table: &str) -> Vec<String> {
+fn table_columns(connection: &rusqlite::Connection, table: &str) -> Vec<String> {
     let mut statement = connection
         .prepare(&format!("PRAGMA table_info({table})"))
         .unwrap();

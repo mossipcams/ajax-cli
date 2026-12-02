@@ -438,7 +438,7 @@ pub fn is_router_symlinks_seed_command(command: &CommandSpec) -> bool {
             .is_some_and(|script| script.contains("install-symlinks"))
 }
 
-pub(crate) fn is_task_bootstrap_script(bootstrap: Option<&str>) -> bool {
+fn is_task_bootstrap_script(bootstrap: Option<&str>) -> bool {
     bootstrap.is_some_and(|bootstrap| {
         Path::new(bootstrap)
             .file_name()
@@ -447,7 +447,7 @@ pub(crate) fn is_task_bootstrap_script(bootstrap: Option<&str>) -> bool {
     })
 }
 
-pub(crate) fn router_symlinks_seed_command(worktree_path: &str) -> CommandSpec {
+fn router_symlinks_seed_command(worktree_path: &str) -> CommandSpec {
     const SCRIPT: &str = r#"router="${AJAX_MODEL_ROUTER:-$HOME/Projects/ajax-model-router}"; installer="$router/scripts/install-symlinks"; if [ -x "$installer" ]; then "$installer" --target "$PWD" --force; fi"#;
     CommandSpec::new("sh", ["-c", SCRIPT]).with_cwd(worktree_path)
 }

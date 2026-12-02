@@ -183,6 +183,14 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
+      - name: Install cargo-fallow
+        uses: taiki-e/install-action@eaa248e7e83aa1d4f575fb2e231e8a5da93dabc3
+        with:
+          tool: cargo-fallow@0.5.0
+
+      - name: Cargo fallow gate
+        run: npm run rust:fallow
+
   rust-test:
     name: Rust Test
     runs-on: ubuntu-latest

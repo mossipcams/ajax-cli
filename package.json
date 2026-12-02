@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "test": "npm run verify",
-    "verify": "cargo fmt --check && cargo check --all-targets --all-features && cargo clippy --all-targets --all-features -- -D warnings && cargo nextest run --all-features && cargo test --doc && npm run web:check && npm run web:lint && npm run web:sg && npm run web:fallow && npm run web:test -- --run && npm run ci:verify",
+    "verify": "cargo fmt --check && cargo check --all-targets --all-features && cargo clippy --all-targets --all-features -- -D warnings && npm run rust:fallow && cargo nextest run --all-features && cargo test --doc && npm run web:check && npm run web:lint && npm run web:sg && npm run web:fallow && npm run web:test -- --run && npm run ci:verify",
     "verify:arch": "node scripts/verify-slice.mjs arch",
     "verify:core": "node scripts/verify-slice.mjs core",
     "verify:slice": "node scripts/verify-slice.mjs",
@@ -13,6 +13,7 @@
     "web:lint": "eslint --config crates/ajax-web/web/eslint.config.mjs crates/ajax-web/web/src crates/ajax-web/web/e2e",
     "web:sg": "ast-grep scan crates/ajax-web/web/src",
     "web:sg:test": "ast-grep test",
+    "rust:fallow": "cargo fallow check --only parse,deps,files,visibility,boundaries --fail-on-issues --locked",
     "web:fallow": "fallow dead-code",
     "web:test": "vitest --config crates/ajax-web/web/vite.config.mts",
     "web:build": "vite build --config crates/ajax-web/web/vite.config.mts",

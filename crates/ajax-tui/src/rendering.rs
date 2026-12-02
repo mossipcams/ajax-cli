@@ -97,7 +97,7 @@ pub(crate) fn task_card_bucket(card: &TaskCard) -> StatusBucket {
     }
 }
 
-pub(crate) fn render_header(frame: &mut Frame, app: &App, area: Rect) {
+fn render_header(frame: &mut Frame, app: &App, area: Rect) {
     let mut parts = vec![Span::styled(
         " Ajax",
         Style::default()
@@ -163,7 +163,7 @@ fn render_notice_row(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(Line::from(Span::styled(text, style))), area);
 }
 
-pub(crate) fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
+fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     let mut parts: Vec<Span<'static>> = vec![Span::raw(" ")];
     let push_hint = |parts: &mut Vec<Span<'static>>, key: &str, label: &str, last: bool| {
         parts.push(Span::styled(
@@ -283,7 +283,7 @@ fn render_row(
     ListItem::new(Line::from(all))
 }
 
-pub(crate) fn render_selectable(s: &SelectableKind, is_selected: bool) -> ListItem<'static> {
+fn render_selectable(s: &SelectableKind, is_selected: bool) -> ListItem<'static> {
     let bold = Modifier::BOLD;
     let dim = Style::default().fg(muted_text());
     match s {
@@ -563,7 +563,7 @@ fn render_annotation_line(annotation: &Annotation) -> ListItem<'static> {
     ListItem::new(Line::from(vec![prefix, connector, glyph, label]))
 }
 
-pub(crate) fn render_feed(frame: &mut Frame, app: &App, area: Rect) {
+fn render_feed(frame: &mut Frame, app: &App, area: Rect) {
     let width = area.width as usize;
     let (items, sel_to_row) = build_feed(app, width);
     let visible: Vec<ListItem> = items.into_iter().skip(app.viewport_scroll).collect();

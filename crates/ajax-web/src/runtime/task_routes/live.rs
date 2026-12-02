@@ -615,7 +615,7 @@ where
     response.into_axum_response()
 }
 
-pub(crate) fn gate_rejection_response(
+fn gate_rejection_response(
     rejection: GateRejection,
     request_id: Option<&str>,
     task: &str,

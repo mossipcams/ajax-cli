@@ -154,7 +154,7 @@ where
 }
 
 #[cfg(test)]
-pub(super) fn test_restore_timeout_override_ms() -> Option<u64> {
+fn test_restore_timeout_override_ms() -> Option<u64> {
     *TEST_RESTORE_TIMEOUT_MS
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -163,7 +163,7 @@ pub(super) fn test_restore_timeout_override_ms() -> Option<u64> {
 pub(super) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(45);
 pub(crate) const RESTORE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(300);
 
-pub(super) fn restore_handshake_timeout() -> Duration {
+fn restore_handshake_timeout() -> Duration {
     #[cfg(test)]
     if let Some(millis) = test_restore_timeout_override_ms() {
         return Duration::from_millis(millis);

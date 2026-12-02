@@ -42,14 +42,14 @@ pub(crate) mod scan {
         );
     }
 
-    pub(crate) fn production_module_sources(module: &str) -> Vec<PathBuf> {
+    fn production_module_sources(module: &str) -> Vec<PathBuf> {
         module_sources(module)
             .into_iter()
             .filter(|path| !is_skipped_production_source(path))
             .collect()
     }
 
-    pub(crate) fn is_skipped_production_source(path: &Path) -> bool {
+    fn is_skipped_production_source(path: &Path) -> bool {
         if path
             .components()
             .any(|component| component.as_os_str() == "tests")
@@ -78,7 +78,7 @@ pub(crate) mod scan {
         sources
     }
 
-    pub(crate) fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
+    fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
@@ -95,7 +95,7 @@ pub(crate) mod scan {
             .any(|dependency| source_mentions_path(source, dependency))
     }
 
-    pub(crate) fn source_mentions_path(source: &str, dependency: &str) -> bool {
+    fn source_mentions_path(source: &str, dependency: &str) -> bool {
         if source.contains(dependency) {
             return true;
         }
