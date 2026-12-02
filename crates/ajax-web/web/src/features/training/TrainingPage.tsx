@@ -24,7 +24,11 @@ function RunKpis({ run }: { run: trainingApi.TrainingRun }) {
   const first = losses[0] ?? null;
   const last = losses.length > 0 ? losses[losses.length - 1] : null;
   const lossValue = progress?.loss ?? last;
-  const rate = progress ? stepsPerMinute(progress.step, run.started) : null;
+  const rate = progress
+    ? progress.total != null && progress.eta_s != null && progress.eta_s > 0 && progress.total > progress.step
+      ? (progress.total - progress.step) / (progress.eta_s / 60)
+      : stepsPerMinute(progress.step, run.started)
+    : null;
   const finish = progress?.eta_s != null ? finishClock(progress.eta_s) : null;
   const delta = first !== null && last !== null && losses.length >= 2 ? last - first : null;
   const deltaClass = delta === null || delta === 0 ? "" : delta < 0 ? "is-good" : "is-bad";

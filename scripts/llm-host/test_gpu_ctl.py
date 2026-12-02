@@ -398,6 +398,94 @@ class GpuCtlTest(unittest.TestCase):
             gcu.start("select-checkpoint")
         self.assertEqual(cm.exception.code, 2)
 
+    def test_progress_main_bar_ignores_nested_eval_bars(self):
+        lines = [
+            "  5%|▌         | 200/4226 [10:00<3:20:00,  3.00s/it]{'loss': '0.01'}",
+            "  1%|          | 3/512 [00:00<00:27, 18.28it/s]\x1b[A",
+            "100%|██████████| 512/512 [00:31<00:00, 16.39it/s]\x1b[A{'eval_loss': '0.009804'}",
+        ]
+        p = gcu.progress(lines)
+        self.assertIsNotNone(p)
+        self.assertEqual(p["step"], 200)
+        self.assertEqual(p["total"], 4226)
+        self.assertNotEqual(p["total"], 512)
+
+    def test_progress_windowed_eta(self):
+        total = 1000
+        lines = []
+        for step in range(191, 201):
+            elapsed_s = step
+            lines.append(
+                f" {step * 100 // total:3d}%| | {step}/{total}"
+                f" [{elapsed_s // 60:02d}:{elapsed_s % 60:02d}<00:05,  1.00s/it]"
+            )
+        p = gcu.progress(lines)
+        self.assertIsNotNone(p)
+        self.assertEqual(p["step"], 200)
+        self.assertEqual(p["eta_s"], 800)
+
+    def test_progress_eta_rate_change(self):
+        total = 1000
+        lines = []
+        for step in range(1, 601):
+            elapsed_s = step * 5 if step <= 300 else 300 * 5 + (step - 300) * 10
+            h, rem = divmod(elapsed_s, 3600)
+            m, s = divmod(rem, 60)
+            elapsed = f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+            lines.append(
+                f" {step * 100 // total:3d}%| | {step}/{total}"
+                f" [{elapsed}<00:05,  1.00s/it]"
+            )
+        p = gcu.progress(lines)
+        self.assertIsNotNone(p)
+        self.assertEqual(p["step"], 600)
+        self.assertEqual(p["eta_s"], 4000)
+
+    def test_progress_eta_resume_jump(self):
+        total = 4576
+        lines = [f"   0%| | 0/{total} [00:00<?,  1.00s/it]"]
+        for step in range(1801, 1901):
+            elapsed_s = 5 + (step - 1801) * 10
+            m, s = divmod(elapsed_s, 60)
+            lines.append(
+                f" {step * 100 // total:3d}%| | {step}/{total}"
+                f" [{m:02d}:{s:02d}<00:05,  10.00s/it]"
+            )
+        p = gcu.progress(lines)
+        self.assertIsNotNone(p)
+        self.assertEqual(p["step"], 1900)
+        self.assertEqual(p["eta_s"], 26760)
+
+    def test_progress_quoted_loss_ignores_eval_loss(self):
+        lines = [
+            " 50%|█████     | 500/1000 [1:00:00<1:00:00,  7.20s/it]{'loss': '0.001363'}",
+            "100%|██████████| 512/512 [00:31<00:00, 16.39it/s]\x1b[A{'eval_loss': '0.009804'}",
+        ]
+        p = gcu.progress(lines)
+        self.assertIsNotNone(p)
+        self.assertAlmostEqual(p["loss"], 0.001363)
+
+    def test_progress_single_main_bar_falls_back_to_remaining(self):
+        lines = [" 10%|█         | 100/1000 [10:00<01:30,  1.00s/it]"]
+        p = gcu.progress(lines)
+        self.assertIsNotNone(p)
+        self.assertEqual(p["eta_s"], 90)
+
+    def test_progress_non_tqdm_fallback(self):
+        lines = ["step 5/10", "loss: 0.42"]
+        p = gcu.progress(lines)
+        self.assertIsNotNone(p)
+        self.assertEqual(p["step"], 5)
+        self.assertEqual(p["total"], 10)
+
+    def test_tail_byte_window(self):
+        path = self.rundir / "wide.log"
+        path.write_text("0" * 10_000 + "\nMARKER\n" + "1\n" * 20)
+        lines = gcu.tail(path, n=50, nbytes=20_000)
+        self.assertIn("MARKER", lines)
+        lines_small = gcu.tail(path, n=50, nbytes=40)
+        self.assertNotIn("MARKER", lines_small)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

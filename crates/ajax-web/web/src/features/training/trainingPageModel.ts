@@ -145,7 +145,7 @@ export function useTrainingCatalog() {
 }
 
 
-const LOSS_LINE_RE = /['"]loss['"]\s*:\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)/;
+const LOSS_LINE_RE = /['"]loss['"]\s*:\s*['"]?([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)/;
 
 export function lossSeries(logTail: string[]): number[] {
   const losses: number[] = [];

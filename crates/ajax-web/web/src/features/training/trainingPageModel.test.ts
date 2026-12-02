@@ -30,6 +30,13 @@ describe("lossSeries", () => {
   it("skips loss keys that are not followed by a number", () => {
     expect(lossSeries(["{'loss': nan}", "{'loss': None}", "loss: 0.4"])).toEqual([]);
   });
+
+  it("parses quoted loss values and ignores eval_loss-only lines", () => {
+    expect(lossSeries([
+      "{'loss': '0.001363', 'grad_norm': '1.961'}",
+      "{'eval_loss': '0.009804'}",
+    ])).toEqual([0.001363]);
+  });
 });
 
 describe("stepsPerMinute", () => {
