@@ -232,6 +232,93 @@ describe("useChatViewport", () => {
     expect(thread.scrollTop).toBe(-200);
   });
 
+  it("#1705: preserves user-gesture scroll position when keyboard closes", () => {
+    const { view, thread } = mountHook(false);
+    stubScrollMetrics(thread, 1200, 400, -200);
+    thread.dispatchEvent(new Event("scroll"));
+
+    keyboardState.keyboardOpen = true;
+    keyboardState.keyboardHeight = 300;
+    view.rerender();
+    flushLayoutSettle();
+
+    thread.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    thread.scrollTop = -400;
+    syncTranscriptLayoutRects(thread);
+    thread.dispatchEvent(new Event("scroll"));
+    thread.dispatchEvent(new Event("touchend", { bubbles: true }));
+
+    flushLayoutSettle();
+
+    keyboardState.keyboardOpen = false;
+    keyboardState.keyboardHeight = 0;
+    view.rerender();
+    flushLayoutSettle();
+
+    expect(thread.scrollTop).toBe(-400);
+  });
+
+  it("#1705: preserves scroll after iOS touch sequence with pointercancel", () => {
+    const { view, thread } = mountHook(false);
+    stubScrollMetrics(thread, 1200, 400, -200);
+    thread.dispatchEvent(new Event("scroll"));
+
+    keyboardState.keyboardOpen = true;
+    keyboardState.keyboardHeight = 300;
+    view.rerender();
+    flushLayoutSettle();
+
+    thread.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    thread.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", isPrimary: true }),
+    );
+    thread.dispatchEvent(
+      new PointerEvent("pointercancel", { bubbles: true, pointerType: "touch", isPrimary: true }),
+    );
+    thread.scrollTop = -350;
+    syncTranscriptLayoutRects(thread);
+    thread.dispatchEvent(new Event("scroll"));
+    thread.dispatchEvent(new Event("touchend", { bubbles: true }));
+
+    flushLayoutSettle();
+
+    keyboardState.keyboardOpen = false;
+    keyboardState.keyboardHeight = 0;
+    view.rerender();
+    flushLayoutSettle();
+
+    expect(thread.scrollTop).toBe(-350);
+  });
+
+  it("#1705: preserves momentum scroll position after touchend when keyboard closes", () => {
+    const { view, thread } = mountHook(false);
+    stubScrollMetrics(thread, 1200, 400, -200);
+    thread.dispatchEvent(new Event("scroll"));
+
+    keyboardState.keyboardOpen = true;
+    keyboardState.keyboardHeight = 300;
+    view.rerender();
+    flushLayoutSettle();
+
+    thread.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    thread.scrollTop = -300;
+    syncTranscriptLayoutRects(thread);
+    thread.dispatchEvent(new Event("scroll"));
+    thread.dispatchEvent(new Event("touchend", { bubbles: true }));
+    thread.scrollTop = -450;
+    syncTranscriptLayoutRects(thread);
+    thread.dispatchEvent(new Event("scroll"));
+
+    flushLayoutSettle();
+
+    keyboardState.keyboardOpen = false;
+    keyboardState.keyboardHeight = 0;
+    view.rerender();
+    flushLayoutSettle();
+
+    expect(thread.scrollTop).toBe(-450);
+  });
+
   it("restores pre-keyboard scroll when pinnedRef drifts true during keyboard (#930)", () => {
     const { view, thread, pinnedRef } = mountHook(false);
     stubScrollMetrics(thread, 13108, 400, -6585);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ComponentProps, type PointerEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, type ComponentProps, type ReactNode, type RefObject } from "react";
 import type { BrowserTaskDetail } from "@/shared/lib/types";
 import { toolCount, useChatSession, type ConversationItem } from "./session/public";
 import { useHistoryWindow } from "./conversation/useHistoryWindow";
@@ -11,17 +11,23 @@ import { PermissionPanel } from "./permissions/public";
 import { ElicitationPanel } from "./elicitation/public";
 import { useSwipePageTransition } from "@/shared/hooks/useSwipePageTransition";
 import { ChatScroller, ChatScrollThread, useChatScroller } from "./scrolling/public";
-import { blurComposerOnPointerDown } from "./scrolling/composerBlur";
+import { attachComposerKeyboardDismiss } from "./scrolling/composerBlur";
 import {
   ChatComposer,
   ChatTranscriptTail,
   ComposerProvider,
 } from "./composer/public";
+import { useComposerContext } from "./composer/useComposer";
 import type { LiveSessionConfigOption } from "@/shared/lib/liveSessionConfig";
 import type { ChatTaskAttention } from "./status/public";
 
 const CHAT_TRANSCRIPT_TEXT_SELECTOR =
   ".session-said, .session-reply, .session-note-text, .session-thread-empty";
+
+function SessionLiveHead(props: ComponentProps<typeof ChatLiveHead>) {
+  const { stopping } = useComposerContext();
+  return <ChatLiveHead {...props} stopping={stopping} />;
+}
 
 function isChatTranscriptTextTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
@@ -137,45 +143,6 @@ function ChatSessionBody({
         style={surfaceStyle}
       >
         {workspaceHeader}
-        <ChatLiveHead
-          view={view}
-          taskAttention={taskAttention}
-          activityAgeMs={activityAgeMs}
-          connected={connected}
-          failed={failed}
-          starting={agentStarting}
-          permission={
-            view.elicitation.decision ? (
-              <ElicitationPanel
-                decision={view.elicitation.decision}
-                connected={connected}
-                onAccept={(content) => respondElicitation("accept", content)}
-                onDecline={() => respondElicitation("decline")}
-                onCancel={() => respondElicitation("cancel")}
-              />
-            ) : view.permission.decision ? (
-              <PermissionPanel
-                decision={view.permission.decision}
-                connected={connected}
-                onApprove={() => respondPermission(true)}
-                onReject={() => respondPermission(false)}
-              />
-            ) : null
-          }
-          actions={headActions}
-          onStop={sendCancel}
-        />
-
-        {restoreUnavailable ? (
-          <div className="session-restore-recovery" role="alert">
-            <p>Couldn’t restore the agent session.</p>
-            <div className="session-restore-actions">
-              <button type="button" className="action" onClick={retryRestore}>Retry</button>
-              <button type="button" className="action" onClick={startFresh}>Start fresh</button>
-            </div>
-          </div>
-        ) : null}
-
         <ComposerProvider
           handle={handle}
           connected={connected}
@@ -199,6 +166,45 @@ function ChatSessionBody({
           sendClear={sendClear}
           markStopped={markStopped}
         >
+          <SessionLiveHead
+            view={view}
+            taskAttention={taskAttention}
+            activityAgeMs={activityAgeMs}
+            connected={connected}
+            failed={failed}
+            starting={agentStarting}
+            permission={
+              view.elicitation.decision ? (
+                <ElicitationPanel
+                  decision={view.elicitation.decision}
+                  connected={connected}
+                  onAccept={(content) => respondElicitation("accept", content)}
+                  onDecline={() => respondElicitation("decline")}
+                  onCancel={() => respondElicitation("cancel")}
+                />
+              ) : view.permission.decision ? (
+                <PermissionPanel
+                  decision={view.permission.decision}
+                  connected={connected}
+                  onApprove={() => respondPermission(true)}
+                  onReject={() => respondPermission(false)}
+                />
+              ) : null
+            }
+            actions={headActions}
+            onStop={sendCancel}
+          />
+
+          {restoreUnavailable ? (
+            <div className="session-restore-recovery" role="alert">
+              <p>Couldn’t restore the agent session.</p>
+              <div className="session-restore-actions">
+                <button type="button" className="action" onClick={retryRestore}>Retry</button>
+                <button type="button" className="action" onClick={startFresh}>Start fresh</button>
+              </div>
+            </div>
+          ) : null}
+
           <ChatScrollThread>
             <ChatTranscriptTail
               itemCount={view.conversation.length}
@@ -332,6 +338,12 @@ export default function ChatSurface({
     });
   }, [sessionModel, sessionConfigOptions, view.turn.busy, restartAgent, onSessionActivity]);
 
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    return attachComposerKeyboardDismiss(root, composerRef);
+  }, []);
+
   if (!handle) return null;
 
   return (
@@ -341,9 +353,6 @@ export default function ChatSurface({
       data-testid="session-chat"
       data-handle={handle}
       style={style}
-      onPointerDown={(event: PointerEvent<HTMLElement>) =>
-        blurComposerOnPointerDown(event, composerRef)
-      }
     >
       <ChatSessionScroll
         handle={handle}

@@ -1,7 +1,4 @@
-import {
-  ActivityDisclosurePreferenceProvider,
-  TurnActivity,
-} from "../activity/public";
+import { TurnActivity } from "../activity/public";
 import type { ConversationItem } from "../session/public";
 import { groupConversationTurns } from "./groupTurns";
 import TranscriptRow from "./Turn";
@@ -24,7 +21,7 @@ export default function Conversation({
   const turns = groupConversationTurns(items);
 
   return (
-    <ActivityDisclosurePreferenceProvider>
+    <>
       {turns.map((turn, turnIndex) => {
         const isLiveTurn = busy && turnIndex === turns.length - 1;
         const awaiting = turn.rows.some(
@@ -58,6 +55,6 @@ export default function Conversation({
           </div>
         );
       })}
-    </ActivityDisclosurePreferenceProvider>
+    </>
   );
 }

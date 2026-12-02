@@ -334,70 +334,50 @@ describe("ActivityDisclosure", () => {
   });
 });
 
-describe("ActivityDisclosure — #1082 session preference", () => {
-  it("#1082: manual expand on one turn sticks for later ordinary turns", () => {
-    const turn1: ConversationItem[] = [
+describe("ActivityDisclosure — #1706 independence", () => {
+  it("#1706: expanding one turn leaves the others collapsed", () => {
+    const items: ConversationItem[] = [
       userProse("u1", "First"),
       tool("t1"),
       agentProse("a1", "Done."),
-    ];
-    const bothTurns: ConversationItem[] = [
-      ...turn1,
       userProse("u2", "Second"),
       tool("t2"),
     ];
+    render(<Conversation items={items} busy={false} />);
 
-    const view = render(<Conversation items={turn1} busy={false} />);
-    fireEvent.click(screen.getByTestId("session-turn-work-summary"));
-    expect(screen.getByTestId("session-turn-work")).toHaveAttribute("data-expanded", "true");
-
-    view.rerender(<Conversation items={bothTurns} busy={false} />);
     const works = screen.getAllByTestId("session-turn-work");
     expect(works).toHaveLength(2);
-    expect(works[1]).toHaveAttribute("data-expanded", "true");
-  });
+    expect(works[0]).toHaveAttribute("data-expanded", "false");
+    expect(works[1]).toHaveAttribute("data-expanded", "false");
 
-  it("#1082: manual collapse on one turn sticks for later ordinary turns", () => {
-    const turn1: ConversationItem[] = [
-      userProse("u1", "First"),
-      tool("t1", { status: "failed" }),
-      agentProse("a1", "Failed."),
-    ];
-    const bothTurns: ConversationItem[] = [
-      ...turn1,
-      userProse("u2", "Second"),
-      tool("t2"),
-    ];
+    fireEvent.click(screen.getAllByTestId("session-turn-work-summary")[0]);
 
-    const view = render(<Conversation items={turn1} busy={false} />);
-    expect(screen.getByTestId("session-turn-work")).toHaveAttribute("data-expanded", "true");
-    fireEvent.click(screen.getByTestId("session-turn-work-summary"));
-    expect(screen.getByTestId("session-turn-work")).toHaveAttribute("data-expanded", "false");
-
-    view.rerender(<Conversation items={bothTurns} busy={false} />);
-    const works = screen.getAllByTestId("session-turn-work");
-    expect(works).toHaveLength(2);
+    expect(works[0]).toHaveAttribute("data-expanded", "true");
     expect(works[1]).toHaveAttribute("data-expanded", "false");
   });
 
-  it("#1082: failed turn auto-expands after a manual collapse preference", () => {
-    const turn1: ConversationItem[] = [
+  it("#1706: collapsing one turn leaves an expanded other open", () => {
+    const items: ConversationItem[] = [
       userProse("u1", "First"),
       tool("t1"),
       agentProse("a1", "Done."),
-    ];
-    const turn2Failed: ConversationItem[] = [
-      ...turn1,
       userProse("u2", "Second"),
-      tool("t2", { status: "failed" }),
+      tool("t2"),
     ];
+    render(<Conversation items={items} busy={false} />);
 
-    const view = render(<Conversation items={turn1} busy={false} />);
-    fireEvent.click(screen.getByTestId("session-turn-work-summary"));
-    fireEvent.click(screen.getByTestId("session-turn-work-summary"));
+    const summaries = screen.getAllByTestId("session-turn-work-summary");
+    fireEvent.click(summaries[0]);
+    fireEvent.click(summaries[1]);
 
-    view.rerender(<Conversation items={turn2Failed} busy={false} />);
     const works = screen.getAllByTestId("session-turn-work");
+    expect(works[0]).toHaveAttribute("data-expanded", "true");
     expect(works[1]).toHaveAttribute("data-expanded", "true");
+
+    fireEvent.click(screen.getAllByTestId("session-turn-work-summary")[0]);
+
+    const after = screen.getAllByTestId("session-turn-work");
+    expect(after[0]).toHaveAttribute("data-expanded", "false");
+    expect(after[1]).toHaveAttribute("data-expanded", "true");
   });
 });

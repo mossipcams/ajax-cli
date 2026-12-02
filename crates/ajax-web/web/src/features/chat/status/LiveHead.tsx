@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ContextUsageMeter } from "./UsageIndicators";
 import { headStateLabel, type ChatHeadView } from "./headView";
 
@@ -7,9 +7,38 @@ interface Props {
   permission?: ReactNode;
   actions?: ReactNode;
   onStop: (keepQueue: boolean) => void;
+  stopping?: boolean;
 }
 
-export default function LiveHead({ view, permission, actions, onStop }: Props) {
+export default function LiveHead({
+  view,
+  permission,
+  actions,
+  onStop,
+  stopping: composerStopping = false,
+}: Props) {
+  const [cancelPending, setCancelPending] = useState(false);
+  const cancelPendingRef = useRef(false);
+  const stopVisible =
+    view.state === "working" ||
+    (view.state === "attention" && view.streamBusy === true);
+
+  useEffect(() => {
+    if (!stopVisible || !view.connected) {
+      cancelPendingRef.current = false;
+      setCancelPending(false);
+    }
+  }, [stopVisible, view.connected]);
+
+  const stopping = cancelPending || composerStopping;
+
+  const handleStop = useCallback(() => {
+    if (cancelPendingRef.current || composerStopping) return;
+    cancelPendingRef.current = true;
+    setCancelPending(true);
+    onStop(true);
+  }, [composerStopping, onStop]);
+
   const quiet = view.state === "working" && view.streamBusy === true && view.activityAgeMs >= 60_000;
   const showThinking = view.state === "working" && !view.hasActivity;
 
@@ -43,9 +72,10 @@ export default function LiveHead({ view, permission, actions, onStop }: Props) {
                 type="button"
                 className="session-head-stop"
                 data-testid="session-cancel"
-                onClick={() => onStop(true)}
+                disabled={stopping}
+                onClick={handleStop}
               >
-                Stop
+                {stopping ? "Stopping…" : "Stop"}
               </button>
             ) : null}
           </div>
@@ -85,9 +115,10 @@ export default function LiveHead({ view, permission, actions, onStop }: Props) {
               type="button"
               className="session-head-stop"
               data-testid="session-cancel"
-              onClick={() => onStop(true)}
+              disabled={stopping}
+              onClick={handleStop}
             >
-              Stop
+              {stopping ? "Stopping…" : "Stop"}
             </button>
           ) : null}
         </div>

@@ -13,6 +13,7 @@ interface Props {
   permission?: ReactNode;
   actions?: ReactNode;
   onStop: () => void;
+  stopping?: boolean;
 }
 
 export default function ChatLiveHead({
@@ -25,6 +26,7 @@ export default function ChatLiveHead({
   permission = null,
   actions = null,
   onStop,
+  stopping = false,
 }: Props) {
   const hasActivity = (() => {
     for (let i = view.conversation.length - 1; i >= 0; i -= 1) {
@@ -45,6 +47,12 @@ export default function ChatLiveHead({
   });
 
   return (
-    <LiveHead view={headView} permission={permission} actions={actions} onStop={onStop} />
+    <LiveHead
+      view={headView}
+      permission={permission}
+      actions={actions}
+      onStop={onStop}
+      stopping={stopping}
+    />
   );
 }

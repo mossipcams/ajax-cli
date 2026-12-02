@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { ToolCall, ToolContent } from "../session/public";
 import OutputContentBlockView from "./OutputContentBlockView";
 import {
@@ -158,7 +158,10 @@ function defaultExpanded(call: ToolCall): boolean {
 
 export default function ToolCard({ call }: { call: ToolCall }) {
   const [open, setOpen] = useState<boolean | null>(null);
-  const expanded = (open ?? defaultExpanded(call)) && call.content.length > 0;
+  const autoOpened = useRef(false);
+  const auto = defaultExpanded(call) && call.content.length > 0;
+  if (auto) autoOpened.current = true;
+  const expanded = (open ?? (autoOpened.current || auto)) && call.content.length > 0;
   const tone = TOOL_TONES[call.kind] ?? "muted";
   const rowLabel = toolRowLabel(call);
   const target = toolTarget(call);

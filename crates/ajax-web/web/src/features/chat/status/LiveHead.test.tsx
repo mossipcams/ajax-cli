@@ -194,6 +194,136 @@ describe("LiveHead context usage", () => {
   });
 });
 
+describe("LiveHead stop control (#1709)", () => {
+  it("shows Stopping… and disables Stop immediately after tap", () => {
+    const onStop = vi.fn();
+    render(
+      <LiveHead
+        view={initialHeadViewForTests({ state: "working", tone: "running", hasActivity: true })}
+        permission={null}
+        onStop={onStop}
+      />,
+    );
+    const stop = screen.getByTestId("session-cancel");
+    expect(stop).toHaveTextContent("Stop");
+    expect(stop).toBeEnabled();
+    fireEvent.click(stop);
+    expect(stop).toHaveTextContent("Stopping…");
+    expect(stop).toBeDisabled();
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(onStop).toHaveBeenCalledWith(true);
+  });
+
+  it("calls onStop only once when Stop is tapped repeatedly", () => {
+    const onStop = vi.fn();
+    render(
+      <LiveHead
+        view={initialHeadViewForTests({ state: "working", tone: "running", hasActivity: true })}
+        permission={null}
+        onStop={onStop}
+      />,
+    );
+    const stop = screen.getByTestId("session-cancel");
+    fireEvent.click(stop);
+    fireEvent.click(stop);
+    fireEvent.click(stop);
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns Stop to enabled when the view leaves working", () => {
+    const onStop = vi.fn();
+    const working = initialHeadViewForTests({ state: "working", tone: "running", hasActivity: true });
+    const { rerender } = render(<LiveHead view={working} permission={null} onStop={onStop} />);
+    fireEvent.click(screen.getByTestId("session-cancel"));
+    expect(screen.getByTestId("session-cancel")).toHaveTextContent("Stopping…");
+
+    rerender(<LiveHead view={initialHeadViewForTests({ state: "idle" })} permission={null} onStop={onStop} />);
+    expect(screen.queryByTestId("session-cancel")).not.toBeInTheDocument();
+
+    rerender(<LiveHead view={working} permission={null} onStop={onStop} />);
+    const stop = screen.getByTestId("session-cancel");
+    expect(stop).toHaveTextContent("Stop");
+    expect(stop).toBeEnabled();
+  });
+
+  it("clears pending when the session disconnects", () => {
+    const onStop = vi.fn();
+    const working = initialHeadViewForTests({ state: "working", tone: "running", hasActivity: true, connected: true });
+    const { rerender } = render(<LiveHead view={working} permission={null} onStop={onStop} />);
+    fireEvent.click(screen.getByTestId("session-cancel"));
+    expect(screen.getByTestId("session-cancel")).toHaveTextContent("Stopping…");
+
+    rerender(
+      <LiveHead
+        view={initialHeadViewForTests({ state: "working", tone: "running", hasActivity: true, connected: false })}
+        permission={null}
+        onStop={onStop}
+      />,
+    );
+    rerender(<LiveHead view={working} permission={null} onStop={onStop} />);
+    const stop = screen.getByTestId("session-cancel");
+    expect(stop).toHaveTextContent("Stop");
+    expect(stop).toBeEnabled();
+  });
+
+  it("shows Stopping… while composer stopping prop is true", () => {
+    const onStop = vi.fn();
+    render(
+      <LiveHead
+        view={initialHeadViewForTests({ state: "working", tone: "running", hasActivity: true })}
+        permission={null}
+        onStop={onStop}
+        stopping
+      />,
+    );
+    const stop = screen.getByTestId("session-cancel");
+    expect(stop).toHaveTextContent("Stopping…");
+    expect(stop).toBeDisabled();
+    expect(onStop).not.toHaveBeenCalled();
+  });
+
+  it("clears attention Stop pending when streamBusy ends", () => {
+    const onStop = vi.fn();
+    const attentionBusy = initialHeadViewForTests({
+      state: "attention",
+      tone: "waiting",
+      taskAttention: { status: "waiting" },
+      attentionText: "Waiting for review",
+      showHeadLine: false,
+      streamBusy: true,
+    });
+    const { rerender } = render(
+      <LiveHead view={attentionBusy} permission={null} actions={null} onStop={onStop} />,
+    );
+    fireEvent.click(screen.getByTestId("session-cancel"));
+    expect(screen.getByTestId("session-cancel")).toHaveTextContent("Stopping…");
+
+    rerender(
+      <LiveHead
+        view={initialHeadViewForTests({
+          state: "attention",
+          tone: "waiting",
+          taskAttention: { status: "waiting" },
+          attentionText: "Waiting for review",
+          showHeadLine: false,
+          streamBusy: false,
+        })}
+        permission={null}
+        actions={null}
+        onStop={onStop}
+      />,
+    );
+    expect(screen.queryByTestId("session-cancel")).not.toBeInTheDocument();
+
+    rerender(
+      <LiveHead view={attentionBusy} permission={null} actions={null} onStop={onStop} />,
+    );
+    const stop = screen.getByTestId("session-cancel");
+    expect(stop).toHaveTextContent("Stop");
+    expect(stop).toBeEnabled();
+  });
+});
+
 describe("LiveHead stop control", () => {
   it("cancels with an explicit keepQueue true, not the click event", () => {
     const onStop = vi.fn();

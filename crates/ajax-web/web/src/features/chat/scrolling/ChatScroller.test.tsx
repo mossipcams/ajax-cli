@@ -31,11 +31,31 @@ describe("ChatScroller integration", () => {
     restoreScrollIntoView?.();
   });
 
-  it("blurs the composer when tapping the transcript scroller", () => {
+  function tapAt(target: Element, clientX = 100, clientY = 200) {
+    fireEvent.touchStart(target, {
+      touches: [{ clientX, clientY }],
+      targetTouches: [{ clientX, clientY }],
+      changedTouches: [{ clientX, clientY }],
+    });
+    fireEvent.touchEnd(target, {
+      touches: [],
+      changedTouches: [{ clientX, clientY }],
+    });
+  }
+
+  it("does not blur the composer on pointerdown alone on the thread", () => {
     mountChat();
     const composer = screen.getByLabelText("Message");
     composer.focus();
     fireEvent.pointerDown(screen.getByTestId("session-thread"));
+    expect(composer).toHaveFocus();
+  });
+
+  it("blurs the composer when tapping the transcript scroller", () => {
+    mountChat();
+    const composer = screen.getByLabelText("Message");
+    composer.focus();
+    tapAt(screen.getByTestId("session-thread"));
     expect(composer).not.toHaveFocus();
   });
 
@@ -43,7 +63,7 @@ describe("ChatScroller integration", () => {
     mountChat();
     const composer = screen.getByLabelText("Message");
     composer.focus();
-    fireEvent.pointerDown(screen.getByTestId("session-chat"));
+    tapAt(screen.getByTestId("session-chat"));
     expect(composer).not.toHaveFocus();
   });
 
