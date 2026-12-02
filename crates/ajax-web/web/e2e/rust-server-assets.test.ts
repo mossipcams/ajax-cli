@@ -22,10 +22,11 @@ test("release rust server serves bare shell assets on task route", async ({ page
   });
   page.on("response", async (response) => {
     const url = new URL(response.url());
-    if (!["/app.js", "/app.css", "/terminal.js"].includes(url.pathname)) return;
+    const build = /^\/v\/[^/]+(\/(?:app\.js|app\.css|terminal\.js))$/.exec(url.pathname);
+    if (!build) return;
     traces.push({
       url: response.url(),
-      pathname: url.pathname,
+      pathname: build[1],
       search: url.search,
       cacheControl: await response.headerValue("cache-control"),
     });
@@ -53,9 +54,9 @@ test("release rust server serves bare shell assets on task route", async ({ page
   expect(terminalJs[0]?.search).toBe("");
   expect(appCss.some((trace) => trace.search === "")).toBe(true);
 
+  expect(new Set(traces.map((trace) => new URL(trace.url).pathname.split("/")[2])).size).toBe(1);
   for (const trace of traces) {
-    expect(trace.cacheControl).toBe("no-cache");
-    expect(trace.cacheControl ?? "").not.toContain("immutable");
+    expect(trace.cacheControl).toBe("public, max-age=31536000, immutable");
   }
 
   for (const error of [...consoleErrors, ...pageErrors]) {

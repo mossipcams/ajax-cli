@@ -1,6 +1,6 @@
 use crate::adapters::assets;
 
-pub use crate::adapters::assets::StaticAsset;
+pub use crate::adapters::assets::{versioned_static_asset, StaticAsset};
 
 pub fn browser_shell() -> String {
     assets::browser_shell_html()
@@ -38,8 +38,8 @@ mod tests {
         assert!(shell.contains("name=\"ajax-app-version\""));
         assert!(shell.contains(app_version()));
         assert!(!shell.contains("__AJAX_APP_VERSION__"));
-        assert!(shell.contains("src=\"/app.js\""));
-        assert!(shell.contains("href=\"/app.css\""));
+        assert!(shell.contains(&format!("src=\"/v/{}/app.js\"", app_version())));
+        assert!(shell.contains(&format!("href=\"/v/{}/app.css\"", app_version())));
         assert!(!shell.contains("src=\"/app.js?"));
         assert!(!shell.contains("href=\"/app.css?"));
         assert!(shell.contains("type=\"module\""));
