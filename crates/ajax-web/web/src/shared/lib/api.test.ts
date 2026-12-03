@@ -15,6 +15,10 @@ import {
   waitForServerRestart,
   fetchTaskSandbox,
   setTaskSandbox,
+  fetchBrowserSettings,
+  updateBrowserSettings,
+  restartBrowser,
+  resetBrowserProfile,
 } from "./api";
 
 type FetchMock = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> | Response;
@@ -835,6 +839,63 @@ describe("task terminal socket helpers", () => {
     expect(taskTerminalWebSocketUrl("web/fix-login")).not.toContain("client=");
   });
 
+});
+
+describe("browser settings", () => {
+  it("fetches current browser settings", async () => {
+    mockFetch(() => json({ mode: "headless", viewport: "mobile" }));
+    await expect(fetchBrowserSettings()).resolves.toEqual({
+      mode: "headless",
+      viewport: "mobile",
+    });
+    const [url, init] = vi.mocked(fetch).mock.calls[0];
+    expect(url).toBe("/api/browser/settings");
+    expect(init?.method).toBeUndefined();
+  });
+
+  it("surfaces the server error when browser settings GET fails", async () => {
+    mockFetch(() => json({ ok: false, error: "browser unavailable" }, 503));
+    await expect(fetchBrowserSettings()).rejects.toMatchObject({
+      message: "browser unavailable",
+      status: 503,
+    });
+  });
+
+  it("posts a settings patch and returns the new settings", async () => {
+    mockFetch(() => json({ mode: "headed", viewport: "mobile" }));
+    await expect(updateBrowserSettings({ mode: "headed" })).resolves.toEqual({
+      mode: "headed",
+      viewport: "mobile",
+    });
+    const [url, init] = vi.mocked(fetch).mock.calls[0];
+    expect(url).toBe("/api/browser/settings");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({ mode: "headed" });
+  });
+
+  it("restarts the browser", async () => {
+    mockFetch(() => json({ ok: true }));
+    await expect(restartBrowser()).resolves.toBeUndefined();
+    const [url, init] = vi.mocked(fetch).mock.calls[0];
+    expect(url).toBe("/api/browser/restart");
+    expect(init?.method).toBe("POST");
+  });
+
+  it("resets the browser profile", async () => {
+    mockFetch(() => json({ ok: true }));
+    await expect(resetBrowserProfile()).resolves.toBeUndefined();
+    const [url, init] = vi.mocked(fetch).mock.calls[0];
+    expect(url).toBe("/api/browser/reset-profile");
+    expect(init?.method).toBe("POST");
+  });
+
+  it("surfaces POST error bodies for restart", async () => {
+    mockFetch(() => json({ ok: false, error: "browser unavailable" }, 503));
+    await expect(restartBrowser()).rejects.toMatchObject({
+      message: "browser unavailable",
+      status: 503,
+    });
+  });
 });
 
 describe("task sandbox", () => {

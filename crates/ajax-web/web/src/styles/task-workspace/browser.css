@@ -442,3 +442,41 @@
   font-size: var(--text-label);
   color: var(--ink-muted);
 }
+
+.browser-settings-label {
+  margin-bottom: 8px;
+}
+
+.browser-settings-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.browser-settings-choices .pill[aria-pressed="true"] {
+  background: var(--paper-high);
+  color: var(--ink-bright);
+  border-color: var(--rule-strong);
+}
+
+.browser-settings-confirm {
+  margin-bottom: 14px;
+}
+
+.browser-settings-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.browser-settings-open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin-top: 8px;
+  text-decoration: none;
+  border-radius: 6px;
+}

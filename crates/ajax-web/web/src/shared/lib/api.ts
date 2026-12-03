@@ -679,3 +679,68 @@ export function openTaskTerminalSocket(
 ): WebSocket {
   return new WebSocket(taskTerminalWebSocketUrl(handle, seedHistory, clientId));
 }
+
+export type BrowserMode = "headless" | "headed";
+export type BrowserViewport = "mobile" | "desktop";
+
+export interface BrowserSettings {
+  mode: BrowserMode;
+  viewport: BrowserViewport;
+}
+
+function parseBrowserSettings(value: unknown): BrowserSettings {
+  if (typeof value !== "object" || value === null) {
+    throw new ApiError("incompatible", "invalid browser settings payload");
+  }
+  const record = value as Record<string, unknown>;
+  const mode = record.mode;
+  const viewport = record.viewport;
+  if (mode !== "headless" && mode !== "headed") {
+    throw new ApiError("incompatible", "invalid browser settings payload");
+  }
+  if (viewport !== "mobile" && viewport !== "desktop") {
+    throw new ApiError("incompatible", "invalid browser settings payload");
+  }
+  return { mode, viewport };
+}
+
+export async function fetchBrowserSettings(): Promise<BrowserSettings> {
+  const value = await getJsonPreferringErrorBody("/api/browser/settings", GET_REQUEST_TIMEOUT_MS);
+  return parseBrowserSettings(value);
+}
+
+export async function updateBrowserSettings(
+  patch: Partial<Pick<BrowserSettings, "mode" | "viewport">>,
+): Promise<BrowserSettings> {
+  const { response, payload } = await postJson("/api/browser/settings", patch);
+  if (!response.ok) {
+    throw new ApiError(
+      classifyStatus(response.status),
+      errorMessage(payload, `HTTP ${response.status}`),
+      response.status,
+    );
+  }
+  return parseBrowserSettings(payload);
+}
+
+export async function restartBrowser(): Promise<void> {
+  const { response, payload } = await postJson("/api/browser/restart", {});
+  if (!response.ok) {
+    throw new ApiError(
+      classifyStatus(response.status),
+      errorMessage(payload, `HTTP ${response.status}`),
+      response.status,
+    );
+  }
+}
+
+export async function resetBrowserProfile(): Promise<void> {
+  const { response, payload } = await postJson("/api/browser/reset-profile", {});
+  if (!response.ok) {
+    throw new ApiError(
+      classifyStatus(response.status),
+      errorMessage(payload, `HTTP ${response.status}`),
+      response.status,
+    );
+  }
+}

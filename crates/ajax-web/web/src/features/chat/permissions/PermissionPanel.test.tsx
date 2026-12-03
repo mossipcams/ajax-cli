@@ -1,6 +1,11 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import PermissionPanel from "./PermissionPanel";
+import * as api from "@/shared/lib/api";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("PermissionPanel", () => {
   it("renders title and detail", () => {
@@ -106,5 +111,56 @@ describe("PermissionPanel", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Not now" }));
     expect(onReject).toHaveBeenCalledOnce();
+  });
+
+  it("does not show Switch to headed for help requests", () => {
+    render(
+      <PermissionPanel
+        decision={{
+          requestId: "ajax-browser:help:1",
+          title: "Help in the browser",
+          detail: "Click submit",
+        }}
+        connected
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("browser-headed-switch")).toBeNull();
+  });
+
+  it("arms headed switch, posts mode headed, and does not approve or reject", async () => {
+    const onApprove = vi.fn();
+    const onReject = vi.fn();
+    const updateSpy = vi
+      .spyOn(api, "updateBrowserSettings")
+      .mockResolvedValue({ mode: "headed", viewport: "mobile" });
+    render(
+      <PermissionPanel
+        decision={{
+          requestId: "ajax-browser:headed:1",
+          title: "Help in the browser",
+          detail: "Needs a visible browser",
+        }}
+        connected
+        onApprove={onApprove}
+        onReject={onReject}
+      />,
+    );
+    expect(screen.getByTestId("browser-headed-switch")).toHaveTextContent("Switch to headed");
+    fireEvent.click(screen.getByTestId("browser-headed-switch"));
+    expect(screen.getByTestId("browser-headed-reload-hint")).toHaveTextContent(
+      "This will reload open tabs",
+    );
+    fireEvent.click(screen.getByTestId("browser-headed-switch"));
+    await vi.waitFor(() =>
+      expect(updateSpy).toHaveBeenCalledWith({ mode: "headed" }),
+    );
+    expect(onApprove).not.toHaveBeenCalled();
+    expect(onReject).not.toHaveBeenCalled();
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("browser-headed-switch")).toHaveTextContent("Headed"),
+    );
+    expect(screen.getByTestId("browser-headed-switch")).toBeDisabled();
   });
 });

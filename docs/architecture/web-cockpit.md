@@ -608,7 +608,8 @@ connection (chromey) and an rmcp MCP server. It depends on no Ajax crate (task
 identity is an opaque string); only `ajax-web` uses it, and `ajax-web`'s
 `architecture.rs` test enforces that direction.
 
-- Chrome is spawned by `ajax-browser` itself: headless (`--headless=new`),
+- Chrome is spawned by `ajax-browser` itself, headless (`--headless=new`, the
+  default) or headed (see Phase 4),
   remote debugging on 127.0.0.1 with port 0 read from `DevToolsActivePort`,
   never `--enable-automation`, own process group. `ajax-web` launches it
   lazily on the first browser tool call; Chrome exit means the next call
@@ -616,8 +617,10 @@ identity is an opaque string); only `ajax-web` uses it, and `ajax-web`'s
   There is one persistent profile: macOS
   `~/Library/Application Support/ajax/browser-profile`, elsewhere
   `<state_dir>/browser-profile`. `AJAX_BROWSER_CHROME` overrides the Chrome binary.
-- Viewport is mobile (390x844, dpr 3, touch); the user agent has `HeadlessChrome`
-  replaced with `Chrome`, and focus emulation is on for task pages.
+- Viewport is mobile (390x844, dpr 3, touch, the default) or desktop (1280x800,
+  dpr 1) through `Emulation.setDeviceMetricsOverride` in both modes. In headless
+  the user agent has `HeadlessChrome` replaced with `Chrome`; focus emulation is
+  on for task pages.
 - Tabs belong to task handles (one owner per tab; popups join the opener's task).
   The registry persists to `<state_dir>/browser-tabs.json` and is restored on
   launch. A harness switch keeps the tabs because identity is per task, not per
@@ -667,10 +670,14 @@ header on session/new, load and resume when the agent advertises
 - Browser socket client messages `take`, `release`, `tap {x,y}`, `scroll {x,y,dx,dy}`, `text {text}`, `key {key}`, `tab {id}` (viewport CSS px, real CDP input to the task's active tab, only while that task holds the lock; input errors are logged and never close the socket). The server adds `lock {holder, handle?}` events.
 - `browser_request_help {reason, needs_headed?}` injects a permission ask (`ajax-browser:help:<nanos>`, title `Help in the browser`) into the task's chat session; ajax-core keeps it pending across turn end so the task shows Needs input. Answers never reach the harness: approve takes the lock for that task, reject queues `The user declined the browser help request...`. On release the continue prompt (`...Call browser_snapshot, then continue.`) goes to the help task and to every agent refused while the user drove, through the TaskSession FIFO.
 - Web: the strip reads `Agent driving · <host>` + `Take over`, `You're driving` + `Keyboard` + `Release`, or `<handle> is driving`; a tab select appears with more than one tab. While driving, taps map through the drawn frame to page coordinates, one-finger drags become rAF-coalesced scrolls, and a hidden 16px input carries the iOS keyboard. A help ask renders `Open browser` (approve, then `#/t/<handle>/browser`) and `Not now` in the chat head.
-- The lock is not released when the socket drops (switching to a password manager on iOS closes it); the user releases explicitly. `needs_headed` is shown in the ask's detail until headed mode lands in Phase 4.
+- The lock is not released when the socket drops (switching to a password manager on iOS closes it); the user releases explicitly. `needs_headed` asks use `ajax-browser:headed:<nanos>` and add `Switch to headed`.
 
-Phase 1 is headless only; headed mode and global
-browser are Phase 4.
+**Headed mode and global browser (Phase 4).**
+- Settings `{mode: headless|headed, viewport: mobile|desktop}` persist in `<state_dir>/browser-settings.json`. A settings change, `Restart browser` and `Reset profile` relaunch Chrome on the same profile: tabs are snapshotted (live URL + owning task), Chrome closes and relaunches in the new mode, tabs reopen with each task mapped to its new target ids, and live views reattach their screencast. Calls during the relaunch get `browser restarting`; page-only state (forms, scroll) is lost. `Reset profile` also deletes the profile directory, which signs out of every site.
+- Headed adds `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling --no-startup-window`, creates tabs with `Target.createTarget {background: true}` and never calls `Page.bringToFront`, so Chrome does not take focus on the Mac.
+- HTTP: `GET`/`POST /api/browser/settings` (POST merges `{mode?, viewport?}` and returns the new settings), `POST /api/browser/restart`, `POST /api/browser/reset-profile`; browser-session cookie and Origin checks like the other POST routes; 503 when the browser is unavailable.
+- Both browser sockets send `mode {mode, viewport}` at start and after every relaunch. The global socket `GET /api/browser` drives the browser as owner `@global`, also sends `all_tabs {tabs:[{id,url,title,active,owner}]}` at start and on every tab change, and is the only socket that accepts `navigate {url}` (user lock required; opens a tab when `@global` has none).
+- Web: Settings > Browser has Mode and Viewport (arm-then-confirm `This will reload open tabs`), `Restart browser`, destructive `Reset profile` (confirm `Signs you out of every site`) and `Open browser`. `#/browser` (GlobalBrowserView, rendered by app/routes/GlobalBrowserRoute.tsx, no bottom nav item) has back to Settings, a `Headless · Mobile` mode line, an address bar (only while driving; adds `https://` when there is no scheme), the shared pane and strip, and every tab with its owner: `Global` tabs switch while driving, task tabs open `#/t/<handle>/browser`. A task strip reads `Global browser in use` while `@global` drives. A `needs_headed` help ask adds `Switch to headed` (arm-then-confirm; posts mode headed and does not answer the ask).
 
 ### Task-session module ownership
 
