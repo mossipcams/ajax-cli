@@ -78,6 +78,7 @@ interface BrowserToolbarGlobalProps extends BrowserToolbarBaseProps {
   allTabs: BrowserAllTabInfo[];
   activeGlobalTabId: string;
   onAllTabSelect: (tabId: string) => void;
+  onAskAgent?: () => void;
 }
 
 interface BrowserToolbarTaskProps extends BrowserToolbarBaseProps {
@@ -90,6 +91,8 @@ interface BrowserToolbarTaskProps extends BrowserToolbarBaseProps {
   onOpenDetails?: () => void;
   detailsOpen?: boolean;
   detailsPanelId?: string;
+  chatOpen?: boolean;
+  onToggleChat?: () => void;
 }
 
 type BrowserToolbarProps = BrowserToolbarGlobalProps | BrowserToolbarTaskProps;
@@ -109,6 +112,9 @@ function ToolbarActions({
   onDone,
   tabCount,
   tabSelect,
+  chatOpen,
+  onToggleChat,
+  onAskAgent,
 }: {
   driving: boolean;
   controlRef: RefObject<BrowserConnection | null>;
@@ -116,6 +122,9 @@ function ToolbarActions({
   onDone: () => void;
   tabCount: number;
   tabSelect: ReactNode;
+  chatOpen?: boolean;
+  onToggleChat?: () => void;
+  onAskAgent?: () => void;
 }) {
   return (
     <div className="browser-toolbar-actions" role="toolbar" aria-label="Browser controls">
@@ -168,6 +177,29 @@ function ToolbarActions({
       >
         ⌨
       </button>
+      {onToggleChat ? (
+        <button
+          type="button"
+          className="browser-toolbar-btn"
+          data-testid="browser-chat-toggle"
+          aria-label="Chat"
+          aria-pressed={chatOpen === true}
+          onClick={onToggleChat}
+        >
+          Chat
+        </button>
+      ) : null}
+      {onAskAgent ? (
+        <button
+          type="button"
+          className="browser-toolbar-btn"
+          data-testid="browser-ask-agent"
+          aria-label="Ask agent"
+          onClick={onAskAgent}
+        >
+          Ask
+        </button>
+      ) : null}
       {tabCount > 0 ? (
         <div className="browser-tabs-picker">
           <span className="browser-tabs-count" aria-hidden="true">
@@ -198,6 +230,7 @@ export default function BrowserToolbar(props: BrowserToolbarProps) {
       allTabs,
       activeGlobalTabId,
       onAllTabSelect,
+      onAskAgent,
     } = props;
     const addressDisabled = otherDrivingHandle != null;
     const displayTitle = activeTitle.trim() || (activeHost ?? "");
@@ -273,6 +306,7 @@ export default function BrowserToolbar(props: BrowserToolbarProps) {
           keyboardInputRef={keyboardInputRef}
           onDone={onDone}
           tabCount={tabCount}
+          onAskAgent={onAskAgent}
           tabSelect={
             allTabs.length > 1 ? (
               <select
@@ -304,6 +338,8 @@ export default function BrowserToolbar(props: BrowserToolbarProps) {
     onOpenDetails,
     detailsOpen = false,
     detailsPanelId,
+    chatOpen,
+    onToggleChat,
   } = props;
 
   return (
@@ -361,6 +397,8 @@ export default function BrowserToolbar(props: BrowserToolbarProps) {
         keyboardInputRef={keyboardInputRef}
         onDone={onDone}
         tabCount={tabs.length}
+        chatOpen={chatOpen}
+        onToggleChat={onToggleChat}
         tabSelect={
           tabs.length > 1 ? (
             <select

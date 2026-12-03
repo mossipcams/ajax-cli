@@ -735,7 +735,10 @@ function AppContent() {
         <GlobalBrowserRoute
           key={surfaceKey}
           outletClassName={outletClassName || undefined}
-          onBack={() => goBack(settingsHash())} />
+          onBack={() => goBack(settingsHash())}
+          repos={cockpit.data?.repos?.repos ?? []}
+          onCockpit={applyCockpit}
+        />
       );
     }
     if (activeRoute.kind === "settings") {

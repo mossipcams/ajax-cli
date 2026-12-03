@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type FocusEvent, type FormEvent } from "react";
+import type { BrowserCockpitView, RepoSummary } from "@/shared/lib/types";
+import { NewTaskSheet } from "@/features/task/public";
 import { taskBrowserHash } from "@/shared/lib/routes";
 import BrowserPane, {
   type BrowserConnectionStatus,
@@ -40,10 +42,13 @@ function activeTabHost(tabs: BrowserTabInfo[]): string | null {
 
 interface GlobalBrowserViewProps {
   onBack?: () => void;
+  repos: RepoSummary[];
+  onCockpit?: (cockpit: BrowserCockpitView) => void;
 }
 
-export default function GlobalBrowserView({ onBack }: GlobalBrowserViewProps) {
+export default function GlobalBrowserView({ onBack, repos, onCockpit }: GlobalBrowserViewProps) {
   const [tabs, setTabs] = useState<BrowserTabInfo[]>([]);
+  const [askSheetOpen, setAskSheetOpen] = useState(false);
   const [allTabs, setAllTabs] = useState<BrowserAllTabInfo[]>([]);
   const [status, setStatus] = useState<BrowserConnectionStatus>("connecting");
   const [lockHolder, setLockHolder] = useState<BrowserLockHolder>({ kind: "agent" });
@@ -122,7 +127,7 @@ export default function GlobalBrowserView({ onBack }: GlobalBrowserViewProps) {
   };
 
   return (
-    <div className="browser-workspace task-detail" data-testid="global-browser-view">
+    <div className="browser-workspace task-detail global-browser" data-testid="global-browser-view">
       <div className="browser-safe-top" aria-hidden="true" />
       <section className="browser-pane-host">
         <BrowserPane
@@ -177,7 +182,20 @@ export default function GlobalBrowserView({ onBack }: GlobalBrowserViewProps) {
         allTabs={allTabs}
         activeGlobalTabId={activeGlobalTabId}
         onAllTabSelect={onAllTabSelect}
+        onAskAgent={() => setAskSheetOpen(true)}
       />
+      {askSheetOpen ? (
+        <NewTaskSheet
+          repos={repos}
+          onClose={() => setAskSheetOpen(false)}
+          onCockpit={onCockpit}
+          onOpenTask={(handle, latestCockpit) => {
+            if (latestCockpit) onCockpit?.(latestCockpit);
+            setAskSheetOpen(false);
+            window.location.hash = taskBrowserHash(handle);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

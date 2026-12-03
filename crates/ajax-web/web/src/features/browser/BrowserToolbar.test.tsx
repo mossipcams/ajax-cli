@@ -123,6 +123,41 @@ describe("BrowserToolbar task variant", () => {
     expect(trigger).toHaveAttribute("aria-label", "Task details");
     expect(trigger).toHaveAttribute("aria-controls", "task-details-panel");
   });
+
+  it("omits Ask agent in the task variant", () => {
+    renderTask();
+    expect(screen.queryByTestId("browser-ask-agent")).not.toBeInTheDocument();
+  });
+
+  it("toggles chat with aria-pressed and callback", () => {
+    const onToggleChat = vi.fn();
+    const { stripLabel, dotClass } = browserStripState(
+      { kind: "agent" },
+      "web/fix-login",
+      "connected",
+      tabs,
+    );
+    render(
+      <BrowserToolbar
+        variant="task"
+        driving={false}
+        controlRef={controlRef}
+        keyboardInputRef={keyboardInputRef}
+        onDone={vi.fn()}
+        stripLabel={stripLabel}
+        dotClass={dotClass}
+        agentDriving
+        tabs={tabs}
+        activeTabId="1"
+        chatOpen
+        onToggleChat={onToggleChat}
+      />,
+    );
+    const toggle = screen.getByTestId("browser-chat-toggle");
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(toggle);
+    expect(onToggleChat).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("BrowserToolbar global variant", () => {
@@ -249,5 +284,34 @@ describe("BrowserToolbar global variant", () => {
     expect(screen.getByPlaceholderText("web/other is driving")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("browser-take-over"));
     expect(mockControl.take).toHaveBeenCalled();
+  });
+
+  it("shows Ask agent and wires the callback", () => {
+    const onAskAgent = vi.fn();
+    render(
+      <BrowserToolbar
+        variant="global"
+        driving={true}
+        controlRef={controlRef}
+        keyboardInputRef={keyboardInputRef}
+        onDone={vi.fn()}
+        addressDraft=""
+        addressInputRef={addressInputRef}
+        onAddressChange={vi.fn()}
+        onAddressFocus={vi.fn()}
+        onAddressBlur={vi.fn()}
+        onAddressSubmit={vi.fn()}
+        activeHost={null}
+        activeTitle=""
+        otherDrivingHandle={null}
+        errorMessage=""
+        allTabs={[]}
+        activeGlobalTabId=""
+        onAllTabSelect={vi.fn()}
+        onAskAgent={onAskAgent}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("browser-ask-agent"));
+    expect(onAskAgent).toHaveBeenCalledTimes(1);
   });
 });

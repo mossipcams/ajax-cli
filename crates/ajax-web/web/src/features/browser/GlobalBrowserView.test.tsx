@@ -21,6 +21,21 @@ const mockControl: {
   navigate: vi.fn(),
 };
 
+vi.mock("@/features/task/public", () => ({
+  NewTaskSheet: ({
+    onOpenTask,
+    onClose,
+  }: {
+    onOpenTask?: (handle: string) => void;
+    onClose?: () => void;
+  }) => (
+    <div data-testid="new-task-sheet-mock">
+      <button type="button" data-testid="new-task-open" onClick={() => onOpenTask?.("web/new-task")} />
+      <button type="button" data-testid="new-task-close" onClick={() => onClose?.()} />
+    </div>
+  ),
+}));
+
 vi.mock("./BrowserPane", () => ({
   default: ({
     onTabsChange,
@@ -104,33 +119,33 @@ describe("GlobalBrowserView", () => {
   }
 
   it("auto-takes once when the agent holds the lock", () => {
-    render(<GlobalBrowserView />);
+    render(<GlobalBrowserView repos={[]} />);
     act(() => paneOnLock?.({ kind: "agent" }));
     act(() => paneOnStatus?.("connected"));
     expect(mockControl.take).toHaveBeenCalledTimes(1);
   });
 
   it("does not auto-take when another handle holds the lock", () => {
-    render(<GlobalBrowserView />);
+    render(<GlobalBrowserView repos={[]} />);
     act(() => paneOnLock?.({ kind: "user", handle: "web/other-task" }));
     act(() => paneOnStatus?.("connected"));
     expect(mockControl.take).not.toHaveBeenCalled();
   });
 
   it("does not auto-take before the socket reports lock", () => {
-    render(<GlobalBrowserView />);
+    render(<GlobalBrowserView repos={[]} />);
     act(() => paneOnStatus?.("connected"));
     expect(mockControl.take).not.toHaveBeenCalled();
   });
 
   it("shows the mode line in the empty state", () => {
-    render(<GlobalBrowserView />);
+    render(<GlobalBrowserView repos={[]} />);
     act(() => paneOnMode?.("headed", "desktop"));
     expect(screen.getByTestId("browser-mode-line").textContent).toBe("Headed · Desktop");
   });
 
   it("keeps the address bar enabled and shows the active tab URL", () => {
-    render(<GlobalBrowserView />);
+    render(<GlobalBrowserView repos={[]} />);
     seedConnected();
     const address = screen.getByTestId("browser-address") as HTMLInputElement;
     expect(address).not.toBeDisabled();
@@ -138,7 +153,7 @@ describe("GlobalBrowserView", () => {
   });
 
   it("sends take then navigate when not driving", () => {
-    render(<GlobalBrowserView />);
+    render(<GlobalBrowserView repos={[]} />);
     seedConnected();
     mockControl.take.mockReset();
     act(() => paneOnLock?.({ kind: "user", handle: "web/other-task" }));
@@ -151,7 +166,7 @@ describe("GlobalBrowserView", () => {
   });
 
   it("uses http for localhost and skip take when already driving", () => {
-    render(<GlobalBrowserView />);
+    render(<GlobalBrowserView repos={[]} />);
     seedConnected();
     mockControl.take.mockReset();
     act(() => paneOnLock?.({ kind: "user", handle: GLOBAL_BROWSER_HANDLE }));
@@ -164,7 +179,7 @@ describe("GlobalBrowserView", () => {
   });
 
   it("shows error from socket and clears on submit", () => {
-    render(<GlobalBrowserView />);
+    render(<GlobalBrowserView repos={[]} />);
     seedConnected();
     act(() => paneOnError?.("Navigation failed"));
     expect(screen.getByTestId("browser-error").textContent).toBe("Navigation failed");
@@ -173,7 +188,7 @@ describe("GlobalBrowserView", () => {
   });
 
   it("keeps the error until the active tab URL changes", () => {
-    render(<GlobalBrowserView />);
+    render(<GlobalBrowserView repos={[]} />);
     seedConnected();
     act(() => paneOnError?.("Navigation failed"));
     act(() => paneOnTabs?.(tabs));
@@ -187,7 +202,7 @@ describe("GlobalBrowserView", () => {
   });
 
   it("lists tab owners in the all-tabs select", () => {
-    render(<GlobalBrowserView />);
+    render(<GlobalBrowserView repos={[]} />);
     act(() => paneOnAllTabs?.(allTabs));
     const select = screen.getByTestId("browser-all-tabs") as HTMLSelectElement;
     expect(select.textContent).toContain("Global");
@@ -195,13 +210,13 @@ describe("GlobalBrowserView", () => {
   });
 
   it("hides the all-tabs select when only one tab exists", () => {
-    render(<GlobalBrowserView />);
+    render(<GlobalBrowserView repos={[]} />);
     act(() => paneOnAllTabs?.([allTabs[0]]));
     expect(screen.queryByTestId("browser-all-tabs")).not.toBeInTheDocument();
   });
 
   it("switches global tabs via select", () => {
-    render(<GlobalBrowserView />);
+    render(<GlobalBrowserView repos={[]} />);
     act(() => paneOnAllTabs?.(allTabs));
     act(() => paneOnLock?.({ kind: "user", handle: GLOBAL_BROWSER_HANDLE }));
     mockControl.take.mockReset();
@@ -211,7 +226,7 @@ describe("GlobalBrowserView", () => {
   });
 
   it("takes before switchTab when not driving", () => {
-    render(<GlobalBrowserView />);
+    render(<GlobalBrowserView repos={[]} />);
     act(() => paneOnAllTabs?.(allTabs));
     mockControl.take.mockReset();
     act(() => paneOnLock?.({ kind: "user", handle: "web/other-task" }));
@@ -223,11 +238,21 @@ describe("GlobalBrowserView", () => {
 
   it("navigates to task browser when selecting a task tab", () => {
     const originalHash = window.location.hash;
-    render(<GlobalBrowserView />);
+    render(<GlobalBrowserView repos={[]} />);
     act(() => paneOnAllTabs?.(allTabs));
     const select = screen.getByTestId("browser-all-tabs");
     fireEvent.change(select, { target: { value: "t1" } });
     expect(window.location.hash).toBe("#/t/web%2Ffix-login/browser");
+    window.location.hash = originalHash;
+  });
+
+  it("opens NewTaskSheet from Ask agent and navigates on open task", () => {
+    const originalHash = window.location.hash;
+    render(<GlobalBrowserView repos={[{ name: "web" }]} />);
+    fireEvent.click(screen.getByTestId("browser-ask-agent"));
+    expect(screen.getByTestId("new-task-sheet-mock")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("new-task-open"));
+    expect(window.location.hash).toBe("#/t/web%2Fnew-task/browser");
     window.location.hash = originalHash;
   });
 });

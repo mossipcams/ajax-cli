@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { BrowserTaskDetail } from "@/shared/lib/types";
 import { useSwipePageTransition } from "@/shared/hooks/useSwipePageTransition";
 import BrowserPane, {
@@ -9,8 +9,14 @@ import BrowserPane, {
 import BrowserToolbar, { browserStripState } from "./BrowserToolbar";
 import type { BrowserConnection } from "./browserConnection";
 
+function shouldIgnoreBrowserChatSwipeTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return Boolean(target.closest('[data-testid="browser-chat"]'));
+}
+
 interface TaskBrowserViewProps {
   detail: BrowserTaskDetail;
+  chat?: ReactNode;
   onBack?: () => void;
   onOpenDetails?: () => void;
   detailsOpen?: boolean;
@@ -19,6 +25,7 @@ interface TaskBrowserViewProps {
 
 export default function TaskBrowserView({
   detail,
+  chat,
   onBack,
   onOpenDetails,
   detailsOpen = false,
@@ -27,6 +34,7 @@ export default function TaskBrowserView({
   const [tabs, setTabs] = useState<BrowserTabInfo[]>([]);
   const [status, setStatus] = useState<BrowserConnectionStatus>("connecting");
   const [lockHolder, setLockHolder] = useState<BrowserLockHolder>({ kind: "agent" });
+  const [chatOpen, setChatOpen] = useState(true);
   const controlRef = useRef<BrowserConnection | null>(null);
   const keyboardInputRef = useRef<HTMLInputElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -34,6 +42,7 @@ export default function TaskBrowserView({
   onBackRef.current = onBack;
   const { swiping, style, commit } = useSwipePageTransition(rootRef, {
     onRight: () => onBackRef.current?.(),
+    shouldIgnoreTarget: shouldIgnoreBrowserChatSwipeTarget,
   });
 
   const handle = detail.qualified_handle;
@@ -41,10 +50,12 @@ export default function TaskBrowserView({
   const agentDriving = lockHolder.kind === "agent";
   const activeTabId = tabs.find((tab) => tab.active)?.id ?? tabs[0]?.id ?? "";
 
+  const chatVisible = Boolean(chat) && chatOpen;
+
   return (
     <div
       ref={rootRef}
-      className={`browser-workspace task-detail${swiping ? " is-diff-swiping" : ""}`}
+      className={`browser-workspace task-detail${swiping ? " is-diff-swiping" : ""}${chatVisible ? " browser-chat-open" : chat ? " browser-chat-closed" : ""}`}
       data-testid="task-detail"
       {...(detailsOpen ? { "data-task-details-open": "" } : {})}
       style={style}
@@ -75,7 +86,15 @@ export default function TaskBrowserView({
         onOpenDetails={onOpenDetails}
         detailsOpen={detailsOpen}
         detailsPanelId={detailsPanelId}
+        {...(chat
+          ? { chatOpen, onToggleChat: () => setChatOpen((open) => !open) }
+          : {})}
       />
+      {chatVisible ? (
+        <section className="browser-chat" data-testid="browser-chat">
+          {chat}
+        </section>
+      ) : null}
     </div>
   );
 }
