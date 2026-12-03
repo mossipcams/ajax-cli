@@ -378,7 +378,7 @@ async fn start_screencast(
     let frames = page.event_listener::<EventScreencastFrame>().await.ok()?;
     let params = StartScreencastParams::builder()
         .format(StartScreencastFormat::Jpeg)
-        .quality(55)
+        .quality(80)
         .max_width(i64::from(max_width))
         .max_height(i64::from(max_height))
         .build();

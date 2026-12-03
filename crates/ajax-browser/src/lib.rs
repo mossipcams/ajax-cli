@@ -22,6 +22,7 @@ mod token;
 
 pub use actions::PageState;
 pub use chrome::apply_user_agent;
+pub use input::{FieldRect, HistoryAction};
 pub use live::{LiveEvent, LiveView};
 pub use lock::LockHolder;
 pub use mcp::{serve_mcp, Help};
@@ -716,60 +717,154 @@ impl BrowserHub {
 
     async fn spawn_popup_listener(&self, browser: Arc<chromey::Browser>) {
         let inner = self.inner.clone();
-        let mut stream = match browser
+        let created = match browser
             .event_listener::<chromey::cdp::browser_protocol::target::EventTargetCreated>()
             .await
         {
             Ok(stream) => stream,
             Err(_) => return,
         };
+        let info_changed = browser
+            .event_listener::<chromey::cdp::browser_protocol::target::EventTargetInfoChanged>()
+            .await
+            .ok();
         let task = tokio::spawn(async move {
-            while let Some(event) = stream.next().await {
-                let target_info = &event.target_info;
-                if target_info.r#type != "page" {
-                    continue;
+            let mut created = Some(created);
+            let mut info_changed = info_changed;
+            loop {
+                tokio::select! {
+                    event = next_event(&mut created) => match event {
+                        Some(event) => Self::handle_popup_target(&inner, &browser, event).await,
+                        None if info_changed.is_none() => break,
+                        _ => {}
+                    },
+                    event = next_event(&mut info_changed) => match event {
+                        Some(event) => Self::handle_target_info_changed(&inner, event).await,
+                        None if created.is_none() => break,
+                        _ => {}
+                    },
                 }
-                let Some(opener) = target_info.opener_id.as_ref() else {
-                    continue;
-                };
-                let opener = opener.inner().clone();
-                let handle = {
-                    let reg = inner.registry.lock().await;
-                    reg.owner_of(&opener)
-                };
-                let Some(handle) = handle else {
-                    continue;
-                };
-                let target_id = target_info.target_id.inner().clone();
-                let already = {
-                    let reg = inner.registry.lock().await;
-                    reg.is_owner(&handle, &target_id)
-                };
-                if already {
-                    continue;
-                }
-                let Some(page) =
-                    Self::page_for_target(&BrowserHandle(browser.clone()), &target_id).await
-                else {
-                    continue;
-                };
-                let settings = inner.settings.read().map(|g| *g).unwrap_or_default();
-                let view_size = inner.view_size.lock().ok().and_then(|g| *g);
-                let _ = chrome::prepare_new_page(&browser, &page, settings, view_size).await;
-                let url = Self::popup_target_url(&page, &target_info.url).await;
-                let title = best_effort_title(&page).await;
-                {
-                    let mut reg = inner.registry.lock().await;
-                    reg.add(&handle, url, title, &target_id, false);
-                }
-                let _ = write_persist_tabs(&inner).await;
-                BrowserHub {
-                    inner: inner.clone(),
-                }
-                .emit_tabs(&handle);
             }
         });
         *self.inner.popup_task.lock().await = Some(task);
+    }
+
+    async fn handle_popup_target(
+        inner: &Arc<Inner>,
+        browser: &Arc<chromey::Browser>,
+        event: Arc<chromey::cdp::browser_protocol::target::EventTargetCreated>,
+    ) {
+        let target_info = &event.target_info;
+        if target_info.r#type != "page" {
+            return;
+        }
+        let Some(opener) = target_info.opener_id.as_ref() else {
+            return;
+        };
+        let opener = opener.inner().clone();
+        let handle = {
+            let reg = inner.registry.lock().await;
+            reg.owner_of(&opener)
+        };
+        let Some(handle) = handle else {
+            return;
+        };
+        let target_id = target_info.target_id.inner().clone();
+        let already = {
+            let reg = inner.registry.lock().await;
+            reg.is_owner(&handle, &target_id)
+        };
+        if already {
+            return;
+        }
+        let Some(page) = Self::page_for_target(&BrowserHandle(browser.clone()), &target_id).await
+        else {
+            return;
+        };
+        let settings = inner.settings.read().map(|g| *g).unwrap_or_default();
+        let view_size = inner.view_size.lock().ok().and_then(|g| *g);
+        let _ = chrome::prepare_new_page(browser, &page, settings, view_size).await;
+        let url = Self::popup_target_url(&page, &target_info.url).await;
+        let title = best_effort_title(&page).await;
+        {
+            let mut reg = inner.registry.lock().await;
+            reg.add(&handle, url, title, &target_id, false);
+        }
+        let _ = write_persist_tabs(inner).await;
+        BrowserHub {
+            inner: inner.clone(),
+        }
+        .emit_tabs(&handle);
+    }
+
+    async fn handle_target_info_changed(
+        inner: &Arc<Inner>,
+        event: Arc<chromey::cdp::browser_protocol::target::EventTargetInfoChanged>,
+    ) {
+        let target_info = &event.target_info;
+        if target_info.r#type != "page" {
+            return;
+        }
+        let target_id = target_info.target_id.inner().clone();
+        let handle = {
+            let reg = inner.registry.lock().await;
+            reg.owner_of(&target_id)
+        };
+        let Some(handle) = handle else {
+            return;
+        };
+        let current = {
+            let reg = inner.registry.lock().await;
+            reg.page_info(&target_id)
+        };
+        let Some((current_url, current_title)) = current else {
+            return;
+        };
+        if target_info.url == current_url
+            && (target_info.title.is_empty() || target_info.title == current_title)
+        {
+            return;
+        }
+        let mut title = target_info.title.clone();
+        let provisional = target_info
+            .url
+            .trim_start_matches("http://")
+            .trim_start_matches("https://");
+        if target_info.url != current_url
+            && (title.is_empty() || title == target_info.url || title == provisional)
+        {
+            if let Some(browser) = inner
+                .session
+                .lock()
+                .await
+                .as_ref()
+                .map(|s| s.browser.clone())
+            {
+                if let Some(page) = Self::page_for_target(&BrowserHandle(browser), &target_id).await
+                {
+                    for _ in 0..10 {
+                        let fetched = best_effort_title(&page).await;
+                        if !fetched.is_empty()
+                            && fetched != target_info.url
+                            && fetched != current_title
+                        {
+                            title = fetched;
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    }
+                }
+            }
+        }
+        {
+            let mut reg = inner.registry.lock().await;
+            reg.set_page_info(&target_id, target_info.url.clone(), title);
+        }
+        let _ = write_persist_tabs(inner).await;
+        BrowserHub {
+            inner: inner.clone(),
+        }
+        .emit_tabs(&handle);
     }
 }
 
@@ -779,6 +874,20 @@ fn view_persist_filter(
     view.into_iter()
         .filter(|(_, urls, _)| !urls.is_empty())
         .collect()
+}
+
+async fn next_event<T, S>(stream: &mut Option<S>) -> Option<T>
+where
+    S: futures::Stream<Item = T> + Unpin,
+{
+    let event = match stream.as_mut() {
+        Some(s) => s.next().await,
+        None => futures::future::pending().await,
+    };
+    if event.is_none() {
+        *stream = None;
+    }
+    event
 }
 
 async fn write_persist_tabs(inner: &Arc<Inner>) -> Result<(), BrowserError> {
