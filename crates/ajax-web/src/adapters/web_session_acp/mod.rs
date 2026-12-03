@@ -3,6 +3,7 @@ mod acp_launch;
 mod agent_event;
 mod apply_model;
 mod available_command_descriptors;
+mod browser_mcp;
 mod catalog;
 mod claude_sdk_client;
 mod claude_sdk_map;
@@ -153,6 +154,7 @@ pub use apply_model::{
     apply_config_option, apply_model_pin, desired_pin_to_apply_steps, operator_pin_satisfied,
     read_applied_model, ApplyModelOutcome,
 };
+pub use browser_mcp::{install_browser_mcp, merge_pi_mcp_entry};
 pub use catalog::{read_agent_model_catalog, read_cursor_catalog_if_sdk, AgentModelCatalog};
 pub use client::{
     AcpClientEvent, AcpSpawnError, AcpStdioClient, RestoreFailure, RestoreMethod, SpawnReport,

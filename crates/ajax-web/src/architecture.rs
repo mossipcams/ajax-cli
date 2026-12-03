@@ -493,4 +493,41 @@ mod tests {
             "declared web slices missing an architecture guard: {missing_slices:?}; stale guards: {stale_slices:?}"
         );
     }
+
+    #[test]
+    fn ajax_browser_crate_has_no_ajax_dependencies() {
+        let manifest = Path::new("../ajax-browser/Cargo.toml");
+        let text = std::fs::read_to_string(manifest)
+            .unwrap_or_else(|error| panic!("read ajax-browser manifest: {error}"));
+        let dependencies = text
+            .split("[dependencies]")
+            .nth(1)
+            .and_then(|rest| rest.split('[').next())
+            .unwrap_or_default();
+        assert!(
+            !dependencies.contains("ajax-"),
+            "ajax-browser [dependencies] must not declare ajax- crates"
+        );
+
+        let src = Path::new("../ajax-browser/src");
+        let mut violations = Vec::new();
+        let mut walk = vec![src.to_path_buf()];
+        while let Some(dir) = walk.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk.push(path);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    if source.contains("ajax_core") || source.contains("ajax_web") {
+                        violations.push(path);
+                    }
+                }
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "ajax-browser sources must not mention ajax_core or ajax_web: {violations:?}"
+        );
+    }
 }

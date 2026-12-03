@@ -342,6 +342,12 @@ function startPump(query) {
     if (!state.shuttingDown) void shutdown();
   })();
 }
+function browserMcpServer() {
+  const url = process.env.AJAX_BROWSER_MCP_URL;
+  const token = process.env.AJAX_BROWSER_TOKEN;
+  if (!url || !token) return null;
+  return { type: "http", url, headers: { Authorization: `Bearer ${token}` } };
+}
 
 async function handleInit(cmd) {
   if (state.initialized) return fail("init", cmd.id, "already initialized");
@@ -382,6 +388,8 @@ async function handleInit(cmd) {
   if (cmd.resume) options.resume = cmd.resume;
   else options.sessionId = sessionId;
   if (cmd.settingSources) options.settingSources = cmd.settingSources;
+  const browserServer = browserMcpServer();
+  if (browserServer) options.mcpServers = { ...(options.mcpServers ?? {}), ajax_browser: browserServer };
   state.input = makeInput();
   state.query = mod.query({ prompt: state.input, options });
   state.sessionId = sessionId;

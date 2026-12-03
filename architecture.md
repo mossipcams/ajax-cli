@@ -30,6 +30,7 @@ Authoritative references for agents, in order: explicit user instruction →
 | `ajax-tui` | Native Cockpit UI over `ajax-core` JSON-backed responses |
 | `ajax-web` | Browser Cockpit adapter: HTTP, shell assets, DTOs, local HTTPS identity, server wiring — presentation only, not a second task domain |
 | `ajax-supervisor` | Supervised agent execution, process monitoring, repository observation, monitor events |
+| `ajax-browser` | Headless Chrome (chromey) + rmcp MCP server for agent browser tools — no Ajax crate dependency; only `ajax-web` uses it |
 
 ## External Substrates
 
@@ -72,6 +73,10 @@ Mechanisms                   adapters/*, registry/sqlite, ajax-supervisor
 
 Hand-rolled architecture tests in each crate's `architecture.rs` enforce slice
 isolation and layer direction. See Validation below for fast local commands.
+
+`ajax-browser` is a leaf crate: it depends on no Ajax crate (task identity is an
+opaque string) and only `ajax-web` consumes it. `ajax-web`'s `architecture.rs`
+enforces the direction.
 
 ### Shared-kernel admission
 

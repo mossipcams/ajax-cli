@@ -147,6 +147,12 @@ function expandSlash(message) {
   const remainder = message.slice(match[0].length).trim();
   return remainder ? `${text}\n\n${remainder}` : text;
 }
+function browserMcpServer() {
+  const url = process.env.AJAX_BROWSER_MCP_URL;
+  const token = process.env.AJAX_BROWSER_TOKEN;
+  if (!url || !token) return null;
+  return { url, headers: { Authorization: `Bearer ${token}` } };
+}
 
 async function handleInit(cmd) {
   if (state.initialized) return fail("init", cmd.id, "already initialized");
@@ -162,16 +168,17 @@ async function handleInit(cmd) {
   state.commands = scanCommands(cmd.cwd);
   const settingSources = Array.isArray(cmd.settingSources) && cmd.settingSources.length > 0 ? cmd.settingSources : ["project", "user"];
   const model = cmd.model;
+  const browserServer = browserMcpServer();
   let agent;
   if (cmd.resume) {
     try {
-      agent = await mod.Agent.resume(cmd.resume, { local: { cwd: cmd.cwd, settingSources }, model });
+      agent = await mod.Agent.resume(cmd.resume, { local: { cwd: cmd.cwd, settingSources }, model, ...(browserServer ? { mcpServers: { ajax_browser: browserServer } } : {}) });
     } catch (resumeError) {
       return fail("init", cmd.id, String(resumeError?.message ?? resumeError));
     }
   } else {
     try {
-      agent = await mod.Agent.create({ local: { cwd: cmd.cwd, settingSources }, model });
+      agent = await mod.Agent.create({ local: { cwd: cmd.cwd, settingSources }, model, ...(browserServer ? { mcpServers: { ajax_browser: browserServer } } : {}) });
     } catch (createError) {
       return fail("init", cmd.id, String(createError?.message ?? createError));
     }
