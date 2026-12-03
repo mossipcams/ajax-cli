@@ -1,4 +1,6 @@
-use super::{app_with, context_with_task, get, get_public, post_json, websocket_get, TestBridge};
+use super::{
+    app_with, context_with_task, get, get_public, json_of, post_json, websocket_get, TestBridge,
+};
 use axum::{
     body::{to_bytes, Body},
     http::{Request as AxumRequest, StatusCode},
@@ -269,4 +271,57 @@ async fn global_browser_ws_rejects_cross_site_origin() {
         std::str::from_utf8(&body).unwrap(),
         "websocket origin forbidden"
     );
+}
+#[tokio::test]
+async fn browser_chat_unknown_agent_returns_404() {
+    let (_state, cookie, app) = app_with(
+        context_with_task(),
+        TestBridge::default(),
+        "browser-chat-unknown-agent",
+    );
+
+    let response = get(&app, &cookie, "/api/browser/chat/unknown").await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = json_of(response).await;
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["error"], "unknown agent");
+}
+
+#[tokio::test]
+async fn browser_chat_rejects_non_upgrade_requests() {
+    let (_state, cookie, app) = app_with(
+        context_with_task(),
+        TestBridge::default(),
+        "browser-chat-upgrade",
+    );
+
+    let response = get(&app, &cookie, "/api/browser/chat/cursor").await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        std::str::from_utf8(&body).unwrap(),
+        "websocket upgrade required"
+    );
+}
+
+#[tokio::test]
+async fn browser_chat_valid_agent_accepts_websocket_upgrade() {
+    let (_state, cookie, app) = app_with(
+        context_with_task(),
+        TestBridge::default(),
+        "browser-chat-valid-agent",
+    );
+
+    let response = websocket_get(
+        &app,
+        &cookie,
+        "/api/browser/chat/cursor",
+        Some("https://localhost"),
+    )
+    .await;
+
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
+    assert_ne!(response.status(), StatusCode::FORBIDDEN);
 }

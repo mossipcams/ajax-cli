@@ -736,8 +736,6 @@ function AppContent() {
           key={surfaceKey}
           outletClassName={outletClassName || undefined}
           onBack={() => goBack(settingsHash())}
-          repos={cockpit.data?.repos?.repos ?? []}
-          onCockpit={applyCockpit}
         />
       );
     }

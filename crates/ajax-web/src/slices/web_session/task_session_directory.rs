@@ -510,7 +510,9 @@ impl TaskSessionDirectory {
         };
         let unowned: Vec<String> = live
             .into_iter()
-            .filter(|handle| !is_owned(handle))
+            .filter(|handle| {
+                !is_owned(handle) && !super::session_cleanup::is_browser_chat_handle(handle)
+            })
             .collect();
         for handle in unowned {
             if is_owned(&handle) {

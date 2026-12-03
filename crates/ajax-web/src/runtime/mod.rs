@@ -47,9 +47,9 @@ mod state_query;
 mod task_activity_write;
 mod task_routes;
 use task_routes::{
-    axum_action, axum_browser_reset_profile, axum_browser_restart, axum_browser_settings_get,
-    axum_browser_settings_post, axum_cockpit, axum_global_browser, axum_presence, axum_start_task,
-    axum_task_get, axum_task_post, refresh_cockpit_and_cache,
+    axum_action, axum_browser_chat, axum_browser_reset_profile, axum_browser_restart,
+    axum_browser_settings_get, axum_browser_settings_post, axum_cockpit, axum_global_browser,
+    axum_presence, axum_start_task, axum_task_get, axum_task_post, refresh_cockpit_and_cache,
 };
 
 pub use bridge::{ActionFailure, RuntimeBridge};
@@ -121,6 +121,7 @@ where
             "/api/browser/reset-profile",
             post(axum_browser_reset_profile),
         )
+        .route("/api/browser/chat/{agent}", get(axum_browser_chat))
         .route("/api/browser", get(axum_global_browser))
         .route(
             "/api/update",
