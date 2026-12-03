@@ -38,6 +38,7 @@ use crate::adapters::http::{
 };
 
 mod bridge;
+mod browser;
 mod headless;
 mod operation_outcomes;
 mod shutdown;
@@ -183,6 +184,7 @@ where
     let result = runtime.block_on(async move {
         let mut terminate = shutdown::terminate_signal();
         spawn_background_loops(&state);
+        browser::spawn_browser_mcp(&state);
         headless::spawn_startup_dispatch(&state);
         crate::adapters::sandbox_image::ensure_image_in_background();
         let tls_config = tls::tls_server_config(&identity)?;

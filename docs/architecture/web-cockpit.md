@@ -601,6 +601,62 @@ Accepted risk: a sandboxed agent can reach this route over loopback with full
 control ([#1413](https://github.com/mossipcams/ajax-cli/issues/1413)). It could
 therefore switch off its own task's sandbox and restart itself.
 
+### Agent browser (ajax-browser)
+
+The `ajax-browser` crate (`crates/ajax-browser`) owns the Chrome DevTools Protocol
+connection (chromey) and an rmcp MCP server. It depends on no Ajax crate (task
+identity is an opaque string); only `ajax-web` uses it, and `ajax-web`'s
+`architecture.rs` test enforces that direction.
+
+- Chrome is spawned by `ajax-browser` itself: headless (`--headless=new`),
+  remote debugging on 127.0.0.1 with port 0 read from `DevToolsActivePort`,
+  never `--enable-automation`, own process group. `ajax-web` launches it
+  lazily on the first browser tool call; Chrome exit means the next call
+  relaunches and restores tabs (calls during relaunch get `browser restarting`).
+  There is one persistent profile: macOS
+  `~/Library/Application Support/ajax/browser-profile`, elsewhere
+  `<state_dir>/browser-profile`. `AJAX_BROWSER_CHROME` overrides the Chrome binary.
+- Viewport is mobile (390x844, dpr 3, touch); the user agent has `HeadlessChrome`
+  replaced with `Chrome`, and focus emulation is on for task pages.
+- Tabs belong to task handles (one owner per tab; popups join the opener's task).
+  The registry persists to `<state_dir>/browser-tabs.json` and is restored on
+  launch. A harness switch keeps the tabs because identity is per task, not per
+  harness.
+- Input is real CDP input only (`Input.dispatchMouseEvent` / `dispatchKeyEvent`
+  / `insertText`); page JS is used only for read-only state.
+- MCP endpoint: its own plain-HTTP listener on `127.0.0.1:8797`
+  (`AJAX_BROWSER_MCP_PORT`), path `/mcp`, started by the ajax-web runtime
+  (`runtime/browser.rs`) — not the TLS cockpit listener. The Host header must be
+  loopback (else 403) and `Authorization: Bearer <token>` is required (else 401).
+  Stateless streamable HTTP (no MCP session ids), so it survives ajax-web
+  restarts while session shims keep harnesses alive. Bind failure logs a warning
+  and harnesses simply get no browser tools (dev and stable both running).
+- Token = `hex(sha256(secret || 0x00 || task worktree path))`, secret in
+  `<state_dir>/browser-mcp-secret` (0600, 32 random bytes). The resolver maps a
+  token to the task whose worktree path matches and uses the task's qualified
+  handle for tab ownership. Threat model is accident prevention on loopback.
+- Tools: `browser_snapshot {delta?}`, `browser_navigate {url}`, `browser_click
+  {ref}`, `browser_fill {ref,text}`, `browser_press {key}`, `browser_scroll
+  {dx?,dy}`, `browser_tabs {action list|open|close|switch, url?, tab?}`,
+  `browser_screenshot {}` (JPEG). Snapshot is a compact accessibility outline
+  with `[e<id>]` refs; delta mode returns +/- lines.
+
+Harness registration is handled in
+`adapters/web_session_acp/browser_mcp.rs` (process-wide registration installed
+after the listener binds). JsonlProcess children (Claude SDK, Cursor SDK, Pi RPC)
+get `AJAX_BROWSER_MCP_URL` and `AJAX_BROWSER_TOKEN` — sandboxed via `docker -e`,
+unsandboxed/shim via process env. Claude sidecar -> `options.mcpServers.ajax_browser`
+(type http); Cursor sidecar -> `mcpServers.ajax_browser` on
+`Agent.create/resume`; Pi -> ajax-web merges an `ajax_browser` entry into
+`~/.pi/agent/mcp.json` (url, `Authorization: Bearer ${AJAX_BROWSER_TOKEN}`,
+exposure direct; never rewrites a file it cannot parse; atomic rename). ACP
+harnesses (Codex) get an `McpServer::Http` named ajax_browser with the bearer
+header on session/new, load and resume when the agent advertises
+`mcpCapabilities.http`.
+
+Phase 1 is headless only; live view, takeover/help, headed mode and global
+browser are later phases.
+
 ### Task-session module ownership
 
 Production sources under `slices::web_session` split orchestration-chat by

@@ -43,8 +43,25 @@ pub struct JsonlProcess {
 
 impl JsonlProcess {
     pub fn spawn(program: &Path, args: &[String], cwd: &Path) -> io::Result<Self> {
-        let (program, args) = crate::adapters::program::sandboxed_program(program, args, cwd, &[])?;
-        let command = piped_command(&program, &args, cwd);
+        let access = super::browser_mcp::browser_mcp_for(cwd);
+        let env: Vec<(String, String)> = access
+            .as_ref()
+            .map(|access| {
+                access
+                    .env()
+                    .into_iter()
+                    .map(|(key, value)| (key.to_string(), value))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (program, args) =
+            crate::adapters::program::sandboxed_program(program, args, cwd, &env)?;
+        let mut command = piped_command(&program, &args, cwd);
+        if let Some(access) = access.as_ref() {
+            for (key, value) in access.env() {
+                command.env(key, value);
+            }
+        }
         if let Some(shim) = shim_spawn(&command)? {
             return Self::from_shim(shim.child, shim.stream);
         }

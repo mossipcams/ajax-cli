@@ -2,6 +2,7 @@ use super::acp_adopted::session_update_event;
 use super::apply_model::{
     apply_model_pin, apply_session_config_option, sync_live_model_config, ApplyModelOutcome,
 };
+use super::browser_mcp::{browser_mcp_for, BrowserMcpAccess};
 use super::client::{
     AcpClientEvent, AcpSpawnError, RestoreFailure, RestoreMethod, HANDSHAKE_TIMEOUT,
 };
@@ -20,11 +21,12 @@ use agent_client_protocol::{
     v1::schema::{
         BooleanConfigOptionCapabilities, CancelNotification, ClientCapabilities,
         ClientSessionCapabilities, CloseSessionRequest, ContentBlock, CreateElicitationRequest,
-        Implementation, InitializeRequest, LoadSessionRequest, NewSessionRequest, PermissionOption,
-        PermissionOptionKind, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
-        RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome,
-        SessionConfigKind, SessionConfigOption, SessionConfigOptionsCapabilities,
-        SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
+        HttpHeader, Implementation, InitializeRequest, LoadSessionRequest, McpServer,
+        McpServerHttp, NewSessionRequest, PermissionOption, PermissionOptionKind, PromptRequest,
+        RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+        ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption,
+        SessionConfigOptionsCapabilities, SessionNotification, SessionUpdate,
+        SetSessionConfigOptionRequest,
     },
     Agent, Client, Lines, UntypedMessage,
 };
@@ -395,6 +397,9 @@ async fn initialize_session(
         .into());
     }
 
+    let browser_access = browser_mcp_for(cwd);
+    let http_mcp_supported = initialized.agent_capabilities.mcp_capabilities.http;
+    let browser_servers = browser_mcp_servers(http_mcp_supported, browser_access.as_ref());
     let load_session_advertised = initialized.agent_capabilities.load_session;
     let close_advertised = initialized
         .agent_capabilities
@@ -427,7 +432,15 @@ async fn initialize_session(
             .into());
         }
         if resume_advertised {
-            match send_resume(connection, resume_id, cwd, restore_deadline).await {
+            match send_resume(
+                connection,
+                resume_id,
+                cwd,
+                restore_deadline,
+                &browser_servers,
+            )
+            .await
+            {
                 Ok(response) => {
                     resumed = true;
                     config_options = response.config_options;
@@ -437,7 +450,15 @@ async fn initialize_session(
             }
         }
         if !resumed && load_session_advertised {
-            match send_load(connection, resume_id, cwd, restore_deadline).await {
+            match send_load(
+                connection,
+                resume_id,
+                cwd,
+                restore_deadline,
+                &browser_servers,
+            )
+            .await
+            {
                 Ok(response) => {
                     resumed = true;
                     config_options = response.config_options;
@@ -470,7 +491,7 @@ async fn initialize_session(
             let response = tokio::time::timeout(
                 handshake_deadline.saturating_duration_since(std::time::Instant::now()),
                 connection
-                    .send_request(NewSessionRequest::new(cwd))
+                    .send_request(NewSessionRequest::new(cwd).mcp_servers(browser_servers.clone()))
                     .block_task(),
             )
             .await
@@ -522,19 +543,35 @@ async fn initialize_session(
     })
 }
 
+fn browser_mcp_servers(http_supported: bool, access: Option<&BrowserMcpAccess>) -> Vec<McpServer> {
+    let Some(access) = access else {
+        return Vec::new();
+    };
+    if !http_supported {
+        return Vec::new();
+    }
+    vec![McpServer::Http(
+        McpServerHttp::new("ajax_browser", access.url.clone()).headers(vec![HttpHeader::new(
+            "Authorization",
+            format!("Bearer {}", access.token),
+        )]),
+    )]
+}
+
 async fn send_resume(
     connection: &ConnectionTo<Agent>,
     session_id: &str,
     cwd: &Path,
     deadline: std::time::Instant,
+    mcp_servers: &[McpServer],
 ) -> Result<agent_client_protocol::v1::schema::ResumeSessionResponse, RestoreFailure> {
     tokio::time::timeout(
         deadline.saturating_duration_since(std::time::Instant::now()),
         connection
-            .send_request(ResumeSessionRequest::new(
-                session_id.to_string(),
-                cwd.to_path_buf(),
-            ))
+            .send_request(
+                ResumeSessionRequest::new(session_id.to_string(), cwd.to_path_buf())
+                    .mcp_servers(mcp_servers.to_vec()),
+            )
             .block_task(),
     )
     .await
@@ -550,14 +587,15 @@ async fn send_load(
     session_id: &str,
     cwd: &Path,
     deadline: std::time::Instant,
+    mcp_servers: &[McpServer],
 ) -> Result<agent_client_protocol::v1::schema::LoadSessionResponse, RestoreFailure> {
     tokio::time::timeout(
         deadline.saturating_duration_since(std::time::Instant::now()),
         connection
-            .send_request(LoadSessionRequest::new(
-                session_id.to_string(),
-                cwd.to_path_buf(),
-            ))
+            .send_request(
+                LoadSessionRequest::new(session_id.to_string(), cwd.to_path_buf())
+                    .mcp_servers(mcp_servers.to_vec()),
+            )
             .block_task(),
     )
     .await
@@ -900,4 +938,40 @@ fn cancel_permissions(permissions: &PendingPermissions) -> Vec<String> {
 
 fn timeout_error(method: &str) -> String {
     format!("{method} timed out after {}s", HANDSHAKE_TIMEOUT.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{browser_mcp_servers, BrowserMcpAccess};
+
+    fn access() -> BrowserMcpAccess {
+        BrowserMcpAccess {
+            url: "http://127.0.0.1:8797/mcp".to_string(),
+            token: "tok".to_string(),
+        }
+    }
+
+    #[test]
+    fn unsupported_capabilities_yield_no_servers() {
+        assert!(browser_mcp_servers(false, Some(&access())).is_empty());
+    }
+
+    #[test]
+    fn missing_access_yields_no_servers() {
+        assert!(browser_mcp_servers(true, None).is_empty());
+    }
+
+    #[test]
+    fn supported_access_yields_one_http_server() {
+        let servers = browser_mcp_servers(true, Some(&access()));
+        assert_eq!(servers.len(), 1);
+        let agent_client_protocol::v1::schema::McpServer::Http(server) = &servers[0] else {
+            panic!("expected an HTTP MCP server");
+        };
+        assert_eq!(server.name, "ajax_browser");
+        assert_eq!(server.url, "http://127.0.0.1:8797/mcp");
+        assert_eq!(server.headers.len(), 1);
+        assert_eq!(server.headers[0].name, "Authorization");
+        assert_eq!(server.headers[0].value, "Bearer tok");
+    }
 }
