@@ -1,6 +1,6 @@
 use ajax_browser::{
-    ActionKind, BrowserHub, BrowserMode, BrowserSettings, LiveEvent, LockHolder, Rect, TabInfo,
-    Viewport,
+    ActionKind, BrowserHub, BrowserMode, BrowserSettings, HubEvent, LiveEvent, LockHolder, Rect,
+    TabInfo, Viewport,
 };
 use axum::{
     extract::{
@@ -65,6 +65,7 @@ enum ClientInput {
     Text { text: String },
     Key { key: String },
     Tab { id: String },
+    Navigate { url: String },
 }
 
 fn finite_f64(value: &Value) -> Option<f64> {
@@ -110,11 +111,20 @@ fn parse_client_message(text: &str) -> Option<ClientInput> {
                 .to_string();
             Some(ClientInput::Tab { id })
         }
+        "navigate" => {
+            let url = value.get("url")?.as_str()?;
+            if url.is_empty() {
+                return None;
+            }
+            Some(ClientInput::Navigate {
+                url: url.to_string(),
+            })
+        }
         _ => None,
     }
 }
 
-async fn handle_client_input(hub: &BrowserHub, handle: &str, input: ClientInput) {
+async fn handle_client_input(hub: &BrowserHub, handle: &str, input: ClientInput, global: bool) {
     match input {
         ClientInput::Take => hub.take(handle).await,
         ClientInput::Release => {
@@ -147,6 +157,12 @@ async fn handle_client_input(hub: &BrowserHub, handle: &str, input: ClientInput)
                 tracing::warn!(handle = %handle, error = %error, "browser tab switch rejected");
             }
         }
+        ClientInput::Navigate { url } if global => {
+            if let Err(error) = hub.user_navigate(handle, &url).await {
+                tracing::debug!(handle = %handle, error = %error, "browser navigate rejected");
+            }
+        }
+        ClientInput::Navigate { .. } => {}
     }
 }
 
@@ -219,6 +235,25 @@ fn mode_message(settings: &BrowserSettings) -> String {
     )
 }
 
+fn all_tabs_message(tabs: &[(String, TabInfo)]) -> String {
+    let entries: Vec<Value> = tabs
+        .iter()
+        .map(|(owner, tab)| {
+            json!({
+                "id": tab.id.0,
+                "url": tab.url,
+                "title": tab.title,
+                "active": tab.active,
+                "owner": owner,
+            })
+        })
+        .collect();
+    event_text(
+        json!({ "type": "all_tabs", "tabs": entries }),
+        r#"{"type":"all_tabs","tabs":[]}"#,
+    )
+}
+
 fn task_registered<C, B>(state: &WebAppState<C, B>, handle: &str) -> bool
 where
     C: CommandRunner + Clone + Send + Sync + 'static,
@@ -271,7 +306,7 @@ where
     };
     let _ = body;
     upgrade.on_upgrade(move |socket| async move {
-        bridge_browser_socket(socket, hub, handle).await;
+        bridge_browser_socket(socket, hub, handle, false).await;
     })
 }
 
@@ -349,7 +384,18 @@ async fn recv_hello(socket: &mut WebSocket) -> Option<(u32, u32)> {
     }
 }
 
-async fn bridge_browser_socket(mut socket: WebSocket, hub: BrowserHub, handle: String) {
+async fn send_all_tabs(socket: &mut WebSocket, hub: &BrowserHub) -> bool {
+    let tabs = hub.all_tabs().await;
+    let text = all_tabs_message(&tabs);
+    socket.send(Message::Text(text.into())).await.is_ok()
+}
+
+pub(super) async fn bridge_browser_socket(
+    mut socket: WebSocket,
+    hub: BrowserHub,
+    handle: String,
+    global: bool,
+) {
     let first = match tokio::time::timeout(HELLO_TIMEOUT, recv_hello(&mut socket)).await {
         Ok(Some(dims)) => dims,
         _ => {
@@ -364,6 +410,11 @@ async fn bridge_browser_socket(mut socket: WebSocket, hub: BrowserHub, handle: S
             return;
         }
     };
+    let mut hub_events = if global { Some(hub.subscribe()) } else { None };
+    if global && !send_all_tabs(&mut socket, &hub).await {
+        let _ = socket.send(Message::Close(None)).await;
+        return;
+    }
     let mut last_viewport: Option<(u32, u32)> = None;
     loop {
         tokio::select! {
@@ -380,7 +431,7 @@ async fn bridge_browser_socket(mut socket: WebSocket, hub: BrowserHub, handle: S
                         } else if parse_ack(&text) {
                             live.ack().await;
                         } else if let Some(input) = parse_client_message(&text) {
-                            handle_client_input(&hub, &handle, input).await;
+                            handle_client_input(&hub, &handle, input, global).await;
                         } else {
                             tracing::debug!(handle = %handle, message = %text, "browser socket ignored message");
                         }
@@ -434,6 +485,18 @@ async fn bridge_browser_socket(mut socket: WebSocket, hub: BrowserHub, handle: S
                         }
                     }
                     None => break,
+                }
+            }
+            hub_ev = async {
+                match hub_events.as_mut() {
+                    Some(rx) => rx.recv().await.ok(),
+                    None => std::future::pending().await,
+                }
+            }, if global => {
+                if let Some(HubEvent::Tabs { .. }) = hub_ev {
+                    if !send_all_tabs(&mut socket, &hub).await {
+                        break;
+                    }
                 }
             }
         }
@@ -550,8 +613,44 @@ mod tests {
         assert!(parse_client_message(r#"{"type":"tab"}"#).is_none());
         assert!(parse_client_message(r#"{"type":"tap","x":"bad","y":1.0}"#).is_none());
         assert!(parse_client_message(r#"{"type":"tap","x":null,"y":1.0}"#).is_none());
+        assert_eq!(
+            parse_client_message(r#"{"type":"navigate","url":"https://example.com"}"#),
+            Some(ClientInput::Navigate {
+                url: "https://example.com".to_string()
+            })
+        );
+        assert!(parse_client_message(r#"{"type":"navigate","url":""}"#).is_none());
+        assert!(parse_client_message(r#"{"type":"navigate"}"#).is_none());
         assert!(parse_client_message(r#"{"type":"nope"}"#).is_none());
         assert!(parse_client_message("not json").is_none());
+    }
+
+    #[test]
+    fn all_tabs_message_shape() {
+        let tabs = vec![
+            (
+                "@global".to_string(),
+                TabInfo {
+                    id: TabId("t1".to_string()),
+                    url: "https://a.test".to_string(),
+                    title: "A".to_string(),
+                    active: true,
+                },
+            ),
+            (
+                "web/task".to_string(),
+                TabInfo {
+                    id: TabId("t2".to_string()),
+                    url: "https://b.test".to_string(),
+                    title: "B".to_string(),
+                    active: false,
+                },
+            ),
+        ];
+        let parsed: Value = serde_json::from_str(&all_tabs_message(&tabs)).unwrap();
+        assert_eq!(parsed["type"], "all_tabs");
+        assert_eq!(parsed["tabs"][0]["owner"], "@global");
+        assert_eq!(parsed["tabs"][1]["id"], "t2");
     }
 
     #[test]

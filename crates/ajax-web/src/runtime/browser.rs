@@ -14,6 +14,8 @@ use super::RuntimeBridge;
 use ajax_core::adapters::CommandRunner;
 use ajax_core::registry::Registry;
 
+pub(crate) const GLOBAL_BROWSER_HANDLE: &str = "@global";
+
 type Resolve = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 type QueueBrowserPrompt = Arc<dyn Fn(String, String, String) + Send + Sync>;
 
@@ -257,7 +259,7 @@ where
                 Box::pin(async move {
                     state
                         .task_session_directory
-                        .inject_help(&handle, "Help in the browser".into(), detail)
+                        .inject_help(&handle, "Help in the browser".into(), detail, needs_headed)
                         .await
                         .map(|_| ())
                 })

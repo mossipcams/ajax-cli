@@ -23,11 +23,13 @@ impl TaskSessionDirectory {
         handle: &str,
         title: String,
         detail: String,
+        needs_headed: bool,
     ) -> Result<String, String> {
         let tx = self.command_tx(handle)?;
         send_command(&tx, |reply| TaskSessionCommand::InjectHelp {
             title,
             detail,
+            needs_headed,
             reply,
         })
         .await
