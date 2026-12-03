@@ -1,5 +1,6 @@
 //! Headless Chrome process lifecycle for Ajax.
 
+use std::collections::HashMap;
 use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -7,9 +8,12 @@ use std::sync::Arc;
 use futures::StreamExt;
 use tracing::debug;
 
+mod actions;
 mod chrome;
+mod snapshot;
 mod tabs;
 
+pub use actions::PageState;
 pub use chrome::apply_user_agent;
 pub use tabs::{TabId, TabInfo};
 
@@ -41,6 +45,8 @@ pub enum BrowserError {
     PortTimeout(PathBuf),
     Connect(String),
     NotYourTab,
+    UnknownRef,
+    UnsupportedKey(String),
 }
 
 impl std::fmt::Display for BrowserError {
@@ -55,6 +61,8 @@ impl std::fmt::Display for BrowserError {
             ),
             BrowserError::Connect(msg) => write!(f, "failed to connect to Chrome: {msg}"),
             BrowserError::NotYourTab => write!(f, "tab does not belong to this task"),
+            BrowserError::UnknownRef => write!(f, "unknown ref; call browser_snapshot"),
+            BrowserError::UnsupportedKey(key) => write!(f, "unsupported key: {key}"),
         }
     }
 }
@@ -67,6 +75,7 @@ struct Inner {
     launch: tokio::sync::Mutex<()>,
     registry: tokio::sync::Mutex<TabRegistry>,
     popup_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    snapshots: tokio::sync::Mutex<HashMap<String, snapshot::SnapshotCache>>,
 }
 
 #[derive(Clone)]
@@ -97,6 +106,7 @@ impl BrowserHub {
                 launch: tokio::sync::Mutex::new(()),
                 registry: tokio::sync::Mutex::new(TabRegistry::default()),
                 popup_task: tokio::sync::Mutex::new(None),
+                snapshots: tokio::sync::Mutex::new(HashMap::new()),
             }),
         })
     }

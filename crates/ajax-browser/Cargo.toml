@@ -10,6 +10,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+base64 = { workspace = true }
 futures = { workspace = true }
 nix = { workspace = true, features = ["signal", "process"] }
 chromey = { workspace = true }
