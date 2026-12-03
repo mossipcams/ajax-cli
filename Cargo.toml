@@ -32,11 +32,13 @@ notify = "9"
 nix = { version = "0.32", features = ["fs", "poll", "process", "signal", "term"] }
 proptest = "1.11.0"
 ratatui = { version = "0.30", default-features = false }
+rmcp = { version = "3.12", default-features = false, features = ["server", "transport-streamable-http-server", "macros"] }
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 rstest = "0.29.0"
 shuttle = "0.9"
 rusqlite = { version = "0.43", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+sha2 = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = "1"

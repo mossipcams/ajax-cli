@@ -10,12 +10,16 @@ use tracing::debug;
 
 mod actions;
 mod chrome;
+mod mcp;
 mod snapshot;
 mod tabs;
+mod token;
 
 pub use actions::PageState;
 pub use chrome::apply_user_agent;
+pub use mcp::serve_mcp;
 pub use tabs::{TabId, TabInfo};
+pub use token::McpTokens;
 
 use tabs::TabRegistry;
 
