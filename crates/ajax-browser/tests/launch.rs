@@ -41,6 +41,7 @@ async fn launch_navigate_and_relaunch() {
     let page = browser.new_page(format!("http://{addr}/")).await.unwrap();
     apply_user_agent(&browser, &page).await.unwrap();
     page.reload().await.unwrap();
+    let _ = page.wait_for_load().await;
 
     let title: String = page
         .evaluate("document.title")
@@ -78,6 +79,7 @@ async fn launch_navigate_and_relaunch() {
     let page2 = browser2.new_page(format!("http://{addr}/")).await.unwrap();
     apply_user_agent(&browser2, &page2).await.unwrap();
     page2.reload().await.unwrap();
+    let _ = page2.wait_for_load().await;
     let title2: String = page2
         .evaluate("document.title")
         .await
