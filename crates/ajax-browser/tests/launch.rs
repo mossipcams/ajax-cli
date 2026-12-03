@@ -35,6 +35,7 @@ async fn launch_navigate_and_relaunch() {
         profile_dir: profile_dir.clone(),
         extra_args: vec!["--no-sandbox".to_string()],
         tabs_file: None,
+        settings_file: None,
     };
     let hub = BrowserHub::new(config).await.unwrap();
     let browser = hub.browser().await.unwrap();

@@ -15,6 +15,7 @@ mod input;
 mod live;
 mod lock;
 mod mcp;
+mod settings;
 mod snapshot;
 mod tabs;
 mod token;
@@ -24,6 +25,7 @@ pub use chrome::apply_user_agent;
 pub use live::{LiveEvent, LiveView};
 pub use lock::LockHolder;
 pub use mcp::{serve_mcp, Help};
+pub use settings::{BrowserMode, BrowserSettings, Viewport};
 pub use tabs::{TabId, TabInfo};
 pub use token::McpTokens;
 
@@ -57,6 +59,9 @@ pub enum HubEvent {
     Lock {
         holder: LockHolder,
     },
+    Mode {
+        settings: BrowserSettings,
+    },
 }
 
 use tabs::TabRegistry;
@@ -78,6 +83,7 @@ pub struct BrowserConfig {
     pub profile_dir: PathBuf,
     pub extra_args: Vec<String>,
     pub tabs_file: Option<PathBuf>,
+    pub settings_file: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -123,6 +129,7 @@ impl std::error::Error for BrowserError {}
 
 struct Inner {
     config: BrowserConfig,
+    settings: std::sync::RwLock<BrowserSettings>,
     session: tokio::sync::Mutex<Option<chrome::Session>>,
     launch: tokio::sync::Mutex<()>,
     registry: tokio::sync::Mutex<TabRegistry>,
@@ -160,9 +167,14 @@ impl BrowserHub {
                     .map_err(|err| BrowserError::Spawn(format!("tabs_file dir: {err}")))?;
             }
         }
-        Ok(Self {
+        let settings = match &config.settings_file {
+            Some(path) => BrowserSettings::load(path).await,
+            None => BrowserSettings::default(),
+        };
+        let hub = Self {
             inner: Arc::new(Inner {
                 config,
+                settings: std::sync::RwLock::new(settings),
                 session: tokio::sync::Mutex::new(None),
                 launch: tokio::sync::Mutex::new(()),
                 registry: tokio::sync::Mutex::new(TabRegistry::default()),
@@ -176,7 +188,128 @@ impl BrowserHub {
                 frames: frames::FrameStore::default(),
                 lock: lock::LockState::default(),
             }),
-        })
+        };
+        Ok(hub)
+    }
+
+    pub fn settings(&self) -> BrowserSettings {
+        self.inner
+            .settings
+            .read()
+            .map(|guard| *guard)
+            .unwrap_or_default()
+    }
+
+    fn emit_mode(&self, settings: BrowserSettings) {
+        let _ = self.inner.events.send(HubEvent::Mode { settings });
+    }
+
+    async fn save_settings(&self, settings: BrowserSettings) -> Result<(), BrowserError> {
+        if let Some(path) = &self.inner.config.settings_file {
+            BrowserSettings::save(path, &settings)
+                .await
+                .map_err(|err| BrowserError::Spawn(format!("settings file: {err}")))?;
+        }
+        if let Ok(mut guard) = self.inner.settings.write() {
+            *guard = settings;
+        }
+        Ok(())
+    }
+
+    async fn teardown_chrome(&self) {
+        {
+            let mut popup_task = self.inner.popup_task.lock().await;
+            if let Some(task) = popup_task.as_mut() {
+                task.abort();
+            }
+            *popup_task = None;
+        }
+        let session = {
+            let mut guard = self.inner.session.lock().await;
+            guard.take()
+        };
+        if let Some(mut session) = session {
+            session.shutdown().await;
+        }
+    }
+
+    async fn clear_profile_dir(&self) -> Result<(), BrowserError> {
+        let profile = &self.inner.config.profile_dir;
+        let mut entries = tokio::fs::read_dir(profile)
+            .await
+            .map_err(|err| BrowserError::Spawn(format!("profile dir read: {err}")))?;
+        while let Some(entry) = entries
+            .next_entry()
+            .await
+            .map_err(|err| BrowserError::Spawn(format!("profile dir entry: {err}")))?
+        {
+            let path = entry.path();
+            if path.is_dir() {
+                tokio::fs::remove_dir_all(&path)
+                    .await
+                    .map_err(|err| BrowserError::Spawn(format!("profile dir remove: {err}")))?;
+            } else {
+                tokio::fs::remove_file(&path)
+                    .await
+                    .map_err(|err| BrowserError::Spawn(format!("profile file remove: {err}")))?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn launch_and_restore(&self) -> Result<BrowserHandle, BrowserError> {
+        let settings = self.settings();
+        debug!("launching Chrome");
+        let session = chrome::launch(&self.inner.config, &settings).await?;
+        let browser_arc = session.browser.clone();
+        let browser = BrowserHandle(browser_arc.clone());
+        {
+            let mut guard = self.inner.session.lock().await;
+            *guard = Some(session);
+        }
+        if let Err(err) = self.restore_tabs(&browser).await {
+            let mut guard = self.inner.session.lock().await;
+            if let Some(session) = guard.as_mut() {
+                session.teardown();
+            }
+            *guard = None;
+            return Err(err);
+        }
+        self.spawn_popup_listener(browser_arc).await;
+        Ok(browser)
+    }
+
+    async fn relaunch_eager(&self, emit_mode: Option<BrowserSettings>) -> Result<(), BrowserError> {
+        let _launch_guard = self.inner.launch.lock().await;
+        if let Some(settings) = emit_mode {
+            self.emit_mode(settings);
+        }
+        self.launch_and_restore().await?;
+        Ok(())
+    }
+
+    pub async fn set_settings(&self, new_settings: BrowserSettings) -> Result<(), BrowserError> {
+        let current = self.settings();
+        if current == new_settings {
+            return Ok(());
+        }
+        self.save_settings(new_settings).await?;
+        self.persist_tabs().await?;
+        self.teardown_chrome().await;
+        self.relaunch_eager(Some(new_settings)).await
+    }
+
+    pub async fn restart(&self) -> Result<(), BrowserError> {
+        self.persist_tabs().await?;
+        self.teardown_chrome().await;
+        self.relaunch_eager(None).await
+    }
+
+    pub async fn reset_profile(&self) -> Result<(), BrowserError> {
+        self.persist_tabs().await?;
+        self.teardown_chrome().await;
+        self.clear_profile_dir().await?;
+        self.relaunch_eager(None).await
     }
 
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<HubEvent> {
@@ -261,26 +394,7 @@ impl BrowserHub {
             *popup_task = None;
         }
 
-        debug!("launching Chrome");
-        let session = chrome::launch(&self.inner.config).await?;
-        let browser_arc = session.browser.clone();
-        let browser = BrowserHandle(browser_arc.clone());
-        {
-            let mut guard = self.inner.session.lock().await;
-            *guard = Some(session);
-        }
-
-        if let Err(err) = self.restore_tabs(&browser).await {
-            let mut guard = self.inner.session.lock().await;
-            if let Some(session) = guard.as_mut() {
-                session.teardown();
-            }
-            *guard = None;
-            return Err(err);
-        }
-
-        self.spawn_popup_listener(browser_arc).await;
-        Ok(browser)
+        self.launch_and_restore().await
     }
 
     async fn restore_tabs(&self, browser: &BrowserHandle) -> Result<(), BrowserError> {
@@ -327,7 +441,8 @@ impl BrowserHub {
             })
             .await
             .map_err(connect_err)?;
-        chrome::prepare_new_page(browser, &page).await?;
+        let settings = self.settings();
+        chrome::prepare_new_page(browser, &page, settings).await?;
         if url != "about:blank" {
             page.goto(url).await.map_err(connect_err)?;
         }
@@ -368,6 +483,45 @@ impl BrowserHub {
         let Some(path) = self.inner.config.tabs_file.clone() else {
             return Ok(());
         };
+        let browser = {
+            let mut guard = self.inner.session.lock().await;
+            match guard.as_mut() {
+                Some(session) => {
+                    if session.is_alive() {
+                        Some(session.browser.clone())
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            }
+        };
+        if let Some(browser_arc) = browser {
+            let target_ids: Vec<String> = {
+                let reg = self.inner.registry.lock().await;
+                reg.persist_view()
+                    .into_iter()
+                    .flat_map(|(handle, _, _)| reg.infos(&handle).into_iter().map(|info| info.id.0))
+                    .collect()
+            };
+            let browser = BrowserHandle(browser_arc);
+            let mut updates = Vec::new();
+            for target_id in target_ids {
+                if let Some(page) = Self::page_for_target(&browser, &target_id).await {
+                    if let Ok(Some(url)) = page.url().await {
+                        if !url.is_empty() {
+                            updates.push((target_id, url));
+                        }
+                    }
+                }
+            }
+            if !updates.is_empty() {
+                let mut reg = self.inner.registry.lock().await;
+                for (target_id, url) in updates {
+                    reg.set_url(&target_id, url);
+                }
+            }
+        }
         let view = {
             let reg = self.inner.registry.lock().await;
             reg.persist_view()
@@ -392,6 +546,10 @@ impl BrowserHub {
 
     pub async fn open_tab(&self, handle: &str, url: &str) -> Result<TabId, BrowserError> {
         self.require_agent_action(handle).await?;
+        self.open_tab_unchecked(handle, url).await
+    }
+
+    async fn open_tab_unchecked(&self, handle: &str, url: &str) -> Result<TabId, BrowserError> {
         let browser = self.browser().await?;
         let page = self.open_page(&browser, url).await?;
         let id = TabId(page.target_id().inner().clone());
@@ -409,6 +567,11 @@ impl BrowserHub {
         self.browser().await?;
         let reg = self.inner.registry.lock().await;
         Ok(reg.infos(handle))
+    }
+
+    pub async fn all_tabs(&self) -> Vec<(String, TabInfo)> {
+        let reg = self.inner.registry.lock().await;
+        reg.all_infos()
     }
 
     pub async fn close_tab(&self, handle: &str, tab: TabId) -> Result<(), BrowserError> {
@@ -463,7 +626,8 @@ impl BrowserHub {
         };
         if let Some(info) = existing {
             if let Some(page) = Self::page_for_target(&browser, &info.id.0).await {
-                chrome::prepare_new_page(&browser, &page).await?;
+                let settings = self.settings();
+                chrome::prepare_new_page(&browser, &page, settings).await?;
                 return Ok(page);
             }
             {
@@ -522,7 +686,8 @@ impl BrowserHub {
                 else {
                     continue;
                 };
-                let _ = chrome::prepare_new_page(&browser, &page).await;
+                let settings = inner.settings.read().map(|g| *g).unwrap_or_default();
+                let _ = chrome::prepare_new_page(&browser, &page, settings).await;
                 let url = Self::popup_target_url(&page, &target_info.url).await;
                 let title = best_effort_title(&page).await;
                 {

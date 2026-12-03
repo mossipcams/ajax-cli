@@ -1,4 +1,7 @@
-use ajax_browser::{ActionKind, BrowserHub, LiveEvent, LockHolder, Rect, TabInfo};
+use ajax_browser::{
+    ActionKind, BrowserHub, BrowserMode, BrowserSettings, LiveEvent, LockHolder, Rect, TabInfo,
+    Viewport,
+};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
@@ -189,6 +192,31 @@ fn lock_message(holder: &LockHolder) -> String {
         LockHolder::User(handle) => json!({ "type": "lock", "holder": "user", "handle": handle }),
     };
     event_text(value, r#"{"type":"lock","holder":"agent"}"#)
+}
+
+fn mode_wire(mode: BrowserMode) -> &'static str {
+    match mode {
+        BrowserMode::Headless => "headless",
+        BrowserMode::Headed => "headed",
+    }
+}
+
+fn viewport_wire(viewport: Viewport) -> &'static str {
+    match viewport {
+        Viewport::Mobile => "mobile",
+        Viewport::Desktop => "desktop",
+    }
+}
+
+fn mode_message(settings: &BrowserSettings) -> String {
+    event_text(
+        json!({
+            "type": "mode",
+            "mode": mode_wire(settings.mode),
+            "viewport": viewport_wire(settings.viewport),
+        }),
+        r#"{"type":"mode","mode":"headless","viewport":"mobile"}"#,
+    )
 }
 
 fn task_registered<C, B>(state: &WebAppState<C, B>, handle: &str) -> bool
@@ -399,6 +427,12 @@ async fn bridge_browser_socket(mut socket: WebSocket, hub: BrowserHub, handle: S
                             break;
                         }
                     }
+                    Some(LiveEvent::Mode(settings)) => {
+                        let text = mode_message(&settings);
+                        if socket.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
                     None => break,
                 }
             }
@@ -532,5 +566,23 @@ mod tests {
         assert_eq!(user["type"], "lock");
         assert_eq!(user["holder"], "user");
         assert_eq!(user["handle"], "task-1");
+    }
+
+    #[test]
+    fn mode_message_shapes() {
+        let headless: Value =
+            serde_json::from_str(&mode_message(&BrowserSettings::default())).unwrap();
+        assert_eq!(headless["type"], "mode");
+        assert_eq!(headless["mode"], "headless");
+        assert_eq!(headless["viewport"], "mobile");
+
+        let headed = BrowserSettings {
+            mode: BrowserMode::Headed,
+            viewport: Viewport::Desktop,
+        };
+        let headed_json: Value = serde_json::from_str(&mode_message(&headed)).unwrap();
+        assert_eq!(headed_json["type"], "mode");
+        assert_eq!(headed_json["mode"], "headed");
+        assert_eq!(headed_json["viewport"], "desktop");
     }
 }

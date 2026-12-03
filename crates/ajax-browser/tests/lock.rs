@@ -174,6 +174,7 @@ async fn take_release_without_chrome() {
         profile_dir: profile,
         extra_args: vec!["--no-sandbox".to_string()],
         tabs_file: Some(tabs_file),
+        settings_file: None,
     };
     let hub = BrowserHub::new(config).await.unwrap();
     hub.take("h").await;
@@ -192,6 +193,7 @@ async fn agent_fail_fast_and_user_input_flow() {
         profile_dir: profile,
         extra_args: vec!["--no-sandbox".to_string()],
         tabs_file: Some(tabs_file),
+        settings_file: None,
     };
     let hub = BrowserHub::new(config).await.unwrap();
     let handle = "handle-a";
@@ -256,6 +258,7 @@ async fn live_view_lock_events() {
         profile_dir: profile,
         extra_args: vec!["--no-sandbox".to_string()],
         tabs_file: Some(tabs_file),
+        settings_file: None,
     };
     let hub = BrowserHub::new(config).await.unwrap();
     let handle = "h";
@@ -302,6 +305,7 @@ async fn user_input_without_lock_errors() {
         profile_dir: profile,
         extra_args: vec!["--no-sandbox".to_string()],
         tabs_file: Some(tabs_file),
+        settings_file: None,
     };
     let hub = BrowserHub::new(config).await.unwrap();
     let handle = "h";
@@ -311,4 +315,46 @@ async fn user_input_without_lock_errors() {
     assert!(matches!(err, BrowserError::NotLockHolder));
 
     cleanup("lock-input");
+}
+
+#[tokio::test]
+#[ignore]
+async fn user_navigate_and_all_tabs() {
+    let (profile, tabs_file) = test_paths("lock-user-nav");
+    let server = TestServer::start().await;
+    let config = BrowserConfig {
+        chrome_path: Some(PathBuf::from(env_chrome())),
+        profile_dir: profile,
+        extra_args: vec!["--no-sandbox".to_string()],
+        tabs_file: Some(tabs_file),
+        settings_file: None,
+    };
+    let hub = BrowserHub::new(config).await.unwrap();
+
+    let page_a = server.url();
+    let page_b = format!("{}b", server.url());
+
+    let err = hub.user_navigate("g", &page_a).await.unwrap_err();
+    assert!(matches!(err, BrowserError::NotLockHolder));
+
+    hub.open_tab("h", &page_a).await.unwrap();
+
+    hub.take("g").await;
+    hub.user_navigate("g", &page_a).await.unwrap();
+    let tabs = hub.tabs("g").await.unwrap();
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs[0].url, page_a);
+
+    hub.user_navigate("g", &page_b).await.unwrap();
+    let tabs = hub.tabs("g").await.unwrap();
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs[0].url, page_b);
+
+    let all = hub.all_tabs().await;
+    assert!(all.iter().any(|(h, t)| h == "g" && t.url == page_b));
+    assert!(all.iter().any(|(h, t)| h == "h" && t.url == page_a));
+
+    hub.release("g").await;
+
+    cleanup("lock-user-nav");
 }

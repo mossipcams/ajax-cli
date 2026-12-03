@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use ajax_browser::{BrowserConfig, BrowserHub, LiveEvent, LockHolder};
+use ajax_browser::{BrowserConfig, BrowserHub, BrowserSettings, LiveEvent, LockHolder};
 
 struct TestServer {
     addr: std::net::SocketAddr,
@@ -116,6 +116,7 @@ async fn screencast_frames_need_ack() {
             profile_dir: profile,
             extra_args: vec!["--no-sandbox".to_string()],
             tabs_file: Some(tabs_file),
+            settings_file: None,
         };
         (config, server)
     };
@@ -166,6 +167,7 @@ async fn tab_switch_restarts_screencast() {
         profile_dir: profile,
         extra_args: vec!["--no-sandbox".to_string()],
         tabs_file: Some(tabs_file),
+        settings_file: None,
     };
     let hub = BrowserHub::new(config).await.unwrap();
     hub.open_tab("h", &server.url("/")).await.unwrap();
@@ -224,12 +226,15 @@ async fn no_tabs_does_not_launch_chrome() {
         profile_dir: profile,
         extra_args: vec!["--no-sandbox".to_string()],
         tabs_file: Some(tabs_file),
+        settings_file: None,
     };
     let hub = BrowserHub::new(config).await.unwrap();
 
     let mut live = hub.live("empty-handle", 390, 844).await.unwrap();
     let ev = wait_event(&mut live, 2).await;
     assert_eq!(ev, Some(LiveEvent::Lock(LockHolder::Agent)));
+    let ev = wait_event(&mut live, 2).await;
+    assert_eq!(ev, Some(LiveEvent::Mode(BrowserSettings::default())));
     let ev = wait_event(&mut live, 2).await;
     assert_eq!(ev, Some(LiveEvent::Tabs(vec![])));
     assert!(hub.chrome_pid().await.is_none());
@@ -247,6 +252,7 @@ async fn superseded_drop_does_not_kill_replacement() {
         profile_dir: profile,
         extra_args: vec!["--no-sandbox".to_string()],
         tabs_file: Some(tabs_file),
+        settings_file: None,
     };
     let hub = BrowserHub::new(config).await.unwrap();
     hub.open_tab("h", &server.url("/")).await.unwrap();
@@ -300,6 +306,7 @@ async fn second_live_ends_first() {
         profile_dir: profile,
         extra_args: vec!["--no-sandbox".to_string()],
         tabs_file: Some(tabs_file),
+        settings_file: None,
     };
     let hub = BrowserHub::new(config).await.unwrap();
     hub.open_tab("h", &server.url("/")).await.unwrap();
