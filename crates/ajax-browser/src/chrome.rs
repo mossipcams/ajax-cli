@@ -12,7 +12,7 @@ use chromey::handler::viewport::Viewport;
 use chromey::handler::HandlerConfig;
 
 use crate::settings::{BrowserMode, BrowserSettings, Viewport as ViewportSetting};
-use crate::{BrowserConfig, BrowserError};
+use crate::{BrowserConfig, BrowserError, ViewSize};
 
 fn handler_config(viewport: ViewportSetting) -> HandlerConfig {
     let viewport = match viewport {
@@ -186,9 +186,18 @@ pub async fn launch(
     })
 }
 
+fn desktop_height(pane_w: u32, pane_h: u32) -> i64 {
+    if pane_w == 0 {
+        return 800;
+    }
+    let h = (1280.0 * f64::from(pane_h) / f64::from(pane_w)).round() as i64;
+    h.clamp(600, 2400)
+}
+
 pub async fn apply_viewport(
     page: &chromey::page::Page,
     viewport: ViewportSetting,
+    view_size: Option<ViewSize>,
 ) -> Result<(), BrowserError> {
     use chromey::cdp::browser_protocol::emulation::{
         ScreenOrientation, ScreenOrientationType, SetDeviceMetricsOverrideParams,
@@ -196,19 +205,25 @@ pub async fn apply_viewport(
     };
     match viewport {
         ViewportSetting::Mobile => {
+            let (w, h, dpr) = match view_size {
+                Some(v) => (v.width, v.height, v.dpr),
+                None => (390, 844, 3.0),
+            };
             let orientation = ScreenOrientation::new(ScreenOrientationType::PortraitPrimary, 0);
-            let mut params = SetDeviceMetricsOverrideParams::new(390, 844, 3.0, true);
+            let mut params =
+                SetDeviceMetricsOverrideParams::new(i64::from(w), i64::from(h), dpr, true);
             params.screen_orientation = Some(orientation);
-            params.screen_width = Some(390);
-            params.screen_height = Some(844);
+            params.screen_width = Some(i64::from(w));
+            params.screen_height = Some(i64::from(h));
             page.execute(params)
                 .await
                 .map_err(|err| BrowserError::Connect(err.to_string()))?;
             page.execute(SetTouchEmulationEnabledParams::new(true))
                 .await
                 .map_err(|err| BrowserError::Connect(err.to_string()))?;
-            page.evaluate_on_new_document(
-                r"(() => {
+            if view_size.is_none() {
+                page.evaluate_on_new_document(
+                    r"(() => {
             const w = 390, h = 844;
             Object.defineProperty(window, 'innerWidth', {
                 get: () => w,
@@ -219,14 +234,19 @@ pub async fn apply_viewport(
                 configurable: true,
             });
         })()",
-            )
-            .await
-            .map_err(|err| BrowserError::Connect(err.to_string()))?;
+                )
+                .await
+                .map_err(|err| BrowserError::Connect(err.to_string()))?;
+            }
         }
         ViewportSetting::Desktop => {
-            let mut params = SetDeviceMetricsOverrideParams::new(1280, 800, 1.0, false);
-            params.screen_width = Some(1280);
-            params.screen_height = Some(800);
+            let (w, h) = match view_size {
+                Some(v) => (1280_i64, desktop_height(v.width, v.height)),
+                None => (1280, 800),
+            };
+            let mut params = SetDeviceMetricsOverrideParams::new(w, h, 1.0, false);
+            params.screen_width = Some(w);
+            params.screen_height = Some(h);
             page.execute(params)
                 .await
                 .map_err(|err| BrowserError::Connect(err.to_string()))?;
@@ -242,8 +262,9 @@ pub async fn prepare_new_page(
     browser: &chromey::Browser,
     page: &chromey::page::Page,
     settings: BrowserSettings,
+    view_size: Option<ViewSize>,
 ) -> Result<(), BrowserError> {
-    apply_viewport(page, settings.viewport).await?;
+    apply_viewport(page, settings.viewport, view_size).await?;
     page.execute(SetFocusEmulationEnabledParams::new(true))
         .await
         .map_err(|err| BrowserError::Connect(err.to_string()))?;

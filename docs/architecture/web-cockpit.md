@@ -617,10 +617,11 @@ identity is an opaque string); only `ajax-web` uses it, and `ajax-web`'s
   There is one persistent profile: macOS
   `~/Library/Application Support/ajax/browser-profile`, elsewhere
   `<state_dir>/browser-profile`. `AJAX_BROWSER_CHROME` overrides the Chrome binary.
-- Viewport is mobile (390x844, dpr 3, touch, the default) or desktop (1280x800,
-  dpr 1) through `Emulation.setDeviceMetricsOverride` in both modes. In headless
-  the user agent has `HeadlessChrome` replaced with `Chrome`; focus emulation is
-  on for task pages.
+- Viewport is mobile or desktop through `Emulation.setDeviceMetricsOverride`. Mobile
+  follows the viewer's pane size (CSS width, height, and dpr from the socket
+  `hello`, default 390×844 dpr 3 when nobody is watching); desktop is 1280 CSS px
+  wide with the pane's aspect ratio for height. In headless the user agent has
+  `HeadlessChrome` replaced with `Chrome`; focus emulation is on for task pages.
 - Tabs belong to task handles (one owner per tab; popups join the opener's task).
   The registry persists to `<state_dir>/browser-tabs.json` and is restored on
   launch. A harness switch keeps the tabs because identity is per task, not per
@@ -676,8 +677,8 @@ header on session/new, load and resume when the agent advertises
 - Settings `{mode: headless|headed, viewport: mobile|desktop}` persist in `<state_dir>/browser-settings.json`. A settings change, `Restart browser` and `Reset profile` relaunch Chrome on the same profile: tabs are snapshotted (live URL + owning task), Chrome closes and relaunches in the new mode, tabs reopen with each task mapped to its new target ids, and live views reattach their screencast. Calls during the relaunch get `browser restarting`; page-only state (forms, scroll) is lost. `Reset profile` also deletes the profile directory, which signs out of every site.
 - Headed adds `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling --no-startup-window`, creates tabs with `Target.createTarget {background: true}` and never calls `Page.bringToFront`, so Chrome does not take focus on the Mac.
 - HTTP: `GET`/`POST /api/browser/settings` (POST merges `{mode?, viewport?}` and returns the new settings), `POST /api/browser/restart`, `POST /api/browser/reset-profile`; browser-session cookie and Origin checks like the other POST routes; 503 when the browser is unavailable.
-- Both browser sockets send `mode {mode, viewport}` at start and after every relaunch. The global socket `GET /api/browser` drives the browser as owner `@global`, also sends `all_tabs {tabs:[{id,url,title,active,owner}]}` at start and on every tab change, and is the only socket that accepts `navigate {url}` (user lock required; opens a tab when `@global` has none).
-- Web: Settings > Browser has Mode and Viewport (arm-then-confirm `This will reload open tabs`), `Restart browser`, destructive `Reset profile` (confirm `Signs you out of every site`) and `Open browser`. `#/browser` (GlobalBrowserView, rendered by app/routes/GlobalBrowserRoute.tsx, no bottom nav item) has back to Settings, a `Headless · Mobile` mode line, an address bar (only while driving; adds `https://` when there is no scheme), the shared pane and strip, and every tab with its owner: `Global` tabs switch while driving, task tabs open `#/t/<handle>/browser`. A task strip reads `Global browser in use` while `@global` drives. A `needs_headed` help ask adds `Switch to headed` (arm-then-confirm; posts mode headed and does not answer the ask).
+- Both browser sockets send `mode {mode, viewport}` at start and after every relaunch. The global socket `GET /api/browser` drives the browser as owner `@global`, also sends `all_tabs {tabs:[{id,url,title,active,owner}]}` at start and on every tab change, and is the only socket that accepts `navigate {url}` (user lock required; opens a tab when `@global` has none). Navigate and tab-switch failures send `error {message}` on the socket without closing it; other input errors are logged only.
+- Web: Settings > Browser has Mode and Viewport (arm-then-confirm `This will reload open tabs`), `Restart browser`, destructive `Reset profile` (confirm `Signs you out of every site`) and `Open browser`. `#/browser` (GlobalBrowserView, rendered by app/routes/GlobalBrowserRoute.tsx, no bottom nav item) is a full-height page: a header with `← Back`, `Browser`, the `Headless · Mobile` mode line and, with two or more tabs, a tab select listing every tab as `<title or host> · <Global | handle>` (`Global` tabs take over and switch, task tabs open `#/t/<handle>/browser`); an address bar that shows the active URL, is always enabled, takes over on submit and then navigates (keeps an explicit scheme, `http://` for localhost, IP literals, `[::1]` and `.local`/`.test`/`.internal`, otherwise `https://`) with socket `error` messages shown beneath it; then the shared pane (empty state `No page open`) and strip, which reads `Not in use` while idle. Tab titles and URLs follow navigation. A task strip reads `Global browser in use` while `@global` drives. A `needs_headed` help ask adds `Switch to headed` (arm-then-confirm; posts mode headed and does not answer the ask).
 
 ### Task-session module ownership
 

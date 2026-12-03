@@ -28,13 +28,14 @@ export function browserStripState(
   selfHandle: string,
   status: BrowserConnectionStatus,
   tabs: BrowserTabInfo[],
+  isGlobalView = false,
 ): { driving: boolean; stripLabel: string; dotClass: string } {
   const driving = lockHolder.kind === "user" && lockHolder.handle === selfHandle;
   const otherDriving = lockHolder.kind === "user" && lockHolder.handle !== selfHandle;
   const agentDriving = lockHolder.kind === "agent";
   const liveDot = status === "connected" && tabs.length > 0 && (agentDriving || driving);
   const dotClass =
-    driving || otherDriving
+    driving || otherDriving || (isGlobalView && agentDriving)
       ? "status-dot tone-muted"
       : `status-dot tone-running${liveDot ? " is-live" : ""}`;
 
@@ -47,6 +48,8 @@ export function browserStripState(
       lockHolder.handle === GLOBAL_BROWSER_HANDLE && selfHandle !== GLOBAL_BROWSER_HANDLE
         ? "Global browser in use"
         : `${lockHolder.handle} is driving`;
+  } else if (isGlobalView && agentDriving) {
+    stripLabel = "Not in use";
   } else {
     stripLabel = `Agent driving${host ? ` · ${host}` : ""}`;
   }

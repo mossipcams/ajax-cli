@@ -135,7 +135,7 @@ impl TabRegistry {
         true
     }
 
-    pub fn set_url(&mut self, target_id: &str, url: String) {
+    pub fn set_page_info(&mut self, target_id: &str, url: String, title: String) {
         let Some(handle) = self.owner_of_target.get(target_id) else {
             return;
         };
@@ -144,6 +144,9 @@ impl TabRegistry {
         };
         if let Some(entry) = tabs.entries.iter_mut().find(|e| e.id.0 == target_id) {
             entry.url = url;
+            if !title.is_empty() {
+                entry.title = title;
+            }
         }
     }
 
@@ -231,4 +234,25 @@ pub async fn load_snapshot(
         .map(|(handle, h)| (handle, h.urls, h.active))
         .collect();
     Ok(Some(view))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TabRegistry;
+
+    #[test]
+    fn set_page_info_updates_url_and_title() {
+        let mut reg = TabRegistry::default();
+        let id = reg.add("h", "http://a/".to_string(), "old".to_string(), "t1", true);
+
+        reg.set_page_info(&id.0, "http://b/".to_string(), "new".to_string());
+        let info = reg.infos("h")[0].clone();
+        assert_eq!(info.url, "http://b/");
+        assert_eq!(info.title, "new");
+
+        reg.set_page_info(&id.0, "http://c/".to_string(), String::new());
+        let info = reg.infos("h")[0].clone();
+        assert_eq!(info.url, "http://c/");
+        assert_eq!(info.title, "new");
+    }
 }

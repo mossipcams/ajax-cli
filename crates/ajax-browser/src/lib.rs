@@ -30,6 +30,13 @@ pub use tabs::{TabId, TabInfo};
 pub use token::McpTokens;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewSize {
+    pub width: u32,
+    pub height: u32,
+    pub dpr: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
     pub x: f64,
     pub y: f64,
@@ -139,6 +146,7 @@ struct Inner {
     live_slots: std::sync::Mutex<HashMap<String, LiveSlot>>,
     frames: frames::FrameStore,
     lock: lock::LockState,
+    view_size: std::sync::Mutex<Option<ViewSize>>,
 }
 
 struct LiveSlot {
@@ -187,9 +195,66 @@ impl BrowserHub {
                 live_slots: std::sync::Mutex::new(HashMap::new()),
                 frames: frames::FrameStore::default(),
                 lock: lock::LockState::default(),
+                view_size: std::sync::Mutex::new(None),
             }),
         };
         Ok(hub)
+    }
+
+    fn view_size(&self) -> Option<ViewSize> {
+        self.inner
+            .view_size
+            .lock()
+            .map(|guard| *guard)
+            .unwrap_or(None)
+    }
+
+    pub async fn set_view_size(
+        &self,
+        width: u32,
+        height: u32,
+        dpr: f64,
+    ) -> Result<(), BrowserError> {
+        let width = width.clamp(200, 2000);
+        let height = height.clamp(200, 2000);
+        let dpr = if dpr.is_finite() {
+            dpr.clamp(1.0, 3.0)
+        } else {
+            1.0
+        };
+        let view_size = ViewSize { width, height, dpr };
+        if let Ok(mut guard) = self.inner.view_size.lock() {
+            *guard = Some(view_size);
+        }
+        let browser = {
+            let mut guard = self.inner.session.lock().await;
+            match guard.as_mut() {
+                Some(session) => {
+                    if session.is_alive() {
+                        Some(BrowserHandle(session.browser.clone()))
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            }
+        };
+        if let Some(browser) = browser {
+            let settings = self.settings();
+            let target_ids: Vec<String> = {
+                let reg = self.inner.registry.lock().await;
+                reg.all_infos()
+                    .into_iter()
+                    .map(|(_, info)| info.id.0.clone())
+                    .collect()
+            };
+            for target_id in target_ids {
+                if let Some(page) = Self::page_for_target(&browser, &target_id).await {
+                    let _ = chrome::apply_viewport(&page, settings.viewport, Some(view_size)).await;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn settings(&self) -> BrowserSettings {
@@ -442,7 +507,8 @@ impl BrowserHub {
             .await
             .map_err(connect_err)?;
         let settings = self.settings();
-        chrome::prepare_new_page(browser, &page, settings).await?;
+        let view_size = self.view_size();
+        chrome::prepare_new_page(browser, &page, settings, view_size).await?;
         if url != "about:blank" {
             page.goto(url).await.map_err(connect_err)?;
         }
@@ -480,9 +546,6 @@ impl BrowserHub {
     }
 
     pub async fn persist_tabs(&self) -> Result<(), BrowserError> {
-        let Some(path) = self.inner.config.tabs_file.clone() else {
-            return Ok(());
-        };
         let browser = {
             let mut guard = self.inner.session.lock().await;
             match guard.as_mut() {
@@ -510,18 +573,21 @@ impl BrowserHub {
                 if let Some(page) = Self::page_for_target(&browser, &target_id).await {
                     if let Ok(Some(url)) = page.url().await {
                         if !url.is_empty() {
-                            updates.push((target_id, url));
+                            updates.push((target_id, url, best_effort_title(&page).await));
                         }
                     }
                 }
             }
             if !updates.is_empty() {
                 let mut reg = self.inner.registry.lock().await;
-                for (target_id, url) in updates {
-                    reg.set_url(&target_id, url);
+                for (target_id, url, title) in updates {
+                    reg.set_page_info(&target_id, url, title);
                 }
             }
         }
+        let Some(path) = self.inner.config.tabs_file.clone() else {
+            return Ok(());
+        };
         let view = {
             let reg = self.inner.registry.lock().await;
             reg.persist_view()
@@ -627,7 +693,8 @@ impl BrowserHub {
         if let Some(info) = existing {
             if let Some(page) = Self::page_for_target(&browser, &info.id.0).await {
                 let settings = self.settings();
-                chrome::prepare_new_page(&browser, &page, settings).await?;
+                let view_size = self.view_size();
+                chrome::prepare_new_page(&browser, &page, settings, view_size).await?;
                 return Ok(page);
             }
             {
@@ -687,7 +754,8 @@ impl BrowserHub {
                     continue;
                 };
                 let settings = inner.settings.read().map(|g| *g).unwrap_or_default();
-                let _ = chrome::prepare_new_page(&browser, &page, settings).await;
+                let view_size = inner.view_size.lock().ok().and_then(|g| *g);
+                let _ = chrome::prepare_new_page(&browser, &page, settings, view_size).await;
                 let url = Self::popup_target_url(&page, &target_info.url).await;
                 let title = best_effort_title(&page).await;
                 {
