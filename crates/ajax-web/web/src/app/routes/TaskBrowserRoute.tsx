@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import type { BrowserCockpitView, BrowserTaskDetail, RemoteResource, WebAction } from "@/shared/lib/types";
+import { ChatSurface } from "@/features/chat/public";
 import { TaskLoadError } from "@/features/task/public";
 import Skeleton from "@/shared/ui/Skeleton";
 import { detailSessionCapable, resolveTaskWorkspaceHash, TaskDetailsSheet } from "@/features/task-workspace/public";
@@ -91,6 +92,14 @@ export default function TaskBrowserRoute({
     >
       <TaskBrowserView
         detail={taskDetail}
+        chat={
+          <ChatSurface
+            handle={handle}
+            detail={taskDetail}
+            detailStatus={detail.status}
+            onMutated={reload}
+          />
+        }
         onBack={onBackToTask}
         onOpenDetails={() => setDetailsOpen(true)}
         detailsOpen={detailsOpen}

@@ -87,29 +87,29 @@ test("take over, tap, type and release", async ({ page }) => {
       const type = payload.type as string | undefined;
       if (type === "hello") {
         hello = payload as { width?: number; height?: number };
+        socket.send(
+          JSON.stringify({
+            type: "viewport",
+            width: hello!.width ?? 390,
+            height: hello!.height ?? 844,
+          }),
+        );
+        socket.send(
+          JSON.stringify({
+            type: "tabs",
+            tabs: [
+              {
+                id: "tab-1",
+                url: "https://example.com/docs",
+                title: "Example",
+                active: true,
+              },
+            ],
+          }),
+        );
+        socket.send(MINIMAL_JPEG);
         if (!frameSent) {
           frameSent = true;
-          socket.send(
-            JSON.stringify({
-              type: "viewport",
-              width: hello!.width ?? 390,
-              height: hello!.height ?? 844,
-            }),
-          );
-          socket.send(
-            JSON.stringify({
-              type: "tabs",
-              tabs: [
-                {
-                  id: "tab-1",
-                  url: "https://example.com/docs",
-                  title: "Example",
-                  active: true,
-                },
-              ],
-            }),
-          );
-          socket.send(MINIMAL_JPEG);
           socket.send(JSON.stringify({ type: "lock", holder: "agent" }));
         }
         return;
@@ -146,6 +146,13 @@ test("take over, tap, type and release", async ({ page }) => {
   await expect(page.locator(".cockpit-chrome")).toHaveCount(0);
   await expect(page.locator(".bottom-nav")).toHaveCount(0);
 
+  await expect(page.getByTestId("browser-chat")).toBeVisible();
+  await page.getByTestId("browser-chat-toggle").click();
+  await expect(page.getByTestId("browser-chat")).toHaveCount(0);
+
+  await expect
+    .poll(() => page.getByTestId("browser-canvas").evaluate((el) => el.offsetHeight))
+    .toBeGreaterThanOrEqual(560);
   const canvasHeight = await page.getByTestId("browser-canvas").evaluate((el) => el.offsetHeight);
   expect(canvasHeight).toBeGreaterThanOrEqual(560);
 

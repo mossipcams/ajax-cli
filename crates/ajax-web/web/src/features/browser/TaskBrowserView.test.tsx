@@ -165,6 +165,29 @@ describe("TaskBrowserView", () => {
     expect(mockControl.release).toHaveBeenCalledTimes(1);
   });
 
+  it("renders the chat slot inside browser-chat and toggles visibility", () => {
+    render(
+      <TaskBrowserView
+        detail={detail()}
+        chat={<div data-testid="chat-slot">Chat</div>}
+      />,
+    );
+    expect(screen.getByTestId("browser-chat")).toBeInTheDocument();
+    expect(screen.getByTestId("chat-slot")).toBeInTheDocument();
+    expect(screen.getByTestId("browser-chat-toggle")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByTestId("browser-chat-toggle"));
+    expect(screen.queryByTestId("browser-chat")).not.toBeInTheDocument();
+    expect(screen.getByTestId("browser-chat-toggle")).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(screen.getByTestId("browser-chat-toggle"));
+    expect(screen.getByTestId("browser-chat")).toBeInTheDocument();
+  });
+
+  it("omits chat region and toggle without a chat prop", () => {
+    render(<TaskBrowserView detail={detail()} />);
+    expect(screen.queryByTestId("browser-chat")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("browser-chat-toggle")).not.toBeInTheDocument();
+  });
+
   it("tab select enabled only while driving and sends switchTab", () => {
     render(<TaskBrowserView detail={detail()} />);
     seedConnected();

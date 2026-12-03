@@ -34,6 +34,10 @@ test("browser route receives hello, renders a frame, and returns to the task pag
   let ackCount = 0;
   let frameSent = false;
 
+  await page.routeWebSocket(/\/api\/tasks\/.*\/session/, (socket) => {
+    socket.send(sessionSnapshotJson({ cursor: 0, turnState: "idle" }));
+  });
+
   await page.routeWebSocket(/\/api\/tasks\/.*\/browser/, (socket) => {
     socket.onMessage((message) => {
       if (typeof message !== "string") return;
@@ -88,8 +92,17 @@ test("browser route receives hello, renders a frame, and returns to the task pag
   await expect(page.locator(".cockpit-chrome")).toHaveCount(0);
   await expect(page.locator(".bottom-nav")).toHaveCount(0);
 
-  const canvasHeight = await page.getByTestId("browser-canvas").evaluate((el) => el.offsetHeight);
-  expect(canvasHeight).toBeGreaterThanOrEqual(560);
+  const chatRegion = page.getByTestId("browser-chat");
+  await expect(chatRegion).toBeVisible({ timeout: 10_000 });
+  await expect(chatRegion.getByTestId("session-chat")).toBeVisible();
+
+  const chatBox = await chatRegion.boundingBox();
+  expect(chatBox).not.toBeNull();
+  expect(stripBox!.y + stripBox!.height).toBeLessThanOrEqual(chatBox!.y + 1);
+  expect(chatBox!.y + chatBox!.height).toBeLessThanOrEqual(852);
+
+  let canvasHeight = await page.getByTestId("browser-canvas").evaluate((el) => el.offsetHeight);
+  expect(canvasHeight).toBeGreaterThanOrEqual(240);
 
   const scrollOverflow = await page.evaluate(() => {
     const nodes = [document.documentElement, document.body, document.getElementById("app")].filter(
@@ -100,6 +113,11 @@ test("browser route receives hello, renders a frame, and returns to the task pag
   for (const overflow of scrollOverflow) {
     expect(overflow).toBeLessThanOrEqual(1);
   }
+
+  await page.getByTestId("browser-chat-toggle").click();
+  await expect(chatRegion).toHaveCount(0);
+  canvasHeight = await page.getByTestId("browser-canvas").evaluate((el) => el.offsetHeight);
+  expect(canvasHeight).toBeGreaterThanOrEqual(560);
 
   const back = page.getByTestId("browser-done");
   await back.click();

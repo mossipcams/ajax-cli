@@ -134,6 +134,9 @@ test("global browser fills viewport, navigates localhost, and shows errors", asy
   await expect(page.getByTestId("browser-error")).toContainText("Navigation blocked");
   await page.waitForTimeout(500);
   await expect(page.getByTestId("browser-error")).toContainText("Navigation blocked");
+
+  await page.getByTestId("browser-ask-agent").click();
+  await expect(page.locator("#new-task-title-input")).toBeVisible();
 });
 
 const MINIMAL_JPEG = Buffer.from(
