@@ -29,6 +29,13 @@ RUN printf '%s\n' \
       '	helper =' \
       '	helper = !gh auth git-credential' > /etc/ajax-gitconfig
 ENV GIT_CONFIG_GLOBAL=/etc/ajax-gitconfig
+RUN printf '%s\n' \
+      "# The LLM VM is reached through the host loopback tunnel com.matt.llm-tunnel because macOS Local Network privacy blocks OrbStack's direct LAN connects." \
+      'Host llm llm-gpu sayso-llm 192.168.1.76' \
+      '	HostName host.internal' \
+      '	Port 2222' \
+      '	User LLM' \
+      '	HostKeyAlias 192.168.1.76' > /etc/ssh/ssh_config.d/ajax-llm.conf
 
 RUN npm install -g \
       @anthropic-ai/claude-code \
