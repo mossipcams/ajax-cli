@@ -2,22 +2,26 @@ import { Activity, type CSSProperties, type ReactNode } from "react";
 import type { Route } from "@/shared/lib/routes";
 import { usePageCrossSlide } from "@/shared/hooks/useSwipePageTransition";
 
+type WorkspaceSurface = "task" | "session" | "diff" | "browser";
+
 function workspaceSurfaceVisible(
-  surface: "task" | "session" | "diff",
+  surface: WorkspaceSurface,
   activeRoute: Route,
   leaving: Route | null,
 ): boolean {
   const routeMatches = (candidate: Route) => {
     if (surface === "task") return candidate.kind === "task";
     if (surface === "session") return candidate.kind === "session" && Boolean(candidate.handle);
+    if (surface === "browser") return candidate.kind === "browser";
     return candidate.kind === "diff";
   };
   return routeMatches(activeRoute) || (leaving ? routeMatches(leaving) : false);
 }
 
-function workspaceSurfaceKind(surface: "task" | "session" | "diff"): Route["kind"] {
+function workspaceSurfaceKind(surface: WorkspaceSurface): Route["kind"] {
   if (surface === "session") return "session";
   if (surface === "diff") return "diff";
+  if (surface === "browser") return "browser";
   return "task";
 }
 
@@ -28,13 +32,18 @@ export default function WorkspaceStack({
 }: {
   handle: string;
   route: Route;
-  surfaces: { task: ReactNode; session: ReactNode | null; diff: ReactNode };
+  surfaces: {
+    task: ReactNode;
+    session: ReactNode | null;
+    diff: ReactNode;
+    browser: ReactNode;
+  };
 }) {
   const crossSlide = usePageCrossSlide();
   const crossSlideActive = crossSlide?.active ?? false;
   const leavingRoute = crossSlide?.leavingRoute ?? null;
 
-  function workspacePaneStyle(surface: "task" | "session" | "diff"): CSSProperties | undefined {
+  function workspacePaneStyle(surface: WorkspaceSurface): CSSProperties | undefined {
     if (!crossSlideActive || !crossSlide || !leavingRoute) return undefined;
     if (workspaceSurfaceKind(surface) === leavingRoute.kind) {
       return crossSlide.paneStyle("leaving");
@@ -45,7 +54,7 @@ export default function WorkspaceStack({
     return undefined;
   }
 
-  const surfaceShell = (surface: "task" | "session" | "diff", content: ReactNode) => {
+  const surfaceShell = (surface: WorkspaceSurface, content: ReactNode) => {
     const visible = workspaceSurfaceVisible(surface, route, leavingRoute);
     const leavingSurface = leavingRoute?.kind === workspaceSurfaceKind(surface);
     const mountContent = visible || (crossSlideActive && leavingSurface);
@@ -81,6 +90,7 @@ export default function WorkspaceStack({
       {surfaceShell("task", surfaces.task)}
       {surfaces.session !== null ? surfaceShell("session", surfaces.session) : null}
       {surfaceShell("diff", surfaces.diff)}
+      {surfaceShell("browser", surfaces.browser)}
     </div>
   );
 }

@@ -5,6 +5,7 @@ import {
   projectHash,
   taskHash,
   taskDiffHash,
+  taskBrowserHash,
   settingsHash,
   sessionHash,
 } from "./routes";
@@ -40,6 +41,13 @@ describe("parseRoute", () => {
   it("parses a task route and decodes the handle", () => {
     expect(parseRoute("#/t/web%2Ffix-login")).toEqual({
       kind: "task",
+      handle: "web/fix-login",
+    });
+  });
+
+  it("parses a task browser route", () => {
+    expect(parseRoute("#/t/web%2Ffix-login/browser")).toEqual({
+      kind: "browser",
       handle: "web/fix-login",
     });
   });
@@ -97,6 +105,17 @@ describe("parseRoute", () => {
   it("#859 rejects extra path segments after /diff", () => {
     expect(parseRoute("#/t/web%2Ffix-login/diff/extra")).toEqual({ kind: "dashboard" });
   });
+
+  it("rejects a browser route with extra path segments", () => {
+    expect(parseRoute("#/t/web%2Ffix-login/browser/extra")).toEqual({ kind: "dashboard" });
+  });
+});
+
+describe("browser route round-trip", () => {
+  it("parseRoute(taskBrowserHash(handle)) returns browser with the same handle", () => {
+    const handle = "web/fix-login";
+    expect(parseRoute(taskBrowserHash(handle))).toEqual({ kind: "browser", handle });
+  });
 });
 
 describe("route formatters", () => {
@@ -107,6 +126,7 @@ describe("route formatters", () => {
     expect(taskHash("web/fix-login")).toBe("#/t/web%2Ffix-login");
     expect(taskDiffHash("web/fix-login")).toBe("#/t/web%2Ffix-login/diff");
     expect(taskDiffHash("web/fix-login", 12)).toBe("#/t/web%2Ffix-login/diff?pr=12");
+    expect(taskBrowserHash("web/fix-login")).toBe("#/t/web%2Ffix-login/browser");
     expect(sessionHash()).toBe("#/session");
     expect(sessionHash("web/fix-login")).toBe("#/session/web%2Ffix-login");
   });

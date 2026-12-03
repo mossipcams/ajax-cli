@@ -7,4 +7,5 @@ export {
   openTaskWorkspaceHash,
   resolveTaskWorkspaceHash,
 } from "./taskWorkspaceRouting";
+export { default as TaskDetailsSheet } from "./TaskDetailsSheet";
 export { default as TaskWorkspace } from "./TaskWorkspace";

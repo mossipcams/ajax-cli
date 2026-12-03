@@ -143,6 +143,38 @@
   }
 }
 
+.session-head-browsing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin: 4px 0 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  min-height: 44px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.session-head-browsing-thumb {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+}
+
+.session-head-browsing-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--text-body-sm);
+  color: var(--ink-muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .session-head-quiet {
   margin: 6px 0 0;
   font-size: var(--text-body-sm);

@@ -4,11 +4,11 @@ import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 export const BASELINE = {
-  sourceStylesCssBytes: 146_355,
-  builtAppCssBytes: 121_535,
-  builtAppCssGzipBytes: 20_116,
-  classSelectorLines: 845,
-  hasSelectors: 22,
+  sourceStylesCssBytes: 152_676,
+  builtAppCssBytes: 126498,
+  builtAppCssGzipBytes: 20682,
+  classSelectorLines: 873,
+  hasSelectors: 32,
 } as const;
 
 export const STYLES_MANIFEST_REL = "styles.css";
@@ -32,6 +32,7 @@ export const STYLES_SOURCE_MODULE_RELS = [
   "styles/chat/status.css",
   "styles/chat/surface.css",
   "styles/task-workspace.css",
+  "styles/task-workspace/browser.css",
   "styles/task-workspace/sheets.css",
   "styles/app-shell-continuation.css",
   "styles/app-shell/interact.css",
@@ -77,6 +78,7 @@ export const LOCKED_MAJOR_SECTIONS = [
   "Diff",
   "Context pressure",
   "Sheets",
+  "TaskBrowser",
   "PAGE LEAD / UPDATE BANNER",
   "MAIN LAYOUT — route-scroll is the only normal vertical scroll owner.",
   "EMPTY STATE (App + TaskList)",
@@ -246,6 +248,7 @@ const STYLES_FEATURE_GROUPS = {
   ]),
   taskWorkspace: new Set([
     "styles/task-workspace.css",
+    "styles/task-workspace/browser.css",
     "styles/task-workspace/sheets.css",
   ]),
   task: new Set([
