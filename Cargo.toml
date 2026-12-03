@@ -5,6 +5,7 @@ members = [
     "crates/ajax-supervisor",
     "crates/ajax-tui",
     "crates/ajax-web",
+    "crates/ajax-browser",
 ]
 resolver = "2"
 
@@ -16,6 +17,7 @@ license = "MIT"
 repository = "https://github.com/mossipcams/ajax-cli"
 
 [workspace.dependencies]
+chromey = { version = "3.0", default-features = false }
 agent-client-protocol = "=5.6.1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = { version = "0.23", features = ["std"] }

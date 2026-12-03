@@ -1,0 +1,173 @@
+# Agent browser control with live view and takeover
+
+Approval: APPROVED 2026-12-02 (Pi mcp.json write OK; help = release
+re-prompts; implementation via model router). Per-phase review gate holds.
+
+## Scope
+
+One shared Chrome (one persistent profile) driven only by a new `ajax-browser`
+crate (chromey + rmcp). Tabs belong to task handles. Agents on all four chat
+harnesses get MCP browser tools scoped to their task. The PWA gets a live
+screencast view per task, takeover, help requests, and a global browser.
+
+Non-goals: per-task browser contexts, tmux/terminal-agent tasks (frozen),
+public network exposure, Node/Playwright/WebRTC/VNC in the control path,
+preserving page-only state across restarts.
+
+## Decisions resolved from the code (need sign-off)
+
+1. Crate direction: `ajax-browser` depends on no Ajax crate (task handle is an
+   opaque string). `ajax-web` depends on it; `ajax-cli` passes launch config.
+   Architecture test: `ajax-browser` must not mention `ajax_core`/`ajax_web`.
+2. MCP endpoint: its own plain-HTTP listener on 127.0.0.1 (fixed, configurable
+   port), NOT the ajax-web TLS listener (that binds the Tailscale address and
+   uses the browser cookie). Agent containers run `--network host` on OrbStack
+   and already reach host loopback (SSH agent relay), so this works sandboxed.
+3. Task identity: `Authorization: Bearer <token>`, token = sha256(secret file in
+   state dir, task worktree path) (changed from handle in 1h: every spawn site
+   already has the worktree path; the resolver maps it to the qualified handle). Deterministic, so it survives ajax-web restarts
+   (session shims keep harnesses alive across restarts) and a harness switch
+   lands on the same tabs automatically. Threat model = accident prevention,
+   same as the accepted loopback risk in #1413.
+4. Per-harness registration (no user-file writes except Pi):
+   - Claude SDK sidecar: `options.mcpServers` (http + headers) at `init`.
+   - Cursor SDK sidecar: `Agent.create/resume({ mcpServers })` (SDK type
+     `McpServerConfig` has `url` + `headers`).
+   - Codex ACP: `mcpServers` on `session/new|load|resume` (Http variant).
+     Needs codex-acp to advertise `mcpCapabilities.http` -> SPIKE. Fallback:
+     `-c mcp_servers.ajax_browser.*` argv overrides.
+   - Pi RPC: no per-session flag. Pi 1.0 reads `~/.pi/agent/mcp.json`
+     (mounted RW in containers) and expands `${ENV}` in headers. Ajax ensures an
+     `ajax_browser` entry (direct exposure) and sets `AJAX_BROWSER_TOKEN` at
+     spawn. This writes a user config file -> needs approval.
+5. Help requests reuse the permission pipeline: ajax-web injects a
+   `SessionServerEvent::PermissionRequest` with an `ajax-browser:` request id
+   into the task's `TaskSession`; the existing reporter already maps it to
+   Waiting ("Waiting for approval") so the task sorts into Needs you.
+   `answer_permission` routes `ajax-browser:` ids to ajax-browser instead of the
+   harness (Claude/Pi/Cursor variants reject permission answers; ACP is
+   auto-approved on the host).
+6. Help completion: `browser_request_help` returns immediately and tells the
+   agent to end its turn. On Release, ajax-web queues a chat prompt ("User is
+   done in the browser. Re-snapshot and continue.") through the TaskSession
+   FIFO, same path as CI remediation delivery. Avoids 60s MCP tool timeouts
+   (Pi and Codex defaults). Alternative: block with progress notifications.
+7. Tab persistence across ajax-web restarts: tab registry (handle -> URLs)
+   saved to a JSON file in the state dir and restored on launch with the same
+   code path as a mode switch. Logins survive via the profile.
+8. Frame thumbnails: in-memory ring per task (last 50 JPEGs), lost on restart.
+   Each tool result text carries `frame: <id>`; ToolCard fetches
+   `/api/tasks/<h>/browser/frames/<id>`. SPIKE: confirm MCP result text reaches
+   `ToolCall.content` for all four harnesses.
+
+## Spikes (before or inside Phase 1)
+
+- S1 codex-acp `mcpCapabilities.http` + mcpServers on resume/load.
+- S2 sandboxed container -> host 127.0.0.1 MCP port (OrbStack host net).
+- S3 macOS headed: `Target.createTarget{background:true}` and new windows do
+  not steal focus; screencast frames for non-active tabs (may need one window
+  per task tab, occluded rendering flags). Matt runs on the Mac.
+- S4 mobile viewport: `setDeviceMetricsOverride{mobile:true}` +
+  `setTouchEmulationEnabled`; whether taps need `dispatchTouchEvent`.
+- S5 headless screencast for multiple concurrent background targets.
+- S6 Pi MCP tool exposure default (direct vs deferred) for cheap models.
+
+## Phase 1 contract (delegates read this)
+
+`crates/ajax-browser` (workspace member; no dependency on any Ajax crate):
+
+- `lib.rs` - `BrowserConfig { chrome_path: Option<PathBuf>, profile_dir:
+  PathBuf, extra_args: Vec<String> }` and `BrowserHub` (cheap `Clone`, Arc
+  inside). Chrome launches lazily on first use. Default chrome path on macOS:
+  `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`.
+- `chrome.rs` - spawn Chrome ourselves (not chromey's launcher defaults):
+  `--headless=new`, `--remote-debugging-port=0`,
+  `--remote-debugging-address=127.0.0.1`, `--user-data-dir=<profile>`,
+  `--no-first-run --no-default-browser-check`, plus `extra_args`. Never
+  `--enable-automation`. Read the port from `<profile>/DevToolsActivePort`,
+  connect with chromey. Override UA: `Browser.getVersion` UA with
+  `HeadlessChrome` -> `Chrome`. Chrome exit -> next call relaunches and
+  reopens tabs from the registry; calls during relaunch get
+  `browser restarting`.
+- `tabs.rs` - registry: task handle -> ordered targets + active target;
+  reverse map target -> handle so one target has exactly one owner. Create
+  with `Target.createTarget { url, background: true }`; popups (opener in
+  that task) join the opener's task. Apply
+  `Emulation.setDeviceMetricsOverride` (mobile default 390x844, dpr 3,
+  mobile true) on every new target. Registry snapshot (handle -> URLs)
+  persists to `<state_dir>/browser-tabs.json` and restores on launch.
+- `snapshot.rs` - `Accessibility.getFullAXTree` -> compact indented text,
+  one node per line `[ref] role "name" value`, ignored/generic nodes
+  collapsed. Refs are stable per target (backendDOMNodeId based). Delta mode
+  returns only added/removed/changed lines since the last snapshot of that
+  target.
+- `actions.rs` - navigate, click(ref), fill(ref, text), press(key),
+  scroll(dx, dy), screenshot. Real CDP input only: `DOM.getBoxModel` center
+  -> `Input.dispatchMouseEvent` press/release; fill = click + select-all +
+  `Input.insertText`; keys via `Input.dispatchKeyEvent`. Never
+  `element.click()` or JS value setting. Unknown ref -> `unknown ref; call
+  browser_snapshot`.
+- `token.rs` - secret `<state_dir>/browser-mcp-secret` (0600, random 32 B);
+  `task_token(handle) = hex(sha256(secret || 0x00 || handle))`; lookup token
+  -> handle among known handles supplied by the caller.
+- `mcp.rs` - rmcp streamable-HTTP server on `127.0.0.1:<port>` (default
+  8797, env `AJAX_BROWSER_MCP_PORT`); bearer token -> handle; unknown token
+  -> 401. Tools: `browser_snapshot {delta?}`, `browser_navigate {url}`,
+  `browser_click {ref}`, `browser_fill {ref,text}`, `browser_press {key}`,
+  `browser_scroll {dx,dy}`, `browser_tabs {action: list|open|close, url?,
+  tab?}`, `browser_screenshot {}`. One-line descriptions. Bind failure logs
+  and disables tools (dev + stable both running).
+- Chrome-needing integration tests are `#[ignore]` and run with
+  `AJAX_BROWSER_TEST_CHROME=<path>` (sandbox:
+  `/ms-playwright/chromium-1255/chrome-linux-arm64/chrome`, needs
+  `--no-sandbox` via `extra_args`); serve test pages from a local tokio
+  listener.
+
+ajax-web wiring (later slices): own one `BrowserHub` in `WebAppState`;
+MCP server starts with the web runtime; known handles come from the
+registry. Harness registration: Claude sidecar `init.mcpServers`, Cursor
+sidecar `mcpServers`, Codex ACP `mcpServers` (Http), Pi `~/.pi/agent/mcp.json`
+entry `ajax_browser` + `AJAX_BROWSER_TOKEN` env.
+
+## Phase 1 slices
+
+- [x] 1a crate skeleton + chrome.rs launch/connect/relaunch + test
+- [x] 1b tabs.rs registry, viewport, popups, persistence + tests
+- [x] 1c snapshot.rs + delta + tests
+- [x] 1d actions.rs + tests (click/fill/navigate on local page)
+- [x] 1e token.rs
+- [x] 1e2 mcp.rs + tests (two tokens -> isolated tabs)
+- [x] 1f ajax-web owns hub + MCP listener; architecture test
+- [x] 1g harness registration: Claude + Cursor sidecars
+- [x] 1h harness registration: Codex ACP (after S1) + Pi
+- [x] 1i docs: architecture.md crates row, web-cockpit.md section
+
+## Phases
+
+- [ ] P1 ajax-browser core + MCP, headless only (PR 1)
+- [ ] P2 read-only live view (PR 2)
+- [ ] P3 takeover + help requests (PR 3)
+- [ ] P4 headed mode + global browser + Settings (PR 4)
+
+Each phase updates `architecture.md` (crates table), `web-cockpit.md`, and
+`DESIGN.md` where it changes their contracts.
+
+## Risks
+
+- `App.tsx` is 955 lines; the LOC gate fails any edit at >=1000. Browser
+  surface wiring goes into `WorkspaceStack`/`TaskWorkspaceRoute`.
+- This agent sandbox is Linux: integration tests run against Linux Chromium
+  here and in CI; macOS Chrome behavior (S3) needs a host run.
+
+## Validation log
+
+- S1 resolved 2026-12-03: codex-acp 2.12.0 initialize advertises
+  `mcpCapabilities {acp: true, http: true, sse: false}`; no `-c` overrides.
+- S2 resolved: docker `--network host` reaches host 127.0.0.1:8797.
+- S4 resolved in 1b/1d: HandlerConfig viewport + mouse events work on the
+  mobile viewport; background tabs need `Emulation.setFocusEmulationEnabled`.
+- S6 resolved: Pi 1.0 supports `exposure: "direct"`; `${ENV}` expands in
+  headers but not in `url`, so ajax-web writes the bound port into the entry.
+- S3 (macOS headed focus) and S5 (multi-target screencast) remain for P2/P4.
+- Phase 1 harness end-to-end (agent actually calls browser tools on each of
+  the four harnesses) is a manual check on the user's host.
