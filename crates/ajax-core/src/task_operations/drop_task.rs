@@ -496,7 +496,10 @@ fn planned_drop_ops<R: Registry>(
     ))
 }
 
-fn receipt_matches_present_resource(step_key: &str, observation: &DropObservation) -> bool {
+pub(super) fn receipt_matches_present_resource(
+    step_key: &str,
+    observation: &DropObservation,
+) -> bool {
     commands::DROP_TEARDOWN_ORDER
         .into_iter()
         .find(|op| op.step_key() == step_key)
@@ -577,21 +580,21 @@ pub(super) fn drop_cleanup_resource_is_already_missing(
         && git_error_says_branch_missing(&stderr)
 }
 
-fn git_error_says_worktree_missing(stderr: &str) -> bool {
+pub(super) fn git_error_says_worktree_missing(stderr: &str) -> bool {
     stderr.contains("no such file or directory")
         || stderr.contains("is not a working tree")
         || stderr.contains("is not a worktree")
         || stderr.contains("does not exist")
 }
 
-fn git_error_says_branch_missing(stderr: &str) -> bool {
+pub(super) fn git_error_says_branch_missing(stderr: &str) -> bool {
     stderr.contains("not found")
         || stderr.contains("not a branch")
         || stderr.contains("no such branch")
         || stderr.contains("not a valid branch name")
 }
 
-fn git_error_says_remote_branch_missing(stderr: &str) -> bool {
+pub(super) fn git_error_says_remote_branch_missing(stderr: &str) -> bool {
     stderr.contains("remote ref does not exist")
         || stderr.contains("does not exist")
         || stderr.contains("matches no refs")
