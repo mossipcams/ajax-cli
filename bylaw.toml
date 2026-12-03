@@ -1,0 +1,606 @@
+version = 1
+
+[analysis]
+target_kinds = ["library", "binary", "test"]
+all_features = true
+
+[selectors.shared_kernel_modules]
+modules = ["ajax_core::models", "ajax_core::models::**", "ajax_core::lifecycle", "ajax_core::lifecycle::**", "ajax_core::live", "ajax_core::live::**", "ajax_core::live_application", "ajax_core::live_application::**", "ajax_core::agent_status", "ajax_core::agent_status::**", "ajax_core::ui_state", "ajax_core::ui_state::**", "ajax_core::attention", "ajax_core::attention::**", "ajax_core::policy", "ajax_core::policy::**", "ajax_core::output", "ajax_core::output::**", "ajax_core::ghost_task", "ajax_core::ghost_task::**"]
+
+[selectors.ajax_core_commands]
+modules = ["ajax_core::commands", "ajax_core::commands::**"]
+
+[selectors.ajax_core_task_operations]
+modules = ["ajax_core::task_operations", "ajax_core::task_operations::**"]
+
+[selectors.ajax_core_adapters]
+modules = ["ajax_core::adapters", "ajax_core::adapters::**"]
+
+[selectors.ajax_core_op_slices]
+modules = ["ajax_core::task_operations::start", "ajax_core::task_operations::start::**", "ajax_core::task_operations::resume", "ajax_core::task_operations::resume::**", "ajax_core::task_operations::review", "ajax_core::task_operations::review::**", "ajax_core::task_operations::repair", "ajax_core::task_operations::repair::**", "ajax_core::task_operations::ship", "ajax_core::task_operations::ship::**", "ajax_core::task_operations::merge_pr", "ajax_core::task_operations::merge_pr::**", "ajax_core::task_operations::drop_task", "ajax_core::task_operations::drop_task::**", "ajax_core::task_operations::sweep_cleanup", "ajax_core::task_operations::sweep_cleanup::**"]
+
+[selectors.web_session_acp]
+modules = ["ajax_web::adapters::web_session_acp", "ajax_web::adapters::web_session_acp::**"]
+
+[selectors.web_session_store]
+modules = ["ajax_web::adapters::web_session_store", "ajax_web::adapters::web_session_store::**"]
+
+[selectors.web_session_slice]
+modules = ["ajax_web::slices::web_session", "ajax_web::slices::web_session::**"]
+
+[selectors.web_runtime]
+modules = ["ajax_web::runtime", "ajax_web::runtime::**"]
+
+[selectors.web_slices_all]
+modules = ["ajax_web::slices::agent_auth", "ajax_web::slices::agent_auth::**", "ajax_web::slices::cockpit", "ajax_web::slices::cockpit::**", "ajax_web::slices::cursor_auth", "ajax_web::slices::cursor_auth::**", "ajax_web::slices::dev_deploy", "ajax_web::slices::dev_deploy::**", "ajax_web::slices::diff_review", "ajax_web::slices::diff_review::**", "ajax_web::slices::install", "ajax_web::slices::install::**", "ajax_web::slices::operate", "ajax_web::slices::operate::**", "ajax_web::slices::push", "ajax_web::slices::push::**", "ajax_web::slices::self_update", "ajax_web::slices::self_update::**", "ajax_web::slices::session_models", "ajax_web::slices::session_models::**", "ajax_web::slices::stt", "ajax_web::slices::stt::**", "ajax_web::slices::terminal", "ajax_web::slices::terminal::**", "ajax_web::slices::training", "ajax_web::slices::training::**", "ajax_web::slices::web_session", "ajax_web::slices::web_session::**"]
+
+[selectors.web_actions_slice]
+modules = ["ajax_web::slices::actions", "ajax_web::slices::actions::**"]
+
+[selectors.web_training_slice]
+modules = ["ajax_web::slices::training", "ajax_web::slices::training::**"]
+
+[selectors.ajax_core_crate]
+crates = ["ajax_core"]
+
+[selectors.supervisor_substrates]
+modules = ["ajax_supervisor::agent", "ajax_supervisor::agent::**", "ajax_supervisor::event_log", "ajax_supervisor::event_log::**", "ajax_supervisor::process_observer", "ajax_supervisor::process_observer::**", "ajax_supervisor::repo_observer", "ajax_supervisor::repo_observer::**", "ajax_supervisor::renderer", "ajax_supervisor::renderer::**", "ajax_supervisor::status", "ajax_supervisor::status::**"]
+
+[selectors.supervisor_runtime]
+modules = ["ajax_supervisor::runtime", "ajax_supervisor::runtime::**"]
+
+[selectors.tui_cockpit_pieces]
+modules = ["ajax_tui::actions", "ajax_tui::actions::**", "ajax_tui::cockpit_state", "ajax_tui::cockpit_state::**", "ajax_tui::input", "ajax_tui::input::**", "ajax_tui::layout", "ajax_tui::layout::**", "ajax_tui::navigation", "ajax_tui::navigation::**", "ajax_tui::palette", "ajax_tui::palette::**", "ajax_tui::rendering", "ajax_tui::rendering::**"]
+
+[selectors.tui_runtime]
+modules = ["ajax_tui::runtime", "ajax_tui::runtime::**"]
+
+[[rule]]
+id = "shared_kernel_does_not_depend_on_commands_or_task_operations"
+kind = "forbid-dependencies"
+from = "shared_kernel_modules"
+to = ["ajax_core_commands", "ajax_core_task_operations"]
+scope = "actual"
+because = "mirrors guard test shared_kernel_does_not_depend_on_commands_or_task_operations"
+
+[[rule]]
+id = "adapters_do_not_depend_on_task_operations"
+kind = "forbid-dependencies"
+from = "ajax_core_adapters"
+to = "ajax_core_task_operations"
+scope = "actual"
+because = "mirrors guard test adapters_do_not_depend_on_task_operations"
+
+[[rule]]
+id = "commands_do_not_import_operator_slices"
+kind = "forbid-dependencies"
+from = "ajax_core_commands"
+to = "ajax_core_op_slices"
+scope = "actual"
+because = "mirrors guard test commands_do_not_import_operator_slices"
+
+[[rule]]
+id = "session_mechanism_adapters_do_not_depend_on_web_session_slice"
+kind = "forbid-dependencies"
+from = ["web_session_acp", "web_session_store"]
+to = "web_session_slice"
+scope = "actual"
+because = "mirrors guard test session_mechanism_adapters_do_not_depend_on_web_session_slice"
+
+
+[[rule]]
+id = "actions_module_does_not_depend_on_sibling_slices_or_runtime"
+kind = "forbid-dependencies"
+from = "web_actions_slice"
+to = ["web_slices_all", "web_runtime"]
+scope = "actual"
+because = "mirrors guard test actions_module_does_not_depend_on_sibling_slices_or_runtime"
+
+
+[[rule]]
+id = "training_slice_does_not_depend_on_ajax_core"
+kind = "forbid-dependencies"
+from = "web_training_slice"
+to = "ajax_core_crate"
+scope = "actual"
+because = "mirrors guard test training_slice_does_not_depend_on_ajax_core"
+
+[[rule]]
+id = "supervisor_substrates_do_not_depend_on_runtime"
+kind = "forbid-dependencies"
+from = "supervisor_substrates"
+to = "supervisor_runtime"
+scope = "actual"
+because = "mirrors guard test supervisor_substrates_do_not_depend_on_runtime"
+
+[[rule]]
+id = "cockpit_pieces_do_not_depend_on_runtime"
+kind = "forbid-dependencies"
+from = "tui_cockpit_pieces"
+to = "tui_runtime"
+scope = "actual"
+because = "mirrors guard test cockpit_pieces_do_not_depend_on_runtime"
+[selectors.op_start]
+modules = ['ajax_core::task_operations::start', 'ajax_core::task_operations::start::**']
+
+[selectors.op_siblings_of_start]
+modules = ['ajax_core::task_operations::resume', 'ajax_core::task_operations::resume::**', 'ajax_core::task_operations::review', 'ajax_core::task_operations::review::**', 'ajax_core::task_operations::repair', 'ajax_core::task_operations::repair::**', 'ajax_core::task_operations::ship', 'ajax_core::task_operations::ship::**', 'ajax_core::task_operations::merge_pr', 'ajax_core::task_operations::merge_pr::**', 'ajax_core::task_operations::drop_task', 'ajax_core::task_operations::drop_task::**', 'ajax_core::task_operations::sweep_cleanup', 'ajax_core::task_operations::sweep_cleanup::**']
+
+[[rule]]
+id = "each_task_operation_slice_is_isolated_from_sibling_slices__start"
+kind = "forbid-dependencies"
+from = "op_start"
+to = "op_siblings_of_start"
+scope = "actual"
+because = "mirrors guard test each_task_operation_slice_is_isolated_from_sibling_slices"
+
+[selectors.op_resume]
+modules = ['ajax_core::task_operations::resume', 'ajax_core::task_operations::resume::**']
+
+[selectors.op_siblings_of_resume]
+modules = ['ajax_core::task_operations::start', 'ajax_core::task_operations::start::**', 'ajax_core::task_operations::review', 'ajax_core::task_operations::review::**', 'ajax_core::task_operations::repair', 'ajax_core::task_operations::repair::**', 'ajax_core::task_operations::ship', 'ajax_core::task_operations::ship::**', 'ajax_core::task_operations::merge_pr', 'ajax_core::task_operations::merge_pr::**', 'ajax_core::task_operations::drop_task', 'ajax_core::task_operations::drop_task::**', 'ajax_core::task_operations::sweep_cleanup', 'ajax_core::task_operations::sweep_cleanup::**']
+
+[[rule]]
+id = "each_task_operation_slice_is_isolated_from_sibling_slices__resume"
+kind = "forbid-dependencies"
+from = "op_resume"
+to = "op_siblings_of_resume"
+scope = "actual"
+because = "mirrors guard test each_task_operation_slice_is_isolated_from_sibling_slices"
+
+[selectors.op_review]
+modules = ['ajax_core::task_operations::review', 'ajax_core::task_operations::review::**']
+
+[selectors.op_siblings_of_review]
+modules = ['ajax_core::task_operations::start', 'ajax_core::task_operations::start::**', 'ajax_core::task_operations::resume', 'ajax_core::task_operations::resume::**', 'ajax_core::task_operations::repair', 'ajax_core::task_operations::repair::**', 'ajax_core::task_operations::ship', 'ajax_core::task_operations::ship::**', 'ajax_core::task_operations::merge_pr', 'ajax_core::task_operations::merge_pr::**', 'ajax_core::task_operations::drop_task', 'ajax_core::task_operations::drop_task::**', 'ajax_core::task_operations::sweep_cleanup', 'ajax_core::task_operations::sweep_cleanup::**']
+
+[[rule]]
+id = "each_task_operation_slice_is_isolated_from_sibling_slices__review"
+kind = "forbid-dependencies"
+from = "op_review"
+to = "op_siblings_of_review"
+scope = "actual"
+because = "mirrors guard test each_task_operation_slice_is_isolated_from_sibling_slices"
+
+[selectors.op_repair]
+modules = ['ajax_core::task_operations::repair', 'ajax_core::task_operations::repair::**']
+
+[selectors.op_siblings_of_repair]
+modules = ['ajax_core::task_operations::start', 'ajax_core::task_operations::start::**', 'ajax_core::task_operations::resume', 'ajax_core::task_operations::resume::**', 'ajax_core::task_operations::review', 'ajax_core::task_operations::review::**', 'ajax_core::task_operations::ship', 'ajax_core::task_operations::ship::**', 'ajax_core::task_operations::merge_pr', 'ajax_core::task_operations::merge_pr::**', 'ajax_core::task_operations::drop_task', 'ajax_core::task_operations::drop_task::**', 'ajax_core::task_operations::sweep_cleanup', 'ajax_core::task_operations::sweep_cleanup::**']
+
+[[rule]]
+id = "each_task_operation_slice_is_isolated_from_sibling_slices__repair"
+kind = "forbid-dependencies"
+from = "op_repair"
+to = "op_siblings_of_repair"
+scope = "actual"
+because = "mirrors guard test each_task_operation_slice_is_isolated_from_sibling_slices"
+
+[selectors.op_ship]
+modules = ['ajax_core::task_operations::ship', 'ajax_core::task_operations::ship::**']
+
+[selectors.op_siblings_of_ship]
+modules = ['ajax_core::task_operations::start', 'ajax_core::task_operations::start::**', 'ajax_core::task_operations::resume', 'ajax_core::task_operations::resume::**', 'ajax_core::task_operations::review', 'ajax_core::task_operations::review::**', 'ajax_core::task_operations::repair', 'ajax_core::task_operations::repair::**', 'ajax_core::task_operations::merge_pr', 'ajax_core::task_operations::merge_pr::**', 'ajax_core::task_operations::drop_task', 'ajax_core::task_operations::drop_task::**', 'ajax_core::task_operations::sweep_cleanup', 'ajax_core::task_operations::sweep_cleanup::**']
+
+[[rule]]
+id = "each_task_operation_slice_is_isolated_from_sibling_slices__ship"
+kind = "forbid-dependencies"
+from = "op_ship"
+to = "op_siblings_of_ship"
+scope = "actual"
+because = "mirrors guard test each_task_operation_slice_is_isolated_from_sibling_slices"
+
+[selectors.op_merge_pr]
+modules = ['ajax_core::task_operations::merge_pr', 'ajax_core::task_operations::merge_pr::**']
+
+[selectors.op_siblings_of_merge_pr]
+modules = ['ajax_core::task_operations::start', 'ajax_core::task_operations::start::**', 'ajax_core::task_operations::resume', 'ajax_core::task_operations::resume::**', 'ajax_core::task_operations::review', 'ajax_core::task_operations::review::**', 'ajax_core::task_operations::repair', 'ajax_core::task_operations::repair::**', 'ajax_core::task_operations::ship', 'ajax_core::task_operations::ship::**', 'ajax_core::task_operations::drop_task', 'ajax_core::task_operations::drop_task::**', 'ajax_core::task_operations::sweep_cleanup', 'ajax_core::task_operations::sweep_cleanup::**']
+
+[[rule]]
+id = "each_task_operation_slice_is_isolated_from_sibling_slices__merge_pr"
+kind = "forbid-dependencies"
+from = "op_merge_pr"
+to = "op_siblings_of_merge_pr"
+scope = "actual"
+because = "mirrors guard test each_task_operation_slice_is_isolated_from_sibling_slices"
+
+[selectors.op_drop_task]
+modules = ['ajax_core::task_operations::drop_task', 'ajax_core::task_operations::drop_task::**']
+
+[selectors.op_siblings_of_drop_task]
+modules = ['ajax_core::task_operations::start', 'ajax_core::task_operations::start::**', 'ajax_core::task_operations::resume', 'ajax_core::task_operations::resume::**', 'ajax_core::task_operations::review', 'ajax_core::task_operations::review::**', 'ajax_core::task_operations::repair', 'ajax_core::task_operations::repair::**', 'ajax_core::task_operations::ship', 'ajax_core::task_operations::ship::**', 'ajax_core::task_operations::merge_pr', 'ajax_core::task_operations::merge_pr::**', 'ajax_core::task_operations::sweep_cleanup', 'ajax_core::task_operations::sweep_cleanup::**']
+
+[[rule]]
+id = "each_task_operation_slice_is_isolated_from_sibling_slices__drop_task"
+kind = "forbid-dependencies"
+from = "op_drop_task"
+to = "op_siblings_of_drop_task"
+scope = "actual"
+because = "mirrors guard test each_task_operation_slice_is_isolated_from_sibling_slices"
+
+[selectors.op_sweep_cleanup]
+modules = ['ajax_core::task_operations::sweep_cleanup', 'ajax_core::task_operations::sweep_cleanup::**']
+
+[selectors.op_siblings_of_sweep_cleanup]
+modules = ['ajax_core::task_operations::start', 'ajax_core::task_operations::start::**', 'ajax_core::task_operations::resume', 'ajax_core::task_operations::resume::**', 'ajax_core::task_operations::review', 'ajax_core::task_operations::review::**', 'ajax_core::task_operations::repair', 'ajax_core::task_operations::repair::**', 'ajax_core::task_operations::ship', 'ajax_core::task_operations::ship::**', 'ajax_core::task_operations::merge_pr', 'ajax_core::task_operations::merge_pr::**']
+
+[[rule]]
+id = "each_task_operation_slice_is_isolated_from_sibling_slices__sweep_cleanup"
+kind = "forbid-dependencies"
+from = "op_sweep_cleanup"
+to = "op_siblings_of_sweep_cleanup"
+scope = "actual"
+because = "mirrors guard test each_task_operation_slice_is_isolated_from_sibling_slices"
+
+[[rule]]
+id = "session_mechanism_adapters_do_not_depend_on_each_other__web_session_acp"
+kind = "forbid-dependencies"
+from = "web_session_acp"
+to = "web_session_store"
+scope = "actual"
+because = "mirrors guard test session_mechanism_adapters_do_not_depend_on_each_other"
+
+[[rule]]
+id = "session_mechanism_adapters_do_not_depend_on_each_other__web_session_store"
+kind = "forbid-dependencies"
+from = "web_session_store"
+to = "web_session_acp"
+scope = "actual"
+because = "mirrors guard test session_mechanism_adapters_do_not_depend_on_each_other"
+
+[selectors.web_slices_and_runtime]
+modules = ['ajax_web::slices::agent_auth', 'ajax_web::slices::agent_auth::**', 'ajax_web::slices::cockpit', 'ajax_web::slices::cockpit::**', 'ajax_web::slices::cursor_auth', 'ajax_web::slices::cursor_auth::**', 'ajax_web::slices::dev_deploy', 'ajax_web::slices::dev_deploy::**', 'ajax_web::slices::diff_review', 'ajax_web::slices::diff_review::**', 'ajax_web::slices::install', 'ajax_web::slices::install::**', 'ajax_web::slices::operate', 'ajax_web::slices::operate::**', 'ajax_web::slices::push', 'ajax_web::slices::push::**', 'ajax_web::slices::self_update', 'ajax_web::slices::self_update::**', 'ajax_web::slices::session_models', 'ajax_web::slices::session_models::**', 'ajax_web::slices::stt', 'ajax_web::slices::stt::**', 'ajax_web::slices::terminal', 'ajax_web::slices::terminal::**', 'ajax_web::slices::training', 'ajax_web::slices::training::**', 'ajax_web::slices::web_session', 'ajax_web::slices::web_session::**', 'ajax_web::runtime', 'ajax_web::runtime::**']
+
+[selectors.web_slices_except_stt_and_runtime]
+modules = ['ajax_web::slices::agent_auth', 'ajax_web::slices::agent_auth::**', 'ajax_web::slices::cockpit', 'ajax_web::slices::cockpit::**', 'ajax_web::slices::cursor_auth', 'ajax_web::slices::cursor_auth::**', 'ajax_web::slices::dev_deploy', 'ajax_web::slices::dev_deploy::**', 'ajax_web::slices::diff_review', 'ajax_web::slices::diff_review::**', 'ajax_web::slices::install', 'ajax_web::slices::install::**', 'ajax_web::slices::operate', 'ajax_web::slices::operate::**', 'ajax_web::slices::push', 'ajax_web::slices::push::**', 'ajax_web::slices::self_update', 'ajax_web::slices::self_update::**', 'ajax_web::slices::session_models', 'ajax_web::slices::session_models::**', 'ajax_web::slices::terminal', 'ajax_web::slices::terminal::**', 'ajax_web::slices::training', 'ajax_web::slices::training::**', 'ajax_web::slices::web_session', 'ajax_web::slices::web_session::**', 'ajax_web::runtime', 'ajax_web::runtime::**']
+
+[selectors.web_adapter_assets]
+modules = ['ajax_web::adapters::assets', 'ajax_web::adapters::assets::**']
+
+[[rule]]
+id = "each_web_adapter_does_not_depend_on_slices_or_runtime__assets"
+kind = "forbid-dependencies"
+from = "web_adapter_assets"
+to = "web_slices_and_runtime"
+scope = "actual"
+because = "mirrors guard test each_web_adapter_does_not_depend_on_slices_or_runtime"
+
+[selectors.web_adapter_browser_session]
+modules = ['ajax_web::adapters::browser_session', 'ajax_web::adapters::browser_session::**']
+
+[[rule]]
+id = "each_web_adapter_does_not_depend_on_slices_or_runtime__browser_session"
+kind = "forbid-dependencies"
+from = "web_adapter_browser_session"
+to = "web_slices_and_runtime"
+scope = "actual"
+because = "mirrors guard test each_web_adapter_does_not_depend_on_slices_or_runtime"
+
+[selectors.web_adapter_cloudflare_access]
+modules = ['ajax_web::adapters::cloudflare_access', 'ajax_web::adapters::cloudflare_access::**']
+
+[[rule]]
+id = "each_web_adapter_does_not_depend_on_slices_or_runtime__cloudflare_access"
+kind = "forbid-dependencies"
+from = "web_adapter_cloudflare_access"
+to = "web_slices_and_runtime"
+scope = "actual"
+because = "mirrors guard test each_web_adapter_does_not_depend_on_slices_or_runtime"
+
+[selectors.web_adapter_http]
+modules = ['ajax_web::adapters::http', 'ajax_web::adapters::http::**']
+
+[[rule]]
+id = "each_web_adapter_does_not_depend_on_slices_or_runtime__http"
+kind = "forbid-dependencies"
+from = "web_adapter_http"
+to = "web_slices_and_runtime"
+scope = "actual"
+because = "mirrors guard test each_web_adapter_does_not_depend_on_slices_or_runtime"
+
+[selectors.web_adapter_program]
+modules = ['ajax_web::adapters::program', 'ajax_web::adapters::program::**']
+
+[[rule]]
+id = "each_web_adapter_does_not_depend_on_slices_or_runtime__program"
+kind = "forbid-dependencies"
+from = "web_adapter_program"
+to = "web_slices_and_runtime"
+scope = "actual"
+because = "mirrors guard test each_web_adapter_does_not_depend_on_slices_or_runtime"
+
+[selectors.web_adapter_sandbox_image]
+modules = ['ajax_web::adapters::sandbox_image', 'ajax_web::adapters::sandbox_image::**']
+
+[[rule]]
+id = "each_web_adapter_does_not_depend_on_slices_or_runtime__sandbox_image"
+kind = "forbid-dependencies"
+from = "web_adapter_sandbox_image"
+to = "web_slices_and_runtime"
+scope = "actual"
+because = "mirrors guard test each_web_adapter_does_not_depend_on_slices_or_runtime"
+
+[selectors.web_adapter_server]
+modules = ['ajax_web::adapters::server', 'ajax_web::adapters::server::**']
+
+[[rule]]
+id = "each_web_adapter_does_not_depend_on_slices_or_runtime__server"
+kind = "forbid-dependencies"
+from = "web_adapter_server"
+to = "web_slices_and_runtime"
+scope = "actual"
+because = "mirrors guard test each_web_adapter_does_not_depend_on_slices_or_runtime"
+
+[selectors.web_adapter_session_shim]
+modules = ['ajax_web::adapters::session_shim', 'ajax_web::adapters::session_shim::**']
+
+[[rule]]
+id = "each_web_adapter_does_not_depend_on_slices_or_runtime__session_shim"
+kind = "forbid-dependencies"
+from = "web_adapter_session_shim"
+to = "web_slices_and_runtime"
+scope = "actual"
+because = "mirrors guard test each_web_adapter_does_not_depend_on_slices_or_runtime"
+
+[selectors.web_adapter_skills]
+modules = ['ajax_web::adapters::skills', 'ajax_web::adapters::skills::**']
+
+[[rule]]
+id = "each_web_adapter_does_not_depend_on_slices_or_runtime__skills"
+kind = "forbid-dependencies"
+from = "web_adapter_skills"
+to = "web_slices_and_runtime"
+scope = "actual"
+because = "mirrors guard test each_web_adapter_does_not_depend_on_slices_or_runtime"
+
+[selectors.web_adapter_stt_provider]
+modules = ['ajax_web::adapters::stt_provider', 'ajax_web::adapters::stt_provider::**']
+
+[[rule]]
+id = "each_web_adapter_does_not_depend_on_slices_or_runtime__stt_provider"
+kind = "forbid-dependencies"
+from = "web_adapter_stt_provider"
+to = "web_slices_except_stt_and_runtime"
+scope = "actual"
+because = "mirrors guard test each_web_adapter_does_not_depend_on_slices_or_runtime"
+
+[selectors.web_adapter_terminal_pty]
+modules = ['ajax_web::adapters::terminal_pty', 'ajax_web::adapters::terminal_pty::**']
+
+[[rule]]
+id = "each_web_adapter_does_not_depend_on_slices_or_runtime__terminal_pty"
+kind = "forbid-dependencies"
+from = "web_adapter_terminal_pty"
+to = "web_slices_and_runtime"
+scope = "actual"
+because = "mirrors guard test each_web_adapter_does_not_depend_on_slices_or_runtime"
+
+[selectors.web_adapter_tls]
+modules = ['ajax_web::adapters::tls', 'ajax_web::adapters::tls::**']
+
+[[rule]]
+id = "each_web_adapter_does_not_depend_on_slices_or_runtime__tls"
+kind = "forbid-dependencies"
+from = "web_adapter_tls"
+to = "web_slices_and_runtime"
+scope = "actual"
+because = "mirrors guard test each_web_adapter_does_not_depend_on_slices_or_runtime"
+
+[selectors.web_adapter_web_session_acp]
+modules = ['ajax_web::adapters::web_session_acp', 'ajax_web::adapters::web_session_acp::**']
+
+[[rule]]
+id = "each_web_adapter_does_not_depend_on_slices_or_runtime__web_session_acp"
+kind = "forbid-dependencies"
+from = "web_adapter_web_session_acp"
+to = "web_slices_and_runtime"
+scope = "actual"
+because = "mirrors guard test each_web_adapter_does_not_depend_on_slices_or_runtime"
+
+[selectors.web_adapter_web_session_store]
+modules = ['ajax_web::adapters::web_session_store', 'ajax_web::adapters::web_session_store::**']
+
+[[rule]]
+id = "each_web_adapter_does_not_depend_on_slices_or_runtime__web_session_store"
+kind = "forbid-dependencies"
+from = "web_adapter_web_session_store"
+to = "web_slices_and_runtime"
+scope = "actual"
+because = "mirrors guard test each_web_adapter_does_not_depend_on_slices_or_runtime"
+
+[selectors.web_slice_agent_auth]
+modules = ['ajax_web::slices::agent_auth', 'ajax_web::slices::agent_auth::**']
+
+[selectors.web_slice_siblings_and_runtime_of_agent_auth]
+modules = ['ajax_web::slices::cockpit', 'ajax_web::slices::cockpit::**', 'ajax_web::slices::cursor_auth', 'ajax_web::slices::cursor_auth::**', 'ajax_web::slices::dev_deploy', 'ajax_web::slices::dev_deploy::**', 'ajax_web::slices::diff_review', 'ajax_web::slices::diff_review::**', 'ajax_web::slices::install', 'ajax_web::slices::install::**', 'ajax_web::slices::operate', 'ajax_web::slices::operate::**', 'ajax_web::slices::push', 'ajax_web::slices::push::**', 'ajax_web::slices::self_update', 'ajax_web::slices::self_update::**', 'ajax_web::slices::session_models', 'ajax_web::slices::session_models::**', 'ajax_web::slices::stt', 'ajax_web::slices::stt::**', 'ajax_web::slices::terminal', 'ajax_web::slices::terminal::**', 'ajax_web::slices::training', 'ajax_web::slices::training::**', 'ajax_web::slices::web_session', 'ajax_web::slices::web_session::**', 'ajax_web::runtime', 'ajax_web::runtime::**']
+
+[[rule]]
+id = "each_web_slice_is_isolated_from_sibling_slices_and_runtime__agent_auth"
+kind = "forbid-dependencies"
+from = "web_slice_agent_auth"
+to = "web_slice_siblings_and_runtime_of_agent_auth"
+scope = "actual"
+because = "mirrors guard test each_web_slice_is_isolated_from_sibling_slices_and_runtime"
+
+[selectors.web_slice_cockpit]
+modules = ['ajax_web::slices::cockpit', 'ajax_web::slices::cockpit::**']
+
+[selectors.web_slice_siblings_and_runtime_of_cockpit]
+modules = ['ajax_web::slices::agent_auth', 'ajax_web::slices::agent_auth::**', 'ajax_web::slices::cursor_auth', 'ajax_web::slices::cursor_auth::**', 'ajax_web::slices::dev_deploy', 'ajax_web::slices::dev_deploy::**', 'ajax_web::slices::diff_review', 'ajax_web::slices::diff_review::**', 'ajax_web::slices::install', 'ajax_web::slices::install::**', 'ajax_web::slices::operate', 'ajax_web::slices::operate::**', 'ajax_web::slices::push', 'ajax_web::slices::push::**', 'ajax_web::slices::self_update', 'ajax_web::slices::self_update::**', 'ajax_web::slices::session_models', 'ajax_web::slices::session_models::**', 'ajax_web::slices::stt', 'ajax_web::slices::stt::**', 'ajax_web::slices::terminal', 'ajax_web::slices::terminal::**', 'ajax_web::slices::training', 'ajax_web::slices::training::**', 'ajax_web::slices::web_session', 'ajax_web::slices::web_session::**', 'ajax_web::runtime', 'ajax_web::runtime::**']
+
+[[rule]]
+id = "each_web_slice_is_isolated_from_sibling_slices_and_runtime__cockpit"
+kind = "forbid-dependencies"
+from = "web_slice_cockpit"
+to = "web_slice_siblings_and_runtime_of_cockpit"
+scope = "actual"
+because = "mirrors guard test each_web_slice_is_isolated_from_sibling_slices_and_runtime"
+
+[selectors.web_slice_cursor_auth]
+modules = ['ajax_web::slices::cursor_auth', 'ajax_web::slices::cursor_auth::**']
+
+[selectors.web_slice_siblings_and_runtime_of_cursor_auth]
+modules = ['ajax_web::slices::agent_auth', 'ajax_web::slices::agent_auth::**', 'ajax_web::slices::cockpit', 'ajax_web::slices::cockpit::**', 'ajax_web::slices::dev_deploy', 'ajax_web::slices::dev_deploy::**', 'ajax_web::slices::diff_review', 'ajax_web::slices::diff_review::**', 'ajax_web::slices::install', 'ajax_web::slices::install::**', 'ajax_web::slices::operate', 'ajax_web::slices::operate::**', 'ajax_web::slices::push', 'ajax_web::slices::push::**', 'ajax_web::slices::self_update', 'ajax_web::slices::self_update::**', 'ajax_web::slices::session_models', 'ajax_web::slices::session_models::**', 'ajax_web::slices::stt', 'ajax_web::slices::stt::**', 'ajax_web::slices::terminal', 'ajax_web::slices::terminal::**', 'ajax_web::slices::training', 'ajax_web::slices::training::**', 'ajax_web::slices::web_session', 'ajax_web::slices::web_session::**', 'ajax_web::runtime', 'ajax_web::runtime::**']
+
+[[rule]]
+id = "each_web_slice_is_isolated_from_sibling_slices_and_runtime__cursor_auth"
+kind = "forbid-dependencies"
+from = "web_slice_cursor_auth"
+to = "web_slice_siblings_and_runtime_of_cursor_auth"
+scope = "actual"
+because = "mirrors guard test each_web_slice_is_isolated_from_sibling_slices_and_runtime"
+
+[selectors.web_slice_dev_deploy]
+modules = ['ajax_web::slices::dev_deploy', 'ajax_web::slices::dev_deploy::**']
+
+[selectors.web_slice_siblings_and_runtime_of_dev_deploy]
+modules = ['ajax_web::slices::agent_auth', 'ajax_web::slices::agent_auth::**', 'ajax_web::slices::cockpit', 'ajax_web::slices::cockpit::**', 'ajax_web::slices::cursor_auth', 'ajax_web::slices::cursor_auth::**', 'ajax_web::slices::diff_review', 'ajax_web::slices::diff_review::**', 'ajax_web::slices::install', 'ajax_web::slices::install::**', 'ajax_web::slices::operate', 'ajax_web::slices::operate::**', 'ajax_web::slices::push', 'ajax_web::slices::push::**', 'ajax_web::slices::self_update', 'ajax_web::slices::self_update::**', 'ajax_web::slices::session_models', 'ajax_web::slices::session_models::**', 'ajax_web::slices::stt', 'ajax_web::slices::stt::**', 'ajax_web::slices::terminal', 'ajax_web::slices::terminal::**', 'ajax_web::slices::training', 'ajax_web::slices::training::**', 'ajax_web::slices::web_session', 'ajax_web::slices::web_session::**', 'ajax_web::runtime', 'ajax_web::runtime::**']
+
+[[rule]]
+id = "each_web_slice_is_isolated_from_sibling_slices_and_runtime__dev_deploy"
+kind = "forbid-dependencies"
+from = "web_slice_dev_deploy"
+to = "web_slice_siblings_and_runtime_of_dev_deploy"
+scope = "actual"
+because = "mirrors guard test each_web_slice_is_isolated_from_sibling_slices_and_runtime"
+
+[selectors.web_slice_diff_review]
+modules = ['ajax_web::slices::diff_review', 'ajax_web::slices::diff_review::**']
+
+[selectors.web_slice_siblings_and_runtime_of_diff_review]
+modules = ['ajax_web::slices::agent_auth', 'ajax_web::slices::agent_auth::**', 'ajax_web::slices::cockpit', 'ajax_web::slices::cockpit::**', 'ajax_web::slices::cursor_auth', 'ajax_web::slices::cursor_auth::**', 'ajax_web::slices::dev_deploy', 'ajax_web::slices::dev_deploy::**', 'ajax_web::slices::install', 'ajax_web::slices::install::**', 'ajax_web::slices::operate', 'ajax_web::slices::operate::**', 'ajax_web::slices::push', 'ajax_web::slices::push::**', 'ajax_web::slices::self_update', 'ajax_web::slices::self_update::**', 'ajax_web::slices::session_models', 'ajax_web::slices::session_models::**', 'ajax_web::slices::stt', 'ajax_web::slices::stt::**', 'ajax_web::slices::terminal', 'ajax_web::slices::terminal::**', 'ajax_web::slices::training', 'ajax_web::slices::training::**', 'ajax_web::slices::web_session', 'ajax_web::slices::web_session::**', 'ajax_web::runtime', 'ajax_web::runtime::**']
+
+[[rule]]
+id = "each_web_slice_is_isolated_from_sibling_slices_and_runtime__diff_review"
+kind = "forbid-dependencies"
+from = "web_slice_diff_review"
+to = "web_slice_siblings_and_runtime_of_diff_review"
+scope = "actual"
+because = "mirrors guard test each_web_slice_is_isolated_from_sibling_slices_and_runtime"
+
+[selectors.web_slice_install]
+modules = ['ajax_web::slices::install', 'ajax_web::slices::install::**']
+
+[selectors.web_slice_siblings_and_runtime_of_install]
+modules = ['ajax_web::slices::agent_auth', 'ajax_web::slices::agent_auth::**', 'ajax_web::slices::cockpit', 'ajax_web::slices::cockpit::**', 'ajax_web::slices::cursor_auth', 'ajax_web::slices::cursor_auth::**', 'ajax_web::slices::dev_deploy', 'ajax_web::slices::dev_deploy::**', 'ajax_web::slices::diff_review', 'ajax_web::slices::diff_review::**', 'ajax_web::slices::operate', 'ajax_web::slices::operate::**', 'ajax_web::slices::push', 'ajax_web::slices::push::**', 'ajax_web::slices::self_update', 'ajax_web::slices::self_update::**', 'ajax_web::slices::session_models', 'ajax_web::slices::session_models::**', 'ajax_web::slices::stt', 'ajax_web::slices::stt::**', 'ajax_web::slices::terminal', 'ajax_web::slices::terminal::**', 'ajax_web::slices::training', 'ajax_web::slices::training::**', 'ajax_web::slices::web_session', 'ajax_web::slices::web_session::**', 'ajax_web::runtime', 'ajax_web::runtime::**']
+
+[[rule]]
+id = "each_web_slice_is_isolated_from_sibling_slices_and_runtime__install"
+kind = "forbid-dependencies"
+from = "web_slice_install"
+to = "web_slice_siblings_and_runtime_of_install"
+scope = "actual"
+because = "mirrors guard test each_web_slice_is_isolated_from_sibling_slices_and_runtime"
+
+[selectors.web_slice_operate]
+modules = ['ajax_web::slices::operate', 'ajax_web::slices::operate::**']
+
+[selectors.web_slice_siblings_and_runtime_of_operate]
+modules = ['ajax_web::slices::agent_auth', 'ajax_web::slices::agent_auth::**', 'ajax_web::slices::cockpit', 'ajax_web::slices::cockpit::**', 'ajax_web::slices::cursor_auth', 'ajax_web::slices::cursor_auth::**', 'ajax_web::slices::dev_deploy', 'ajax_web::slices::dev_deploy::**', 'ajax_web::slices::diff_review', 'ajax_web::slices::diff_review::**', 'ajax_web::slices::install', 'ajax_web::slices::install::**', 'ajax_web::slices::push', 'ajax_web::slices::push::**', 'ajax_web::slices::self_update', 'ajax_web::slices::self_update::**', 'ajax_web::slices::session_models', 'ajax_web::slices::session_models::**', 'ajax_web::slices::stt', 'ajax_web::slices::stt::**', 'ajax_web::slices::terminal', 'ajax_web::slices::terminal::**', 'ajax_web::slices::training', 'ajax_web::slices::training::**', 'ajax_web::slices::web_session', 'ajax_web::slices::web_session::**', 'ajax_web::runtime', 'ajax_web::runtime::**']
+
+[[rule]]
+id = "each_web_slice_is_isolated_from_sibling_slices_and_runtime__operate"
+kind = "forbid-dependencies"
+from = "web_slice_operate"
+to = "web_slice_siblings_and_runtime_of_operate"
+scope = "actual"
+because = "mirrors guard test each_web_slice_is_isolated_from_sibling_slices_and_runtime"
+
+[selectors.web_slice_push]
+modules = ['ajax_web::slices::push', 'ajax_web::slices::push::**']
+
+[selectors.web_slice_siblings_and_runtime_of_push]
+modules = ['ajax_web::slices::agent_auth', 'ajax_web::slices::agent_auth::**', 'ajax_web::slices::cockpit', 'ajax_web::slices::cockpit::**', 'ajax_web::slices::cursor_auth', 'ajax_web::slices::cursor_auth::**', 'ajax_web::slices::dev_deploy', 'ajax_web::slices::dev_deploy::**', 'ajax_web::slices::diff_review', 'ajax_web::slices::diff_review::**', 'ajax_web::slices::install', 'ajax_web::slices::install::**', 'ajax_web::slices::operate', 'ajax_web::slices::operate::**', 'ajax_web::slices::self_update', 'ajax_web::slices::self_update::**', 'ajax_web::slices::session_models', 'ajax_web::slices::session_models::**', 'ajax_web::slices::stt', 'ajax_web::slices::stt::**', 'ajax_web::slices::terminal', 'ajax_web::slices::terminal::**', 'ajax_web::slices::training', 'ajax_web::slices::training::**', 'ajax_web::slices::web_session', 'ajax_web::slices::web_session::**', 'ajax_web::runtime', 'ajax_web::runtime::**']
+
+[[rule]]
+id = "each_web_slice_is_isolated_from_sibling_slices_and_runtime__push"
+kind = "forbid-dependencies"
+from = "web_slice_push"
+to = "web_slice_siblings_and_runtime_of_push"
+scope = "actual"
+because = "mirrors guard test each_web_slice_is_isolated_from_sibling_slices_and_runtime"
+
+[selectors.web_slice_self_update]
+modules = ['ajax_web::slices::self_update', 'ajax_web::slices::self_update::**']
+
+[selectors.web_slice_siblings_and_runtime_of_self_update]
+modules = ['ajax_web::slices::agent_auth', 'ajax_web::slices::agent_auth::**', 'ajax_web::slices::cockpit', 'ajax_web::slices::cockpit::**', 'ajax_web::slices::cursor_auth', 'ajax_web::slices::cursor_auth::**', 'ajax_web::slices::dev_deploy', 'ajax_web::slices::dev_deploy::**', 'ajax_web::slices::diff_review', 'ajax_web::slices::diff_review::**', 'ajax_web::slices::install', 'ajax_web::slices::install::**', 'ajax_web::slices::operate', 'ajax_web::slices::operate::**', 'ajax_web::slices::push', 'ajax_web::slices::push::**', 'ajax_web::slices::session_models', 'ajax_web::slices::session_models::**', 'ajax_web::slices::stt', 'ajax_web::slices::stt::**', 'ajax_web::slices::terminal', 'ajax_web::slices::terminal::**', 'ajax_web::slices::training', 'ajax_web::slices::training::**', 'ajax_web::slices::web_session', 'ajax_web::slices::web_session::**', 'ajax_web::runtime', 'ajax_web::runtime::**']
+
+[[rule]]
+id = "each_web_slice_is_isolated_from_sibling_slices_and_runtime__self_update"
+kind = "forbid-dependencies"
+from = "web_slice_self_update"
+to = "web_slice_siblings_and_runtime_of_self_update"
+scope = "actual"
+because = "mirrors guard test each_web_slice_is_isolated_from_sibling_slices_and_runtime"
+
+[selectors.web_slice_session_models]
+modules = ['ajax_web::slices::session_models', 'ajax_web::slices::session_models::**']
+
+[selectors.web_slice_siblings_and_runtime_of_session_models]
+modules = ['ajax_web::slices::agent_auth', 'ajax_web::slices::agent_auth::**', 'ajax_web::slices::cockpit', 'ajax_web::slices::cockpit::**', 'ajax_web::slices::cursor_auth', 'ajax_web::slices::cursor_auth::**', 'ajax_web::slices::dev_deploy', 'ajax_web::slices::dev_deploy::**', 'ajax_web::slices::diff_review', 'ajax_web::slices::diff_review::**', 'ajax_web::slices::install', 'ajax_web::slices::install::**', 'ajax_web::slices::operate', 'ajax_web::slices::operate::**', 'ajax_web::slices::push', 'ajax_web::slices::push::**', 'ajax_web::slices::self_update', 'ajax_web::slices::self_update::**', 'ajax_web::slices::stt', 'ajax_web::slices::stt::**', 'ajax_web::slices::terminal', 'ajax_web::slices::terminal::**', 'ajax_web::slices::training', 'ajax_web::slices::training::**', 'ajax_web::slices::web_session', 'ajax_web::slices::web_session::**', 'ajax_web::runtime', 'ajax_web::runtime::**']
+
+[[rule]]
+id = "each_web_slice_is_isolated_from_sibling_slices_and_runtime__session_models"
+kind = "forbid-dependencies"
+from = "web_slice_session_models"
+to = "web_slice_siblings_and_runtime_of_session_models"
+scope = "actual"
+because = "mirrors guard test each_web_slice_is_isolated_from_sibling_slices_and_runtime"
+
+[selectors.web_slice_stt]
+modules = ['ajax_web::slices::stt', 'ajax_web::slices::stt::**']
+
+[selectors.web_slice_siblings_and_runtime_of_stt]
+modules = ['ajax_web::slices::agent_auth', 'ajax_web::slices::agent_auth::**', 'ajax_web::slices::cockpit', 'ajax_web::slices::cockpit::**', 'ajax_web::slices::cursor_auth', 'ajax_web::slices::cursor_auth::**', 'ajax_web::slices::dev_deploy', 'ajax_web::slices::dev_deploy::**', 'ajax_web::slices::diff_review', 'ajax_web::slices::diff_review::**', 'ajax_web::slices::install', 'ajax_web::slices::install::**', 'ajax_web::slices::operate', 'ajax_web::slices::operate::**', 'ajax_web::slices::push', 'ajax_web::slices::push::**', 'ajax_web::slices::self_update', 'ajax_web::slices::self_update::**', 'ajax_web::slices::session_models', 'ajax_web::slices::session_models::**', 'ajax_web::slices::terminal', 'ajax_web::slices::terminal::**', 'ajax_web::slices::training', 'ajax_web::slices::training::**', 'ajax_web::slices::web_session', 'ajax_web::slices::web_session::**', 'ajax_web::runtime', 'ajax_web::runtime::**']
+
+[[rule]]
+id = "each_web_slice_is_isolated_from_sibling_slices_and_runtime__stt"
+kind = "forbid-dependencies"
+from = "web_slice_stt"
+to = "web_slice_siblings_and_runtime_of_stt"
+scope = "actual"
+because = "mirrors guard test each_web_slice_is_isolated_from_sibling_slices_and_runtime"
+
+[selectors.web_slice_terminal]
+modules = ['ajax_web::slices::terminal', 'ajax_web::slices::terminal::**']
+
+[selectors.web_slice_siblings_and_runtime_of_terminal]
+modules = ['ajax_web::slices::agent_auth', 'ajax_web::slices::agent_auth::**', 'ajax_web::slices::cockpit', 'ajax_web::slices::cockpit::**', 'ajax_web::slices::cursor_auth', 'ajax_web::slices::cursor_auth::**', 'ajax_web::slices::dev_deploy', 'ajax_web::slices::dev_deploy::**', 'ajax_web::slices::diff_review', 'ajax_web::slices::diff_review::**', 'ajax_web::slices::install', 'ajax_web::slices::install::**', 'ajax_web::slices::operate', 'ajax_web::slices::operate::**', 'ajax_web::slices::push', 'ajax_web::slices::push::**', 'ajax_web::slices::self_update', 'ajax_web::slices::self_update::**', 'ajax_web::slices::session_models', 'ajax_web::slices::session_models::**', 'ajax_web::slices::stt', 'ajax_web::slices::stt::**', 'ajax_web::slices::training', 'ajax_web::slices::training::**', 'ajax_web::slices::web_session', 'ajax_web::slices::web_session::**', 'ajax_web::runtime', 'ajax_web::runtime::**']
+
+[[rule]]
+id = "each_web_slice_is_isolated_from_sibling_slices_and_runtime__terminal"
+kind = "forbid-dependencies"
+from = "web_slice_terminal"
+to = "web_slice_siblings_and_runtime_of_terminal"
+scope = "actual"
+because = "mirrors guard test each_web_slice_is_isolated_from_sibling_slices_and_runtime"
+
+[selectors.web_slice_training]
+modules = ['ajax_web::slices::training', 'ajax_web::slices::training::**']
+
+[selectors.web_slice_siblings_and_runtime_of_training]
+modules = ['ajax_web::slices::agent_auth', 'ajax_web::slices::agent_auth::**', 'ajax_web::slices::cockpit', 'ajax_web::slices::cockpit::**', 'ajax_web::slices::cursor_auth', 'ajax_web::slices::cursor_auth::**', 'ajax_web::slices::dev_deploy', 'ajax_web::slices::dev_deploy::**', 'ajax_web::slices::diff_review', 'ajax_web::slices::diff_review::**', 'ajax_web::slices::install', 'ajax_web::slices::install::**', 'ajax_web::slices::operate', 'ajax_web::slices::operate::**', 'ajax_web::slices::push', 'ajax_web::slices::push::**', 'ajax_web::slices::self_update', 'ajax_web::slices::self_update::**', 'ajax_web::slices::session_models', 'ajax_web::slices::session_models::**', 'ajax_web::slices::stt', 'ajax_web::slices::stt::**', 'ajax_web::slices::terminal', 'ajax_web::slices::terminal::**', 'ajax_web::slices::web_session', 'ajax_web::slices::web_session::**', 'ajax_web::runtime', 'ajax_web::runtime::**']
+
+[[rule]]
+id = "each_web_slice_is_isolated_from_sibling_slices_and_runtime__training"
+kind = "forbid-dependencies"
+from = "web_slice_training"
+to = "web_slice_siblings_and_runtime_of_training"
+scope = "actual"
+because = "mirrors guard test each_web_slice_is_isolated_from_sibling_slices_and_runtime"
+
+[selectors.web_slice_web_session]
+modules = ['ajax_web::slices::web_session', 'ajax_web::slices::web_session::acp_drain', 'ajax_web::slices::web_session::acp_drain::**', 'ajax_web::slices::web_session::acp_execution_map', 'ajax_web::slices::web_session::acp_execution_map::**', 'ajax_web::slices::web_session::acp_map', 'ajax_web::slices::web_session::acp_map::**', 'ajax_web::slices::web_session::acp_slot', 'ajax_web::slices::web_session::acp_slot::**', 'ajax_web::slices::web_session::acp_usage', 'ajax_web::slices::web_session::acp_usage::**', 'ajax_web::slices::web_session::agent_slot', 'ajax_web::slices::web_session::agent_slot::**', 'ajax_web::slices::web_session::background_jobs', 'ajax_web::slices::web_session::background_jobs::**', 'ajax_web::slices::web_session::execution_ownership', 'ajax_web::slices::web_session::execution_ownership::**', 'ajax_web::slices::web_session::headless_dispatch', 'ajax_web::slices::web_session::headless_dispatch::**', 'ajax_web::slices::web_session::model_change', 'ajax_web::slices::web_session::model_change::**', 'ajax_web::slices::web_session::native_map', 'ajax_web::slices::web_session::native_map::**', 'ajax_web::slices::web_session::normalize', 'ajax_web::slices::web_session::normalize::**', 'ajax_web::slices::web_session::orphan_sweep', 'ajax_web::slices::web_session::orphan_sweep::**', 'ajax_web::slices::web_session::os_process', 'ajax_web::slices::web_session::os_process::**', 'ajax_web::slices::web_session::output_content', 'ajax_web::slices::web_session::output_content::**', 'ajax_web::slices::web_session::prepare_session', 'ajax_web::slices::web_session::prepare_session::**', 'ajax_web::slices::web_session::process_identity', 'ajax_web::slices::web_session::process_identity::**', 'ajax_web::slices::web_session::process_tree', 'ajax_web::slices::web_session::process_tree::**', 'ajax_web::slices::web_session::prompt_content', 'ajax_web::slices::web_session::prompt_content::**', 'ajax_web::slices::web_session::prompt_queue', 'ajax_web::slices::web_session::prompt_queue::**', 'ajax_web::slices::web_session::protocol', 'ajax_web::slices::web_session::protocol::**', 'ajax_web::slices::web_session::replay', 'ajax_web::slices::web_session::replay::**', 'ajax_web::slices::web_session::session_activity', 'ajax_web::slices::web_session::session_activity::**', 'ajax_web::slices::web_session::session_cleanup', 'ajax_web::slices::web_session::session_cleanup::**', 'ajax_web::slices::web_session::session_error', 'ajax_web::slices::web_session::session_error::**', 'ajax_web::slices::web_session::session_evidence', 'ajax_web::slices::web_session::session_evidence::**', 'ajax_web::slices::web_session::session_storage', 'ajax_web::slices::web_session::session_storage::**', 'ajax_web::slices::web_session::shim_adoption', 'ajax_web::slices::web_session::shim_adoption::**', 'ajax_web::slices::web_session::startup_recovery', 'ajax_web::slices::web_session::startup_recovery::**', 'ajax_web::slices::web_session::task_pane_agent', 'ajax_web::slices::web_session::task_pane_agent::**', 'ajax_web::slices::web_session::task_session', 'ajax_web::slices::web_session::task_session::**', 'ajax_web::slices::web_session::task_session_adopt', 'ajax_web::slices::web_session::task_session_adopt::**', 'ajax_web::slices::web_session::task_session_answers', 'ajax_web::slices::web_session::task_session_answers::**', 'ajax_web::slices::web_session::task_session_child', 'ajax_web::slices::web_session::task_session_child::**', 'ajax_web::slices::web_session::task_session_commit', 'ajax_web::slices::web_session::task_session_commit::**', 'ajax_web::slices::web_session::task_session_directory', 'ajax_web::slices::web_session::task_session_directory::**', 'ajax_web::slices::web_session::task_session_exit', 'ajax_web::slices::web_session::task_session_exit::**', 'ajax_web::slices::web_session::task_session_outbound', 'ajax_web::slices::web_session::task_session_outbound::**', 'ajax_web::slices::web_session::task_session_replacement', 'ajax_web::slices::web_session::task_session_replacement::**', 'ajax_web::slices::web_session::task_session_restart', 'ajax_web::slices::web_session::task_session_restart::**', 'ajax_web::slices::web_session::task_session_spawn', 'ajax_web::slices::web_session::task_session_spawn::**', 'ajax_web::slices::web_session::transcript', 'ajax_web::slices::web_session::transcript::**', 'ajax_web::slices::web_session::ws_bridge', 'ajax_web::slices::web_session::ws_bridge::**', 'ajax_web::slices::web_session::execution_ownership_tests', 'ajax_web::slices::web_session::execution_ownership_tests::**', 'ajax_web::slices::web_session::orphan_sweep_tests', 'ajax_web::slices::web_session::orphan_sweep_tests::**', 'ajax_web::slices::web_session::background_jobs_tests', 'ajax_web::slices::web_session::background_jobs_tests::**', 'ajax_web::slices::web_session::background_jobs_live_tests', 'ajax_web::slices::web_session::background_jobs_live_tests::**', 'ajax_web::slices::web_session::process_identity_tests', 'ajax_web::slices::web_session::process_identity_tests::**', 'ajax_web::slices::web_session::process_tree_tests', 'ajax_web::slices::web_session::process_tree_tests::**', 'ajax_web::slices::web_session::session_activity_directory_tests', 'ajax_web::slices::web_session::session_activity_directory_tests::**', 'ajax_web::slices::web_session::native_map_tests', 'ajax_web::slices::web_session::native_map_tests::**', 'ajax_web::slices::web_session::normalize_tests', 'ajax_web::slices::web_session::normalize_tests::**', 'ajax_web::slices::web_session::protocol_tests', 'ajax_web::slices::web_session::protocol_tests::**', 'ajax_web::slices::web_session::replay_tests', 'ajax_web::slices::web_session::replay_tests::**', 'ajax_web::slices::web_session::tests', 'ajax_web::slices::web_session::tests::**', 'ajax_web::slices::web_session::fake_acp_tests', 'ajax_web::slices::web_session::fake_acp_tests::**', 'ajax_web::slices::web_session::stop_escalation_tests', 'ajax_web::slices::web_session::stop_escalation_tests::**', 'ajax_web::slices::web_session::task_session_adopt_tests', 'ajax_web::slices::web_session::task_session_adopt_tests::**', 'ajax_web::slices::web_session::task_session_restore_tests', 'ajax_web::slices::web_session::task_session_restore_tests::**', 'ajax_web::slices::web_session::task_session_unprompted_turn_tests', 'ajax_web::slices::web_session::task_session_unprompted_turn_tests::**', 'ajax_web::slices::web_session::task_session_tests', 'ajax_web::slices::web_session::task_session_tests::**', 'ajax_web::slices::web_session::task_session_reliability_tests', 'ajax_web::slices::web_session::task_session_reliability_tests::**', 'ajax_web::slices::web_session::prompt_ack_tests', 'ajax_web::slices::web_session::prompt_ack_tests::**', 'ajax_web::slices::web_session::task_session_durability_tests', 'ajax_web::slices::web_session::task_session_durability_tests::**', 'ajax_web::slices::web_session::task_session_commit_tests', 'ajax_web::slices::web_session::task_session_commit_tests::**', 'ajax_web::slices::web_session::task_session_child_tests', 'ajax_web::slices::web_session::task_session_child_tests::**', 'ajax_web::slices::web_session::task_session_phase2_tests', 'ajax_web::slices::web_session::task_session_phase2_tests::**', 'ajax_web::slices::web_session::task_session_swap_matrix_tests', 'ajax_web::slices::web_session::task_session_swap_matrix_tests::**', 'ajax_web::slices::web_session::task_session_idle_eviction_tests', 'ajax_web::slices::web_session::task_session_idle_eviction_tests::**', 'ajax_web::slices::web_session::task_session_restart_tests', 'ajax_web::slices::web_session::task_session_restart_tests::**', 'ajax_web::slices::web_session::transcript_tests', 'ajax_web::slices::web_session::transcript_tests::**', 'ajax_web::slices::web_session::transcript_backlog_tests', 'ajax_web::slices::web_session::transcript_backlog_tests::**', 'ajax_web::slices::web_session::available_commands_tests', 'ajax_web::slices::web_session::available_commands_tests::**', 'ajax_web::slices::web_session::elicitation_tests', 'ajax_web::slices::web_session::elicitation_tests::**', 'ajax_web::slices::web_session::output_content_tests', 'ajax_web::slices::web_session::output_content_tests::**', 'ajax_web::slices::web_session::prompt_capabilities_tests', 'ajax_web::slices::web_session::prompt_capabilities_tests::**', 'ajax_web::slices::web_session::prompt_content_tests', 'ajax_web::slices::web_session::prompt_content_tests::**', 'ajax_web::slices::web_session::session_info_tests', 'ajax_web::slices::web_session::session_info_tests::**', 'ajax_web::slices::web_session::acp_drain_tests', 'ajax_web::slices::web_session::acp_drain_tests::**', 'ajax_web::slices::web_session::acp_usage_tests', 'ajax_web::slices::web_session::acp_usage_tests::**', 'ajax_web::slices::web_session::harness_contract_tests', 'ajax_web::slices::web_session::harness_contract_tests::**', 'ajax_web::slices::web_session::live_harness_tests', 'ajax_web::slices::web_session::live_harness_tests::**', 'ajax_web::slices::web_session::host_crash_tests', 'ajax_web::slices::web_session::host_crash_tests::**', 'ajax_web::slices::web_session::headless_dispatch_tests', 'ajax_web::slices::web_session::headless_dispatch_tests::**', 'ajax_web::slices::web_session::native_diff_tests', 'ajax_web::slices::web_session::native_diff_tests::**', 'ajax_web::slices::web_session::pi_dialog_tests', 'ajax_web::slices::web_session::pi_dialog_tests::**', 'ajax_web::slices::web_session::claude_elicitation_tests', 'ajax_web::slices::web_session::claude_elicitation_tests::**', 'ajax_web::slices::web_session::ws_bridge_tests', 'ajax_web::slices::web_session::ws_bridge_tests::**', 'ajax_web::slices::web_session::ws_bridge_tail_tests', 'ajax_web::slices::web_session::ws_bridge_tail_tests::**', 'ajax_web::slices::web_session::session_cleanup_tests', 'ajax_web::slices::web_session::session_cleanup_tests::**', 'ajax_web::slices::web_session::session_close_tests', 'ajax_web::slices::web_session::session_close_tests::**', 'ajax_web::slices::web_session::startup_recovery_tests', 'ajax_web::slices::web_session::startup_recovery_tests::**', 'ajax_web::slices::web_session::test_support', 'ajax_web::slices::web_session::test_support::**']
+
+[selectors.web_slice_siblings_and_runtime_of_web_session]
+modules = ['ajax_web::slices::agent_auth', 'ajax_web::slices::agent_auth::**', 'ajax_web::slices::cockpit', 'ajax_web::slices::cockpit::**', 'ajax_web::slices::cursor_auth', 'ajax_web::slices::cursor_auth::**', 'ajax_web::slices::dev_deploy', 'ajax_web::slices::dev_deploy::**', 'ajax_web::slices::diff_review', 'ajax_web::slices::diff_review::**', 'ajax_web::slices::install', 'ajax_web::slices::install::**', 'ajax_web::slices::operate', 'ajax_web::slices::operate::**', 'ajax_web::slices::push', 'ajax_web::slices::push::**', 'ajax_web::slices::self_update', 'ajax_web::slices::self_update::**', 'ajax_web::slices::session_models', 'ajax_web::slices::session_models::**', 'ajax_web::slices::stt', 'ajax_web::slices::stt::**', 'ajax_web::slices::terminal', 'ajax_web::slices::terminal::**', 'ajax_web::slices::training', 'ajax_web::slices::training::**', 'ajax_web::runtime', 'ajax_web::runtime::**']
+
+[[rule]]
+id = "each_web_slice_is_isolated_from_sibling_slices_and_runtime__web_session"
+kind = "forbid-dependencies"
+from = "web_slice_web_session"
+to = "web_slice_siblings_and_runtime_of_web_session"
+scope = "actual"
+because = "mirrors guard test each_web_slice_is_isolated_from_sibling_slices_and_runtime"
+
