@@ -55,7 +55,7 @@ pub(crate) async fn deliver_remediation(
     })
 }
 
-async fn submit_chat_prompt(
+pub(crate) async fn submit_chat_prompt(
     directory: &Arc<TaskSessionDirectory>,
     task: &Task,
     client_message_id: String,

@@ -10,9 +10,9 @@ use super::{
     PersistSessionModel, ReportSessionActivity, SessionActivity, SessionClientMessage,
     SessionError, SessionServerEvent, SessionStorage,
 };
-
+#[path = "browser_help.rs"]
+pub(crate) mod browser_help;
 mod shutdown;
-
 pub(crate) type DeferredActivityPending = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 type LiveActivityMap = Mutex<HashMap<String, (u64, SessionActivity)>>;
@@ -581,7 +581,6 @@ impl TaskSessionDirectory {
         .await?
         .map_err(Into::into)
     }
-
     pub async fn answer_elicitation(
         &self,
         handle: &str,

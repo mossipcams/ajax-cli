@@ -1,5 +1,7 @@
 //! Task-scoped MCP server over streamable HTTP.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -22,12 +24,22 @@ use crate::{BrowserError, BrowserHub, TabInfo};
 
 type Resolve = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
+pub type Help = Arc<
+    dyn Fn(String, String, bool) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+const HELP_OK: &str =
+    "Asked the user for help. End your turn now; you will get a message when they are done.";
+
 #[derive(Clone)]
 struct TaskHandle(String);
 
 #[derive(Clone)]
 struct BrowserMcp {
     hub: BrowserHub,
+    help: Help,
     tool_router: ToolRouter<Self>,
 }
 
@@ -84,6 +96,12 @@ struct TabsParams {
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 struct EmptyParams {}
 
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct RequestHelpParams {
+    reason: String,
+    needs_headed: Option<bool>,
+}
+
 fn call(text: String) -> CallToolResult {
     CallToolResult::success(vec![ContentBlock::text(text)])
 }
@@ -114,9 +132,10 @@ async fn page_result(hub: &BrowserHub, handle: &str, state: crate::PageState) ->
 }
 
 impl BrowserMcp {
-    fn new(hub: BrowserHub) -> Self {
+    fn new(hub: BrowserHub, help: Help) -> Self {
         Self {
             hub,
+            help,
             tool_router: Self::tool_router(),
         }
     }
@@ -308,6 +327,24 @@ impl BrowserMcp {
         }
     }
 
+    #[tool(
+        description = "Ask the user to take over this task's browser for a login, MFA or CAPTCHA. Then end your turn."
+    )]
+    async fn browser_request_help(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(req): Parameters<RequestHelpParams>,
+    ) -> CallToolResult {
+        let Some(handle) = Self::handle_from(&ctx) else {
+            return error_result(BrowserError::Connect("missing task handle".to_string()));
+        };
+        let needs_headed = req.needs_headed.unwrap_or(false);
+        match (self.help)(handle.to_string(), req.reason, needs_headed).await {
+            Ok(()) => call(HELP_OK.to_string()),
+            Err(err) => error_text(&err),
+        }
+    }
+
     #[tool(description = "JPEG image of the visible page.")]
     async fn browser_screenshot(
         &self,
@@ -386,12 +423,13 @@ pub async fn serve_mcp(
     hub: BrowserHub,
     listener: tokio::net::TcpListener,
     resolve: Resolve,
+    help: Help,
 ) -> std::io::Result<()> {
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true);
     let service = StreamableHttpService::new(
-        move || Ok::<_, std::io::Error>(BrowserMcp::new(hub.clone())),
+        move || Ok::<_, std::io::Error>(BrowserMcp::new(hub.clone(), help.clone())),
         Arc::new(NeverSessionManager::default()),
         config,
     );
