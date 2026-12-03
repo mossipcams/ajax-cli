@@ -383,6 +383,32 @@ where
     C: CommandRunner + Clone + Send + Sync + 'static,
     B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
 {
+    if req.uri().path().contains("/browser/frames/") {
+        if let Some((h, id)) = handle.rsplit_once("/browser/frames/") {
+            if !id.is_empty() {
+                return super::browser::axum_task_browser_frame(
+                    State(state),
+                    h.to_string(),
+                    id.to_string(),
+                    req,
+                )
+                .await;
+            }
+        }
+        return json_value_response(
+            404,
+            serde_json::json!({ "ok": false, "error": "not found" }),
+        );
+    }
+    if req.uri().path().ends_with("/browser") {
+        if let Some(h) = handle.strip_suffix("/browser") {
+            return super::browser::axum_task_browser(State(state), h.to_string(), req).await;
+        }
+        return json_value_response(
+            404,
+            serde_json::json!({ "ok": false, "error": "not found" }),
+        );
+    }
     if req.uri().path().ends_with("/terminal") {
         let Some(task_handle) = handle.strip_suffix("/terminal") else {
             return json_value_response(
@@ -464,7 +490,7 @@ where
     axum_task_detail::<C, B>(State(state), handle).await
 }
 
-fn transcript_origin_allowed(headers: &HeaderMap) -> bool {
+pub(super) fn transcript_origin_allowed(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return true;
     };
