@@ -1,0 +1,440 @@
+//! Headless Chrome process lifecycle for Ajax.
+
+use std::ops::Deref;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use futures::StreamExt;
+use tracing::debug;
+
+mod chrome;
+mod tabs;
+
+pub use chrome::apply_user_agent;
+pub use tabs::{TabId, TabInfo};
+
+use tabs::TabRegistry;
+
+#[derive(Clone)]
+pub struct BrowserHandle(Arc<chromey::Browser>);
+
+impl Deref for BrowserHandle {
+    type Target = chromey::Browser;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BrowserConfig {
+    pub chrome_path: Option<PathBuf>,
+    pub profile_dir: PathBuf,
+    pub extra_args: Vec<String>,
+    pub tabs_file: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+pub enum BrowserError {
+    Restarting,
+    Spawn(String),
+    PortTimeout(PathBuf),
+    Connect(String),
+    NotYourTab,
+}
+
+impl std::fmt::Display for BrowserError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BrowserError::Restarting => write!(f, "browser restarting"),
+            BrowserError::Spawn(msg) => write!(f, "failed to spawn Chrome: {msg}"),
+            BrowserError::PortTimeout(dir) => write!(
+                f,
+                "timed out waiting for DevToolsActivePort in {}",
+                dir.display()
+            ),
+            BrowserError::Connect(msg) => write!(f, "failed to connect to Chrome: {msg}"),
+            BrowserError::NotYourTab => write!(f, "tab does not belong to this task"),
+        }
+    }
+}
+
+impl std::error::Error for BrowserError {}
+
+struct Inner {
+    config: BrowserConfig,
+    session: tokio::sync::Mutex<Option<chrome::Session>>,
+    launch: tokio::sync::Mutex<()>,
+    registry: tokio::sync::Mutex<TabRegistry>,
+    popup_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+#[derive(Clone)]
+pub struct BrowserHub {
+    inner: Arc<Inner>,
+}
+
+fn connect_err(err: impl std::fmt::Display) -> BrowserError {
+    BrowserError::Connect(err.to_string())
+}
+
+impl BrowserHub {
+    pub async fn new(config: BrowserConfig) -> Result<Self, BrowserError> {
+        tokio::fs::create_dir_all(&config.profile_dir)
+            .await
+            .map_err(|err| BrowserError::Spawn(format!("profile dir: {err}")))?;
+        if let Some(path) = &config.tabs_file {
+            if let Some(parent) = path.parent() {
+                tokio::fs::create_dir_all(parent)
+                    .await
+                    .map_err(|err| BrowserError::Spawn(format!("tabs_file dir: {err}")))?;
+            }
+        }
+        Ok(Self {
+            inner: Arc::new(Inner {
+                config,
+                session: tokio::sync::Mutex::new(None),
+                launch: tokio::sync::Mutex::new(()),
+                registry: tokio::sync::Mutex::new(TabRegistry::default()),
+                popup_task: tokio::sync::Mutex::new(None),
+            }),
+        })
+    }
+
+    pub async fn chrome_pid(&self) -> Option<u32> {
+        let guard = self.inner.session.lock().await;
+        guard.as_ref().and_then(|session| session.pid())
+    }
+
+    pub async fn chrome_exited(&self) -> bool {
+        let mut guard = self.inner.session.lock().await;
+        match guard.as_mut() {
+            Some(session) => !session.is_alive(),
+            None => true,
+        }
+    }
+
+    pub async fn browser(&self) -> Result<BrowserHandle, BrowserError> {
+        {
+            let mut guard = self.inner.session.lock().await;
+            if let Some(session) = guard.as_mut() {
+                if session.is_alive() {
+                    debug!("reusing live Chrome session");
+                    return Ok(BrowserHandle(session.browser.clone()));
+                }
+                session.teardown();
+                *guard = None;
+            }
+        }
+
+        let _launch_guard = match self.inner.launch.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => return Err(BrowserError::Restarting),
+        };
+
+        {
+            let mut guard = self.inner.session.lock().await;
+            if let Some(session) = guard.as_mut() {
+                if session.is_alive() {
+                    return Ok(BrowserHandle(session.browser.clone()));
+                }
+                session.teardown();
+                *guard = None;
+            }
+        }
+
+        {
+            let mut popup_task = self.inner.popup_task.lock().await;
+            if let Some(task) = popup_task.as_mut() {
+                task.abort();
+            }
+            *popup_task = None;
+        }
+
+        debug!("launching Chrome");
+        let session = chrome::launch(&self.inner.config).await?;
+        let browser_arc = session.browser.clone();
+        let browser = BrowserHandle(browser_arc.clone());
+        {
+            let mut guard = self.inner.session.lock().await;
+            *guard = Some(session);
+        }
+
+        if let Err(err) = self.restore_tabs(&browser).await {
+            let mut guard = self.inner.session.lock().await;
+            if let Some(session) = guard.as_mut() {
+                session.teardown();
+            }
+            *guard = None;
+            return Err(err);
+        }
+
+        self.spawn_popup_listener(browser_arc).await;
+        Ok(browser)
+    }
+
+    async fn restore_tabs(&self, browser: &BrowserHandle) -> Result<(), BrowserError> {
+        let pending = {
+            let mut reg = self.inner.registry.lock().await;
+            reg.restore_view()
+        };
+        let pending = if pending.is_empty() {
+            match &self.inner.config.tabs_file {
+                Some(path) => tabs::load_snapshot(path).await?.unwrap_or_default(),
+                None => Vec::new(),
+            }
+        } else {
+            pending
+        };
+
+        for (handle, urls, active_index) in pending {
+            if urls.is_empty() {
+                continue;
+            }
+            for (i, url) in urls.iter().enumerate() {
+                let page = self.open_page(browser, url).await?;
+                let id = TabId(page.target_id().inner().clone());
+                let title = best_effort_title(&page).await;
+                let mut reg = self.inner.registry.lock().await;
+                reg.add(&handle, url.clone(), title, &id.0, i == active_index);
+            }
+        }
+
+        self.persist_tabs().await
+    }
+
+    async fn open_page(
+        &self,
+        browser: &BrowserHandle,
+        url: &str,
+    ) -> Result<chromey::page::Page, BrowserError> {
+        let page = browser
+            .new_page(chromey::cdp::browser_protocol::target::CreateTargetParams {
+                url: "about:blank".to_string(),
+                background: Some(true),
+                ..Default::default()
+            })
+            .await
+            .map_err(connect_err)?;
+        chrome::prepare_new_page(browser, &page).await?;
+        if url != "about:blank" {
+            page.goto(url).await.map_err(connect_err)?;
+        }
+        Ok(page)
+    }
+
+    async fn page_for_target(
+        browser: &BrowserHandle,
+        target_id: &str,
+    ) -> Option<chromey::page::Page> {
+        for _ in 0..40 {
+            if let Ok(page) = browser
+                .get_page(chromey::cdp::browser_protocol::target::TargetId::new(
+                    target_id,
+                ))
+                .await
+            {
+                return Some(page);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        None
+    }
+
+    async fn popup_target_url(page: &chromey::page::Page, fallback: &str) -> String {
+        for _ in 0..30 {
+            if let Ok(Some(url)) = page.url().await {
+                if !url.is_empty() && url != "about:blank" {
+                    return url;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        fallback.to_string()
+    }
+
+    pub async fn persist_tabs(&self) -> Result<(), BrowserError> {
+        let Some(path) = self.inner.config.tabs_file.clone() else {
+            return Ok(());
+        };
+        let view = {
+            let reg = self.inner.registry.lock().await;
+            reg.persist_view()
+        };
+        let hidden: Vec<(String, Vec<String>, usize)> = view
+            .into_iter()
+            .filter(|(_, urls, _)| !urls.is_empty())
+            .collect();
+        tabs::write_snapshot(&path, &hidden).await
+    }
+
+    async fn require_owned(&self, handle: &str, tab: &TabId) -> Result<(), BrowserError> {
+        let owned = {
+            let reg = self.inner.registry.lock().await;
+            reg.is_owner(handle, &tab.0)
+        };
+        if !owned {
+            return Err(BrowserError::NotYourTab);
+        }
+        Ok(())
+    }
+
+    pub async fn open_tab(&self, handle: &str, url: &str) -> Result<TabId, BrowserError> {
+        let browser = self.browser().await?;
+        let page = self.open_page(&browser, url).await?;
+        let id = TabId(page.target_id().inner().clone());
+        let title = best_effort_title(&page).await;
+        {
+            let mut reg = self.inner.registry.lock().await;
+            reg.add(handle, url.to_string(), title, &id.0, true);
+        }
+        self.persist_tabs().await?;
+        Ok(id)
+    }
+
+    pub async fn tabs(&self, handle: &str) -> Result<Vec<TabInfo>, BrowserError> {
+        self.browser().await?;
+        let reg = self.inner.registry.lock().await;
+        Ok(reg.infos(handle))
+    }
+
+    pub async fn close_tab(&self, handle: &str, tab: TabId) -> Result<(), BrowserError> {
+        self.require_owned(handle, &tab).await?;
+        let browser = self.browser().await?;
+        if let Ok(page) = browser
+            .get_page(chromey::cdp::browser_protocol::target::TargetId::new(
+                &tab.0,
+            ))
+            .await
+        {
+            let _ = page.close().await;
+        }
+        {
+            let mut reg = self.inner.registry.lock().await;
+            reg.remove(handle, &tab);
+        }
+        self.persist_tabs().await?;
+        Ok(())
+    }
+
+    pub async fn activate_tab(&self, handle: &str, tab: TabId) -> Result<(), BrowserError> {
+        self.require_owned(handle, &tab).await?;
+        self.browser().await?;
+        {
+            let mut reg = self.inner.registry.lock().await;
+            reg.set_active(handle, &tab);
+        }
+        self.persist_tabs().await?;
+        Ok(())
+    }
+
+    pub async fn active_page(&self, handle: &str) -> Result<chromey::page::Page, BrowserError> {
+        let browser = self.browser().await?;
+        let existing = {
+            let reg = self.inner.registry.lock().await;
+            reg.infos(handle).into_iter().find(|t| t.active)
+        };
+        if let Some(info) = existing {
+            if let Some(page) = Self::page_for_target(&browser, &info.id.0).await {
+                chrome::prepare_new_page(&browser, &page).await?;
+                return Ok(page);
+            }
+            {
+                let mut reg = self.inner.registry.lock().await;
+                reg.remove(handle, &info.id);
+            }
+            self.persist_tabs().await?;
+        }
+        let tab_id = self.open_tab(handle, "about:blank").await?;
+        let browser = self.browser().await?;
+        let page = browser
+            .get_page(chromey::cdp::browser_protocol::target::TargetId::new(
+                &tab_id.0,
+            ))
+            .await
+            .map_err(connect_err)?;
+        Ok(page)
+    }
+
+    async fn spawn_popup_listener(&self, browser: Arc<chromey::Browser>) {
+        let inner = self.inner.clone();
+        let mut stream = match browser
+            .event_listener::<chromey::cdp::browser_protocol::target::EventTargetCreated>()
+            .await
+        {
+            Ok(stream) => stream,
+            Err(_) => return,
+        };
+        let task = tokio::spawn(async move {
+            while let Some(event) = stream.next().await {
+                let target_info = &event.target_info;
+                if target_info.r#type != "page" {
+                    continue;
+                }
+                let Some(opener) = target_info.opener_id.as_ref() else {
+                    continue;
+                };
+                let opener = opener.inner().clone();
+                let handle = {
+                    let reg = inner.registry.lock().await;
+                    reg.owner_of(&opener)
+                };
+                let Some(handle) = handle else {
+                    continue;
+                };
+                let target_id = target_info.target_id.inner().clone();
+                let already = {
+                    let reg = inner.registry.lock().await;
+                    reg.is_owner(&handle, &target_id)
+                };
+                if already {
+                    continue;
+                }
+                let Some(page) =
+                    Self::page_for_target(&BrowserHandle(browser.clone()), &target_id).await
+                else {
+                    continue;
+                };
+                let _ = chrome::prepare_new_page(&browser, &page).await;
+                let url = Self::popup_target_url(&page, &target_info.url).await;
+                let title = best_effort_title(&page).await;
+                {
+                    let mut reg = inner.registry.lock().await;
+                    reg.add(&handle, url, title, &target_id, false);
+                }
+                let _ = write_persist_tabs(&inner).await;
+            }
+        });
+        *self.inner.popup_task.lock().await = Some(task);
+    }
+}
+
+fn view_persist_filter(
+    view: Vec<(String, Vec<String>, usize)>,
+) -> Vec<(String, Vec<String>, usize)> {
+    view.into_iter()
+        .filter(|(_, urls, _)| !urls.is_empty())
+        .collect()
+}
+
+async fn write_persist_tabs(inner: &Arc<Inner>) -> Result<(), BrowserError> {
+    let Some(path) = inner.config.tabs_file.clone() else {
+        return Ok(());
+    };
+    let view = {
+        let reg = inner.registry.lock().await;
+        reg.persist_view()
+    };
+    let view = view_persist_filter(view);
+    if view.is_empty() {
+        return Ok(());
+    }
+    tabs::write_snapshot(&path, &view).await
+}
+
+async fn best_effort_title(page: &chromey::page::Page) -> String {
+    match page.get_title().await {
+        Ok(Some(title)) => title,
+        _ => String::new(),
+    }
+}
