@@ -1,11 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { mockFetch, DETAIL_FIXTURE } from "./fixtures";
+import { mockFetch, emulateCoarsePointer } from "./fixtures";
 
-test("global browser shows mode line, tabs, take over, and navigate", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await mockFetch(page, {
-    __detail__: { ...DETAIL_FIXTURE, session_capable: true },
-  });
+test("global browser fills viewport, navigates localhost, and shows errors", async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 659 });
+  await emulateCoarsePointer(page);
+  await mockFetch(page);
 
   const received: { type: string; url?: string }[] = [];
 
@@ -36,8 +35,8 @@ test("global browser shows mode line, tabs, take over, and navigate", async ({ p
               {
                 id: "t1",
                 url: "https://task.example",
-                title: "Task",
-                active: false,
+                title: "Task page",
+                active: true,
                 owner: "web/fix-login",
               },
             ],
@@ -67,8 +66,8 @@ test("global browser shows mode line, tabs, take over, and navigate", async ({ p
         socket.send(JSON.stringify({ type: "lock", holder: "agent" }));
         return;
       }
-      if (type === "take") {
-        socket.send(JSON.stringify({ type: "lock", holder: "user", handle: "@global" }));
+      if (type === "navigate") {
+        socket.send(JSON.stringify({ type: "error", message: "Navigation blocked" }));
       }
     });
   });
@@ -78,21 +77,36 @@ test("global browser shows mode line, tabs, take over, and navigate", async ({ p
   await expect(page.getByTestId("browser-mode-line")).toContainText("Headless · Mobile", {
     timeout: 10_000,
   });
+
+  const canvasHeight = await page.getByTestId("browser-canvas").evaluate((el) => el.offsetHeight);
+  expect(canvasHeight).toBeGreaterThanOrEqual(300);
+
   await expect(page.getByTestId("browser-all-tabs")).toContainText("Global");
+
   await expect(page.getByTestId("browser-all-tabs")).toContainText("web/fix-login");
 
-  await page.getByTestId("browser-take-over").click();
-  await expect.poll(() => received.some((m) => m.type === "take")).toBe(true);
-  await expect(page.getByTestId("browser-address")).toBeEnabled({ timeout: 10_000 });
+  await expect(
+    page.locator("header.detail-header").getByTestId("browser-all-tabs"),
+  ).toBeVisible();
 
-  await page.getByTestId("browser-address").fill("example.com");
+  await expect(page.getByTestId("browser-address")).toBeEnabled();
+  await page.getByTestId("browser-address").evaluate((el) => {
+    const input = el as HTMLInputElement;
+    input.value = "localhost:3000/login";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await expect(page.getByTestId("browser-address")).toHaveValue("localhost:3000/login");
   await page.getByTestId("browser-address-go").click();
 
+  await expect.poll(() => received.some((m) => m.type === "take")).toBe(true);
   await expect
     .poll(() =>
-      received.some((m) => m.type === "navigate" && m.url === "https://example.com"),
+      received.some((m) => m.type === "navigate" && m.url === "http://localhost:3000/login"),
     )
     .toBe(true);
+
+  await expect(page.getByTestId("browser-error")).toContainText("Navigation blocked");
 });
 
 const MINIMAL_JPEG = Buffer.from(

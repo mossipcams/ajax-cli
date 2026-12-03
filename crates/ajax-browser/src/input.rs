@@ -87,7 +87,8 @@ impl BrowserHub {
             .await
             .ok_or(BrowserError::NoActiveTab)?;
         let settings = self.settings();
-        crate::chrome::prepare_new_page(&browser, &page, settings).await?;
+        let view_size = self.view_size();
+        crate::chrome::prepare_new_page(&browser, &page, settings, view_size).await?;
         Ok(page)
     }
 }

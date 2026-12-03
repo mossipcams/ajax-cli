@@ -42,6 +42,36 @@ interface BrowserConnectionEvents {
   onLock(holder: BrowserLockHolder): void;
   onMode?: (mode: string, viewport: string) => void;
   onAllTabs?: (tabs: BrowserAllTabInfo[]) => void;
+  onError?: (message: string) => void;
+}
+
+function navigateHostPart(raw: string): string {
+  const withoutPath = raw.split(/[/?#]/)[0];
+  if (withoutPath.startsWith("[")) {
+    const close = withoutPath.indexOf("]");
+    if (close >= 0) return withoutPath.slice(0, close + 1);
+  }
+  const colon = withoutPath.lastIndexOf(":");
+  if (colon > 0 && /^\d+$/.test(withoutPath.slice(colon + 1))) {
+    return withoutPath.slice(0, colon);
+  }
+  return withoutPath;
+}
+
+export function normalizeNavigateUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+  if (/^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(trimmed)) return trimmed;
+  if (/^(mailto|tel|data|javascript|ftp|file):/i.test(trimmed)) return trimmed;
+  const hostPart = navigateHostPart(trimmed);
+  const useHttp =
+    hostPart === "localhost" ||
+    hostPart === "[::1]" ||
+    /^\d{1,3}(\.\d{1,3}){3}$/.test(hostPart) ||
+    hostPart.endsWith(".local") ||
+    hostPart.endsWith(".test") ||
+    hostPart.endsWith(".internal");
+  return `${useHttp ? "http" : "https"}://${trimmed}`;
 }
 
 export interface BrowserConnection {
@@ -121,6 +151,7 @@ export function connectTaskBrowser(
       mode?: string;
       viewport?: string;
       owner?: string;
+      message?: string;
     };
     try {
       payload = JSON.parse(text) as typeof payload;
@@ -163,6 +194,10 @@ export function connectTaskBrowser(
       } else if (payload.holder === "user" && typeof payload.handle === "string") {
         events.onLock({ kind: "user", handle: payload.handle });
       }
+      return;
+    }
+    if (payload.type === "error" && typeof payload.message === "string") {
+      events.onError?.(payload.message);
     }
   };
 

@@ -33,6 +33,7 @@ describe("BrowserPane", () => {
     onLock: (holder: unknown) => void;
     onMode?: (mode: string, viewport: string) => void;
     onAllTabs?: (tabs: unknown[]) => void;
+    onError?: (message: string) => void;
     onOpen: () => void;
   };
 
@@ -155,6 +156,23 @@ describe("BrowserPane", () => {
     });
     expect(screen.getByTestId("browser-empty")).toBeInTheDocument();
     expect(screen.getByText("No browser tab yet")).toBeInTheDocument();
+  });
+
+  it("uses custom empty title and hint when provided", () => {
+    render(<BrowserPane handle="@global" emptyTitle="No page open" emptyHint="Enter an address above." />);
+    act(() => {
+      connectionEvents.onStatus("connected");
+      connectionEvents.onTabs([]);
+    });
+    expect(screen.getByText("No page open")).toBeInTheDocument();
+    expect(screen.getByText("Enter an address above.")).toBeInTheDocument();
+  });
+
+  it("forwards onError callback", () => {
+    const onError = vi.fn();
+    render(<BrowserPane handle="web/fix" onError={onError} />);
+    act(() => connectionEvents.onError?.("something broke"));
+    expect(onError).toHaveBeenCalledWith("something broke");
   });
 
   it("sends tap at page coords through letterboxed frame when driving", async () => {

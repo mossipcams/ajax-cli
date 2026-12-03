@@ -26,6 +26,15 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const DIM_MIN: u32 = 64;
 const DIM_MAX: u32 = 2048;
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct HelloDims {
+    css_width: u32,
+    css_height: u32,
+    dpr: f64,
+    device_width: u32,
+    device_height: u32,
+}
+
 fn clamp_dim(value: f64) -> u32 {
     if !value.is_finite() || value <= 0.0 {
         return DIM_MIN;
@@ -33,7 +42,7 @@ fn clamp_dim(value: f64) -> u32 {
     (value.round() as u32).clamp(DIM_MIN, DIM_MAX)
 }
 
-fn parse_hello(text: &str) -> Option<(u32, u32)> {
+fn parse_hello(text: &str) -> Option<HelloDims> {
     let value: Value = serde_json::from_str(text).ok()?;
     if value.get("type")?.as_str()? != "hello" {
         return None;
@@ -41,7 +50,22 @@ fn parse_hello(text: &str) -> Option<(u32, u32)> {
     let width = value.get("width")?.as_f64()?;
     let height = value.get("height")?.as_f64()?;
     let dpr = value.get("dpr")?.as_f64()?;
-    Some((clamp_dim(width * dpr), clamp_dim(height * dpr)))
+    if !width.is_finite()
+        || !height.is_finite()
+        || !dpr.is_finite()
+        || width <= 0.0
+        || height <= 0.0
+        || dpr <= 0.0
+    {
+        return None;
+    }
+    Some(HelloDims {
+        css_width: width.round() as u32,
+        css_height: height.round() as u32,
+        dpr,
+        device_width: clamp_dim(width * dpr),
+        device_height: clamp_dim(height * dpr),
+    })
 }
 
 fn parse_ack(text: &str) -> bool {
@@ -124,46 +148,72 @@ fn parse_client_message(text: &str) -> Option<ClientInput> {
     }
 }
 
-async fn handle_client_input(hub: &BrowserHub, handle: &str, input: ClientInput, global: bool) {
+async fn handle_client_input(
+    hub: &BrowserHub,
+    handle: &str,
+    input: ClientInput,
+    global: bool,
+) -> Option<String> {
     match input {
-        ClientInput::Take => hub.take(handle).await,
+        ClientInput::Take => {
+            hub.take(handle).await;
+            None
+        }
         ClientInput::Release => {
             if hub.release(handle).await {
                 user_released(handle).await;
             }
+            None
         }
         ClientInput::Tap { x, y } => {
             if let Err(error) = hub.user_tap(handle, x, y).await {
                 tracing::debug!(handle = %handle, error = %error, "browser tap rejected");
             }
+            None
         }
         ClientInput::Scroll { x, y, dx, dy } => {
             if let Err(error) = hub.user_scroll(handle, x, y, dx, dy).await {
                 tracing::debug!(handle = %handle, error = %error, "browser scroll rejected");
             }
+            None
         }
         ClientInput::Text { text } => {
             if let Err(error) = hub.user_text(handle, &text).await {
                 tracing::debug!(handle = %handle, error = %error, "browser text rejected");
             }
+            None
         }
         ClientInput::Key { key } => {
             if let Err(error) = hub.user_key(handle, &key).await {
                 tracing::debug!(handle = %handle, error = %error, "browser key rejected");
             }
+            None
         }
         ClientInput::Tab { id } => {
             if let Err(error) = hub.user_switch_tab(handle, &id).await {
                 tracing::warn!(handle = %handle, error = %error, "browser tab switch rejected");
+                Some(error.to_string())
+            } else {
+                None
             }
         }
         ClientInput::Navigate { url } if global => {
             if let Err(error) = hub.user_navigate(handle, &url).await {
                 tracing::debug!(handle = %handle, error = %error, "browser navigate rejected");
+                Some(error.to_string())
+            } else {
+                None
             }
         }
-        ClientInput::Navigate { .. } => {}
+        ClientInput::Navigate { .. } => None,
     }
+}
+
+fn error_message(message: &str) -> String {
+    event_text(
+        json!({ "type": "error", "message": message }),
+        r#"{"type":"error","message":"unknown"}"#,
+    )
 }
 
 fn event_text(value: Value, fallback: &str) -> String {
@@ -366,7 +416,7 @@ where
     response
 }
 
-async fn recv_hello(socket: &mut WebSocket) -> Option<(u32, u32)> {
+async fn recv_hello(socket: &mut WebSocket) -> Option<HelloDims> {
     loop {
         match socket.recv().await {
             Some(Ok(Message::Text(text))) => {
@@ -403,7 +453,14 @@ pub(super) async fn bridge_browser_socket(
             return;
         }
     };
-    let mut live = match hub.live(&handle, first.0, first.1).await.ok() {
+    let _ = hub
+        .set_view_size(first.css_width, first.css_height, first.dpr)
+        .await;
+    let mut live = match hub
+        .live(&handle, first.device_width, first.device_height)
+        .await
+        .ok()
+    {
         Some(view) => view,
         None => {
             let _ = socket.send(Message::Close(None)).await;
@@ -423,7 +480,14 @@ pub(super) async fn bridge_browser_socket(
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
                         if let Some(dims) = parse_hello(&text) {
-                            live = match hub.live(&handle, dims.0, dims.1).await.ok() {
+                            let _ = hub
+                                .set_view_size(dims.css_width, dims.css_height, dims.dpr)
+                                .await;
+                            live = match hub
+                                .live(&handle, dims.device_width, dims.device_height)
+                                .await
+                                .ok()
+                            {
                                 Some(view) => view,
                                 None => break,
                             };
@@ -431,7 +495,14 @@ pub(super) async fn bridge_browser_socket(
                         } else if parse_ack(&text) {
                             live.ack().await;
                         } else if let Some(input) = parse_client_message(&text) {
-                            handle_client_input(&hub, &handle, input, global).await;
+                            if let Some(err) =
+                                handle_client_input(&hub, &handle, input, global).await
+                            {
+                                let msg = error_message(&err);
+                                if socket.send(Message::Text(msg.into())).await.is_err() {
+                                    break;
+                                }
+                            }
                         } else {
                             tracing::debug!(handle = %handle, message = %text, "browser socket ignored message");
                         }
@@ -511,15 +582,29 @@ mod tests {
 
     #[test]
     fn hello_parsing_includes_clamp_and_rejects() {
-        let (w, h) = parse_hello(r#"{"type":"hello","width":400,"height":300,"dpr":2}"#).unwrap();
-        assert_eq!((w, h), (800, 600));
-        let (w, h) = parse_hello(r#"{"type":"hello","width":2000,"height":2000,"dpr":2}"#).unwrap();
-        assert_eq!((w, h), (DIM_MAX, DIM_MAX));
-        let (w, h) = parse_hello(r#"{"type":"hello","width":1,"height":1,"dpr":1}"#).unwrap();
-        assert_eq!((w, h), (DIM_MIN, DIM_MIN));
+        let dims = parse_hello(r#"{"type":"hello","width":400,"height":300,"dpr":2}"#).unwrap();
+        assert_eq!(dims.css_width, 400);
+        assert_eq!(dims.css_height, 300);
+        assert_eq!(dims.dpr, 2.0);
+        assert_eq!((dims.device_width, dims.device_height), (800, 600));
+        let dims = parse_hello(r#"{"type":"hello","width":2000,"height":2000,"dpr":2}"#).unwrap();
+        assert_eq!(dims.css_width, 2000);
+        assert_eq!(dims.css_height, 2000);
+        assert_eq!((dims.device_width, dims.device_height), (DIM_MAX, DIM_MAX));
+        let dims = parse_hello(r#"{"type":"hello","width":1,"height":1,"dpr":1}"#).unwrap();
+        assert_eq!(dims.css_width, 1);
+        assert_eq!((dims.device_width, dims.device_height), (DIM_MIN, DIM_MIN));
         assert!(parse_hello(r#"{"type":"ack"}"#).is_none());
         assert!(parse_hello("not json").is_none());
         assert!(parse_hello(r#"{"type":"hello","width":1}"#).is_none());
+    }
+
+    #[test]
+    fn error_message_shape() {
+        let parsed: Value =
+            serde_json::from_str(&error_message("tab does not belong to this task")).unwrap();
+        assert_eq!(parsed["type"], "error");
+        assert_eq!(parsed["message"], "tab does not belong to this task");
     }
 
     #[test]

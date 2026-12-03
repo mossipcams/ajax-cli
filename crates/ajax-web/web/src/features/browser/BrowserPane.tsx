@@ -59,9 +59,12 @@ interface Props {
   onLockChange?: (holder: BrowserLockHolder) => void;
   onModeChange?: (mode: string, viewport: string) => void;
   onAllTabsChange?: (tabs: BrowserAllTabInfo[]) => void;
+  onError?: (message: string) => void;
   controlRef?: RefObject<BrowserConnection | null>;
   keyboardInputRef?: RefObject<HTMLInputElement | null>;
   driving?: boolean;
+  emptyTitle?: string;
+  emptyHint?: string;
 }
 
 export default function BrowserPane({
@@ -71,9 +74,12 @@ export default function BrowserPane({
   onLockChange,
   onModeChange,
   onAllTabsChange,
+  onError,
   controlRef,
   keyboardInputRef,
   driving = false,
+  emptyTitle = "No browser tab yet",
+  emptyHint = "The agent opens one when it browses.",
 }: Props) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -87,12 +93,14 @@ export default function BrowserPane({
   const onLockChangeRef = useRef(onLockChange);
   const onModeChangeRef = useRef(onModeChange);
   const onAllTabsChangeRef = useRef(onAllTabsChange);
+  const onErrorRef = useRef(onError);
   const drivingRef = useRef(driving);
   onTabsChangeRef.current = onTabsChange;
   onStatusChangeRef.current = onStatusChange;
   onLockChangeRef.current = onLockChange;
   onModeChangeRef.current = onModeChange;
   onAllTabsChangeRef.current = onAllTabsChange;
+  onErrorRef.current = onError;
   drivingRef.current = driving;
 
   const pointerRef = useRef<{
@@ -385,6 +393,9 @@ export default function BrowserPane({
       onAllTabs: (allTabs) => {
         onAllTabsChangeRef.current?.(allTabs);
       },
+      onError: (message) => {
+        onErrorRef.current?.(message);
+      },
       onOpen: () => {
         measureAndResize();
       },
@@ -452,8 +463,8 @@ export default function BrowserPane({
         ))}
         {emptyTabs ? (
           <div className="browser-empty" data-testid="browser-empty">
-            <p className="browser-empty-title">No browser tab yet</p>
-            <p className="browser-empty-hint">The agent opens one when it browses.</p>
+            <p className="browser-empty-title">{emptyTitle}</p>
+            <p className="browser-empty-hint">{emptyHint}</p>
           </div>
         ) : null}
       </div>

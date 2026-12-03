@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   connectTaskBrowser,
   GLOBAL_BROWSER_HANDLE,
+  normalizeNavigateUrl,
   type BrowserConnection,
 } from "./browserConnection";
 
@@ -287,6 +288,26 @@ describe("connectTaskBrowser", () => {
     );
   });
 
+  it("dispatches onError for error messages", () => {
+    const errors: string[] = [];
+    connection = connectTaskBrowser("test-handle", {
+      onFrame: () => {},
+      onTabs: () => {},
+      onViewport: () => {},
+      onAction: () => {},
+      onStatus: () => {},
+      onOpen: () => {},
+      onLock: () => {},
+      onError: (message) => errors.push(message),
+    });
+    latestSocket().readyState = MockWebSocket.OPEN;
+    latestSocket().fire("open");
+    latestSocket().fire("message", {
+      data: JSON.stringify({ type: "error", message: "tab switch failed" }),
+    } as MessageEvent);
+    expect(errors).toEqual(["tab switch failed"]);
+  });
+
   it("ignores unknown JSON messages", () => {
     createConnection();
     latestSocket().readyState = MockWebSocket.OPEN;
@@ -316,5 +337,26 @@ describe("connectTaskBrowser", () => {
     expect(renewBrowserSession).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(0);
     expect(MockWebSocket.instances.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("normalizeNavigateUrl", () => {
+  it("keeps explicit schemes", () => {
+    expect(normalizeNavigateUrl("ftp://files.test")).toBe("ftp://files.test");
+    expect(normalizeNavigateUrl("https://example.com")).toBe("https://example.com");
+  });
+
+  it("uses http for local and dev hosts", () => {
+    expect(normalizeNavigateUrl("localhost:3000/login")).toBe("http://localhost:3000/login");
+    expect(normalizeNavigateUrl("127.0.0.1")).toBe("http://127.0.0.1");
+    expect(normalizeNavigateUrl("[::1]/path")).toBe("http://[::1]/path");
+    expect(normalizeNavigateUrl("dev.local")).toBe("http://dev.local");
+    expect(normalizeNavigateUrl("app.test/page")).toBe("http://app.test/page");
+    expect(normalizeNavigateUrl("svc.internal")).toBe("http://svc.internal");
+  });
+
+  it("uses https for public hosts", () => {
+    expect(normalizeNavigateUrl("example.com")).toBe("https://example.com");
+    expect(normalizeNavigateUrl("news.ycombinator.com")).toBe("https://news.ycombinator.com");
   });
 });
