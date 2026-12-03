@@ -274,6 +274,7 @@ async fn mcp_full_flow() {
         profile_dir: base.join("profile"),
         extra_args: vec!["--no-sandbox".to_string()],
         tabs_file: Some(base.join("tabs.json")),
+        settings_file: None,
     };
     let hub = BrowserHub::new(config).await.unwrap();
 
@@ -499,6 +500,7 @@ async fn mcp_click_blocked_while_user_drives() {
         profile_dir: base.join("profile"),
         extra_args: vec!["--no-sandbox".to_string()],
         tabs_file: Some(base.join("tabs.json")),
+        settings_file: None,
     };
     let hub = BrowserHub::new(config).await.unwrap();
     let page_server = TestServer::start().await;
@@ -546,6 +548,7 @@ async fn mcp_request_help_calls_closure_and_returns_instruction() {
         profile_dir: base.join("profile"),
         extra_args: Vec::new(),
         tabs_file: None,
+        settings_file: None,
     };
     let hub = BrowserHub::new(config).await.unwrap();
     let calls = Arc::new(Mutex::new(Vec::new()));

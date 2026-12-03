@@ -99,6 +99,7 @@ async fn handles_do_not_share_tabs() {
         profile_dir: profile,
         extra_args: vec!["--no-sandbox".to_string()],
         tabs_file: Some(tabs_file),
+        settings_file: None,
     };
     let hub = BrowserHub::new(config).await.unwrap();
 
@@ -131,6 +132,7 @@ async fn popup_tabs_register_to_owning_handle() {
         profile_dir: profile,
         extra_args: vec!["--no-sandbox".to_string()],
         tabs_file: Some(tabs_file),
+        settings_file: None,
     };
     let hub = BrowserHub::new(config).await.unwrap();
 
@@ -176,6 +178,7 @@ async fn viewport_override_and_user_agent() {
         profile_dir: profile,
         extra_args: vec!["--no-sandbox".to_string()],
         tabs_file: Some(tabs_file),
+        settings_file: None,
     };
     let hub = BrowserHub::new(config).await.unwrap();
 
@@ -216,6 +219,7 @@ async fn tabs_restore_after_sigkill() {
         profile_dir: profile,
         extra_args: vec!["--no-sandbox".to_string()],
         tabs_file: Some(tabs_file),
+        settings_file: None,
     };
     let hub = BrowserHub::new(config).await.unwrap();
 

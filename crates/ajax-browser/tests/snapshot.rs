@@ -83,6 +83,7 @@ async fn snapshot_full_and_delta() {
         profile_dir: profile,
         extra_args: vec!["--no-sandbox".to_string()],
         tabs_file: Some(tabs_file),
+        settings_file: None,
     };
     let hub = BrowserHub::new(config).await.unwrap();
 

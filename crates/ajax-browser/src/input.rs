@@ -54,6 +54,23 @@ impl BrowserHub {
         Ok(())
     }
 
+    pub async fn user_navigate(&self, handle: &str, url: &str) -> Result<(), BrowserError> {
+        self.require_user_lock(handle).await?;
+        let has_tabs = {
+            let reg = self.inner.registry.lock().await;
+            !reg.infos(handle).is_empty()
+        };
+        if !has_tabs {
+            self.open_tab_unchecked(handle, url).await?;
+            return Ok(());
+        }
+        let page = self.active_page_for_user(handle).await?;
+        page.goto(url).await.map_err(connect_err)?;
+        self.persist_tabs().await?;
+        self.emit_tabs(handle);
+        Ok(())
+    }
+
     async fn active_page_for_user(
         &self,
         handle: &str,
@@ -69,7 +86,8 @@ impl BrowserHub {
         let page = Self::page_for_target(&browser, &info.id.0)
             .await
             .ok_or(BrowserError::NoActiveTab)?;
-        crate::chrome::prepare_new_page(&browser, &page).await?;
+        let settings = self.settings();
+        crate::chrome::prepare_new_page(&browser, &page, settings).await?;
         Ok(page)
     }
 }

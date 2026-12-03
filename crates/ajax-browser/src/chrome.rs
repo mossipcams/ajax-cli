@@ -11,18 +11,30 @@ use chromey::cdp::browser_protocol::emulation::SetFocusEmulationEnabledParams;
 use chromey::handler::viewport::Viewport;
 use chromey::handler::HandlerConfig;
 
+use crate::settings::{BrowserMode, BrowserSettings, Viewport as ViewportSetting};
 use crate::{BrowserConfig, BrowserError};
 
-fn mobile_handler_config() -> HandlerConfig {
-    HandlerConfig {
-        viewport: Some(Viewport {
+fn handler_config(viewport: ViewportSetting) -> HandlerConfig {
+    let viewport = match viewport {
+        ViewportSetting::Mobile => Viewport {
             width: 390,
             height: 844,
             device_scale_factor: Some(3.0),
             emulating_mobile: true,
             is_landscape: false,
             has_touch: true,
-        }),
+        },
+        ViewportSetting::Desktop => Viewport {
+            width: 1280,
+            height: 800,
+            device_scale_factor: Some(1.0),
+            emulating_mobile: false,
+            is_landscape: false,
+            has_touch: false,
+        },
+    };
+    HandlerConfig {
+        viewport: Some(viewport),
         ..Default::default()
     }
 }
@@ -61,6 +73,11 @@ impl Session {
         let _ = self.child.start_kill();
         self.handler.abort();
     }
+
+    pub async fn shutdown(&mut self) {
+        self.teardown();
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await;
+    }
 }
 
 impl Drop for Session {
@@ -79,15 +96,23 @@ fn default_chrome_path() -> PathBuf {
     PathBuf::from("google-chrome")
 }
 
-fn chrome_argv(config: &BrowserConfig) -> Vec<String> {
+fn chrome_argv(config: &BrowserConfig, mode: BrowserMode) -> Vec<String> {
     let mut argv = vec![
-        "--headless=new".to_string(),
         "--remote-debugging-port=0".to_string(),
         "--remote-debugging-address=127.0.0.1".to_string(),
         format!("--user-data-dir={}", config.profile_dir.display()),
         "--no-first-run".to_string(),
         "--no-default-browser-check".to_string(),
     ];
+    match mode {
+        BrowserMode::Headless => argv.push("--headless=new".to_string()),
+        BrowserMode::Headed => {
+            argv.push("--disable-backgrounding-occluded-windows".to_string());
+            argv.push("--disable-renderer-backgrounding".to_string());
+            argv.push("--disable-background-timer-throttling".to_string());
+            argv.push("--no-startup-window".to_string());
+        }
+    }
     argv.extend(config.extra_args.iter().cloned());
     argv
 }
@@ -113,7 +138,10 @@ async fn poll_devtools_port(profile_dir: &Path) -> Result<(u16, String), Browser
     }
 }
 
-pub async fn launch(config: &BrowserConfig) -> Result<Session, BrowserError> {
+pub async fn launch(
+    config: &BrowserConfig,
+    settings: &BrowserSettings,
+) -> Result<Session, BrowserError> {
     let _ = std::fs::remove_file(config.profile_dir.join("DevToolsActivePort"));
 
     let chrome_path = config
@@ -123,7 +151,7 @@ pub async fn launch(config: &BrowserConfig) -> Result<Session, BrowserError> {
     let mut cmd = tokio::process::Command::new(&chrome_path);
     #[cfg(unix)]
     cmd.process_group(0);
-    cmd.args(chrome_argv(config))
+    cmd.args(chrome_argv(config, settings.mode))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -141,9 +169,10 @@ pub async fn launch(config: &BrowserConfig) -> Result<Session, BrowserError> {
     };
 
     let ws_url = format!("ws://127.0.0.1:{port}{ws_path}");
-    let (browser, handler) = chromey::Browser::connect_with_config(ws_url, mobile_handler_config())
-        .await
-        .map_err(|err| BrowserError::Connect(err.to_string()))?;
+    let (browser, handler) =
+        chromey::Browser::connect_with_config(ws_url, handler_config(settings.viewport))
+            .await
+            .map_err(|err| BrowserError::Connect(err.to_string()))?;
 
     let handler = tokio::spawn(async move {
         let mut handler = handler;
@@ -157,24 +186,29 @@ pub async fn launch(config: &BrowserConfig) -> Result<Session, BrowserError> {
     })
 }
 
-pub async fn apply_mobile_viewport(page: &chromey::page::Page) -> Result<(), BrowserError> {
+pub async fn apply_viewport(
+    page: &chromey::page::Page,
+    viewport: ViewportSetting,
+) -> Result<(), BrowserError> {
     use chromey::cdp::browser_protocol::emulation::{
         ScreenOrientation, ScreenOrientationType, SetDeviceMetricsOverrideParams,
         SetTouchEmulationEnabledParams,
     };
-    let orientation = ScreenOrientation::new(ScreenOrientationType::PortraitPrimary, 0);
-    let mut params = SetDeviceMetricsOverrideParams::new(390, 844, 3.0, true);
-    params.screen_orientation = Some(orientation);
-    params.screen_width = Some(390);
-    params.screen_height = Some(844);
-    page.execute(params)
-        .await
-        .map_err(|err| BrowserError::Connect(err.to_string()))?;
-    page.execute(SetTouchEmulationEnabledParams::new(true))
-        .await
-        .map_err(|err| BrowserError::Connect(err.to_string()))?;
-    page.evaluate_on_new_document(
-        r"(() => {
+    match viewport {
+        ViewportSetting::Mobile => {
+            let orientation = ScreenOrientation::new(ScreenOrientationType::PortraitPrimary, 0);
+            let mut params = SetDeviceMetricsOverrideParams::new(390, 844, 3.0, true);
+            params.screen_orientation = Some(orientation);
+            params.screen_width = Some(390);
+            params.screen_height = Some(844);
+            page.execute(params)
+                .await
+                .map_err(|err| BrowserError::Connect(err.to_string()))?;
+            page.execute(SetTouchEmulationEnabledParams::new(true))
+                .await
+                .map_err(|err| BrowserError::Connect(err.to_string()))?;
+            page.evaluate_on_new_document(
+                r"(() => {
             const w = 390, h = 844;
             Object.defineProperty(window, 'innerWidth', {
                 get: () => w,
@@ -185,21 +219,37 @@ pub async fn apply_mobile_viewport(page: &chromey::page::Page) -> Result<(), Bro
                 configurable: true,
             });
         })()",
-    )
-    .await
-    .map_err(|err| BrowserError::Connect(err.to_string()))?;
+            )
+            .await
+            .map_err(|err| BrowserError::Connect(err.to_string()))?;
+        }
+        ViewportSetting::Desktop => {
+            let mut params = SetDeviceMetricsOverrideParams::new(1280, 800, 1.0, false);
+            params.screen_width = Some(1280);
+            params.screen_height = Some(800);
+            page.execute(params)
+                .await
+                .map_err(|err| BrowserError::Connect(err.to_string()))?;
+            page.execute(SetTouchEmulationEnabledParams::new(false))
+                .await
+                .map_err(|err| BrowserError::Connect(err.to_string()))?;
+        }
+    }
     Ok(())
 }
 
 pub async fn prepare_new_page(
     browser: &chromey::Browser,
     page: &chromey::page::Page,
+    settings: BrowserSettings,
 ) -> Result<(), BrowserError> {
-    apply_mobile_viewport(page).await?;
+    apply_viewport(page, settings.viewport).await?;
     page.execute(SetFocusEmulationEnabledParams::new(true))
         .await
         .map_err(|err| BrowserError::Connect(err.to_string()))?;
-    apply_user_agent(browser, page).await?;
+    if settings.mode == BrowserMode::Headless {
+        apply_user_agent(browser, page).await?;
+    }
     Ok(())
 }
 
@@ -220,6 +270,7 @@ pub async fn apply_user_agent(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::BrowserMode;
 
     fn test_config() -> BrowserConfig {
         BrowserConfig {
@@ -227,12 +278,18 @@ mod tests {
             profile_dir: PathBuf::from("/tmp/profile"),
             extra_args: vec!["--no-sandbox".to_string()],
             tabs_file: None,
+            settings_file: None,
         }
     }
 
+    fn assert_never_enable_automation(argv: &[String]) {
+        assert!(!argv.contains(&"--enable-automation".to_string()));
+        assert!(!argv.iter().any(|arg| arg.contains("automation")));
+    }
+
     #[test]
-    fn argv_has_required_flags_and_never_enable_automation() {
-        let argv = chrome_argv(&test_config());
+    fn headless_argv_has_required_flags() {
+        let argv = chrome_argv(&test_config(), BrowserMode::Headless);
         assert!(argv.contains(&"--headless=new".to_string()));
         assert!(argv.contains(&"--remote-debugging-port=0".to_string()));
         assert!(argv.contains(&"--remote-debugging-address=127.0.0.1".to_string()));
@@ -240,8 +297,18 @@ mod tests {
         assert!(argv.contains(&"--no-default-browser-check".to_string()));
         assert!(argv.iter().any(|arg| arg.starts_with("--user-data-dir=")));
         assert!(argv.contains(&"--no-sandbox".to_string()));
-        assert!(!argv.contains(&"--enable-automation".to_string()));
-        assert!(!argv.iter().any(|arg| arg.contains("automation")));
+        assert_never_enable_automation(&argv);
+    }
+
+    #[test]
+    fn headed_argv_omits_headless_adds_headed_flags() {
+        let argv = chrome_argv(&test_config(), BrowserMode::Headed);
+        assert!(!argv.contains(&"--headless=new".to_string()));
+        assert!(argv.contains(&"--disable-backgrounding-occluded-windows".to_string()));
+        assert!(argv.contains(&"--disable-renderer-backgrounding".to_string()));
+        assert!(argv.contains(&"--disable-background-timer-throttling".to_string()));
+        assert!(argv.contains(&"--no-startup-window".to_string()));
+        assert_never_enable_automation(&argv);
     }
 
     #[test]

@@ -93,6 +93,18 @@ impl TabRegistry {
             .collect()
     }
 
+    pub fn all_infos(&self) -> Vec<(String, TabInfo)> {
+        let mut handles: Vec<&String> = self.by_handle.keys().collect();
+        handles.sort();
+        let mut out = Vec::new();
+        for handle in handles {
+            for info in self.infos(handle) {
+                out.push((handle.clone(), info));
+            }
+        }
+        out
+    }
+
     pub fn remove(&mut self, handle: &str, id: &TabId) -> bool {
         let Some(tabs) = self.by_handle.get_mut(handle) else {
             return false;
@@ -121,6 +133,18 @@ impl TabRegistry {
         };
         tabs.active = pos;
         true
+    }
+
+    pub fn set_url(&mut self, target_id: &str, url: String) {
+        let Some(handle) = self.owner_of_target.get(target_id) else {
+            return;
+        };
+        let Some(tabs) = self.by_handle.get_mut(handle) else {
+            return;
+        };
+        if let Some(entry) = tabs.entries.iter_mut().find(|e| e.id.0 == target_id) {
+            entry.url = url;
+        }
     }
 
     pub fn restore_view(&mut self) -> Vec<(String, Vec<String>, usize)> {

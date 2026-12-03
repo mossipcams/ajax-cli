@@ -12,7 +12,10 @@ use chromey::cdp::browser_protocol::page::{
     StopScreencastParams,
 };
 
-use crate::{ActionKind, BrowserError, BrowserHub, HubEvent, LiveSlot, LockHolder, Rect, TabInfo};
+use crate::{
+    ActionKind, BrowserError, BrowserHub, BrowserSettings, HubEvent, LiveSlot, LockHolder, Rect,
+    TabInfo,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LiveEvent {
@@ -27,6 +30,7 @@ pub enum LiveEvent {
         rect: Option<Rect>,
     },
     Lock(LockHolder),
+    Mode(BrowserSettings),
 }
 
 enum LiveCmd {
@@ -204,6 +208,12 @@ async fn live_task(p: LiveTaskParams) {
         return;
     }
 
+    let settings = hub.settings();
+    if !send(&event_tx, &hub, &handle, gen, LiveEvent::Mode(settings)).await {
+        hub.clear_live_task(&handle, gen);
+        return;
+    }
+
     if !hub.has_tabs(&handle).await {
         if !send(&event_tx, &hub, &handle, gen, LiveEvent::Tabs(vec![])).await {
             hub.clear_live_task(&handle, gen);
@@ -243,7 +253,10 @@ async fn live_task(p: LiveTaskParams) {
                         }
                         awaiting_ack = true;
                     }
-                    None => break,
+                    None => {
+                        screencast = None;
+                        awaiting_ack = false;
+                    }
                 }
             }
             hub_ev = hub_rx.recv() => {
@@ -275,6 +288,26 @@ async fn live_task(p: LiveTaskParams) {
                     Ok(HubEvent::Lock { holder }) => {
                         if !send(&event_tx, &hub, &handle, gen, LiveEvent::Lock(holder)).await {
                             break;
+                        }
+                    }
+                    Ok(HubEvent::Mode { settings }) => {
+                        awaiting_ack = false;
+                        stop_screencast_if_current(&hub, &handle, gen, &mut screencast).await;
+                        if !send(
+                            &event_tx,
+                            &hub,
+                            &handle,
+                            gen,
+                            LiveEvent::Mode(settings),
+                        )
+                        .await
+                        {
+                            break;
+                        }
+                        let tabs = hub.tabs_info(&handle).await;
+                        if !tabs.is_empty() {
+                            screencast =
+                                start_screencast(&hub, &handle, max_width, max_height).await;
                         }
                     }
                     Ok(_) => {}

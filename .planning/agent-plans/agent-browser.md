@@ -304,11 +304,86 @@ Phase 3 slices:
       Open browser, reducer turn_end, vitest + Playwright e2e
 - [x] 3e docs (web-cockpit.md, DESIGN.md driving state)
 
+## Phase 4 contract (headed + global browser; delegates read this)
+
+Defaults taken without asking (flag in the review): any settings change
+(mode or viewport) relaunches Chrome through the existing restore path; the
+global browser is the reserved owner handle `@global`; the optional top
+status-line indicator is skipped; macOS headed focus (S3) cannot be checked in
+the Linux sandbox and needs a host run.
+
+ajax-browser:
+- `BrowserSettings { mode: BrowserMode { Headless, Headed }, viewport:
+  Viewport { Mobile, Desktop } }` (serde lowercase, default headless +
+  mobile). `BrowserConfig.settings_file: Option<PathBuf>` is loaded in
+  `BrowserHub::new` (missing or invalid -> default) and saved on change.
+- argv: headless keeps `--headless=new` and the UA override. Headed drops the
+  headless flag and adds `--disable-backgrounding-occluded-windows
+  --disable-renderer-backgrounding --disable-background-timer-throttling
+  --no-startup-window`; no UA override. Tabs keep `Target.createTarget
+  { background: true }`; never `Page.bringToFront`.
+- Viewport: mobile = today's 390x844 dpr 3 mobile + touch; desktop = 1280x800
+  dpr 1, mobile false, no touch emulation, no innerWidth patch. The chromey
+  handler config viewport follows the setting.
+- `settings()`, `set_settings(s)`: unchanged -> no-op; else save settings,
+  persist tabs, tear down Chrome, emit `HubEvent::Mode`, relaunch through the
+  existing launch + restore path (tabs reopen for their owners, active tab
+  kept) and emit Tabs for every restored handle so live views reattach.
+  `restart()` = same without a settings change. `reset_profile()` = tear
+  down, delete the profile dir contents, relaunch with tabs restored. Calls
+  during a relaunch get `browser restarting` (existing).
+- `LiveEvent::Mode(BrowserSettings)`: live views send the current settings at
+  start and on change, and keep streaming frames after a relaunch.
+- `all_tabs() -> Vec<(String, TabInfo)>` (owner, info) across all handles.
+- `user_navigate(handle, url)` (requires the user lock for that handle):
+  navigates the handle's active tab, opening one owned by that handle when it
+  has none.
+
+ajax-web:
+- `GLOBAL_BROWSER_HANDLE = "@global"`; settings file
+  `<state_dir>/browser-settings.json`.
+- HTTP behind the same auth and Origin checks as existing POST routes:
+  `GET /api/browser/settings` -> `{mode, viewport}`; `POST
+  /api/browser/settings {mode?, viewport?}` -> new settings; `POST
+  /api/browser/restart`; `POST /api/browser/reset-profile`.
+- Global socket `GET /api/browser` (WebSocket, same auth as the task socket):
+  the task protocol with handle `@global`, plus client `navigate {url}` (only
+  here) and server `{"type":"all_tabs","tabs":[{id,url,title,active,owner}]}`
+  at start and on every Tabs event.
+- Both sockets send `{"type":"mode","mode":"headless|headed",
+  "viewport":"mobile|desktop"}` at start and on change.
+- Help with `needs_headed` uses request id `ajax-browser:headed:<nanos>`.
+
+Frontend:
+- Settings gets a Browser section: Mode (Headless / Headed) and Viewport
+  (Mobile / Desktop) with arm-then-confirm `This will reload open tabs`;
+  `Restart browser`; `Reset profile` (destructive, arm-then-confirm `Signs you
+  out of every site`); `Open browser` -> `#/browser`.
+- `#/browser` (no bottom nav item): back to Settings, address bar (enabled
+  only while driving the global browser; adds https:// when no scheme), the
+  same BrowserPane + strip on the global socket, a mode line `Headless ·
+  Mobile`, and a tab list of all tabs with their owner: `Global` tabs switch
+  while driving, task tabs open `#/t/<handle>/browser`.
+- Task strip: holder `@global` reads `Global browser in use`.
+- Help panel: requestId starting `ajax-browser:headed:` adds `Switch to
+  headed` (arm-then-confirm `This will reload open tabs`) that POSTs mode
+  headed and does not answer the ask.
+- App.tsx must stay below 990 lines; route `#/browser` through
+  shared/lib/routes.ts and app/routes/TaskBrowserRoute.tsx.
+
+Phase 4 slices:
+- [ ] 4a ajax-browser settings, modes, viewport, relaunch, restart, reset,
+      all_tabs, user_navigate + tests
+- [ ] 4b ajax-web settings routes, global socket, mode/all_tabs, headed ids
+- [ ] 4c web: global view + route, Settings section, help Switch to headed,
+      vitest + Playwright e2e
+- [ ] 4d docs (web-cockpit.md, DESIGN.md, architecture.md if needed)
+
 ## Phases
 
 - [x] P1 ajax-browser core + MCP, headless only (PRs #1737-#1740, open)
 - [x] P2 read-only live view (PRs #1742-#1745, open)
-- [ ] P3 takeover + help requests (PR 3)
+- [x] P3 takeover + help requests (PRs #1746-#1748, open)
 - [ ] P4 headed mode + global browser + Settings (PR 4)
 
 Each phase updates `architecture.md` (crates table), `web-cockpit.md`, and

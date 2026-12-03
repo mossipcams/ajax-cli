@@ -57,6 +57,7 @@ async fn browser_runtime(state_dir: &Path) -> Result<&'static BrowserRuntime, St
         profile_dir: profile_dir(state_dir),
         extra_args: Vec::new(),
         tabs_file: Some(state_dir.join("browser-tabs.json")),
+        settings_file: Some(state_dir.join("browser-settings.json")),
     };
 
     let hub = BrowserHub::new(config)
