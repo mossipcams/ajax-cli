@@ -10,15 +10,26 @@ import ToolCard, { ActivityRow, shouldAutoOpenTool } from "./ToolCard";
 function WorkRow({
   item,
   wasAutoOpened,
+  handle,
+  onOpenBrowser,
 }: {
   item: ConversationItem;
   wasAutoOpened: boolean;
+  handle: string;
+  onOpenBrowser?: () => void;
 }) {
   switch (item.kind) {
     case "thought":
       return <Thought text={item.text} />;
     case "tool":
-      return <ToolCard call={item.call} wasAutoOpened={wasAutoOpened} />;
+      return (
+        <ToolCard
+          call={item.call}
+          wasAutoOpened={wasAutoOpened}
+          handle={handle}
+          onOpenBrowser={onOpenBrowser}
+        />
+      );
     case "plan":
       return <PlanChecklist entries={item.entries} />;
     case "permission":
@@ -54,10 +65,14 @@ export default function TurnActivity({
   items,
   live,
   attention,
+  handle = "",
+  onOpenBrowser,
 }: {
   items: ConversationItem[];
   live: boolean;
   attention: boolean;
+  handle?: string;
+  onOpenBrowser?: () => void;
 }) {
   const [turnOverride, setTurnOverride] = useState<boolean | null>(null);
   const [heldOpen, setHeldOpen] = useState(false);
@@ -112,6 +127,8 @@ export default function TurnActivity({
           key={item.id}
           item={item}
           wasAutoOpened={autoOpenedIds.has(item.id)}
+          handle={handle}
+          onOpenBrowser={onOpenBrowser}
         />
       ))}
     </div>

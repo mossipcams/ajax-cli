@@ -11,6 +11,7 @@ const baseView: ChatHeadView = {
   taskAttention: null,
   attentionText: null,
   showHeadLine: true,
+  browsing: null,
 };
 
 export function initialHeadViewForTests(overrides: Partial<ChatHeadView> = {}): ChatHeadView {

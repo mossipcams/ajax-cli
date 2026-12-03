@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { render, fireEvent, screen } from "@testing-library/react";
 import ToolCard from "./ToolCard";
 import { CONTENT_PREVIEW_LINES } from "./presentation";
@@ -166,6 +166,73 @@ describe("ToolCard", () => {
       "true",
     );
     expect(screen.getByTestId("session-tool-output")).toBeInTheDocument();
+  });
+
+  it("shows a browser frame thumbnail with the task frame url", () => {
+    render(
+      <ToolCard
+        call={call({
+          kind: "fetch",
+          title: "browser_navigate",
+          locations: [],
+          content: [{ type: "text", text: "url: https://docs.example.com\nframe: 7" }],
+        })}
+        handle="task-42"
+      />,
+    );
+
+    expect(screen.getByTestId("session-toolcard-thumb")).toBeInTheDocument();
+    expect(screen.getByTestId("session-toolcard-thumb-img")).toHaveAttribute(
+      "src",
+      "/api/tasks/task-42/browser/frames/7",
+    );
+    expect(screen.getByTestId("session-toolcard-thumb-img")).toHaveAttribute(
+      "alt",
+      "Browser page at docs.example.com",
+    );
+  });
+
+  it("hides the thumbnail when the browser result has no frame line", () => {
+    render(
+      <ToolCard
+        call={call({
+          kind: "fetch",
+          title: "browser_click",
+          locations: [],
+          content: [{ type: "text", text: "url: https://docs.example.com" }],
+        })}
+        handle="task-42"
+      />,
+    );
+
+    expect(screen.queryByTestId("session-toolcard-thumb")).not.toBeInTheDocument();
+  });
+
+  it("opens the frame viewer, dismisses on Escape, and navigates to live view", () => {
+    const onOpenBrowser = vi.fn();
+    render(
+      <ToolCard
+        call={call({
+          kind: "fetch",
+          title: "browser_navigate",
+          locations: [],
+          content: [{ type: "text", text: "url: https://docs.example.com\nframe: 2" }],
+        })}
+        handle="task-42"
+        onOpenBrowser={onOpenBrowser}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("session-toolcard-thumb"));
+    expect(screen.getByTestId("browser-frame-viewer")).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("browser-frame-viewer")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("session-toolcard-thumb"));
+    fireEvent.click(screen.getByTestId("browser-frame-viewer-live"));
+    expect(onOpenBrowser).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("browser-frame-viewer")).not.toBeInTheDocument();
   });
 
   it("previews the head for non-failed output and expands on demand", () => {

@@ -1,4 +1,5 @@
 import type { ConversationItem, ToolCall } from "../session/public";
+import { browserToolVerb } from "@/features/browser/public";
 import { elapsedMs, formatElapsed } from "./presentation";
 
 function tools(items: ConversationItem[]): ToolCall[] {
@@ -21,11 +22,20 @@ export function activitySummary(items: ConversationItem[]): string {
   const edited = kinds("edit", "move", "delete");
   const searched = kinds("search");
   const ran = kinds("execute");
-  const other = calls.filter((call) => !SUMMARY_KINDS.has(call.kind)).length;
+  const visited = calls.filter((call) => browserToolVerb(call.title) === "navigate").length;
+  const filled = calls.filter((call) => browserToolVerb(call.title) === "fill").length;
+  const other = calls.filter((call) => {
+    const verb = browserToolVerb(call.title);
+    if (SUMMARY_KINDS.has(call.kind)) return false;
+    if (verb === "navigate" || verb === "fill") return false;
+    return true;
+  }).length;
   if (read) parts.push(`read ${count(read, "file", "files")}`);
   if (edited) parts.push(`edited ${count(edited, "file", "files")}`);
   if (searched) parts.push(`searched ${count(searched, "query", "queries")}`);
   if (ran) parts.push(`ran ${count(ran, "command", "commands")}`);
+  if (visited) parts.push(`visited ${count(visited, "page", "pages")}`);
+  if (filled) parts.push(`filled ${count(filled, "form", "forms")}`);
   if (other) parts.push(`used ${count(other, "tool", "tools")}`);
 
   if (!parts.length) {

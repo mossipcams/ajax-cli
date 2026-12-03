@@ -55,6 +55,7 @@ interface Props {
   detailStatus: "loading" | "ready" | "stale" | "error";
   onBack?: () => void;
   onOpenDiff?: () => void;
+  onOpenBrowser?: () => void;
   onMutated?: () => void;
   headActions?: ReactNode;
   taskAttention?: ChatTaskAttention | null;
@@ -99,6 +100,7 @@ function ChatSessionBody({
   modelSheetOpen,
   setModelSheetOpen,
   visibleItems,
+  onOpenBrowser,
 }: {
   handle: string;
   detail: BrowserTaskDetail | null;
@@ -130,6 +132,7 @@ function ChatSessionBody({
   modelSheetOpen: boolean;
   setModelSheetOpen: (open: boolean) => void;
   visibleItems: ConversationItem[];
+  onOpenBrowser?: () => void;
 }) {
   const { surfaceStyle, scrollToLatest } = useChatScroller();
   const { confirmedModel, configOptions, availableCommands, promptCapabilities } = view.model;
@@ -168,11 +171,13 @@ function ChatSessionBody({
         >
           <SessionLiveHead
             view={view}
+            handle={handle}
             taskAttention={taskAttention}
             activityAgeMs={activityAgeMs}
             connected={connected}
             failed={failed}
             starting={agentStarting}
+            onOpenBrowser={onOpenBrowser}
             permission={
               view.elicitation.decision ? (
                 <ElicitationPanel
@@ -208,7 +213,14 @@ function ChatSessionBody({
           <ChatScrollThread>
             <ChatTranscriptTail
               itemCount={view.conversation.length}
-              conversation={<Conversation items={visibleItems} busy={view.turn.busy} handle={handle} />}
+              conversation={
+                <Conversation
+                  items={visibleItems}
+                  busy={view.turn.busy}
+                  handle={handle}
+                  onOpenBrowser={onOpenBrowser}
+                />
+              }
             />
           </ChatScrollThread>
 
@@ -285,6 +297,7 @@ export default function ChatSurface({
   detailStatus,
   onBack,
   onMutated,
+  onOpenBrowser,
   headActions = null,
   taskAttention = null,
   workspaceHeader = null,
@@ -387,6 +400,7 @@ export default function ChatSurface({
         dismissNotice={dismissNotice}
         modelSheetOpen={modelSheetOpen}
         setModelSheetOpen={setModelSheetOpen}
+        onOpenBrowser={onOpenBrowser}
       />
     </section>
   );

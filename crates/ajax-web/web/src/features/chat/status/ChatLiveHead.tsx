@@ -5,6 +5,7 @@ import { buildHeadView, type ChatTaskAttention } from "./headView";
 
 interface Props {
   view: ChatSessionView;
+  handle: string;
   taskAttention: ChatTaskAttention | null;
   activityAgeMs: number;
   connected: boolean;
@@ -14,10 +15,12 @@ interface Props {
   actions?: ReactNode;
   onStop: () => void;
   stopping?: boolean;
+  onOpenBrowser?: () => void;
 }
 
 export default function ChatLiveHead({
   view,
+  handle,
   taskAttention,
   activityAgeMs,
   connected,
@@ -27,6 +30,7 @@ export default function ChatLiveHead({
   actions = null,
   onStop,
   stopping = false,
+  onOpenBrowser,
 }: Props) {
   const hasActivity = (() => {
     for (let i = view.conversation.length - 1; i >= 0; i -= 1) {
@@ -44,6 +48,7 @@ export default function ChatLiveHead({
     connected,
     starting,
     failed,
+    handle,
   });
 
   return (
@@ -53,6 +58,7 @@ export default function ChatLiveHead({
       actions={actions}
       onStop={onStop}
       stopping={stopping}
+      onOpenBrowser={onOpenBrowser}
     />
   );
 }

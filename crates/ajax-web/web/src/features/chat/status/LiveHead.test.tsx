@@ -506,6 +506,35 @@ function liveSession(busy: boolean): ChatSessionView {
   };
 }
 
+describe("LiveHead browsing row", () => {
+  it("renders the thumbnail, label, and navigates on click", () => {
+    const onOpenBrowser = vi.fn();
+    render(
+      <LiveHead
+        view={initialHeadViewForTests({
+          state: "working",
+          tone: "running",
+          browsing: {
+            frameUrl: "/api/tasks/web%2Ffix-login/browser/frames/latest",
+            label: "Browsing example.com…",
+          },
+        })}
+        permission={null}
+        onStop={noop}
+        onOpenBrowser={onOpenBrowser}
+      />,
+    );
+    const row = screen.getByTestId("session-head-browsing");
+    expect(row).toHaveTextContent("Browsing example.com…");
+    expect(screen.getByTestId("session-head-browsing-thumb")).toHaveAttribute(
+      "src",
+      "/api/tasks/web%2Ffix-login/browser/frames/latest",
+    );
+    fireEvent.click(row);
+    expect(onOpenBrowser).toHaveBeenCalledOnce();
+  });
+});
+
 describe("buildHeadView", () => {
   it("derives task-level attention without BrowserTaskDetail", () => {
     const view = buildHeadView({

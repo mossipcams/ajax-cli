@@ -7,10 +7,12 @@ export default function Conversation({
   items,
   busy,
   handle = "",
+  onOpenBrowser,
 }: {
   items: ConversationItem[];
   busy: boolean;
   handle?: string;
+  onOpenBrowser?: () => void;
 }) {
   const streamingProseId = (() => {
     const last = items[items.length - 1];
@@ -42,6 +44,8 @@ export default function Conversation({
                   items={row.items}
                   live={isLiveTurn}
                   attention={awaiting}
+                  handle={handle}
+                  onOpenBrowser={onOpenBrowser}
                 />
               ) : (
                 <TranscriptRow

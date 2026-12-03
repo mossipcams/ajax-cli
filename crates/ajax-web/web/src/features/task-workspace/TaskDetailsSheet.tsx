@@ -24,6 +24,7 @@ interface TaskDetailsSheetProps {
   harnessSwapDisabled?: boolean;
   onOpenDiff?: () => void;
   onOpenTerminal?: () => void;
+  onOpenBrowser?: () => void;
   onOpenChat?: () => void;
   onSwappedAgent?: () => void;
   onCockpit?: (cockpit: BrowserCockpitView) => void;
@@ -55,6 +56,7 @@ export default function TaskDetailsSheet({
   harnessSwapDisabled = false,
   onOpenDiff,
   onOpenTerminal,
+  onOpenBrowser,
   onOpenChat,
   onSwappedAgent,
   onCockpit,
@@ -220,6 +222,18 @@ export default function TaskDetailsSheet({
                       Show diff
                     </Button>
                   ) : null}
+                  {onOpenBrowser ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => {
+                        close();
+                        onOpenBrowser();
+                      }}
+                    >
+                      Browser
+                    </Button>
+                  ) : null}
                   <Button
                     type="button"
                     variant="secondary"
@@ -263,22 +277,36 @@ export default function TaskDetailsSheet({
                 </div>
               ) : null}
 
-              {showAjaxChat ? (
+              {mode === "terminal" && (showAjaxChat || onOpenBrowser) ? (
                 <div
                   className="session-sheet-tools session-sheet-tools-primary"
                   data-testid="task-primary-tools"
                 >
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    data-testid="task-ajax-chat"
-                    onClick={() => {
-                      close();
-                      onOpenChat?.();
-                    }}
-                  >
-                    Ajax chat
-                  </Button>
+                  {showAjaxChat ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      data-testid="task-ajax-chat"
+                      onClick={() => {
+                        close();
+                        onOpenChat?.();
+                      }}
+                    >
+                      Ajax chat
+                    </Button>
+                  ) : null}
+                  {onOpenBrowser ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => {
+                        close();
+                        onOpenBrowser();
+                      }}
+                    >
+                      Browser
+                    </Button>
+                  ) : null}
                 </div>
               ) : null}
 

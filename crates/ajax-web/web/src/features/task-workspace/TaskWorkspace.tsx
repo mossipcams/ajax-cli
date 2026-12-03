@@ -9,7 +9,7 @@ import {
 import { ActionBar, TaskLoadError, registerDropComposerCleanup, visibleTaskActions } from "@/features/task/public";
 import TaskTerminalView from "./TaskTerminalView";
 import Skeleton from "@/shared/ui/Skeleton";
-import { sessionHash, taskHash } from "@/shared/lib/routes";
+import { sessionHash, taskBrowserHash, taskHash } from "@/shared/lib/routes";
 import TaskDetailsSheet from "./TaskDetailsSheet";
 import TaskWorkspaceHeader from "./TaskWorkspaceHeader";
 import {
@@ -137,6 +137,7 @@ export default function TaskWorkspace({
         orchestrationChat={orchestrationChat}
         harnessSwapDisabled={sessionBusy}
         onOpenDiff={onOpenDiff}
+        onOpenBrowser={() => onGo(taskBrowserHash(handle))}
         onOpenTerminal={
           mode === "chat"
             ? () => {
@@ -188,6 +189,7 @@ export default function TaskWorkspace({
           detailStatus={detail.status}
           onBack={onBack}
           onOpenDiff={onOpenDiff}
+          onOpenBrowser={() => onGo(taskBrowserHash(handle))}
           onMutated={onMutated}
           headActions={headActions}
           taskAttention={taskAttention}

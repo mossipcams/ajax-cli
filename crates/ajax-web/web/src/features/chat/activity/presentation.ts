@@ -1,3 +1,23 @@
+import type { ToolCall, ToolContent } from "../session/public";
+import {
+  browserHost,
+  browserHostFromCall,
+  browserResultUrl,
+  browserToolVerb,
+  toolCallText,
+} from "@/features/browser/public";
+
+const BROWSER_ROW_VERBS: Record<string, string> = {
+  navigate: "Opened",
+  click: "Clicked",
+  fill: "Filled",
+  press: "Pressed",
+  scroll: "Scrolled",
+  snapshot: "Read page",
+  tabs: "Tabs",
+  screenshot: "Screenshot",
+};
+
 export const TOOL_TONES: Record<string, string> = {
   read: "muted",
   edit: "running",
@@ -135,12 +155,37 @@ export function toolRowTarget(call: {
   return "";
 }
 
+function browserToolRowLabel(call: {
+  title: string;
+  locations: string[];
+  content: ToolContent[];
+}): string | null {
+  const browserVerb = browserToolVerb(call.title);
+  if (!browserVerb) return null;
+  const label = BROWSER_ROW_VERBS[browserVerb] ?? `Browser ${browserVerb}`;
+  const host = browserHostFromCall(call as ToolCall);
+  if (browserVerb === "navigate") return host ? `${label} ${host}` : label;
+  const url = browserResultUrl(toolCallText(call));
+  if (url) {
+    const urlHost = browserHost(url);
+    if (urlHost) return `${label} · ${urlHost}`;
+  }
+  return label;
+}
+
 export function toolRowLabel(call: {
   kind: string;
   title: string;
   locations: string[];
   callId: string;
+  content?: ToolContent[];
 }): string {
+  const browserLabel = browserToolRowLabel({
+    title: call.title,
+    locations: call.locations,
+    content: call.content ?? [],
+  });
+  if (browserLabel) return browserLabel;
   const verb = OPERATION_VERBS_PAST[call.kind] ?? "Used";
   const target = toolRowTarget(call);
   if (!target || isGenericToolTitle(target)) return verb;

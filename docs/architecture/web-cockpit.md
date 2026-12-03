@@ -654,6 +654,14 @@ harnesses (Codex) get an `McpServer::Http` named ajax_browser with the bearer
 header on session/new, load and resume when the agent advertises
 `mcpCapabilities.http`.
 
+**Live view (Phase 2, read-only).**
+- Hub events and `BrowserHub::live(handle, max_w, max_h)` follow the task's active tab, never launching Chrome or creating a tab; one live view per task (a new one ends the previous).
+- Per-task frame ring of 50 JPEGs (quality 50) captured after navigate/click/fill/press/scroll/tabs open/switch; MCP results end with `frame: <id>`.
+- `GET /api/tasks/<handle>/browser` WebSocket behind the same cookie and Origin checks as `/terminal`: client `hello {width,height,dpr}` and `ack`, server binary JPEG frames plus JSON `tabs`, `viewport`, `action {kind, rect}`. At most one frame in flight — the next frame and the CDP screencast ack happen only after the client ack (no backlog on slow links).
+- `GET /api/tasks/<handle>/browser/frames/<id|latest>` returns image/jpeg; immutable cache for ids, no-store for latest, 404 when absent.
+- Web: route `#/t/<handle>/browser` (TaskBrowserView in features/browser, a WorkspaceStack surface rendered by app/routes/TaskBrowserRoute.tsx) with canvas renderer, action ripples and the read-only `Agent driving · <host>` strip. Entry points are the task details sheet `Browser` button (chat and terminal modes), the chat head `Browsing <host>…` row with a frame thumbnail and live dot while a browser tool runs, and browser tool cards with frame thumbnails that open a full-screen viewer with `Open live view`. Turn summaries count `visited N pages` / `filled N forms`.
+- Known gap: the Cursor mapper drops array-shaped MCP results, so Cursor tool cards may lack thumbnails.
+
 Phase 1 is headless only; live view, takeover/help, headed mode and global
 browser are later phases.
 
