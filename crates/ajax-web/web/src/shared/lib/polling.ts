@@ -25,6 +25,7 @@ export type PollingRouteKind =
   | "task"
   | "diff"
   | "browser"
+  | "global-browser"
   | "settings"
   | "session"
   | "training";
@@ -38,7 +39,8 @@ export function cockpitRefreshIntervalMs(input: {
   if (
     input.routeKind === "task" ||
     input.routeKind === "session" ||
-    input.routeKind === "browser"
+    input.routeKind === "browser" ||
+    input.routeKind === "global-browser"
   ) {
     return REFRESH_INTERVAL_TERMINAL_MS;
   }
@@ -66,7 +68,8 @@ export function versionPollIntervalMs(input: {
   if (
     input.routeKind === "task" ||
     input.routeKind === "session" ||
-    input.routeKind === "browser"
+    input.routeKind === "browser" ||
+    input.routeKind === "global-browser"
   ) {
     return VERSION_POLL_TERMINAL_MS;
   }
