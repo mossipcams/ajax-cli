@@ -24,6 +24,13 @@ export interface BrowserActionRect {
   height: number;
 }
 
+export interface BrowserFieldRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export type BrowserLockHolder = { kind: "agent" } | { kind: "user"; handle: string };
 
 export const GLOBAL_BROWSER_HANDLE = "@global";
@@ -42,6 +49,7 @@ interface BrowserConnectionEvents {
   onLock(holder: BrowserLockHolder): void;
   onMode?: (mode: string, viewport: string) => void;
   onAllTabs?: (tabs: BrowserAllTabInfo[]) => void;
+  onFields?: (rects: BrowserFieldRect[]) => void;
   onError?: (message: string) => void;
 }
 
@@ -77,6 +85,7 @@ export function normalizeNavigateUrl(raw: string): string {
 export interface BrowserConnection {
   ack(): void;
   resize(width: number, height: number, dpr: number): void;
+  history(action: "back" | "forward" | "reload"): void;
   reconnectNow(): void;
   dispose(): void;
   take(): void;
@@ -146,6 +155,7 @@ export function connectTaskBrowser(
       height?: number;
       kind?: string;
       rect?: BrowserActionRect | null;
+      rects?: unknown[];
       holder?: string;
       handle?: string;
       mode?: string;
@@ -186,6 +196,21 @@ export function connectTaskBrowser(
     }
     if (payload.type === "all_tabs" && Array.isArray(payload.tabs)) {
       events.onAllTabs?.(payload.tabs as BrowserAllTabInfo[]);
+      return;
+    }
+    if (payload.type === "fields" && Array.isArray(payload.rects)) {
+      events.onFields?.(
+        payload.rects.filter((entry): entry is BrowserFieldRect => {
+          return (
+            typeof entry === "object" &&
+            entry !== null &&
+            Number.isFinite((entry as BrowserFieldRect).x) &&
+            Number.isFinite((entry as BrowserFieldRect).y) &&
+            Number.isFinite((entry as BrowserFieldRect).width) &&
+            Number.isFinite((entry as BrowserFieldRect).height)
+          );
+        }),
+      );
       return;
     }
     if (payload.type === "lock") {
@@ -328,6 +353,9 @@ export function connectTaskBrowser(
       paneHeight = height;
       paneDpr = dpr;
       sendHello();
+    },
+    history(action: "back" | "forward" | "reload") {
+      sendJson({ type: "history", action });
     },
     reconnectNow,
     dispose() {

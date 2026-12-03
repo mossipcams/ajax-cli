@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
@@ -13,6 +14,7 @@ import {
   type BrowserConnection,
   type BrowserConnectionStatus,
   type BrowserLockHolder,
+  type BrowserFieldRect,
   type BrowserTabInfo,
 } from "./browserConnection";
 
@@ -60,6 +62,7 @@ interface Props {
   onModeChange?: (mode: string, viewport: string) => void;
   onAllTabsChange?: (tabs: BrowserAllTabInfo[]) => void;
   onError?: (message: string) => void;
+  onFieldsChange?: (rects: BrowserFieldRect[]) => void;
   controlRef?: RefObject<BrowserConnection | null>;
   keyboardInputRef?: RefObject<HTMLInputElement | null>;
   driving?: boolean;
@@ -75,6 +78,7 @@ export default function BrowserPane({
   onModeChange,
   onAllTabsChange,
   onError,
+  onFieldsChange,
   controlRef,
   keyboardInputRef,
   driving = false,
@@ -94,6 +98,7 @@ export default function BrowserPane({
   const onModeChangeRef = useRef(onModeChange);
   const onAllTabsChangeRef = useRef(onAllTabsChange);
   const onErrorRef = useRef(onError);
+  const onFieldsChangeRef = useRef(onFieldsChange);
   const drivingRef = useRef(driving);
   onTabsChangeRef.current = onTabsChange;
   onStatusChangeRef.current = onStatusChange;
@@ -101,6 +106,7 @@ export default function BrowserPane({
   onModeChangeRef.current = onModeChange;
   onAllTabsChangeRef.current = onAllTabsChange;
   onErrorRef.current = onError;
+  onFieldsChangeRef.current = onFieldsChange;
   drivingRef.current = driving;
 
   const pointerRef = useRef<{
@@ -115,6 +121,11 @@ export default function BrowserPane({
   } | null>(null);
   const scrollAccumRef = useRef({ dx: 0, dy: 0 });
   const scrollFrameRef = useRef<number | null>(null);
+  const fieldRectsRef = useRef<BrowserFieldRect[]>([]);
+
+  useEffect(() => {
+    if (!driving) fieldRectsRef.current = [];
+  }, [driving]);
 
   const [status, setStatus] = useState<BrowserConnectionStatus>("connecting");
   const [tabs, setTabs] = useState<BrowserTabInfo[]>([]);
@@ -216,9 +227,25 @@ export default function BrowserPane({
       flushScroll();
     }
     if (!pointer.dragging) {
+      const input = keyboardInputRef?.current;
+      const inField = fieldRectsRef.current.some(
+        (r) =>
+          pointer.pageX >= r.x - 4 &&
+          pointer.pageX <= r.x + r.width + 4 &&
+          pointer.pageY >= r.y - 4 &&
+          pointer.pageY <= r.y + r.height + 4,
+      );
+      if (input) {
+        if (inField) input.focus({ preventScroll: true });
+        else if (document.activeElement === input) input.blur();
+      }
       connectionRef.current?.tap(pointer.pageX, pointer.pageY);
     }
     pointerRef.current = null;
+  };
+
+  const onCanvasMouseDown = (event: ReactMouseEvent<HTMLCanvasElement>) => {
+    if (drivingRef.current) event.preventDefault();
   };
 
   const onCanvasPointerCancel = () => {
@@ -396,7 +423,12 @@ export default function BrowserPane({
       onError: (message) => {
         onErrorRef.current?.(message);
       },
-      onOpen: () => {
+      onFields: (rects) => {
+        fieldRectsRef.current = rects;
+        onFieldsChangeRef.current?.(rects);
+      },
+      onOpen: (isReconnect) => {
+        if (isReconnect) fieldRectsRef.current = [];
         measureAndResize();
       },
     });
@@ -433,10 +465,13 @@ export default function BrowserPane({
           onPointerMove={driving ? onCanvasPointerMove : undefined}
           onPointerUp={driving ? onCanvasPointerUp : undefined}
           onPointerCancel={driving ? onCanvasPointerCancel : undefined}
+          onMouseDown={driving ? onCanvasMouseDown : undefined}
         />
         <input
           ref={keyboardInputRef}
           type="text"
+          inputMode="text"
+          enterKeyHint="go"
           className="browser-keyboard-input"
           data-testid="browser-keyboard-input"
           aria-label="Type into the browser"

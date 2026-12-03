@@ -67,6 +67,7 @@ describe("connectTaskBrowser", () => {
   let lockPayloads: unknown[] = [];
   let modePayloads: unknown[] = [];
   let allTabsPayloads: unknown[] = [];
+  let fieldPayloads: unknown[] = [];
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -79,6 +80,7 @@ describe("connectTaskBrowser", () => {
     lockPayloads = [];
     modePayloads = [];
     allTabsPayloads = [];
+    fieldPayloads = [];
     renewBrowserSession.mockReset();
     renewBrowserSession.mockResolvedValue(undefined);
     vi.stubGlobal("WebSocket", MockWebSocket);
@@ -112,6 +114,7 @@ describe("connectTaskBrowser", () => {
       onLock: (holder) => lockPayloads.push(holder),
       onMode: (mode, viewport) => modePayloads.push({ mode, viewport }),
       onAllTabs: (tabs) => allTabsPayloads.push(tabs),
+      onFields: (rects) => fieldPayloads.push(rects),
     });
     return connection;
   }
@@ -177,6 +180,39 @@ describe("connectTaskBrowser", () => {
     expect(actionPayloads).toEqual([
       { kind: "click", rect: { x: 1, y: 2, width: 3, height: 4 } },
     ]);
+  });
+
+  it("dispatches fields rects and drops malformed entries", () => {
+    createConnection();
+    latestSocket().readyState = MockWebSocket.OPEN;
+    latestSocket().fire("open");
+    latestSocket().fire("message", {
+      data: JSON.stringify({
+        type: "fields",
+        rects: [
+          { x: 1, y: 2, width: 30, height: 40 },
+          { x: "bad", y: 2, width: 30, height: 40 },
+          { x: NaN, y: 2 },
+        ],
+      }),
+    } as MessageEvent);
+    expect(fieldPayloads).toEqual([[{ x: 1, y: 2, width: 30, height: 40 }]]);
+    latestSocket().fire("message", {
+      data: JSON.stringify({ type: "fields", rects: "nope" }),
+    } as MessageEvent);
+    expect(fieldPayloads).toHaveLength(1);
+  });
+
+  it("sends history back, forward, and reload payloads", () => {
+    createConnection();
+    latestSocket().readyState = MockWebSocket.OPEN;
+    latestSocket().fire("open");
+    connection.history("back");
+    connection.history("forward");
+    connection.history("reload");
+    expect(latestSocket().sent).toContainEqual(JSON.stringify({ type: "history", action: "back" }));
+    expect(latestSocket().sent).toContainEqual(JSON.stringify({ type: "history", action: "forward" }));
+    expect(latestSocket().sent).toContainEqual(JSON.stringify({ type: "history", action: "reload" }));
   });
 
   it("parses agent and user lock messages", () => {

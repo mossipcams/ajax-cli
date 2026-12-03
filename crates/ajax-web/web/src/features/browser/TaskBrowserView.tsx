@@ -1,13 +1,12 @@
 import { useRef, useState } from "react";
 import type { BrowserTaskDetail } from "@/shared/lib/types";
 import { useSwipePageTransition } from "@/shared/hooks/useSwipePageTransition";
-import TaskWorkspaceHeader from "@/features/task-workspace/TaskWorkspaceHeader";
 import BrowserPane, {
   type BrowserConnectionStatus,
   type BrowserLockHolder,
   type BrowserTabInfo,
 } from "./BrowserPane";
-import BrowserInteractStrip, { browserStripState } from "./BrowserInteractStrip";
+import BrowserToolbar, { browserStripState } from "./BrowserToolbar";
 import type { BrowserConnection } from "./browserConnection";
 
 interface TaskBrowserViewProps {
@@ -39,26 +38,19 @@ export default function TaskBrowserView({
 
   const handle = detail.qualified_handle;
   const { driving, stripLabel, dotClass } = browserStripState(lockHolder, handle, status, tabs);
-
+  const agentDriving = lockHolder.kind === "agent";
   const activeTabId = tabs.find((tab) => tab.active)?.id ?? tabs[0]?.id ?? "";
 
   return (
     <div
       ref={rootRef}
-      className={`task-detail${swiping ? " is-diff-swiping" : ""}`}
+      className={`browser-workspace task-detail${swiping ? " is-diff-swiping" : ""}`}
       data-testid="task-detail"
       {...(detailsOpen ? { "data-task-details-open": "" } : {})}
       style={style}
     >
-      <TaskWorkspaceHeader
-        detail={detail}
-        onBack={() => commit("right")}
-        onOpenDetails={onOpenDetails}
-        detailsOpen={detailsOpen}
-        detailsPanelId={detailsPanelId}
-      />
-
-      <section>
+      <div className="browser-safe-top" aria-hidden="true" />
+      <section className="browser-pane-host">
         <BrowserPane
           handle={handle}
           onTabsChange={setTabs}
@@ -69,33 +61,21 @@ export default function TaskBrowserView({
           driving={driving}
         />
       </section>
-
-      <BrowserInteractStrip
-        stripLabel={stripLabel}
-        dotClass={dotClass}
+      <BrowserToolbar
+        variant="task"
         driving={driving}
         controlRef={controlRef}
         keyboardInputRef={keyboardInputRef}
+        onDone={() => commit("right")}
+        stripLabel={stripLabel}
+        dotClass={dotClass}
+        agentDriving={agentDriving}
         tabs={tabs}
         activeTabId={activeTabId}
+        onOpenDetails={onOpenDetails}
+        detailsOpen={detailsOpen}
+        detailsPanelId={detailsPanelId}
       />
-
-      {onOpenDetails ? (
-        <div className="task-meta-chrome">
-          <div className="meta-details">
-            <button
-              type="button"
-              className="meta-details-trigger"
-              data-testid="task-meta-details-trigger"
-              aria-expanded={detailsOpen}
-              {...(detailsPanelId ? { "aria-controls": detailsPanelId } : {})}
-              onClick={onOpenDetails}
-            >
-              Task details
-            </button>
-          </div>
-        </div>
-      ) : null}
     </div>
   );
 }

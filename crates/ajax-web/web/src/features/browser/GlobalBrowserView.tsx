@@ -1,12 +1,11 @@
-import { useEffect, useRef, useState, type FormEvent, type FocusEvent } from "react";
-import { Button } from "@/shared/ui/button";
+import { useEffect, useRef, useState, type FocusEvent, type FormEvent } from "react";
 import { taskBrowserHash } from "@/shared/lib/routes";
 import BrowserPane, {
   type BrowserConnectionStatus,
   type BrowserLockHolder,
   type BrowserTabInfo,
 } from "./BrowserPane";
-import BrowserInteractStrip, { browserStripState, browserTabLabel } from "./BrowserInteractStrip";
+import BrowserToolbar, { browserStripState } from "./BrowserToolbar";
 import {
   GLOBAL_BROWSER_HANDLE,
   normalizeNavigateUrl,
@@ -24,16 +23,23 @@ function activeTabUrl(tabs: BrowserTabInfo[]): string {
   return active?.url ?? "";
 }
 
+function activeTabTitle(tabs: BrowserTabInfo[]): string {
+  const active = tabs.find((tab) => tab.active) ?? tabs[0];
+  return active?.title?.trim() ?? "";
+}
+
+function activeTabHost(tabs: BrowserTabInfo[]): string | null {
+  const active = tabs.find((tab) => tab.active) ?? tabs[0];
+  if (!active?.url) return null;
+  try {
+    return new URL(active.url).host;
+  } catch {
+    return active.url;
+  }
+}
+
 interface GlobalBrowserViewProps {
   onBack?: () => void;
-}
-
-function ownerLabel(owner: string): string {
-  return owner === GLOBAL_BROWSER_HANDLE ? "Global" : owner;
-}
-
-function allTabOptionLabel(tab: BrowserAllTabInfo): string {
-  return `${browserTabLabel(tab)} · ${ownerLabel(tab.owner)}`;
 }
 
 export default function GlobalBrowserView({ onBack }: GlobalBrowserViewProps) {
@@ -49,21 +55,34 @@ export default function GlobalBrowserView({ onBack }: GlobalBrowserViewProps) {
   const controlRef = useRef<BrowserConnection | null>(null);
   const keyboardInputRef = useRef<HTMLInputElement | null>(null);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
+  const autoTakeAttemptedRef = useRef(false);
+  const lockFromSocketRef = useRef(false);
 
-  const { driving, stripLabel, dotClass } = browserStripState(
-    lockHolder,
-    GLOBAL_BROWSER_HANDLE,
-    status,
-    tabs,
-    true,
-  );
+  const { driving } = browserStripState(lockHolder, GLOBAL_BROWSER_HANDLE, status, tabs, true);
 
   const activeUrl = activeTabUrl(tabs);
   const activeGlobalTabId = tabs.find((tab) => tab.active)?.id ?? tabs[0]?.id ?? "";
+  const otherDrivingHandle =
+    lockHolder.kind === "user" && lockHolder.handle !== GLOBAL_BROWSER_HANDLE
+      ? lockHolder.handle
+      : null;
 
   useEffect(() => {
     if (!addressDirty) setAddressDraft(activeUrl);
   }, [activeUrl, addressDirty]);
+
+  useEffect(() => {
+    if (
+      !lockFromSocketRef.current ||
+      status !== "connected" ||
+      lockHolder.kind !== "agent" ||
+      autoTakeAttemptedRef.current
+    ) {
+      return;
+    }
+    autoTakeAttemptedRef.current = true;
+    controlRef.current?.take();
+  }, [lockHolder, status]);
 
   const clearError = () => setErrorMessage("");
 
@@ -89,7 +108,9 @@ export default function GlobalBrowserView({ onBack }: GlobalBrowserViewProps) {
     addressInputRef.current?.blur();
   };
 
-  const onAllTabSelect = (tab: BrowserAllTabInfo) => {
+  const onAllTabSelect = (tabId: string) => {
+    const tab = allTabs.find((item) => item.id === tabId);
+    if (!tab) return;
     clearError();
     if (tab.owner === GLOBAL_BROWSER_HANDLE) {
       if (!driving) controlRef.current?.take();
@@ -100,73 +121,9 @@ export default function GlobalBrowserView({ onBack }: GlobalBrowserViewProps) {
   };
 
   return (
-    <div className="task-detail" data-testid="global-browser-view">
-      <header className="detail-header">
-        <button type="button" className="back" onClick={() => onBack?.()}>
-          ← Back
-        </button>
-        <div className="detail-title-stack">
-          <h1 className="detail-title">Browser</h1>
-          <p className="browser-mode-line" data-testid="browser-mode-line">
-            {capitalize(mode)} · {capitalize(viewport)}
-          </p>
-        </div>
-        {allTabs.length > 1 ? (
-          <select
-            className="browser-all-tabs"
-            data-testid="browser-all-tabs"
-            value={activeGlobalTabId}
-            onChange={(event) => {
-              const tab = allTabs.find((item) => item.id === event.target.value);
-              if (tab) onAllTabSelect(tab);
-            }}
-            aria-label="All browser tabs"
-          >
-            {allTabs.map((tab) => (
-              <option key={`${tab.owner}-${tab.id}`} value={tab.id}>
-                {allTabOptionLabel(tab)}
-              </option>
-            ))}
-          </select>
-        ) : null}
-      </header>
-
-      <form className="browser-address-form" onSubmit={onAddressSubmit}>
-        <input
-          ref={addressInputRef}
-          type="text"
-          className="browser-address-input"
-          data-testid="browser-address"
-          value={addressDraft}
-          placeholder="Enter URL"
-          onChange={(event) => {
-            setAddressDraft(event.target.value);
-            setAddressDirty(true);
-          }}
-          onInput={(event) => {
-            setAddressDraft(event.currentTarget.value);
-            setAddressDirty(true);
-          }}
-          onFocus={onAddressFocus}
-          onBlur={onAddressBlur}
-        />
-        <Button
-          type="submit"
-          variant="secondary"
-          className="browser-address-go"
-          data-testid="browser-address-go"
-        >
-          Go
-        </Button>
-      </form>
-
-      {errorMessage ? (
-        <p className="browser-error" data-testid="browser-error" role="status">
-          {errorMessage}
-        </p>
-      ) : null}
-
-      <section>
+    <div className="browser-workspace task-detail" data-testid="global-browser-view">
+      <div className="browser-safe-top" aria-hidden="true" />
+      <section className="browser-pane-host">
         <BrowserPane
           handle={GLOBAL_BROWSER_HANDLE}
           onTabsChange={(next) => {
@@ -174,7 +131,10 @@ export default function GlobalBrowserView({ onBack }: GlobalBrowserViewProps) {
             clearError();
           }}
           onStatusChange={setStatus}
-          onLockChange={setLockHolder}
+          onLockChange={(holder) => {
+            lockFromSocketRef.current = true;
+            setLockHolder(holder);
+          }}
           onModeChange={(nextMode, nextViewport) => {
             setMode(nextMode);
             setViewport(nextViewport);
@@ -185,16 +145,33 @@ export default function GlobalBrowserView({ onBack }: GlobalBrowserViewProps) {
           keyboardInputRef={keyboardInputRef}
           driving={driving}
           emptyTitle="No page open"
-          emptyHint="Enter an address above."
+          emptyHint="Enter an address below."
         />
+        {tabs.length === 0 ? (
+          <p className="browser-mode-line browser-empty-mode" data-testid="browser-mode-line">
+            {capitalize(mode)} · {capitalize(viewport)}
+          </p>
+        ) : null}
       </section>
-
-      <BrowserInteractStrip
-        stripLabel={stripLabel}
-        dotClass={dotClass}
+      <BrowserToolbar
+        variant="global"
         driving={driving}
         controlRef={controlRef}
         keyboardInputRef={keyboardInputRef}
+        onDone={() => onBack?.()}
+        addressDraft={addressDraft}
+        addressInputRef={addressInputRef}
+        onAddressChange={setAddressDraft}
+        onAddressFocus={onAddressFocus}
+        onAddressBlur={onAddressBlur}
+        onAddressSubmit={onAddressSubmit}
+        activeHost={activeTabHost(tabs)}
+        activeTitle={activeTabTitle(tabs)}
+        otherDrivingHandle={otherDrivingHandle}
+        errorMessage={errorMessage}
+        allTabs={allTabs}
+        activeGlobalTabId={activeGlobalTabId}
+        onAllTabSelect={onAllTabSelect}
       />
     </div>
   );

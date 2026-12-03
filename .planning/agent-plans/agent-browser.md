@@ -385,6 +385,21 @@ Phase 4 slices:
 - [x] P2 read-only live view (PRs #1742-#1745, open)
 - [x] P3 takeover + help requests (PRs #1746-#1748, open)
 - [x] P4 headed mode + global browser + Settings (stacked on #1748, open)
+- [x] P4-fit viewport follows the pane, usable global page (PR #1753, open)
+- [ ] P5 iOS PWA browser UX, direction A "Safari" (user picked from the 2026-12-03 contact sheet,
+      target/ux/mocks/sheet.png). The page fills the screen with no app header or bottom nav, and
+      one bottom toolbar:
+      - row 1: the global address field, or task status + Take over/Release
+      - row 2: Done ‹ › ⟳ ⌨ and a tabs count, which is a native select
+  - [ ] B1 backend: socket `history {action: back|forward|reload}` on both sockets; `fields {rects}`
+        (visible editable elements, CSS px) sent while the user drives; screencast JPEG quality 80
+  - [ ] F1 web connection + pane:
+        - a tap inside a field rect focuses the hidden input in the same gesture, so the iOS keyboard opens
+        - a tap outside one blurs it
+        - the global pane takes over on first touch
+        - adds history()
+  - [ ] F2 web toolbar (direction A) for the global and task views; chrome-less browser routes;
+        BrowserInteractStrip replaced; CSS, tests, e2e, ledger, docs
 
 Each phase updates `architecture.md` (crates table), `web-cockpit.md`, and
 `DESIGN.md` where it changes their contracts.

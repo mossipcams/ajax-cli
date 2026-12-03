@@ -34,6 +34,7 @@ describe("BrowserPane", () => {
     onMode?: (mode: string, viewport: string) => void;
     onAllTabs?: (tabs: unknown[]) => void;
     onError?: (message: string) => void;
+    onFields?: (rects: unknown[]) => void;
     onOpen: () => void;
   };
 
@@ -91,12 +92,15 @@ describe("BrowserPane", () => {
         text: (s: string) => text(s),
         key: (k: string) => keyFn(k),
         switchTab: vi.fn(),
+        navigate: vi.fn(),
+        history: vi.fn(),
       };
     });
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("acks only after drawing a frame", async () => {
@@ -203,6 +207,185 @@ describe("BrowserPane", () => {
     const [pageX, pageY] = tap.mock.calls[0];
     expect(pageX).toBeCloseTo(195, 0);
     expect(pageY).toBeCloseTo(422, 0);
+  });
+
+  it("focuses the keyboard input before sending a tap inside a field rect", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 390,
+      height: 844,
+      top: 0,
+      left: 0,
+      right: 390,
+      bottom: 844,
+      x: 0,
+      y: 0,
+      toJSON() {
+        return {};
+      },
+    } as DOMRect);
+    const calls: string[] = [];
+    const focusSpy = vi
+      .spyOn(HTMLInputElement.prototype, "focus")
+      .mockImplementation(() => calls.push("focus"));
+    tap.mockImplementation(() => calls.push("tap"));
+    const keyboardInputRef = { current: null as HTMLInputElement | null };
+    render(<BrowserPane handle="web/fix" driving keyboardInputRef={keyboardInputRef} />);
+    act(() => {
+      connectionEvents.onViewport(390, 844);
+      connectionEvents.onOpen();
+    });
+    act(() => connectionEvents.onFrame(new ArrayBuffer(4)));
+    await waitFor(() => expect(createImageBitmap).toHaveBeenCalled());
+    act(() => {
+      connectionEvents.onFields?.([{ x: 20, y: 20, width: 60, height: 40 }]);
+    });
+    const canvas = screen.getByTestId("browser-canvas");
+    fireEvent.pointerDown(canvas, { clientX: 50, clientY: 40, pointerId: 10 });
+    fireEvent.pointerUp(canvas, { clientX: 50, clientY: 40, pointerId: 10 });
+    expect(tap).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual(["focus", "tap"]);
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
+
+  it("keeps the keyboard input focused when a compatibility mousedown follows a field tap", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 390,
+      height: 844,
+      top: 0,
+      left: 0,
+      right: 390,
+      bottom: 844,
+      x: 0,
+      y: 0,
+      toJSON() {
+        return {};
+      },
+    } as DOMRect);
+    const keyboardInputRef = { current: null as HTMLInputElement | null };
+    render(<BrowserPane handle="web/fix" driving keyboardInputRef={keyboardInputRef} />);
+    act(() => {
+      connectionEvents.onViewport(390, 844);
+      connectionEvents.onOpen();
+    });
+    act(() => connectionEvents.onFrame(new ArrayBuffer(4)));
+    await waitFor(() => expect(createImageBitmap).toHaveBeenCalled());
+    act(() => {
+      connectionEvents.onFields?.([{ x: 20, y: 20, width: 60, height: 40 }]);
+    });
+    const canvas = screen.getByTestId("browser-canvas");
+    fireEvent.pointerDown(canvas, { clientX: 50, clientY: 40, pointerId: 14 });
+    fireEvent.pointerUp(canvas, { clientX: 50, clientY: 40, pointerId: 14 });
+    expect(screen.getByTestId("browser-keyboard-input")).toHaveFocus();
+    const prevented = fireEvent.mouseDown(canvas);
+    expect(prevented).toBe(false);
+    expect(screen.getByTestId("browser-keyboard-input")).toHaveFocus();
+  });
+
+  it("blurs the keyboard input when tapping outside a field rect", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 390,
+      height: 844,
+      top: 0,
+      left: 0,
+      right: 390,
+      bottom: 844,
+      x: 0,
+      y: 0,
+      toJSON() {
+        return {};
+      },
+    } as DOMRect);
+    const keyboardInputRef = { current: null as HTMLInputElement | null };
+    render(<BrowserPane handle="web/fix" driving keyboardInputRef={keyboardInputRef} />);
+    act(() => {
+      connectionEvents.onViewport(390, 844);
+      connectionEvents.onOpen();
+    });
+    act(() => connectionEvents.onFrame(new ArrayBuffer(4)));
+    await waitFor(() => expect(createImageBitmap).toHaveBeenCalled());
+    act(() => {
+      connectionEvents.onFields?.([{ x: 20, y: 20, width: 60, height: 40 }]);
+    });
+    (screen.getByTestId("browser-keyboard-input") as HTMLInputElement).focus();
+    const calls: string[] = [];
+    vi.spyOn(HTMLInputElement.prototype, "blur").mockImplementation(() => calls.push("blur"));
+    tap.mockImplementation(() => calls.push("tap"));
+    const canvas = screen.getByTestId("browser-canvas");
+    fireEvent.pointerDown(canvas, { clientX: 300, clientY: 700, pointerId: 11 });
+    fireEvent.pointerUp(canvas, { clientX: 300, clientY: 700, pointerId: 11 });
+    expect(tap).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual(["blur", "tap"]);
+  });
+
+  it("never focuses the keyboard input on a drag", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 390,
+      height: 844,
+      top: 0,
+      left: 0,
+      right: 390,
+      bottom: 844,
+      x: 0,
+      y: 0,
+      toJSON() {
+        return {};
+      },
+    } as DOMRect);
+    render(<BrowserPane handle="web/fix" driving />);
+    act(() => {
+      connectionEvents.onViewport(390, 844);
+      connectionEvents.onOpen();
+    });
+    act(() => connectionEvents.onFrame(new ArrayBuffer(4)));
+    await waitFor(() => expect(createImageBitmap).toHaveBeenCalled());
+    act(() => {
+      connectionEvents.onFields?.([{ x: 20, y: 20, width: 60, height: 40 }]);
+    });
+    const focusSpy = vi.spyOn(HTMLInputElement.prototype, "focus");
+    const canvas = screen.getByTestId("browser-canvas");
+    fireEvent.pointerDown(canvas, { clientX: 50, clientY: 40, pointerId: 12 });
+    fireEvent.pointerMove(canvas, { clientX: 50, clientY: 120, pointerId: 12 });
+    act(() => {
+      for (const cb of rafCallbacks) cb(performance.now());
+    });
+    fireEvent.pointerUp(canvas, { clientX: 50, clientY: 120, pointerId: 12 });
+    expect(focusSpy).not.toHaveBeenCalled();
+    expect(tap).not.toHaveBeenCalled();
+  });
+
+  it("clears field rects when driving becomes false", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 390,
+      height: 844,
+      top: 0,
+      left: 0,
+      right: 390,
+      bottom: 844,
+      x: 0,
+      y: 0,
+      toJSON() {
+        return {};
+      },
+    } as DOMRect);
+    const { rerender } = render(<BrowserPane handle="web/fix" driving />);
+    act(() => {
+      connectionEvents.onViewport(390, 844);
+      connectionEvents.onOpen();
+    });
+    act(() => connectionEvents.onFrame(new ArrayBuffer(4)));
+    await waitFor(() => expect(createImageBitmap).toHaveBeenCalled());
+    act(() => {
+      connectionEvents.onFields?.([{ x: 20, y: 20, width: 60, height: 40 }]);
+    });
+    rerender(<BrowserPane handle="web/fix" driving={false} />);
+    rerender(<BrowserPane handle="web/fix" driving />);
+    const focusSpy = vi.spyOn(HTMLInputElement.prototype, "focus");
+    const canvas = screen.getByTestId("browser-canvas");
+    fireEvent.pointerDown(canvas, { clientX: 50, clientY: 40, pointerId: 13 });
+    fireEvent.pointerUp(canvas, { clientX: 50, clientY: 40, pointerId: 13 });
+    expect(tap).toHaveBeenCalledTimes(1);
+    expect(focusSpy).not.toHaveBeenCalled();
   });
 
   it("coalesces drag scroll to one message per animation frame", async () => {
