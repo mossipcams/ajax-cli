@@ -172,6 +172,20 @@ describe("GlobalBrowserView", () => {
     expect(screen.queryByTestId("browser-error")).not.toBeInTheDocument();
   });
 
+  it("keeps the error until the active tab URL changes", () => {
+    render(<GlobalBrowserView />);
+    seedConnected();
+    act(() => paneOnError?.("Navigation failed"));
+    act(() => paneOnTabs?.(tabs));
+    expect(screen.getByTestId("browser-error").textContent).toBe("Navigation failed");
+    act(() => paneOnTabs?.([]));
+    expect(screen.getByTestId("browser-error").textContent).toBe("Navigation failed");
+    act(() =>
+      paneOnTabs?.([{ id: "g2", url: "https://other.example", title: "Other", active: true }]),
+    );
+    expect(screen.queryByTestId("browser-error")).not.toBeInTheDocument();
+  });
+
   it("lists tab owners in the all-tabs select", () => {
     render(<GlobalBrowserView />);
     act(() => paneOnAllTabs?.(allTabs));

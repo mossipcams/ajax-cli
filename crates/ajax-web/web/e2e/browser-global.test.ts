@@ -75,6 +75,12 @@ test("global browser fills viewport, navigates localhost, and shows errors", asy
       }
       if (type === "navigate") {
         socket.send(JSON.stringify({ type: "error", message: "Navigation blocked" }));
+        socket.send(
+          JSON.stringify({
+            type: "tabs",
+            tabs: [{ id: "g1", url: "https://global.example", title: "Global", active: true }],
+          }),
+        );
       }
     });
   });
@@ -125,6 +131,8 @@ test("global browser fills viewport, navigates localhost, and shows errors", asy
   await expect(page.getByTestId("browser-all-tabs")).toContainText("Global");
   await expect(page.getByTestId("browser-all-tabs")).toContainText("web/fix-login");
 
+  await expect(page.getByTestId("browser-error")).toContainText("Navigation blocked");
+  await page.waitForTimeout(500);
   await expect(page.getByTestId("browser-error")).toContainText("Navigation blocked");
 });
 

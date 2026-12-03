@@ -138,10 +138,79 @@ async fn poll_devtools_port(profile_dir: &Path) -> Result<(u16, String), Browser
     }
 }
 
+async fn close_orphan(profile_dir: &Path) {
+    let Ok(target) = std::fs::read_link(profile_dir.join("SingletonLock")) else {
+        return;
+    };
+    let target_str = target.to_string_lossy();
+    let Some(pid_text) = target_str.rsplit('-').next() else {
+        return;
+    };
+    let Ok(pid) = pid_text.parse::<u32>() else {
+        return;
+    };
+    if pid <= 1 {
+        return;
+    }
+
+    let ps = match std::process::Command::new("ps")
+        .args(["-o", "command=", "-p", &pid.to_string()])
+        .output()
+    {
+        Ok(output) => output,
+        Err(_) => return,
+    };
+    let expected = format!("--user-data-dir={}", profile_dir.display());
+    if !String::from_utf8_lossy(&ps.stdout).contains(&expected) {
+        return;
+    }
+
+    #[cfg(unix)]
+    reclaim_orphan(profile_dir, pid).await;
+}
+
+#[cfg(unix)]
+async fn reclaim_orphan(profile_dir: &Path, pid: u32) {
+    let nix_pid = nix::unistd::Pid::from_raw(pid as i32);
+    signal_group(nix_pid, nix::sys::signal::Signal::SIGTERM);
+    wait_lock_gone(profile_dir, nix_pid, Duration::from_secs(5)).await;
+    if std::fs::symlink_metadata(profile_dir.join("SingletonLock")).is_ok() {
+        signal_group(nix_pid, nix::sys::signal::Signal::SIGKILL);
+        wait_lock_gone(profile_dir, nix_pid, Duration::from_secs(2)).await;
+    }
+    for name in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+        let _ = std::fs::remove_file(profile_dir.join(name));
+    }
+}
+
+#[cfg(unix)]
+fn signal_group(pid: nix::unistd::Pid, signal: nix::sys::signal::Signal) {
+    if nix::sys::signal::killpg(pid, signal).is_err() {
+        let _ = nix::sys::signal::kill(pid, signal);
+    }
+}
+
+#[cfg(unix)]
+async fn wait_lock_gone(profile_dir: &Path, pid: nix::unistd::Pid, budget: Duration) {
+    let started = std::time::Instant::now();
+    loop {
+        if std::fs::symlink_metadata(profile_dir.join("SingletonLock")).is_err()
+            || nix::sys::signal::kill(pid, None).is_err()
+        {
+            return;
+        }
+        if started.elapsed() >= budget {
+            return;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 pub async fn launch(
     config: &BrowserConfig,
     settings: &BrowserSettings,
 ) -> Result<Session, BrowserError> {
+    close_orphan(&config.profile_dir).await;
     let _ = std::fs::remove_file(config.profile_dir.join("DevToolsActivePort"));
 
     let chrome_path = config
