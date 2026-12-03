@@ -55,6 +55,49 @@ describe("TaskDetailsSheet chat entry", () => {
     expect(onOpenTerminal).toHaveBeenCalledOnce();
   });
 
+  it("shows Browser in chat primary tools only when onOpenBrowser is provided", () => {
+    const onOpenBrowser = vi.fn();
+    const { rerender } = render(
+      <TaskDetailsSheet
+        open
+        onOpenChange={vi.fn()}
+        panelId="task-panel"
+        mode="chat"
+        detail={detail()}
+        onOpenBrowser={onOpenBrowser}
+      />,
+    );
+    const primaryTools = screen.getByTestId("session-primary-tools");
+    fireEvent.click(within(primaryTools).getByRole("button", { name: "Browser" }));
+    expect(onOpenBrowser).toHaveBeenCalledOnce();
+
+    rerender(
+      <TaskDetailsSheet
+        open
+        onOpenChange={vi.fn()}
+        panelId="task-panel"
+        mode="chat"
+        detail={detail()}
+      />,
+    );
+    expect(within(primaryTools).queryByRole("button", { name: "Browser" })).not.toBeInTheDocument();
+  });
+
+  it("renders exactly one Browser button in chat mode with onOpenBrowser", () => {
+    render(
+      <TaskDetailsSheet
+        open
+        onOpenChange={vi.fn()}
+        panelId="task-panel"
+        mode="chat"
+        detail={detail()}
+        onOpenBrowser={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole("button", { name: "Browser" })).toHaveLength(1);
+    expect(screen.queryByTestId("task-primary-tools")).not.toBeInTheDocument();
+  });
+
   it("closes the sheet before opening the diff from chat mode", () => {
     const calls: string[] = [];
     const onOpenChange = vi.fn(() => calls.push("close"));
@@ -426,6 +469,49 @@ describe("TaskDetailsSheet terminal entry", () => {
     const primaryTools = within(sheet).getByTestId("task-primary-tools");
     fireEvent.click(within(primaryTools).getByRole("button", { name: "Ajax chat" }));
     expect(onOpenChat).toHaveBeenCalledOnce();
+  });
+
+  it("shows Browser in terminal primary tools only when onOpenBrowser is provided", () => {
+    const onOpenBrowser = vi.fn();
+    const { rerender } = render(
+      <TaskDetailsSheet
+        open
+        onOpenChange={vi.fn()}
+        panelId="task-panel"
+        mode="terminal"
+        detail={detail()}
+        onOpenBrowser={onOpenBrowser}
+      />,
+    );
+    const primaryTools = screen.getByTestId("task-primary-tools");
+    fireEvent.click(within(primaryTools).getByRole("button", { name: "Browser" }));
+    expect(onOpenBrowser).toHaveBeenCalledOnce();
+
+    rerender(
+      <TaskDetailsSheet
+        open
+        onOpenChange={vi.fn()}
+        panelId="task-panel"
+        mode="terminal"
+        detail={detail()}
+      />,
+    );
+    expect(screen.queryByTestId("task-primary-tools")).not.toBeInTheDocument();
+  });
+
+  it("renders exactly one Browser button in terminal mode with onOpenBrowser", () => {
+    render(
+      <TaskDetailsSheet
+        open
+        onOpenChange={vi.fn()}
+        panelId="task-panel"
+        mode="terminal"
+        detail={detail()}
+        onOpenBrowser={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole("button", { name: "Browser" })).toHaveLength(1);
+    expect(screen.queryByTestId("session-primary-tools")).not.toBeInTheDocument();
   });
 
   it("hides Ajax chat when orchestration chat is off", () => {

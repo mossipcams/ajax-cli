@@ -1,5 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ToolCall, ToolContent } from "../session/public";
+import {
+  BrowserFrameViewer,
+  browserHostFromCall,
+  browserResultFrameId,
+  browserToolVerb,
+  taskBrowserFrameUrl,
+  toolCallText,
+} from "@/features/browser/public";
 import OutputContentBlockView from "./OutputContentBlockView";
 import {
   cleanTitle,
@@ -159,12 +167,19 @@ export function shouldAutoOpenTool(call: ToolCall): boolean {
 export default function ToolCard({
   call,
   wasAutoOpened = false,
+  handle = "",
+  onOpenBrowser,
 }: {
   call: ToolCall;
   wasAutoOpened?: boolean;
+  handle?: string;
+  onOpenBrowser?: () => void;
 }) {
   const [open, setOpen] = useState<boolean | null>(null);
   const [rememberedAutoOpen, setRememberedAutoOpen] = useState(wasAutoOpened);
+  const [viewerOpen, setViewerOpen] = useState(false);
+  const [thumbHidden, setThumbHidden] = useState(false);
+  const thumbRef = useRef<HTMLButtonElement>(null);
   const auto = shouldAutoOpenTool(call) && call.content.length > 0;
 
   useEffect(() => {
@@ -177,6 +192,17 @@ export default function ToolCard({
   const target = toolTarget(call);
   const label = cleanTitle(call.title) || target;
   const failed = call.status === "failed";
+  const browserVerb = browserToolVerb(call.title);
+  const frameId = browserVerb ? browserResultFrameId(toolCallText(call)) : null;
+  const frameUrl =
+    handle && frameId !== null ? taskBrowserFrameUrl(handle, frameId) : null;
+  const pageHost = browserHostFromCall(call);
+  const thumbAlt = pageHost ? `Browser page at ${pageHost}` : "Browser page";
+
+  const closeViewer = () => {
+    setViewerOpen(false);
+    thumbRef.current?.focus();
+  };
 
   return (
     <section
@@ -197,6 +223,39 @@ export default function ToolCard({
         aria-expanded={expanded}
         onClick={() => setOpen(!expanded)}
       />
+
+      {frameUrl && !thumbHidden ? (
+        <button
+          ref={thumbRef}
+          type="button"
+          className="session-toolcard-thumb-btn"
+          data-testid="session-toolcard-thumb"
+          aria-label={thumbAlt}
+          onClick={() => setViewerOpen(true)}
+        >
+          <img
+            className="session-toolcard-thumb"
+            data-testid="session-toolcard-thumb-img"
+            src={frameUrl}
+            alt={thumbAlt}
+            loading="lazy"
+            onError={() => setThumbHidden(true)}
+          />
+        </button>
+      ) : null}
+
+      {frameUrl ? (
+        <BrowserFrameViewer
+          open={viewerOpen}
+          frameUrl={frameUrl}
+          alt={thumbAlt}
+          onClose={closeViewer}
+          onOpenLiveView={() => {
+            closeViewer();
+            onOpenBrowser?.();
+          }}
+        />
+      ) : null}
 
       {expanded ? (
         <div

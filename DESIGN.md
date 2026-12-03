@@ -335,6 +335,7 @@ On the terminal route (`#/t/<handle>`), the header Details sheet and footer Task
 - The raw xterm pane is one tab on the task page, opened on demand for the tmux-backed session. It is not the default view and it is not the signature surface.
 - When the terminal is open it owns the band, with the same task identity above it. Chrome collapses around it on small screens.
 - The interact strip under the terminal is a flat hairline strip (`border-top` / `border-bottom` Rule) for structured Approve/Deny. It never replaces the pane with a composer. The terminal is frozen, so its toolbar and overlay controls keep their existing pill shape and are the one exception to the Shape rules.
+- The browser pane follows the same band rule as the terminal: the pane owns the band, with a flat hairline strip under it reading `Agent driving · <host>`. Blue (running tone, live dot) only while the agent drives, amber only when waiting on the user, neutral ink for `You're driving` (Phase 3). Action ripples use the accent ring at 6px radius. No new colours.
 
 ## 6. Do's and Don'ts
 

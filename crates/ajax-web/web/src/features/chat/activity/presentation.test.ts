@@ -263,3 +263,53 @@ describe("toolStatusNote", () => {
     expect(toolStatusNote("in_progress")).toBe("running");
   });
 });
+
+describe("browser tool row labels", () => {
+  const browserBase = {
+    kind: "fetch",
+    locations: [] as string[],
+    callId: "b1",
+    content: [{ type: "text" as const, text: "url: https://docs.example.com/page\nframe: 3" }],
+  };
+
+  it("labels navigate with the host in the verb phrase", () => {
+    expect(
+      toolRowLabel({ ...browserBase, title: "mcp__ajax_browser__browser_navigate" }),
+    ).toBe("Opened docs.example.com");
+  });
+
+  it("labels each browser verb and appends host when the result has url", () => {
+    const cases: Array<{ title: string; label: string }> = [
+      { title: "browser_click", label: "Clicked · docs.example.com" },
+      { title: "browser_fill", label: "Filled · docs.example.com" },
+      { title: "browser_press", label: "Pressed · docs.example.com" },
+      { title: "browser_scroll", label: "Scrolled · docs.example.com" },
+      { title: "browser_snapshot", label: "Read page · docs.example.com" },
+      { title: "browser_tabs", label: "Tabs · docs.example.com" },
+      { title: "browser_screenshot", label: "Screenshot · docs.example.com" },
+    ];
+    for (const { title, label } of cases) {
+      expect(toolRowLabel({ ...browserBase, title })).toBe(label);
+    }
+  });
+
+  it("omits the host suffix when the result has no url line", () => {
+    expect(
+      toolRowLabel({
+        ...browserBase,
+        title: "browser_click",
+        content: [{ type: "text", text: "done" }],
+      }),
+    ).toBe("Clicked");
+  });
+
+  it("falls back for unknown browser verbs", () => {
+    expect(
+      toolRowLabel({
+        ...browserBase,
+        title: "browser_hover",
+        content: [],
+      }),
+    ).toBe("Browser hover");
+  });
+});

@@ -1,11 +1,25 @@
 import type { TaskStatus } from "@/shared/lib/types";
-import type { ChatSessionView, Decision, ElicitationDecision } from "../session/public";
+import type { ChatSessionView, ConversationItem, Decision, ElicitationDecision, ToolCall } from "../session/public";
+import {
+  browserHost,
+  browserHostFromCall,
+  browserResultFrameId,
+  browserResultUrl,
+  browserToolVerb,
+  taskBrowserFrameUrl,
+  toolCallText,
+} from "@/features/browser/public";
 
 type HeadState = "decision" | "working" | "attention" | "idle";
 
 export interface ChatTaskAttention {
   status: TaskStatus;
   explanation?: string | null;
+}
+
+interface ChatHeadBrowsing {
+  frameUrl: string;
+  label: string;
 }
 
 export interface ChatHeadView {
@@ -23,6 +37,7 @@ export interface ChatHeadView {
   showHeadLine: boolean;
   workingText?: string | null;
   streamBusy?: boolean;
+  browsing: ChatHeadBrowsing | null;
 }
 
 const STATE_LABELS: Record<HeadState, string> = {
@@ -73,6 +88,60 @@ function attentionText(taskAttention: ChatTaskAttention): string {
   );
 }
 
+function toolCalls(items: ConversationItem[]): ToolCall[] {
+  return items.flatMap((item) => (item.kind === "tool" ? [item.call] : []));
+}
+
+export function latestInProgressBrowserTool(items: ConversationItem[]): ToolCall | null {
+  const active = toolCalls(items).filter(
+    (call) => call.status === "pending" || call.status === "in_progress",
+  );
+  const latest = active.at(-1);
+  if (!latest || !browserToolVerb(latest.title)) return null;
+  return latest;
+}
+
+export function latestCompletedBrowserFrameId(items: ConversationItem[]): number | "latest" {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item?.kind !== "tool") continue;
+    const call = item.call;
+    if (call.status !== "completed" && call.status !== "failed") continue;
+    if (!browserToolVerb(call.title)) continue;
+    const frameId = browserResultFrameId(toolCallText(call));
+    if (frameId !== null) return frameId;
+  }
+  return "latest";
+}
+
+function latestBrowserHostFromUrl(items: ConversationItem[]): string | null {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item?.kind !== "tool") continue;
+    const call = item.call;
+    if (!browserToolVerb(call.title)) continue;
+    const url = browserResultUrl(toolCallText(call));
+    if (!url) continue;
+    const host = browserHost(url);
+    if (host) return host;
+  }
+  return null;
+}
+
+export function buildBrowsingRow(
+  handle: string,
+  items: ConversationItem[],
+): ChatHeadBrowsing | null {
+  const active = latestInProgressBrowserTool(items);
+  if (!active) return null;
+  const host = browserHostFromCall(active) ?? latestBrowserHostFromUrl(items);
+  const frameId = latestCompletedBrowserFrameId(items);
+  return {
+    frameUrl: taskBrowserFrameUrl(handle, frameId),
+    label: host ? `Browsing ${host}…` : "Browsing…",
+  };
+}
+
 export function buildHeadView(input: {
   session: ChatSessionView;
   taskAttention: ChatTaskAttention | null;
@@ -81,8 +150,18 @@ export function buildHeadView(input: {
   connected: boolean;
   starting?: boolean;
   failed?: boolean;
+  handle?: string;
 }): ChatHeadView {
-  const { session, taskAttention, hasActivity, activityAgeMs, connected, starting = false, failed = false } = input;
+  const {
+    session,
+    taskAttention,
+    hasActivity,
+    activityAgeMs,
+    connected,
+    starting = false,
+    failed = false,
+    handle,
+  } = input;
   const decision = session.permission.decision;
   const elicitation = session.elicitation.decision;
   const state = headState(
@@ -110,5 +189,6 @@ export function buildHeadView(input: {
     showHeadLine: !taskLevel || !connected,
     workingText,
     streamBusy: session.turn.busy,
+    browsing: handle ? buildBrowsingRow(handle, session.conversation) : null,
   };
 }

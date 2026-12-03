@@ -5,8 +5,8 @@ import { dirname, join } from "node:path";
 
 export const BASELINE = {
   sourceStylesCssBytes: 152_676,
-  builtAppCssBytes: 126498,
-  builtAppCssGzipBytes: 20682,
+  builtAppCssBytes: 126_516,
+  builtAppCssGzipBytes: 20_690,
   classSelectorLines: 873,
   hasSelectors: 32,
 } as const;

@@ -142,9 +142,85 @@ entry `ajax_browser` + `AJAX_BROWSER_TOKEN` env.
 - [x] 1h harness registration: Codex ACP (after S1) + Pi
 - [x] 1i docs: architecture.md crates row, web-cockpit.md section
 
+
+## Phase 2 contract (read-only live view; delegates read this)
+
+Spike results (2026-12-03, headless Chromium 159): two background targets
+screencast concurrently at ~20 fps each; without `Page.screencastFrameAck`
+Chrome stops after ~3 frames; a 500 ms ack delay gives ~2 fps with no queue.
+Frame metadata reports the 390x844 device viewport, the same CSS-px space
+`DOM.getBoxModel` and our input events use.
+
+ajax-browser:
+- Hub events: `BrowserHub::subscribe() -> tokio::sync::broadcast::Receiver<HubEvent>`
+  with `HubEvent::Tabs { handle }` (tab opened/closed/activated, popup joined,
+  tabs restored after relaunch, URL/title changed by an action) and
+  `HubEvent::Action { handle, kind: ActionKind, rect: Option<Rect> }`
+  (`Rect { x, y, width, height }` in viewport CSS px; click and fill carry the
+  element box, navigate/press/scroll carry None).
+- `live.rs`: `BrowserHub::live(handle, max_width, max_height) -> LiveView`.
+  `LiveView::next() -> Option<LiveEvent>` yields `Frame { jpeg: Vec<u8>,
+  width, height }` (device size from metadata), `Tabs(Vec<TabInfo>)` and
+  `Action { kind, rect }`. `LiveView::ack()` acks the last frame to CDP; no
+  further frame is produced until then. It follows the task's active tab
+  (restart screencast on tab change and after relaunch), never launches
+  Chrome and never creates a tab (task with no tab -> `Tabs(vec![])` and wait),
+  and stops the screencast on drop. One live view per task: a new one ends
+  the previous one's stream.
+- Frame ring: after each action tool (navigate, click, fill, press, scroll,
+  tabs open/switch) the hub stores a JPEG of the page (quality 50) in a
+  per-task ring of 50; the MCP result text gains a last line `frame: <id>`.
+  `frame(handle, id)` and `latest_frame(handle)` return the bytes.
+
+ajax-web (runtime, next to the terminal socket):
+- `GET /api/tasks/<handle>/browser` WebSocket (same upgrade, Origin and cookie
+  checks as `/terminal`). Client text JSON: `{"type":"hello","width","height",
+  "dpr"}` (canvas CSS size; server asks for width*dpr x height*dpr) and
+  `{"type":"ack"}` after drawing. Server: binary message = one JPEG; text JSON
+  `{"type":"tabs","tabs":[{id,url,title,active}]}`,
+  `{"type":"viewport","width","height"}` (when it changes),
+  `{"type":"action","kind","rect"}`. At most one frame in flight: the next
+  binary frame is sent, and CDP acked, only after the client ack.
+- `GET /api/tasks/<handle>/browser/frames/<id|latest>` -> image/jpeg,
+  `Cache-Control: private, max-age=31536000, immutable` for ids, `no-store`
+  for latest; 404 when absent. Same auth as session images.
+
+Frontend (`features/browser/`, route `#/t/<handle>/browser`, RouteKind
+`browser`, a WorkspaceStack surface like diff):
+- `TaskBrowserView`: TaskWorkspaceHeader identity, the pane owns the band,
+  canvas renderer (binary -> createImageBitmap -> contain-fit draw -> ack),
+  ripple at each action rect scaled by drawnWidth/viewportWidth, flat hairline
+  strip under the pane reading "Agent driving" + active tab host (read-only in
+  P2; Take over arrives in P3), empty state when the task has no tab,
+  reconnect with backoff like terminalConnection.
+- Entry points: Task details sheet pinned tools row "Browser" (chat and
+  terminal modes), chat head browsing row, browser tool cards.
+- Chat head: while the latest in-progress tool is a browser tool, LiveHead
+  shows a row "Browsing <host>…" with a small thumbnail
+  (`frames/<id>` from the latest browser result, else `frames/latest`) and the
+  running live dot; tap opens the Browser view. No video in the column.
+- Browser tool detection: title matches `browser_<verb>` optionally prefixed
+  (`mcp__ajax_browser__`, `ajax_browser.`, `MCP: `). Row label from the verb
+  (Opened/Clicked/Filled/Pressed/Scrolled/Read page/Tabs/Screenshot) and host
+  from the result's `url:` line. ToolCard shows a static thumbnail from the
+  result's `frame: <id>`; tap opens it full screen with "Open live view".
+  `activitySummary` counts browser work ("visited N pages · filled N forms").
+- Known gap: the Cursor mapper drops array-shaped MCP results, so Cursor
+  tool cards may lack thumbnails (head row still works).
+
+Phase 2 slices:
+- [x] 2a ajax-browser hub events + live.rs + tests
+- [x] 2b ajax-browser frame ring + MCP frame lines + action rects
+- [x] 2c ajax-web browser socket + frames endpoint + tests
+- [x] 2d web route `#/t/<h>/browser` plumbing
+- [x] 2e web features/browser view (canvas, ripples, strip)
+- [x] 2f web entry points: details sheet, chat head row
+- [x] 2g web ToolCard thumbnails + activity summary
+- [x] 2h docs (web-cockpit.md, DESIGN.md browser pane note)
+
 ## Phases
 
-- [ ] P1 ajax-browser core + MCP, headless only (PR 1)
+- [x] P1 ajax-browser core + MCP, headless only (PRs #1737-#1740, open)
 - [ ] P2 read-only live view (PR 2)
 - [ ] P3 takeover + help requests (PR 3)
 - [ ] P4 headed mode + global browser + Settings (PR 4)

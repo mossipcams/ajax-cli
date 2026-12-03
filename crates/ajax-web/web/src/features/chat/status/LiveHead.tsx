@@ -10,6 +10,7 @@ interface Props {
   actions?: ReactNode;
   onStop: (keepQueue: boolean) => void;
   stopping?: boolean;
+  onOpenBrowser?: () => void;
 }
 
 export default function LiveHead({
@@ -18,6 +19,7 @@ export default function LiveHead({
   actions,
   onStop,
   stopping: composerStopping = false,
+  onOpenBrowser,
 }: Props) {
   const [stopWindowActive, setStopWindowActive] = useState(false);
   const stopWindowActiveRef = useRef(false);
@@ -116,6 +118,27 @@ export default function LiveHead({
       ) : null}
 
       {view.state === "decision" && permission ? permission : null}
+
+      {view.browsing && onOpenBrowser ? (
+        <button
+          type="button"
+          className="session-head-browsing"
+          data-testid="session-head-browsing"
+          onClick={onOpenBrowser}
+        >
+          <img
+            className="session-head-browsing-thumb"
+            data-testid="session-head-browsing-thumb"
+            src={view.browsing.frameUrl}
+            alt=""
+            onError={(event) => {
+              event.currentTarget.style.display = "none";
+            }}
+          />
+          <span className="session-head-browsing-label">{view.browsing.label}</span>
+          <span className="status-dot tone-running is-live" aria-hidden="true" />
+        </button>
+      ) : null}
 
       {view.state === "working" ? (
         <div className="session-working" aria-live="polite">

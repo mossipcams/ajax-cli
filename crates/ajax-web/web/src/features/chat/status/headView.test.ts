@@ -1,6 +1,16 @@
 import { describe, it, expect } from "vitest";
 import type { ChatSessionView } from "../session/public";
-import { buildHeadView, headState, headStateLabel, headTone, isTaskLevelAttention } from "./headView";
+import {
+  buildBrowsingRow,
+  buildHeadView,
+  headState,
+  headStateLabel,
+  headTone,
+  isTaskLevelAttention,
+  latestCompletedBrowserFrameId,
+  latestInProgressBrowserTool,
+} from "./headView";
+import type { ConversationItem } from "../session/public";
 
 function session(busy: boolean): ChatSessionView {
   return {
@@ -175,6 +185,145 @@ describe("headView", () => {
           { requestId: "1", title: "Run?", detail: "" },
         ),
       ).toBe(false);
+    });
+  });
+
+  describe("browsing row", () => {
+    const navigate = (status: "in_progress" | "completed", content: string): ConversationItem => ({
+      kind: "tool",
+      id: "t1",
+      call: {
+        callId: "c1",
+        title: "mcp__ajax_browser__browser_navigate",
+        kind: "fetch",
+        status,
+        locations: [],
+        content: [{ type: "text", text: content }],
+      },
+    });
+
+    it("detects the latest in-progress browser tool", () => {
+      const items: ConversationItem[] = [
+        navigate("completed", "url: https://done.test\nframe: 1"),
+        {
+          kind: "tool",
+          id: "t2",
+          call: {
+            callId: "c2",
+            title: "Read",
+            kind: "read",
+            status: "in_progress",
+            locations: [],
+            content: [],
+          },
+        },
+        navigate("in_progress", ""),
+      ];
+      expect(latestInProgressBrowserTool(items)?.callId).toBe("c1");
+    });
+
+    it("returns null when the active tool is not a browser tool", () => {
+      const items: ConversationItem[] = [
+        {
+          kind: "tool",
+          id: "t1",
+          call: {
+            callId: "c1",
+            title: "Read",
+            kind: "read",
+            status: "in_progress",
+            locations: [],
+            content: [],
+          },
+        },
+      ];
+      expect(latestInProgressBrowserTool(items)).toBeNull();
+      expect(buildBrowsingRow("web/fix-login", items)).toBeNull();
+    });
+
+    it("chooses the latest completed browser frame id, else latest", () => {
+      const items: ConversationItem[] = [
+        navigate("completed", "url: https://a.test\nframe: 3"),
+        {
+          kind: "tool",
+          id: "t2",
+          call: {
+            callId: "c2",
+            title: "browser_click",
+            kind: "fetch",
+            status: "completed",
+            locations: [],
+            content: [{ type: "text", text: "url: https://b.test\nframe: 9" }],
+          },
+        },
+      ];
+      expect(latestCompletedBrowserFrameId(items)).toBe(9);
+      expect(latestCompletedBrowserFrameId([navigate("in_progress", "")])).toBe("latest");
+    });
+
+    it("builds a browsing row while a browser tool is active", () => {
+      const items: ConversationItem[] = [
+        navigate("completed", "url: https://older.test\nframe: 2"),
+        navigate("in_progress", "url: https://active.test"),
+      ];
+      const row = buildBrowsingRow("web/fix-login", items);
+      expect(row).toEqual({
+        frameUrl: "/api/tasks/web%2Ffix-login/browser/frames/2",
+        label: "Browsing active.test…",
+      });
+      const view = buildHeadView({
+        session: { ...session(false), conversation: items },
+        taskAttention: null,
+        hasActivity: true,
+        activityAgeMs: 0,
+        connected: true,
+        handle: "web/fix-login",
+      });
+      expect(view.browsing).toEqual(row);
+    });
+
+    it("falls back to the most recent browser url when the active call has no host", () => {
+      const items: ConversationItem[] = [
+        navigate("completed", "url: https://example.com/docs\ntitle: Docs\nframe: 7"),
+        {
+          kind: "tool",
+          id: "t2",
+          call: {
+            callId: "c2",
+            title: "mcp__ajax_browser__browser_click",
+            kind: "fetch",
+            status: "in_progress",
+            locations: [],
+            content: [],
+          },
+        },
+      ];
+      const row = buildBrowsingRow("web/fix-login", items);
+      expect(row).toEqual({
+        frameUrl: "/api/tasks/web%2Ffix-login/browser/frames/7",
+        label: "Browsing example.com…",
+      });
+    });
+
+    it("shows Browsing… when no browser call in the conversation has a url", () => {
+      const items: ConversationItem[] = [
+        {
+          kind: "tool",
+          id: "t1",
+          call: {
+            callId: "c1",
+            title: "mcp__ajax_browser__browser_click",
+            kind: "fetch",
+            status: "in_progress",
+            locations: [],
+            content: [],
+          },
+        },
+      ];
+      expect(buildBrowsingRow("web/fix-login", items)).toEqual({
+        frameUrl: "/api/tasks/web%2Ffix-login/browser/frames/latest",
+        label: "Browsing…",
+      });
     });
   });
 });
