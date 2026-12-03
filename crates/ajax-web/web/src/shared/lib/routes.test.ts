@@ -6,6 +6,7 @@ import {
   taskHash,
   taskDiffHash,
   taskBrowserHash,
+  browserHash,
   settingsHash,
   sessionHash,
 } from "./routes";
@@ -18,6 +19,10 @@ describe("parseRoute", () => {
 
   it("parses the settings route", () => {
     expect(parseRoute("#/settings")).toEqual({ kind: "settings" });
+  });
+
+  it("parses the global browser route", () => {
+    expect(parseRoute("#/browser")).toEqual({ kind: "global-browser" });
   });
 
   it("parses session starter and orchestration routes", () => {
@@ -121,6 +126,7 @@ describe("browser route round-trip", () => {
 describe("route formatters", () => {
   it("formats hashes with encoding", () => {
     expect(dashboardHash()).toBe("#/");
+    expect(browserHash()).toBe("#/browser");
     expect(settingsHash()).toBe("#/settings");
     expect(projectHash("my repo")).toBe("#/p/my%20repo");
     expect(taskHash("web/fix-login")).toBe("#/t/web%2Ffix-login");

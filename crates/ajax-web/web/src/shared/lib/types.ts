@@ -15,6 +15,7 @@ export type RouteKind =
   | "task"
   | "diff"
   | "browser"
+  | "global-browser"
   | "settings"
   | "session"
   | "training";

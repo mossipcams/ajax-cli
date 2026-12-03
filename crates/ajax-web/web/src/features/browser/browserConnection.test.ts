@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connectTaskBrowser, type BrowserConnection } from "./browserConnection";
+import {
+  connectTaskBrowser,
+  GLOBAL_BROWSER_HANDLE,
+  type BrowserConnection,
+} from "./browserConnection";
 
 const renewBrowserSession = vi.fn<() => Promise<void>>();
 vi.mock("@/shared/lib/api", async (importOriginal) => {
@@ -60,6 +64,8 @@ describe("connectTaskBrowser", () => {
   let actionPayloads: unknown[] = [];
   let statuses: string[] = [];
   let lockPayloads: unknown[] = [];
+  let modePayloads: unknown[] = [];
+  let allTabsPayloads: unknown[] = [];
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -70,6 +76,8 @@ describe("connectTaskBrowser", () => {
     actionPayloads = [];
     statuses = [];
     lockPayloads = [];
+    modePayloads = [];
+    allTabsPayloads = [];
     renewBrowserSession.mockReset();
     renewBrowserSession.mockResolvedValue(undefined);
     vi.stubGlobal("WebSocket", MockWebSocket);
@@ -101,9 +109,24 @@ describe("connectTaskBrowser", () => {
       onStatus: (status) => statuses.push(status),
       onOpen: () => {},
       onLock: (holder) => lockPayloads.push(holder),
+      onMode: (mode, viewport) => modePayloads.push({ mode, viewport }),
+      onAllTabs: (tabs) => allTabsPayloads.push(tabs),
     });
     return connection;
   }
+
+  it("dials the global browser socket for the global handle", () => {
+    connection = connectTaskBrowser(GLOBAL_BROWSER_HANDLE, {
+      onFrame: () => {},
+      onTabs: () => {},
+      onViewport: () => {},
+      onAction: () => {},
+      onStatus: () => {},
+      onOpen: () => {},
+      onLock: () => {},
+    });
+    expect(latestSocket().url).toBe("wss://ajax.local/api/browser");
+  });
 
   it("sends hello on open with the given resize dimensions", () => {
     createConnection();
@@ -218,6 +241,50 @@ describe("connectTaskBrowser", () => {
     latestSocket().fire("message", { data: buf } as MessageEvent);
     expect(frames).toHaveLength(1);
     expect(frames[0]).toBe(buf);
+  });
+
+  it("parses mode and all_tabs messages", () => {
+    createConnection();
+    latestSocket().readyState = MockWebSocket.OPEN;
+    latestSocket().fire("open");
+    latestSocket().fire("message", {
+      data: JSON.stringify({ type: "mode", mode: "headless", viewport: "mobile" }),
+    } as MessageEvent);
+    latestSocket().fire("message", {
+      data: JSON.stringify({
+        type: "all_tabs",
+        tabs: [
+          {
+            id: "1",
+            url: "https://example.com",
+            title: "Ex",
+            active: true,
+            owner: GLOBAL_BROWSER_HANDLE,
+          },
+        ],
+      }),
+    } as MessageEvent);
+    expect(modePayloads).toEqual([{ mode: "headless", viewport: "mobile" }]);
+    expect(allTabsPayloads).toHaveLength(1);
+    expect(allTabsPayloads[0]).toEqual([
+      {
+        id: "1",
+        url: "https://example.com",
+        title: "Ex",
+        active: true,
+        owner: GLOBAL_BROWSER_HANDLE,
+      },
+    ]);
+  });
+
+  it("sends navigate when requested", () => {
+    createConnection();
+    latestSocket().readyState = MockWebSocket.OPEN;
+    latestSocket().fire("open");
+    connection.navigate("https://example.com");
+    expect(latestSocket().sent).toContainEqual(
+      JSON.stringify({ type: "navigate", url: "https://example.com" }),
+    );
   });
 
   it("ignores unknown JSON messages", () => {

@@ -42,6 +42,7 @@ import WorkspaceStack from "./routes/WorkspaceStack";
 import { usePageStackBelow, usePageStackBelowChrome } from "./routes/usePageStackBelow";
 import TaskWorkspaceRoute from "./routes/TaskWorkspaceRoute";
 import TaskBrowserRoute from "./routes/TaskBrowserRoute";
+import GlobalBrowserRoute from "./routes/GlobalBrowserRoute";
 import { isTaskStackRoute, isTaskWorkspaceRoute } from "./routes/taskRouteKinds";
 import { PULL_THRESHOLD } from "@/shared/gestures/pullToRefresh";
 import { useHashRoute } from "@/shared/hooks/useHashRoute";
@@ -539,6 +540,8 @@ function AppContent() {
       document.title = `${route.handle} — Ajax`;
     } else if (kind === "session") {
       document.title = "New session — Ajax";
+    } else if (kind === "global-browser") {
+      document.title = "Browser — Ajax";
     } else if (kind === "settings") {
       document.title = "Settings — Ajax";
     } else if (kind === "training") {
@@ -554,6 +557,7 @@ function AppContent() {
     const kind = route.kind;
     const contentReady =
       kind === "settings" ||
+      kind === "global-browser" ||
       kind === "training" ||
       (kind === "session" && (!route.handle || detail.status !== "loading")) ||
       (kind === "task" && detail.status !== "loading" && detail.data) ||
@@ -726,6 +730,14 @@ function AppContent() {
     const outletClassName = options.outletClassName;
     const surfaceKey = crossSlideSurfaceKey(activeRoute);
 
+    if (activeRoute.kind === "global-browser") {
+      return (
+        <GlobalBrowserRoute
+          key={surfaceKey}
+          outletClassName={outletClassName || undefined}
+          onBack={() => goBack(settingsHash())} />
+      );
+    }
     if (activeRoute.kind === "settings") {
       return (
         <section
@@ -794,7 +806,8 @@ function AppContent() {
           style={{ transform: pull.distance > 0 ? `translate3d(0px, ${pull.distance}px, 0px)` : undefined }}
         >
           <div
-            className={`pull-indicator${pull.dragging ? " is-pulling" : ""}${pull.distance >= PULL_THRESHOLD ? " armed" : ""}`}
+            className={`pull-indicator${pull.dragging ? " is-pulling" : ""}${
+              pull.distance >= PULL_THRESHOLD ? " armed" : ""}`}
             data-testid="pull-indicator"
             aria-hidden="true"
           >

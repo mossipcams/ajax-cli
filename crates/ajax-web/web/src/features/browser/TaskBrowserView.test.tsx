@@ -146,6 +146,15 @@ describe("TaskBrowserView", () => {
     expect(screen.getByTestId("browser-take-over")).toBeInTheDocument();
   });
 
+  it("shows Global browser in use when the global holder drives", () => {
+    render(<TaskBrowserView detail={detail()} />);
+    seedConnected();
+    act(() => paneOnLock?.({ kind: "user", handle: "@global" }));
+    expect(screen.getByTestId("browser-strip-label").textContent).toBe("Global browser in use");
+    expect(screen.getByTestId("browser-strip-dot")).toHaveClass("tone-muted");
+    expect(screen.getByTestId("browser-strip-dot")).not.toHaveClass("is-live");
+  });
+
   it("Take over and Release call the connection", () => {
     render(<TaskBrowserView detail={detail()} />);
     seedConnected();

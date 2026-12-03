@@ -31,6 +31,8 @@ describe("BrowserPane", () => {
     onAction: (kind: string, rect: unknown) => void;
     onStatus: (status: string) => void;
     onLock: (holder: unknown) => void;
+    onMode?: (mode: string, viewport: string) => void;
+    onAllTabs?: (tabs: unknown[]) => void;
     onOpen: () => void;
   };
 
@@ -247,6 +249,34 @@ describe("BrowserPane", () => {
     expect(text).toHaveBeenCalledTimes(1);
     expect(text).toHaveBeenCalledWith("a");
     expect(input.value).toBe("");
+  });
+
+  it("forwards onMode and onAllTabs callbacks", () => {
+    const onMode = vi.fn();
+    const onAllTabs = vi.fn();
+    render(<BrowserPane handle="@global" onModeChange={onMode} onAllTabsChange={onAllTabs} />);
+    act(() => connectionEvents.onMode?.("headed", "mobile"));
+    act(() =>
+      connectionEvents.onAllTabs?.([
+        {
+          id: "1",
+          url: "https://example.com",
+          title: "Ex",
+          active: true,
+          owner: "@global",
+        },
+      ]),
+    );
+    expect(onMode).toHaveBeenCalledWith("headed", "mobile");
+    expect(onAllTabs).toHaveBeenCalledWith([
+      {
+        id: "1",
+        url: "https://example.com",
+        title: "Ex",
+        active: true,
+        owner: "@global",
+      },
+    ]);
   });
 
   it("does not send tap when not driving", async () => {

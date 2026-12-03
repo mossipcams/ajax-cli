@@ -26,6 +26,12 @@ export interface BrowserActionRect {
 
 export type BrowserLockHolder = { kind: "agent" } | { kind: "user"; handle: string };
 
+export const GLOBAL_BROWSER_HANDLE = "@global";
+
+export interface BrowserAllTabInfo extends BrowserTabInfo {
+  owner: string;
+}
+
 interface BrowserConnectionEvents {
   onFrame(buf: ArrayBuffer): void;
   onTabs(tabs: BrowserTabInfo[]): void;
@@ -34,6 +40,8 @@ interface BrowserConnectionEvents {
   onStatus(status: BrowserConnectionStatus): void;
   onOpen(isReconnect: boolean): void;
   onLock(holder: BrowserLockHolder): void;
+  onMode?: (mode: string, viewport: string) => void;
+  onAllTabs?: (tabs: BrowserAllTabInfo[]) => void;
 }
 
 export interface BrowserConnection {
@@ -48,6 +56,7 @@ export interface BrowserConnection {
   text(text: string): void;
   key(key: string): void;
   switchTab(id: string): void;
+  navigate(url: string): void;
 }
 
 const RECONNECT_MAX_DELAY_MS = 15000;
@@ -56,6 +65,9 @@ const STABLE_OPEN_MS = 1000;
 
 function taskBrowserWebSocketUrl(handle: string): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  if (handle === GLOBAL_BROWSER_HANDLE) {
+    return `${protocol}//${window.location.host}/api/browser`;
+  }
   return `${protocol}//${window.location.host}/api/tasks/${encodeURIComponent(handle)}/browser`;
 }
 
@@ -106,6 +118,9 @@ export function connectTaskBrowser(
       rect?: BrowserActionRect | null;
       holder?: string;
       handle?: string;
+      mode?: string;
+      viewport?: string;
+      owner?: string;
     };
     try {
       payload = JSON.parse(text) as typeof payload;
@@ -130,6 +145,16 @@ export function connectTaskBrowser(
           ? payload.rect
           : null;
       events.onAction(payload.kind ?? "", rect);
+      return;
+    }
+    if (payload.type === "mode") {
+      if (typeof payload.mode === "string" && typeof payload.viewport === "string") {
+        events.onMode?.(payload.mode, payload.viewport);
+      }
+      return;
+    }
+    if (payload.type === "all_tabs" && Array.isArray(payload.tabs)) {
+      events.onAllTabs?.(payload.tabs as BrowserAllTabInfo[]);
       return;
     }
     if (payload.type === "lock") {
@@ -297,6 +322,9 @@ export function connectTaskBrowser(
     },
     switchTab(id: string) {
       sendJson({ type: "tab", id });
+    },
+    navigate(url: string) {
+      sendJson({ type: "navigate", url });
     },
   };
 }

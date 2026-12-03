@@ -42,6 +42,7 @@ export function parseRoute(hash: string): Route {
   const value = qIndex >= 0 ? raw.slice(0, qIndex) : raw;
   const query = qIndex >= 0 ? raw.slice(qIndex + 1) : "";
 
+  if (value === "#/browser") return { kind: "global-browser" };
   if (value === "#/settings") return { kind: "settings" };
   if (value === "#/training") return { kind: "training" };
   if (value === "#/session") return { kind: "session" };
@@ -86,6 +87,10 @@ export function parseRoute(hash: string): Route {
 
 export function dashboardHash(): string {
   return "#/";
+}
+
+export function browserHash(): string {
+  return "#/browser";
 }
 
 export function settingsHash(): string {

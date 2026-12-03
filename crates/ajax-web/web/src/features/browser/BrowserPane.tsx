@@ -9,6 +9,7 @@ import {
 import {
   connectTaskBrowser,
   type BrowserActionRect,
+  type BrowserAllTabInfo,
   type BrowserConnection,
   type BrowserConnectionStatus,
   type BrowserLockHolder,
@@ -56,6 +57,8 @@ interface Props {
   onTabsChange?: (tabs: BrowserTabInfo[]) => void;
   onStatusChange?: (status: BrowserConnectionStatus) => void;
   onLockChange?: (holder: BrowserLockHolder) => void;
+  onModeChange?: (mode: string, viewport: string) => void;
+  onAllTabsChange?: (tabs: BrowserAllTabInfo[]) => void;
   controlRef?: RefObject<BrowserConnection | null>;
   keyboardInputRef?: RefObject<HTMLInputElement | null>;
   driving?: boolean;
@@ -66,6 +69,8 @@ export default function BrowserPane({
   onTabsChange,
   onStatusChange,
   onLockChange,
+  onModeChange,
+  onAllTabsChange,
   controlRef,
   keyboardInputRef,
   driving = false,
@@ -80,10 +85,14 @@ export default function BrowserPane({
   const onTabsChangeRef = useRef(onTabsChange);
   const onStatusChangeRef = useRef(onStatusChange);
   const onLockChangeRef = useRef(onLockChange);
+  const onModeChangeRef = useRef(onModeChange);
+  const onAllTabsChangeRef = useRef(onAllTabsChange);
   const drivingRef = useRef(driving);
   onTabsChangeRef.current = onTabsChange;
   onStatusChangeRef.current = onStatusChange;
   onLockChangeRef.current = onLockChange;
+  onModeChangeRef.current = onModeChange;
+  onAllTabsChangeRef.current = onAllTabsChange;
   drivingRef.current = driving;
 
   const pointerRef = useRef<{
@@ -369,6 +378,12 @@ export default function BrowserPane({
       },
       onLock: (holder) => {
         onLockChangeRef.current?.(holder);
+      },
+      onMode: (mode, viewport) => {
+        onModeChangeRef.current?.(mode, viewport);
+      },
+      onAllTabs: (allTabs) => {
+        onAllTabsChangeRef.current?.(allTabs);
       },
       onOpen: () => {
         measureAndResize();
