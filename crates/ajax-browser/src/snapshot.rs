@@ -384,6 +384,7 @@ impl BrowserHub {
                     } else {
                         out.push_str(&format!("\n{}", diff.join("\n")));
                     }
+                    self.clear_stale(handle).await;
                     return Ok(out);
                 }
             }
@@ -397,6 +398,7 @@ impl BrowserHub {
         if extra > 0 {
             out.push_str(&format!("\n... truncated ({extra} more)"));
         }
+        self.clear_stale(handle).await;
         Ok(out)
     }
 

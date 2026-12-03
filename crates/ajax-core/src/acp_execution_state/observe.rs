@@ -8,8 +8,15 @@ impl AcpExecutionState {
     fn root_activity(&self) -> Option<ActivityKind> {
         match self.turn {
             RootTurnState::Failed(_) => return Some(ActivityKind::Failed),
-            RootTurnState::Settled | RootTurnState::Cancelled => return Some(ActivityKind::Done),
             RootTurnState::Idle | RootTurnState::Running => {}
+            RootTurnState::Settled | RootTurnState::Cancelled => {}
+        }
+        if self.turn != RootTurnState::Running && !self.help.is_empty() {
+            return Some(ActivityKind::WaitingInput);
+        }
+        match self.turn {
+            RootTurnState::Settled | RootTurnState::Cancelled => return Some(ActivityKind::Done),
+            _ => {}
         }
         if self
             .requests

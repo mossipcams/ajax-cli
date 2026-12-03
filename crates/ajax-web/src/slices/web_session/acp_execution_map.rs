@@ -29,8 +29,14 @@ pub(super) fn execution_event(
             },
         },
         SessionServerEvent::PermissionRequest { request_id, .. } => {
-            AcpExecutionEvent::PermissionRequested {
-                request_id: request_id.clone(),
+            if request_id.starts_with(super::BROWSER_HELP_REQUEST_PREFIX) {
+                AcpExecutionEvent::HelpRequested {
+                    request_id: request_id.clone(),
+                }
+            } else {
+                AcpExecutionEvent::PermissionRequested {
+                    request_id: request_id.clone(),
+                }
             }
         }
         SessionServerEvent::ElicitationRequest { request_id, .. } => {
@@ -188,6 +194,33 @@ mod tests {
             execution_event(e, false),
             AcpExecutionEvent::PermissionRequested {
                 request_id: "p1".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn browser_help_request_id_maps_to_help_requested() {
+        let e = event(SessionServerEvent::PermissionRequest {
+            request_id: "ajax-browser:help:1".into(),
+            title: None,
+            detail: None,
+        });
+        assert_eq!(
+            execution_event(e, false),
+            AcpExecutionEvent::HelpRequested {
+                request_id: "ajax-browser:help:1".to_string()
+            }
+        );
+
+        let e = event(SessionServerEvent::PermissionRequest {
+            request_id: "perm-1".into(),
+            title: None,
+            detail: None,
+        });
+        assert_eq!(
+            execution_event(e, false),
+            AcpExecutionEvent::PermissionRequested {
+                request_id: "perm-1".to_string()
             }
         );
     }

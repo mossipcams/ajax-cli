@@ -1,4 +1,4 @@
-use ajax_browser::{ActionKind, BrowserHub, LiveEvent, Rect, TabInfo};
+use ajax_browser::{ActionKind, BrowserHub, LiveEvent, LockHolder, Rect, TabInfo};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
@@ -87,6 +87,14 @@ fn action_message(kind: ActionKind, rect: Option<Rect>) -> String {
         json!({ "type": "action", "kind": kind, "rect": rect }),
         r#"{"type":"action","kind":"navigate","rect":null}"#,
     )
+}
+
+fn lock_message(holder: &LockHolder) -> String {
+    let value = match holder {
+        LockHolder::Agent => json!({ "type": "lock", "holder": "agent" }),
+        LockHolder::User(handle) => json!({ "type": "lock", "holder": "user", "handle": handle }),
+    };
+    event_text(value, r#"{"type":"lock","holder":"agent"}"#)
 }
 
 fn task_registered<C, B>(state: &WebAppState<C, B>, handle: &str) -> bool
@@ -287,6 +295,12 @@ async fn bridge_browser_socket(mut socket: WebSocket, hub: BrowserHub, handle: S
                             break;
                         }
                     }
+                    Some(LiveEvent::Lock(holder)) => {
+                        let text = lock_message(&holder);
+                        if socket.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
                     None => break,
                 }
             }
@@ -348,5 +362,19 @@ mod tests {
         let navigate: Value =
             serde_json::from_str(&action_message(ActionKind::Navigate, None)).unwrap();
         assert!(navigate["rect"].is_null());
+    }
+
+    #[test]
+    fn lock_message_shapes() {
+        let agent: Value = serde_json::from_str(&lock_message(&LockHolder::Agent)).unwrap();
+        assert_eq!(agent["type"], "lock");
+        assert_eq!(agent["holder"], "agent");
+        assert!(agent.get("handle").is_none());
+
+        let user: Value =
+            serde_json::from_str(&lock_message(&LockHolder::User("task-1".to_string()))).unwrap();
+        assert_eq!(user["type"], "lock");
+        assert_eq!(user["holder"], "user");
+        assert_eq!(user["handle"], "task-1");
     }
 }

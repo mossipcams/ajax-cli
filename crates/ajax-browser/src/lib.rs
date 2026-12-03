@@ -11,7 +11,9 @@ use tracing::debug;
 mod actions;
 mod chrome;
 mod frames;
+mod input;
 mod live;
+mod lock;
 mod mcp;
 mod snapshot;
 mod tabs;
@@ -20,6 +22,7 @@ mod token;
 pub use actions::PageState;
 pub use chrome::apply_user_agent;
 pub use live::{LiveEvent, LiveView};
+pub use lock::LockHolder;
 pub use mcp::serve_mcp;
 pub use tabs::{TabId, TabInfo};
 pub use token::McpTokens;
@@ -50,6 +53,9 @@ pub enum HubEvent {
         handle: String,
         kind: ActionKind,
         rect: Option<Rect>,
+    },
+    Lock {
+        holder: LockHolder,
     },
 }
 
@@ -83,6 +89,10 @@ pub enum BrowserError {
     NotYourTab,
     UnknownRef,
     UnsupportedKey(String),
+    UserHasControl,
+    StaleSnapshot,
+    NotLockHolder,
+    NoActiveTab,
 }
 
 impl std::fmt::Display for BrowserError {
@@ -99,6 +109,12 @@ impl std::fmt::Display for BrowserError {
             BrowserError::NotYourTab => write!(f, "tab does not belong to this task"),
             BrowserError::UnknownRef => write!(f, "unknown ref; call browser_snapshot"),
             BrowserError::UnsupportedKey(key) => write!(f, "unsupported key: {key}"),
+            BrowserError::UserHasControl => write!(f, "{}", lock::USER_HAS_CONTROL),
+            BrowserError::StaleSnapshot => write!(f, "{}", lock::STALE_SNAPSHOT),
+            BrowserError::NotLockHolder => {
+                write!(f, "this task does not hold the browser lock")
+            }
+            BrowserError::NoActiveTab => write!(f, "no active tab for this task"),
         }
     }
 }
@@ -115,6 +131,7 @@ struct Inner {
     events: tokio::sync::broadcast::Sender<HubEvent>,
     live_slots: std::sync::Mutex<HashMap<String, LiveSlot>>,
     frames: frames::FrameStore,
+    lock: lock::LockState,
 }
 
 struct LiveSlot {
@@ -157,6 +174,7 @@ impl BrowserHub {
                 },
                 live_slots: std::sync::Mutex::new(HashMap::new()),
                 frames: frames::FrameStore::default(),
+                lock: lock::LockState::default(),
             }),
         })
     }
@@ -373,6 +391,7 @@ impl BrowserHub {
     }
 
     pub async fn open_tab(&self, handle: &str, url: &str) -> Result<TabId, BrowserError> {
+        self.require_agent_action(handle).await?;
         let browser = self.browser().await?;
         let page = self.open_page(&browser, url).await?;
         let id = TabId(page.target_id().inner().clone());
@@ -393,6 +412,7 @@ impl BrowserHub {
     }
 
     pub async fn close_tab(&self, handle: &str, tab: TabId) -> Result<(), BrowserError> {
+        self.require_agent_action(handle).await?;
         self.require_owned(handle, &tab).await?;
         let browser = self.browser().await?;
         if let Ok(page) = browser
@@ -413,6 +433,7 @@ impl BrowserHub {
     }
 
     pub async fn activate_tab(&self, handle: &str, tab: TabId) -> Result<(), BrowserError> {
+        self.require_agent_action(handle).await?;
         self.require_owned(handle, &tab).await?;
         self.browser().await?;
         {
