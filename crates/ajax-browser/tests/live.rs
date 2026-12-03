@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use ajax_browser::{BrowserConfig, BrowserHub, LiveEvent};
+use ajax_browser::{BrowserConfig, BrowserHub, LiveEvent, LockHolder};
 
 struct TestServer {
     addr: std::net::SocketAddr,
@@ -228,6 +228,8 @@ async fn no_tabs_does_not_launch_chrome() {
     let hub = BrowserHub::new(config).await.unwrap();
 
     let mut live = hub.live("empty-handle", 390, 844).await.unwrap();
+    let ev = wait_event(&mut live, 2).await;
+    assert_eq!(ev, Some(LiveEvent::Lock(LockHolder::Agent)));
     let ev = wait_event(&mut live, 2).await;
     assert_eq!(ev, Some(LiveEvent::Tabs(vec![])));
     assert!(hub.chrome_pid().await.is_none());

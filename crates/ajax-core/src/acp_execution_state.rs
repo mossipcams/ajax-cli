@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use crate::agent_status::ActivityKind;
@@ -77,6 +77,9 @@ pub enum AcpExecutionEvent {
     InputRequested {
         request_id: String,
     },
+    HelpRequested {
+        request_id: String,
+    },
     RequestResolved {
         request_id: String,
     },
@@ -122,6 +125,7 @@ pub struct AcpExecutionState {
     provider_state: Option<ProviderState>,
     tools: BTreeMap<String, ToolCall>,
     requests: BTreeMap<String, ActivityKind>,
+    help: BTreeSet<String>,
     children: BTreeMap<String, ChildRun>,
     last_activity_at: Option<SystemTime>,
 }
@@ -163,7 +167,11 @@ impl AcpExecutionState {
             InputRequested { request_id } => {
                 self.requests.insert(request_id, ActivityKind::WaitingInput);
             }
+            HelpRequested { request_id } => {
+                self.help.insert(request_id);
+            }
             RequestResolved { request_id } => {
+                self.help.remove(&request_id);
                 if self.requests.remove(&request_id).is_some() {
                     self.provider_state = None;
                     if self.turn == RootTurnState::Idle {
@@ -431,6 +439,85 @@ mod tests {
                 assert!(state.children.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn help_survives_turn_end_and_prompt_acceptance() {
+        let mut state = running();
+        state.apply(
+            AcpExecutionEvent::HelpRequested {
+                request_id: "ajax-browser:help:1".into(),
+            },
+            now(),
+        );
+        assert!(state.help.contains("ajax-browser:help:1"));
+        state.apply(AcpExecutionEvent::TurnEnded, now());
+        assert!(state.help.contains("ajax-browser:help:1"));
+        state.apply(AcpExecutionEvent::PromptAccepted, now());
+        assert!(state.help.contains("ajax-browser:help:1"));
+    }
+
+    #[test]
+    fn help_pending_after_turn_end_keeps_waiting_input_then_done() {
+        let mut state = running();
+        state.apply(
+            AcpExecutionEvent::HelpRequested {
+                request_id: "ajax-browser:help:1".into(),
+            },
+            now(),
+        );
+        state.apply(AcpExecutionEvent::TurnEnded, now());
+        assert_eq!(kind(&state), Some(ActivityKind::WaitingInput));
+        state.apply(
+            AcpExecutionEvent::RequestResolved {
+                request_id: "ajax-browser:help:1".into(),
+            },
+            now(),
+        );
+        assert_eq!(kind(&state), Some(ActivityKind::Done));
+    }
+
+    #[test]
+    fn help_is_ignored_while_running() {
+        let mut state = running();
+        state.apply(
+            AcpExecutionEvent::HelpRequested {
+                request_id: "ajax-browser:help:1".into(),
+            },
+            now(),
+        );
+        assert_eq!(kind(&state), Some(ActivityKind::Working));
+    }
+
+    #[test]
+    fn failed_turn_reports_failed_even_with_pending_help() {
+        let mut state = running();
+        state.apply(
+            AcpExecutionEvent::HelpRequested {
+                request_id: "ajax-browser:help:1".into(),
+            },
+            now(),
+        );
+        state.apply(AcpExecutionEvent::TurnFailed, now());
+        assert_eq!(kind(&state), Some(ActivityKind::Failed));
+    }
+
+    #[test]
+    fn resolving_help_while_idle_does_not_set_running() {
+        let mut state = AcpExecutionState::default();
+        state.apply(
+            AcpExecutionEvent::HelpRequested {
+                request_id: "ajax-browser:help:1".into(),
+            },
+            now(),
+        );
+        state.apply(
+            AcpExecutionEvent::RequestResolved {
+                request_id: "ajax-browser:help:1".into(),
+            },
+            now(),
+        );
+        assert_eq!(state.turn(), RootTurnState::Idle);
     }
 
     #[test]

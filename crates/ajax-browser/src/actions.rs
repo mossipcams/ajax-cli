@@ -3,10 +3,7 @@
 use std::time::Duration;
 
 use chromey::cdp::browser_protocol::dom::{GetBoxModelParams, ScrollIntoViewIfNeededParams};
-use chromey::cdp::browser_protocol::input::{
-    DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventType,
-    InsertTextParams, MouseButton,
-};
+use chromey::cdp::browser_protocol::input::{DispatchKeyEventParams, DispatchKeyEventType};
 use chromey::cdp::browser_protocol::page::{CaptureScreenshotFormat, CaptureScreenshotParams};
 
 use crate::{best_effort_title, connect_err, ActionKind, BrowserError, BrowserHub, Rect};
@@ -22,15 +19,15 @@ pub struct PageState {
     pub title: String,
 }
 
-struct KeySpec {
-    key: String,
-    code: String,
-    wvk: i64,
-    modifiers: i64,
-    text: Option<String>,
+pub(crate) struct KeySpec {
+    pub key: String,
+    pub code: String,
+    pub wvk: i64,
+    pub modifiers: i64,
+    pub text: Option<String>,
 }
 
-fn parse_key(raw: &str) -> Result<KeySpec, BrowserError> {
+pub(crate) fn parse_key(raw: &str) -> Result<KeySpec, BrowserError> {
     let mut modifiers = 0i64;
     let mut rest = raw;
     loop {
@@ -117,7 +114,7 @@ fn parse_key(raw: &str) -> Result<KeySpec, BrowserError> {
     })
 }
 
-fn connect_err_str(err: impl std::fmt::Display) -> BrowserError {
+pub(crate) fn connect_err_str(err: impl std::fmt::Display) -> BrowserError {
     BrowserError::Connect(err.to_string())
 }
 
@@ -161,6 +158,7 @@ fn content_box_rect(val: &[f64]) -> Result<Rect, BrowserError> {
 
 impl BrowserHub {
     pub async fn navigate(&self, handle: &str, url: &str) -> Result<PageState, BrowserError> {
+        self.require_agent_action(handle).await?;
         let page = self.active_page(handle).await?;
         page.goto(url).await.map_err(connect_err)?;
         let state = self.settle(&page).await?;
@@ -170,6 +168,7 @@ impl BrowserHub {
     }
 
     pub async fn click(&self, handle: &str, r: &str) -> Result<PageState, BrowserError> {
+        self.require_agent_action(handle).await?;
         let page = self.active_page(handle).await?;
         let backend = self.resolve_ref(handle, r).await?;
         let rect = Self::click_backend(&page, *backend.inner()).await?;
@@ -179,6 +178,7 @@ impl BrowserHub {
     }
 
     pub async fn fill(&self, handle: &str, r: &str, text: &str) -> Result<PageState, BrowserError> {
+        self.require_agent_action(handle).await?;
         let page = self.active_page(handle).await?;
         let backend = self.resolve_ref(handle, r).await?;
         let rect = Self::click_backend(&page, *backend.inner()).await?;
@@ -218,11 +218,7 @@ impl BrowserHub {
                 .map_err(connect_err_str)?;
             page.execute(up).await.map_err(connect_err)?;
         } else {
-            let params = InsertTextParams::builder()
-                .text(text)
-                .build()
-                .map_err(connect_err_str)?;
-            page.execute(params).await.map_err(connect_err)?;
+            super::input::insert_text(&page, text).await?;
         }
         let state = self.settle(&page).await?;
         self.emit_action(handle, ActionKind::Fill, Some(rect));
@@ -230,26 +226,20 @@ impl BrowserHub {
     }
 
     pub async fn press(&self, handle: &str, key: &str) -> Result<PageState, BrowserError> {
+        self.require_agent_action(handle).await?;
         let spec = parse_key(key)?;
         let page = self.active_page(handle).await?;
-        self.dispatch_key(&page, &spec).await?;
+        super::input::dispatch_key(&page, &spec).await?;
         let state = self.settle(&page).await?;
         self.emit_action(handle, ActionKind::Press, None);
         Ok(state)
     }
 
     pub async fn scroll(&self, handle: &str, dx: f64, dy: f64) -> Result<PageState, BrowserError> {
+        self.require_agent_action(handle).await?;
         let page = self.active_page(handle).await?;
         let (width, height) = Self::viewport_size(&page).await;
-        let params = DispatchMouseEventParams::builder()
-            .r#type(DispatchMouseEventType::MouseWheel)
-            .x(width / 2.0)
-            .y(height / 2.0)
-            .delta_x(dx)
-            .delta_y(dy)
-            .build()
-            .map_err(connect_err_str)?;
-        page.execute(params).await.map_err(connect_err)?;
+        super::input::wheel_at(&page, width / 2.0, height / 2.0, dx, dy).await?;
         let state = self.settle(&page).await?;
         self.emit_action(handle, ActionKind::Scroll, None);
         Ok(state)
@@ -329,68 +319,7 @@ impl BrowserHub {
         let n = (val.len() / 2) as f64;
         cx /= n;
         cy /= n;
-        let move_params = DispatchMouseEventParams::builder()
-            .r#type(DispatchMouseEventType::MouseMoved)
-            .x(cx)
-            .y(cy)
-            .build()
-            .map_err(connect_err_str)?;
-        page.execute(move_params).await.map_err(connect_err)?;
-        let pressed = DispatchMouseEventParams::builder()
-            .r#type(DispatchMouseEventType::MousePressed)
-            .x(cx)
-            .y(cy)
-            .button(MouseButton::Left)
-            .buttons(1)
-            .click_count(1)
-            .build()
-            .map_err(connect_err_str)?;
-        page.execute(pressed).await.map_err(connect_err)?;
-        let released = DispatchMouseEventParams::builder()
-            .r#type(DispatchMouseEventType::MouseReleased)
-            .x(cx)
-            .y(cy)
-            .button(MouseButton::Left)
-            .buttons(0)
-            .click_count(1)
-            .build()
-            .map_err(connect_err_str)?;
-        page.execute(released).await.map_err(connect_err)?;
+        super::input::tap_at(page, cx, cy).await?;
         Ok(rect)
-    }
-
-    async fn dispatch_key(
-        &self,
-        page: &chromey::page::Page,
-        spec: &KeySpec,
-    ) -> Result<(), BrowserError> {
-        let event_type = if spec.text.is_some() {
-            DispatchKeyEventType::KeyDown
-        } else {
-            DispatchKeyEventType::RawKeyDown
-        };
-        let mut down = DispatchKeyEventParams::builder()
-            .r#type(event_type)
-            .key(spec.key.clone())
-            .code(spec.code.clone())
-            .windows_virtual_key_code(spec.wvk)
-            .native_virtual_key_code(spec.wvk)
-            .modifiers(spec.modifiers);
-        if let Some(text) = &spec.text {
-            down = down.text(text.clone());
-        }
-        let down = down.build().map_err(connect_err_str)?;
-        page.execute(down).await.map_err(connect_err)?;
-        let up = DispatchKeyEventParams::builder()
-            .r#type(DispatchKeyEventType::KeyUp)
-            .key(spec.key.clone())
-            .code(spec.code.clone())
-            .windows_virtual_key_code(spec.wvk)
-            .native_virtual_key_code(spec.wvk)
-            .modifiers(spec.modifiers)
-            .build()
-            .map_err(connect_err_str)?;
-        page.execute(up).await.map_err(connect_err)?;
-        Ok(())
     }
 }

@@ -12,7 +12,7 @@ use chromey::cdp::browser_protocol::page::{
     StopScreencastParams,
 };
 
-use crate::{ActionKind, BrowserError, BrowserHub, HubEvent, LiveSlot, Rect, TabInfo};
+use crate::{ActionKind, BrowserError, BrowserHub, HubEvent, LiveSlot, LockHolder, Rect, TabInfo};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LiveEvent {
@@ -26,6 +26,7 @@ pub enum LiveEvent {
         kind: ActionKind,
         rect: Option<Rect>,
     },
+    Lock(LockHolder),
 }
 
 enum LiveCmd {
@@ -197,6 +198,12 @@ async fn live_task(p: LiveTaskParams) {
     let mut screencast: Option<ScreencastSession> = None;
     let mut awaiting_ack = false;
 
+    let holder = hub.lock().await;
+    if !send(&event_tx, &hub, &handle, gen, LiveEvent::Lock(holder)).await {
+        hub.clear_live_task(&handle, gen);
+        return;
+    }
+
     if !hub.has_tabs(&handle).await {
         if !send(&event_tx, &hub, &handle, gen, LiveEvent::Tabs(vec![])).await {
             hub.clear_live_task(&handle, gen);
@@ -262,6 +269,11 @@ async fn live_task(p: LiveTaskParams) {
                         )
                         .await
                         {
+                            break;
+                        }
+                    }
+                    Ok(HubEvent::Lock { holder }) => {
+                        if !send(&event_tx, &hub, &handle, gen, LiveEvent::Lock(holder)).await {
                             break;
                         }
                     }

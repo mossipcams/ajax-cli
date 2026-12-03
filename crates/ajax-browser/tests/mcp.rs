@@ -478,3 +478,51 @@ async fn mcp_full_flow() {
         "block was {block}"
     );
 }
+
+#[tokio::test]
+#[ignore]
+async fn mcp_click_blocked_while_user_drives() {
+    let base = scratch_dir();
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let config = BrowserConfig {
+        chrome_path: Some(PathBuf::from(env_chrome())),
+        profile_dir: base.join("profile"),
+        extra_args: vec!["--no-sandbox".to_string()],
+        tabs_file: Some(base.join("tabs.json")),
+    };
+    let hub = BrowserHub::new(config).await.unwrap();
+    let page_server = TestServer::start().await;
+    hub.open_tab("task-a", &page_server.url()).await.unwrap();
+    hub.take("task-a").await;
+
+    let (managed, _) = spawn_mcp(hub.clone()).await;
+    let status = initialize(managed.addr).await;
+    assert!(status == 202 || status == 200);
+
+    let (_status, json) = call_tool(
+        managed.addr,
+        "token-a",
+        20,
+        "browser_click",
+        serde_json::json!({"ref": "e1"}),
+    )
+    .await;
+    let result = json
+        .and_then(|value| value.get("result").cloned())
+        .unwrap_or(serde_json::Value::Null);
+    let text = result
+        .get("content")
+        .and_then(|content| content.as_array())
+        .and_then(|content| content.first())
+        .and_then(|block| block.get("text"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_string();
+    assert_eq!(
+        text,
+        "user has control of the browser. Stop and end your turn; you will get a message when they are done."
+    );
+
+    std::fs::remove_dir_all(&base).ok();
+}

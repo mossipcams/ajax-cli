@@ -72,6 +72,8 @@ use crate::adapters::web_session_acp::is_unspecified_model;
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
+pub(crate) const BROWSER_HELP_REQUEST_PREFIX: &str = "ajax-browser:";
+
 pub(crate) type PersistSessionModel = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 pub(crate) type ReportSessionActivity = Arc<dyn Fn(&str, SessionActivity) -> bool + Send + Sync>;
 

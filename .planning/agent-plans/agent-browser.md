@@ -218,10 +218,95 @@ Phase 2 slices:
 - [x] 2g web ToolCard thumbnails + activity summary
 - [x] 2h docs (web-cockpit.md, DESIGN.md browser pane note)
 
+## Phase 3 contract (takeover + help; delegates read this)
+
+Defaults taken without asking (flag in the review): the takeover lock is one
+per browser as specified (while the user drives any task's tab, every agent's
+action tools fail fast); "Switch to headed" on help asks waits for P4 because
+headed mode does not exist yet (needs_headed is shown in the ask's detail).
+
+ajax-browser:
+- Lock: `LockHolder { Agent, User(handle) }`, one per hub, initially Agent.
+  `take(handle)` sets `User(handle)` (taking from another task marks that task
+  stale); `release(handle) -> bool` only when that handle holds it, then Agent
+  and the handle is marked stale. `lock() -> LockHolder`. Every change emits
+  `HubEvent::Lock`; live views forward `LiveEvent::Lock(LockHolder)` and send
+  the current holder when they start.
+- Fail fast: navigate, click, fill, press, scroll and tabs open/close/switch
+  return `user has control of the browser. Stop and end your turn; you will
+  get a message when they are done.` while the holder is User. Snapshot,
+  screenshot and tabs list stay allowed.
+- Re-snapshot: while a handle is stale those same action tools return `The
+  user changed the page. Call browser_snapshot first.`; a successful
+  browser_snapshot clears stale.
+- User input (only when `User(handle)` holds the lock, else an error), to the
+  handle's active tab with real CDP input: `user_tap(handle, x, y)` (mouse
+  press+release at viewport CSS px), `user_scroll(handle, x, y, dx, dy)`
+  (mouseWheel), `user_text(handle, text)` (Input.insertText), `user_key(handle,
+  key)` (same key names as browser_press), `user_switch_tab(handle, tab_id)`.
+- `browser_request_help {reason, needs_headed?}`: calls a `Help` callback
+  passed to `serve_mcp` (ajax-browser still depends on no Ajax crate) and
+  returns `Asked the user for help. End your turn now; you will get a message
+  when they are done.` (error text if the callback fails).
+
+ajax-core: new `AcpExecutionEvent::HelpRequested { request_id }`. Help ids are
+kept apart from permission/elicitation requests: RequestResolved removes them;
+PromptAccepted/TurnEnded/Failed/Cancelled do NOT clear them. Observe: Failed
+wins; while the turn is Running the existing order applies; when the turn is
+Idle/Settled/Cancelled and a help id is pending the status is WaitingInput
+("Waiting for input", Needs input on the dashboard).
+
+ajax-web:
+- Prefix `ajax-browser:` (one constant in slices/web_session). Help injection:
+  a production `TaskSessionDirectory::inject_help(handle, title, detail) ->
+  Result<String, String>` appends `PermissionRequest { request_id:
+  "ajax-browser:help:<nanos>", title: "Help in the browser", detail: reason
+  (+ " · needs a visible browser" when needs_headed) }` through append_to_log.
+  `acp_execution_map` maps prefixed PermissionRequest to HelpRequested.
+- Answer: `task_session_answers::answer_permission` handles prefixed ids
+  without the harness: append `PermissionResolved` and return Ok. After Ok,
+  the runtime hook (installed by runtime/browser.rs, no slice -> runtime
+  import) runs: approved -> `hub.take(handle)` and remember help_active for
+  the handle; rejected -> queue the prompt `The user declined the browser help
+  request. Continue without it, or end your turn.`
+- Release with help_active -> queue `The user finished in the browser and
+  released control. Call browser_snapshot, then continue.` Prompts go through
+  the TaskSession FIFO with the CI delivery path (acquire, submit_prompt_with_id,
+  release), client ids `browser-help:<handle>:<nanos>`.
+- Browser socket client messages: `take`, `release`, `tap {x,y}`, `scroll
+  {x,y,dx,dy}` (client coalesces per frame), `text {text}`, `key {key}`, `tab
+  {id}`; coordinates are viewport CSS px. Server adds `{"type":"lock",
+  "holder":"agent"}` / `{"type":"lock","holder":"user","handle":<h>}`.
+  Input errors are ignored (logged), never close the socket.
+
+Frontend:
+- Strip: `Agent driving · <host>` + `Take over` (blue live dot) or `You're
+  driving` + `Release` (neutral ink, no hue); when another task holds the
+  lock: `<handle> is driving` + Take over. Tab switcher (select of this task's
+  tabs) when >1 tab, enabled only while driving.
+- While driving: tap on canvas -> `tap` at `(cssX - offsetX) / scale`;
+  one-finger drag -> `scroll` coalesced per rAF; a `Keyboard` button focuses a
+  hidden 16px input (iOS keyboard); `input` events send `text`, Enter/
+  Backspace/Tab/arrows send `key`. Keyboard-open collapses chrome like the
+  terminal (`html.keyboard-open` rules in browser.css).
+- Head: a permission whose requestId starts with `ajax-browser:` renders
+  PermissionPanel with `Open browser` (approve, then navigate to
+  `#/t/<h>/browser`) and `Not now` (reject). The reducer's turn_end must not
+  clear a pending `ajax-browser:` decision. Amber (waiting tone) as today.
+
+Phase 3 slices:
+- [x] 3a ajax-browser lock, fail-fast, stale, user input + Chrome tests
+- [x] 3b ajax-core HelpRequested + ajax-web acp_execution_map mapping + tests
+- [ ] 3c ajax-browser browser_request_help + ajax-web inject_help, answer
+      intercept, hook, prompts, socket input/lock messages + tests
+- [ ] 3d web: connection input + lock, pane input, strip, keyboard, head
+      Open browser, reducer turn_end, vitest + Playwright e2e
+- [ ] 3e docs (web-cockpit.md, DESIGN.md driving state)
+
 ## Phases
 
 - [x] P1 ajax-browser core + MCP, headless only (PRs #1737-#1740, open)
-- [ ] P2 read-only live view (PR 2)
+- [x] P2 read-only live view (PRs #1742-#1745, open)
 - [ ] P3 takeover + help requests (PR 3)
 - [ ] P4 headed mode + global browser + Settings (PR 4)
 
