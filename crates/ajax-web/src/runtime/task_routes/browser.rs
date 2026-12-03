@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::adapters::http::{json_value_response, text_axum_response};
 use crate::runtime::bridge::RuntimeBridge;
-use crate::runtime::browser::browser_hub;
+use crate::runtime::browser::{browser_hub, user_released};
 use crate::runtime::state::WebAppState;
 use ajax_core::{adapters::CommandRunner, registry::Registry};
 
@@ -51,6 +51,100 @@ fn parse_ack(text: &str) -> bool {
                 .map(|t| t == "ack")
         })
         .unwrap_or(false)
+}
+
+#[derive(Debug, PartialEq)]
+enum ClientInput {
+    Take,
+    Release,
+    Tap { x: f64, y: f64 },
+    Scroll { x: f64, y: f64, dx: f64, dy: f64 },
+    Text { text: String },
+    Key { key: String },
+    Tab { id: String },
+}
+
+fn finite_f64(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|n| n.is_finite())
+}
+
+fn finite_coord_pair(value: &Value, x_key: &str, y_key: &str) -> Option<(f64, f64)> {
+    Some((
+        finite_f64(value.get(x_key)?)?,
+        finite_f64(value.get(y_key)?)?,
+    ))
+}
+
+fn parse_client_message(text: &str) -> Option<ClientInput> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    match value.get("type")?.as_str()? {
+        "take" => Some(ClientInput::Take),
+        "release" => Some(ClientInput::Release),
+        "tap" => {
+            let (x, y) = finite_coord_pair(&value, "x", "y")?;
+            Some(ClientInput::Tap { x, y })
+        }
+        "scroll" => {
+            let x = finite_f64(value.get("x")?)?;
+            let y = finite_f64(value.get("y")?)?;
+            let dx = finite_f64(value.get("dx")?)?;
+            let dy = finite_f64(value.get("dy")?)?;
+            Some(ClientInput::Scroll { x, y, dx, dy })
+        }
+        "text" => {
+            let text = value.get("text")?.as_str()?.to_string();
+            Some(ClientInput::Text { text })
+        }
+        "key" => {
+            let key = value.get("key")?.as_str()?.to_string();
+            Some(ClientInput::Key { key })
+        }
+        "tab" => {
+            let id = value
+                .get("id")
+                .or_else(|| value.get("tab"))
+                .and_then(Value::as_str)?
+                .to_string();
+            Some(ClientInput::Tab { id })
+        }
+        _ => None,
+    }
+}
+
+async fn handle_client_input(hub: &BrowserHub, handle: &str, input: ClientInput) {
+    match input {
+        ClientInput::Take => hub.take(handle).await,
+        ClientInput::Release => {
+            if hub.release(handle).await {
+                user_released(handle).await;
+            }
+        }
+        ClientInput::Tap { x, y } => {
+            if let Err(error) = hub.user_tap(handle, x, y).await {
+                tracing::debug!(handle = %handle, error = %error, "browser tap rejected");
+            }
+        }
+        ClientInput::Scroll { x, y, dx, dy } => {
+            if let Err(error) = hub.user_scroll(handle, x, y, dx, dy).await {
+                tracing::debug!(handle = %handle, error = %error, "browser scroll rejected");
+            }
+        }
+        ClientInput::Text { text } => {
+            if let Err(error) = hub.user_text(handle, &text).await {
+                tracing::debug!(handle = %handle, error = %error, "browser text rejected");
+            }
+        }
+        ClientInput::Key { key } => {
+            if let Err(error) = hub.user_key(handle, &key).await {
+                tracing::debug!(handle = %handle, error = %error, "browser key rejected");
+            }
+        }
+        ClientInput::Tab { id } => {
+            if let Err(error) = hub.user_switch_tab(handle, &id).await {
+                tracing::warn!(handle = %handle, error = %error, "browser tab switch rejected");
+            }
+        }
+    }
 }
 
 fn event_text(value: Value, fallback: &str) -> String {
@@ -257,6 +351,10 @@ async fn bridge_browser_socket(mut socket: WebSocket, hub: BrowserHub, handle: S
                             last_viewport = None;
                         } else if parse_ack(&text) {
                             live.ack().await;
+                        } else if let Some(input) = parse_client_message(&text) {
+                            handle_client_input(&hub, &handle, input).await;
+                        } else {
+                            tracing::debug!(handle = %handle, message = %text, "browser socket ignored message");
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => break,
@@ -362,6 +460,64 @@ mod tests {
         let navigate: Value =
             serde_json::from_str(&action_message(ActionKind::Navigate, None)).unwrap();
         assert!(navigate["rect"].is_null());
+    }
+
+    #[test]
+    fn client_input_parsing() {
+        assert_eq!(
+            parse_client_message(r#"{"type":"take"}"#),
+            Some(ClientInput::Take)
+        );
+        assert_eq!(
+            parse_client_message(r#"{"type":"release"}"#),
+            Some(ClientInput::Release)
+        );
+        assert_eq!(
+            parse_client_message(r#"{"type":"tap","x":10.5,"y":20.25}"#),
+            Some(ClientInput::Tap { x: 10.5, y: 20.25 })
+        );
+        assert_eq!(
+            parse_client_message(r#"{"type":"scroll","x":1.0,"y":2.0,"dx":0.0,"dy":-3.5}"#),
+            Some(ClientInput::Scroll {
+                x: 1.0,
+                y: 2.0,
+                dx: 0.0,
+                dy: -3.5
+            })
+        );
+        assert_eq!(
+            parse_client_message(r#"{"type":"text","text":"hello"}"#),
+            Some(ClientInput::Text {
+                text: "hello".to_string()
+            })
+        );
+        assert_eq!(
+            parse_client_message(r#"{"type":"key","key":"Enter"}"#),
+            Some(ClientInput::Key {
+                key: "Enter".to_string()
+            })
+        );
+        assert_eq!(
+            parse_client_message(r#"{"type":"tab","id":"tab-1"}"#),
+            Some(ClientInput::Tab {
+                id: "tab-1".to_string()
+            })
+        );
+        assert_eq!(
+            parse_client_message(r#"{"type":"tab","tab":"tab-2"}"#),
+            Some(ClientInput::Tab {
+                id: "tab-2".to_string()
+            })
+        );
+        assert!(parse_client_message(r#"{"type":"tap","x":1.0}"#).is_none());
+        assert!(parse_client_message(r#"{"type":"scroll","x":1.0,"y":2.0,"dx":0.0}"#).is_none());
+        assert!(parse_client_message(r#"{"type":"text"}"#).is_none());
+        assert!(parse_client_message(r#"{"type":"key"}"#).is_none());
+        assert!(parse_client_message(r#"{"type":"tab"}"#).is_none());
+        assert!(parse_client_message(r#"{"type":"tap","x":"bad","y":1.0}"#).is_none());
+        assert!(parse_client_message(r#"{"type":"tap","x":null,"y":1.0}"#).is_none());
+        assert!(parse_client_message(r#"{"type":"nope"}"#).is_none());
+        assert!(parse_client_message("not json").is_none());
     }
 
     #[test]

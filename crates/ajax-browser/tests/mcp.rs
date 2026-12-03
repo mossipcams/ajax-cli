@@ -1,9 +1,9 @@
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use ajax_browser::{serve_mcp, BrowserConfig, BrowserHub};
+use ajax_browser::{serve_mcp, BrowserConfig, BrowserHub, Help};
 
 type Resolve = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
@@ -95,7 +95,15 @@ impl Drop for Managed {
     }
 }
 
+fn noop_help() -> Help {
+    Arc::new(|_handle, _reason, _needs_headed| Box::pin(async { Ok(()) }))
+}
+
 async fn spawn_mcp(hub: BrowserHub) -> (Managed, Resolve) {
+    spawn_mcp_with_help(hub, noop_help()).await
+}
+
+async fn spawn_mcp_with_help(hub: BrowserHub, help: Help) -> (Managed, Resolve) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let resolve: Resolve = Arc::new(|token: &str| match token {
@@ -105,7 +113,7 @@ async fn spawn_mcp(hub: BrowserHub) -> (Managed, Resolve) {
     });
     let resolve_clone = resolve.clone();
     let task = tokio::spawn(async move {
-        let _ = serve_mcp(hub, listener, resolve_clone).await;
+        let _ = serve_mcp(hub, listener, resolve_clone, help).await;
     });
     let managed = Managed { task, addr };
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -302,6 +310,7 @@ async fn mcp_full_flow() {
         "browser_press",
         "browser_scroll",
         "browser_tabs",
+        "browser_request_help",
         "browser_screenshot",
     ];
     for name in expected {
@@ -310,7 +319,7 @@ async fn mcp_full_flow() {
             "missing tool {name}; tools were {names:?}"
         );
     }
-    assert_eq!(names.len(), 8, "tools were {names:?}");
+    assert_eq!(names.len(), 9, "tools were {names:?}");
 
     let (status, json) = call_tool(
         addr,
@@ -525,4 +534,59 @@ async fn mcp_click_blocked_while_user_drives() {
     );
 
     std::fs::remove_dir_all(&base).ok();
+}
+
+#[tokio::test]
+async fn mcp_request_help_calls_closure_and_returns_instruction() {
+    let base = scratch_dir();
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let config = BrowserConfig {
+        chrome_path: None,
+        profile_dir: base.join("profile"),
+        extra_args: Vec::new(),
+        tabs_file: None,
+    };
+    let hub = BrowserHub::new(config).await.unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let calls_for_help = Arc::clone(&calls);
+    let help: Help = Arc::new(move |handle, reason, needs_headed| {
+        let calls = Arc::clone(&calls_for_help);
+        Box::pin(async move {
+            calls.lock().unwrap().push((handle, reason, needs_headed));
+            Ok(())
+        })
+    });
+    let (managed, _) = spawn_mcp_with_help(hub, help).await;
+    let status = initialize(managed.addr).await;
+    assert!(status == 202 || status == 200);
+
+    let (_status, json) = call_tool(
+        managed.addr,
+        "token-a",
+        50,
+        "browser_request_help",
+        serde_json::json!({"reason": "login page", "needs_headed": true}),
+    )
+    .await;
+    let result = json
+        .and_then(|value| value.get("result").cloned())
+        .unwrap_or(serde_json::Value::Null);
+    let text = result
+        .get("content")
+        .and_then(|content| content.as_array())
+        .and_then(|content| content.first())
+        .and_then(|block| block.get("text"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_string();
+    assert_eq!(
+        text,
+        "Asked the user for help. End your turn now; you will get a message when they are done."
+    );
+    let recorded = calls.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].0, "task-a");
+    assert_eq!(recorded[0].1, "login page");
+    assert!(recorded[0].2);
 }

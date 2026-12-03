@@ -1,24 +1,30 @@
+use std::collections::HashSet;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ajax_browser::{BrowserConfig, BrowserHub, McpTokens};
 
 use crate::adapters::web_session_acp::{install_browser_mcp, merge_pi_mcp_entry};
+use crate::slices::web_session::{set_browser_help_hook, submit_chat_prompt};
 
 use super::state::WebAppState;
 use super::RuntimeBridge;
 use ajax_core::adapters::CommandRunner;
 use ajax_core::registry::Registry;
 
-type Resolve = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+type Resolve = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+type QueueBrowserPrompt = Arc<dyn Fn(String, String, String) + Send + Sync>;
 
 struct BrowserRuntime {
     hub: BrowserHub,
     pub(crate) tokens: McpTokens,
+    help_active: Mutex<HashSet<String>>,
 }
 
 static BROWSER: OnceLock<BrowserRuntime> = OnceLock::new();
+static BROWSER_PROMPT_QUEUE: OnceLock<QueueBrowserPrompt> = OnceLock::new();
 
 fn profile_dir(state_dir: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
@@ -57,7 +63,11 @@ async fn browser_runtime(state_dir: &Path) -> Result<&'static BrowserRuntime, St
         .await
         .map_err(|err| err.to_string())?;
 
-    let _ = BROWSER.set(BrowserRuntime { hub, tokens });
+    let _ = BROWSER.set(BrowserRuntime {
+        hub,
+        tokens,
+        help_active: Mutex::new(HashSet::new()),
+    });
     BROWSER
         .get()
         .ok_or_else(|| "browser runtime unavailable".to_string())
@@ -67,6 +77,86 @@ fn resolve_mcp_port(env_value: Option<&str>) -> u16 {
     env_value
         .and_then(|value| value.trim().parse::<u16>().ok())
         .unwrap_or(8797)
+}
+
+fn unix_nanos() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos())
+}
+
+fn install_prompt_queue<C, B>(state: &WebAppState<C, B>)
+where
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
+{
+    let state = state.clone();
+    let queue: QueueBrowserPrompt = Arc::new(move |handle, client_message_id, text| {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let task = {
+                let guard = state.shared();
+                guard
+                    .context
+                    .registry
+                    .list_tasks()
+                    .into_iter()
+                    .find(|task| task.qualified_handle() == handle)
+                    .cloned()
+            };
+            let Some(task) = task else {
+                tracing::warn!(handle = %handle, "browser help prompt: task not found");
+                return;
+            };
+            let directory = Arc::clone(&state.task_session_directory);
+            if let Err(error) = submit_chat_prompt(&directory, &task, client_message_id, text).await
+            {
+                tracing::warn!(handle = %handle, error = %error, "browser help prompt failed");
+            }
+        });
+    });
+    let _ = BROWSER_PROMPT_QUEUE.set(queue);
+}
+
+fn queue_browser_help_prompt(handle: &str, text: &str) {
+    let Some(queue) = BROWSER_PROMPT_QUEUE.get() else {
+        tracing::warn!(handle = %handle, "browser help prompt queue unavailable");
+        return;
+    };
+    let nanos = unix_nanos();
+    let client_message_id = format!("browser-help:{handle}:{nanos}");
+    queue(handle.to_string(), client_message_id, text.to_string());
+}
+
+pub(super) async fn user_released(handle: &str) {
+    let removed = BROWSER
+        .get()
+        .and_then(|runtime| {
+            runtime
+                .help_active
+                .lock()
+                .ok()
+                .map(|mut active| active.remove(handle))
+        })
+        .unwrap_or(false);
+    let Some(runtime) = BROWSER.get() else {
+        return;
+    };
+    let mut targets: Vec<String> = Vec::new();
+    if removed {
+        targets.push(handle.to_string());
+    }
+    for target in runtime.hub.drain_refused().await {
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    for target in targets {
+        queue_browser_help_prompt(
+            &target,
+            "The user finished in the browser and released control. Call browser_snapshot, then continue.",
+        );
+    }
 }
 
 async fn ensure_pi_mcp_entry(mcp_url: String) {
@@ -126,6 +216,7 @@ where
     let port = resolve_mcp_port(std::env::var("AJAX_BROWSER_MCP_PORT").ok().as_deref());
     let state = state.clone();
     let state_dir = state.state_dir.clone();
+    install_prompt_queue(&state);
 
     tokio::spawn(async move {
         let (hub, tokens) = match browser_runtime(state_dir.as_ref()).await {
@@ -153,8 +244,46 @@ where
         install_browser_mcp(mcp_url.clone(), tokens.clone());
         ensure_pi_mcp_entry(mcp_url).await;
 
+        let state_for_help = state.clone();
+        let help: ajax_browser::Help =
+            Arc::new(move |handle: String, reason: String, needs_headed: bool| {
+                let state = state_for_help.clone();
+                let detail = if needs_headed {
+                    format!("{reason} · needs a visible browser")
+                } else {
+                    reason
+                };
+                Box::pin(async move {
+                    state
+                        .task_session_directory
+                        .inject_help(&handle, "Help in the browser".into(), detail)
+                        .await
+                        .map(|_| ())
+                })
+            });
+
+        let hub_for_hook = hub.clone();
+        set_browser_help_hook(Box::new(move |handle: String, approved: bool| {
+            let hub = hub_for_hook.clone();
+            tokio::spawn(async move {
+                if approved {
+                    hub.take(&handle).await;
+                    if let Some(runtime) = BROWSER.get() {
+                        if let Ok(mut active) = runtime.help_active.lock() {
+                            active.insert(handle);
+                        }
+                    }
+                } else {
+                    queue_browser_help_prompt(
+                        &handle,
+                        "The user declined the browser help request. Continue without it, or end your turn.",
+                    );
+                }
+            });
+        }));
+
         let state_for_resolve = state.clone();
-        let resolve: Resolve = std::sync::Arc::new(move |token: &str| {
+        let resolve: Resolve = Arc::new(move |token: &str| {
             let pairs: Vec<(String, String)> = {
                 let guard = state_for_resolve.shared();
                 guard
@@ -181,7 +310,7 @@ where
                 .map(|(_, handle)| handle)
         });
 
-        if let Err(error) = ajax_browser::serve_mcp(hub, listener, resolve).await {
+        if let Err(error) = ajax_browser::serve_mcp(hub, listener, resolve, help).await {
             tracing::warn!(error = %error, "browser MCP listener stopped");
         }
     });

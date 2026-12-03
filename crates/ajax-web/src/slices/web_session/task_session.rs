@@ -68,6 +68,11 @@ pub(crate) enum TaskSessionCommand {
         reason: Option<String>,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
+    InjectHelp {
+        title: String,
+        detail: String,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
     AnswerElicitation {
         request_id: String,
         action: String,
@@ -630,6 +635,26 @@ async fn handle_command(state: &mut TaskSessionState, command: TaskSessionComman
                 approved,
                 reason.as_deref(),
             );
+            let _ = reply.send(result);
+        }
+        TaskSessionCommand::InjectHelp {
+            title,
+            detail,
+            reply,
+        } => {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let request_id = format!("{}help:{nanos}", super::BROWSER_HELP_REQUEST_PREFIX);
+            let result = state
+                .append_to_log(vec![SessionServerEvent::PermissionRequest {
+                    request_id: request_id.clone(),
+                    title: Some(title),
+                    detail: Some(detail),
+                }])
+                .map(|()| request_id)
+                .map_err(|error| error.to_string());
             let _ = reply.send(result);
         }
         TaskSessionCommand::AnswerElicitation {

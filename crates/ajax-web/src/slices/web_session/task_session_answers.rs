@@ -38,6 +38,14 @@ pub(super) fn answer_permission(
     approved: bool,
     reason: Option<&str>,
 ) -> Result<(), SessionError> {
+    if request_id.starts_with(super::BROWSER_HELP_REQUEST_PREFIX) {
+        state.append_to_log(vec![SessionServerEvent::PermissionResolved {
+            request_id: request_id.to_string(),
+            approved,
+        }])?;
+        super::invoke_browser_help_hook(&state.qualified_handle, approved);
+        return Ok(());
+    }
     let Some(client) = state.acp.agent.client_mut() else {
         return Err(SessionError::protocol("session slot missing"));
     };

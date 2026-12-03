@@ -17,6 +17,7 @@ pub enum LockHolder {
 pub(crate) struct LockState {
     holder: tokio::sync::Mutex<LockHolder>,
     stale: tokio::sync::Mutex<HashSet<String>>,
+    refused: tokio::sync::Mutex<HashSet<String>>,
 }
 
 impl Default for LockState {
@@ -24,6 +25,7 @@ impl Default for LockState {
         Self {
             holder: tokio::sync::Mutex::new(LockHolder::Agent),
             stale: tokio::sync::Mutex::new(HashSet::new()),
+            refused: tokio::sync::Mutex::new(HashSet::new()),
         }
     }
 }
@@ -74,6 +76,12 @@ impl BrowserHub {
     pub(crate) async fn require_agent_action(&self, handle: &str) -> Result<(), BrowserError> {
         let holder = self.inner.lock.holder.lock().await.clone();
         if matches!(holder, LockHolder::User(_)) {
+            self.inner
+                .lock
+                .refused
+                .lock()
+                .await
+                .insert(handle.to_string());
             return Err(BrowserError::UserHasControl);
         }
         let stale = self.inner.lock.stale.lock().await;
@@ -81,6 +89,13 @@ impl BrowserHub {
             return Err(BrowserError::StaleSnapshot);
         }
         Ok(())
+    }
+
+    pub async fn drain_refused(&self) -> Vec<String> {
+        let mut refused = self.inner.lock.refused.lock().await;
+        let mut handles: Vec<String> = refused.drain().collect();
+        handles.sort();
+        handles
     }
 
     pub(crate) async fn clear_stale(&self, handle: &str) {
@@ -128,6 +143,30 @@ mod tests {
             hub.require_agent_action("task-b").await,
             Err(BrowserError::StaleSnapshot)
         ));
+    }
+
+    #[tokio::test]
+    async fn refused_handles_drain_and_reset() {
+        let hub = BrowserHub::new(crate::BrowserConfig {
+            profile_dir: std::env::temp_dir().join("lock-unit-c"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        hub.take("user-a").await;
+        assert!(matches!(
+            hub.require_agent_action("task-b").await,
+            Err(BrowserError::UserHasControl)
+        ));
+        assert!(matches!(
+            hub.require_agent_action("task-c").await,
+            Err(BrowserError::UserHasControl)
+        ));
+        assert_eq!(hub.drain_refused().await, vec!["task-b", "task-c"]);
+        assert!(hub.drain_refused().await.is_empty());
+        assert!(hub.release("user-a").await);
+        assert!(hub.require_agent_action("task-b").await.is_ok());
+        assert!(hub.drain_refused().await.is_empty());
     }
 
     #[tokio::test]

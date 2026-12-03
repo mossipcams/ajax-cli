@@ -23,7 +23,7 @@ pub use actions::PageState;
 pub use chrome::apply_user_agent;
 pub use live::{LiveEvent, LiveView};
 pub use lock::LockHolder;
-pub use mcp::serve_mcp;
+pub use mcp::{serve_mcp, Help};
 pub use tabs::{TabId, TabInfo};
 pub use token::McpTokens;
 

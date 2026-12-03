@@ -49,7 +49,9 @@ mod ws_bridge;
 pub use prepare_session::prepare_task_session;
 
 pub use acp_map::{map_acp_client_request, map_acp_session_notification, map_acp_session_update};
-pub(crate) use ci_agent_delivery::{deliver as deliver_agent_notification, deliver_remediation};
+pub(crate) use ci_agent_delivery::{
+    deliver as deliver_agent_notification, deliver_remediation, submit_chat_prompt,
+};
 pub(crate) use execution_ownership::HEARTBEAT_EVERY;
 pub use protocol::{
     parse_client_cursor, parse_tail_snapshot_flag, SessionEventEnvelope, SessionSnapshot,
@@ -62,6 +64,9 @@ pub(crate) use session_cleanup::owned_session_handles;
 pub(crate) use session_error::SessionError;
 pub use session_storage::SessionStorage;
 pub(crate) use task_session_adopt::adoptable_handles;
+pub(crate) use task_session_directory::browser_help::{
+    invoke_browser_help_hook, set_browser_help_hook,
+};
 pub(crate) use task_session_directory::TaskSessionDirectory;
 pub(crate) use task_session_directory::{apply_client_message, ApplyClientMessageOutcome};
 pub(crate) use ws_bridge::bridge_task_session_socket;
@@ -72,7 +77,7 @@ use crate::adapters::web_session_acp::is_unspecified_model;
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
-pub(crate) const BROWSER_HELP_REQUEST_PREFIX: &str = "ajax-browser:";
+const BROWSER_HELP_REQUEST_PREFIX: &str = "ajax-browser:";
 
 pub(crate) type PersistSessionModel = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 pub(crate) type ReportSessionActivity = Arc<dyn Fn(&str, SessionActivity) -> bool + Send + Sync>;
@@ -390,6 +395,9 @@ mod process_tree_tests;
 
 #[cfg(test)]
 mod session_activity_directory_tests;
+
+#[cfg(test)]
+mod browser_help_tests;
 
 #[cfg(test)]
 mod native_map_tests;
