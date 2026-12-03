@@ -15,7 +15,7 @@ impl fmt::Display for TabId {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TabInfo {
     pub id: TabId,
     pub url: String,

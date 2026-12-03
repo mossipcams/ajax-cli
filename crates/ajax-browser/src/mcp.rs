@@ -100,6 +100,19 @@ fn page_text(state: &crate::PageState) -> String {
     format!("url: {}\ntitle: {}", state.url, state.title)
 }
 
+async fn append_frame_line(hub: &BrowserHub, handle: &str, text: &mut String) {
+    if let Some(id) = hub.capture_frame(handle).await {
+        text.push('\n');
+        text.push_str(&format!("frame: {id}"));
+    }
+}
+
+async fn page_result(hub: &BrowserHub, handle: &str, state: crate::PageState) -> CallToolResult {
+    let mut text = page_text(&state);
+    append_frame_line(hub, handle, &mut text).await;
+    call(text)
+}
+
 impl BrowserMcp {
     fn new(hub: BrowserHub) -> Self {
         Self {
@@ -167,7 +180,7 @@ impl BrowserMcp {
             return error_result(BrowserError::Connect("missing task handle".to_string()));
         };
         match self.hub.navigate(handle, &req.url).await {
-            Ok(state) => call(page_text(&state)),
+            Ok(state) => page_result(&self.hub, handle, state).await,
             Err(err) => error_result(err),
         }
     }
@@ -182,7 +195,7 @@ impl BrowserMcp {
             return error_result(BrowserError::Connect("missing task handle".to_string()));
         };
         match self.hub.click(handle, &req.r#ref).await {
-            Ok(state) => call(page_text(&state)),
+            Ok(state) => page_result(&self.hub, handle, state).await,
             Err(err) => error_result(err),
         }
     }
@@ -197,7 +210,7 @@ impl BrowserMcp {
             return error_result(BrowserError::Connect("missing task handle".to_string()));
         };
         match self.hub.fill(handle, &req.r#ref, &req.text).await {
-            Ok(state) => call(page_text(&state)),
+            Ok(state) => page_result(&self.hub, handle, state).await,
             Err(err) => error_result(err),
         }
     }
@@ -212,7 +225,7 @@ impl BrowserMcp {
             return error_result(BrowserError::Connect("missing task handle".to_string()));
         };
         match self.hub.press(handle, &req.key).await {
-            Ok(state) => call(page_text(&state)),
+            Ok(state) => page_result(&self.hub, handle, state).await,
             Err(err) => error_result(err),
         }
     }
@@ -227,7 +240,7 @@ impl BrowserMcp {
             return error_result(BrowserError::Connect("missing task handle".to_string()));
         };
         match self.hub.scroll(handle, req.dx.unwrap_or(0.0), req.dy).await {
-            Ok(state) => call(page_text(&state)),
+            Ok(state) => page_result(&self.hub, handle, state).await,
             Err(err) => error_result(err),
         }
     }
@@ -285,7 +298,11 @@ impl BrowserMcp {
                         info.id, marker, info.url, info.title
                     ));
                 }
-                call(text.trim_end().to_string())
+                let mut text = text.trim_end().to_string();
+                if matches!(action, TabsAction::Open | TabsAction::Switch) {
+                    append_frame_line(&self.hub, handle, &mut text).await;
+                }
+                call(text)
             }
             Err(err) => error_result(err),
         }

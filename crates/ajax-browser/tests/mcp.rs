@@ -333,6 +333,26 @@ async fn mcp_full_flow() {
         .unwrap_or("")
         .to_string();
     assert!(text.contains("url: "), "navigate text was {text}");
+    let last_line = text.lines().last().unwrap_or("");
+    assert!(
+        last_line.starts_with("frame: "),
+        "navigate result must end with frame id; text was {text}"
+    );
+    let frame_id: u64 = last_line
+        .strip_prefix("frame: ")
+        .unwrap_or("")
+        .trim()
+        .parse()
+        .unwrap_or(0);
+    assert!(frame_id > 0, "frame id was {frame_id}");
+    let jpeg = hub.frame("task-a", frame_id).await.unwrap_or_default();
+    assert!(jpeg.len() > 2, "frame jpeg too short");
+    assert_eq!(jpeg[0], 0xFF, "jpeg magic 1 was {:02x}", jpeg[0]);
+    assert_eq!(jpeg[1], 0xD8, "jpeg magic 2 was {:02x}", jpeg[1]);
+    assert!(
+        hub.frame("task-b", frame_id).await.is_none(),
+        "frame must not cross handles"
+    );
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
     let (_status, json) = call_tool(

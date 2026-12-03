@@ -10,6 +10,8 @@ use tracing::debug;
 
 mod actions;
 mod chrome;
+mod frames;
+mod live;
 mod mcp;
 mod snapshot;
 mod tabs;
@@ -17,9 +19,39 @@ mod token;
 
 pub use actions::PageState;
 pub use chrome::apply_user_agent;
+pub use live::{LiveEvent, LiveView};
 pub use mcp::serve_mcp;
 pub use tabs::{TabId, TabInfo};
 pub use token::McpTokens;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionKind {
+    Navigate,
+    Click,
+    Fill,
+    Press,
+    Scroll,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum HubEvent {
+    Tabs {
+        handle: String,
+    },
+    Action {
+        handle: String,
+        kind: ActionKind,
+        rect: Option<Rect>,
+    },
+}
 
 use tabs::TabRegistry;
 
@@ -80,6 +112,14 @@ struct Inner {
     registry: tokio::sync::Mutex<TabRegistry>,
     popup_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     snapshots: tokio::sync::Mutex<HashMap<String, snapshot::SnapshotCache>>,
+    events: tokio::sync::broadcast::Sender<HubEvent>,
+    live_slots: std::sync::Mutex<HashMap<String, LiveSlot>>,
+    frames: frames::FrameStore,
+}
+
+struct LiveSlot {
+    gen: u64,
+    task: Option<tokio::task::JoinHandle<()>>,
 }
 
 #[derive(Clone)]
@@ -111,8 +151,46 @@ impl BrowserHub {
                 registry: tokio::sync::Mutex::new(TabRegistry::default()),
                 popup_task: tokio::sync::Mutex::new(None),
                 snapshots: tokio::sync::Mutex::new(HashMap::new()),
+                events: {
+                    let (tx, _rx) = tokio::sync::broadcast::channel(64);
+                    tx
+                },
+                live_slots: std::sync::Mutex::new(HashMap::new()),
+                frames: frames::FrameStore::default(),
             }),
         })
+    }
+
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<HubEvent> {
+        self.inner.events.subscribe()
+    }
+
+    fn emit_tabs(&self, handle: &str) {
+        let _ = self.inner.events.send(HubEvent::Tabs {
+            handle: handle.to_string(),
+        });
+    }
+
+    fn live_slots_mut<R>(&self, f: impl FnOnce(&mut HashMap<String, LiveSlot>) -> R) -> R {
+        let mut slots = self
+            .inner
+            .live_slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        f(&mut slots)
+    }
+
+    fn emit_action(&self, handle: &str, kind: ActionKind, rect: Option<Rect>) {
+        let _ = self.inner.events.send(HubEvent::Action {
+            handle: handle.to_string(),
+            kind,
+            rect,
+        });
+    }
+
+    async fn tabs_info(&self, handle: &str) -> Vec<TabInfo> {
+        let reg = self.inner.registry.lock().await;
+        reg.infos(handle)
     }
 
     pub async fn chrome_pid(&self) -> Option<u32> {
@@ -212,6 +290,7 @@ impl BrowserHub {
                 let mut reg = self.inner.registry.lock().await;
                 reg.add(&handle, url.clone(), title, &id.0, i == active_index);
             }
+            self.emit_tabs(&handle);
         }
 
         self.persist_tabs().await
@@ -303,6 +382,7 @@ impl BrowserHub {
             reg.add(handle, url.to_string(), title, &id.0, true);
         }
         self.persist_tabs().await?;
+        self.emit_tabs(handle);
         Ok(id)
     }
 
@@ -328,6 +408,7 @@ impl BrowserHub {
             reg.remove(handle, &tab);
         }
         self.persist_tabs().await?;
+        self.emit_tabs(handle);
         Ok(())
     }
 
@@ -339,7 +420,18 @@ impl BrowserHub {
             reg.set_active(handle, &tab);
         }
         self.persist_tabs().await?;
+        self.emit_tabs(handle);
         Ok(())
+    }
+
+    async fn active_page_without_create(&self, handle: &str) -> Option<chromey::page::Page> {
+        let active = {
+            let reg = self.inner.registry.lock().await;
+            reg.infos(handle).into_iter().find(|t| t.active)
+        };
+        let info = active?;
+        let browser = self.browser().await.ok()?;
+        Self::page_for_target(&browser, &info.id.0).await
     }
 
     pub async fn active_page(&self, handle: &str) -> Result<chromey::page::Page, BrowserError> {
@@ -417,6 +509,10 @@ impl BrowserHub {
                     reg.add(&handle, url, title, &target_id, false);
                 }
                 let _ = write_persist_tabs(&inner).await;
+                BrowserHub {
+                    inner: inner.clone(),
+                }
+                .emit_tabs(&handle);
             }
         });
         *self.inner.popup_task.lock().await = Some(task);

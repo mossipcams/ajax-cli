@@ -9,7 +9,7 @@ use chromey::cdp::browser_protocol::input::{
 };
 use chromey::cdp::browser_protocol::page::{CaptureScreenshotFormat, CaptureScreenshotParams};
 
-use crate::{best_effort_title, connect_err, BrowserError, BrowserHub};
+use crate::{best_effort_title, connect_err, ActionKind, BrowserError, BrowserHub, Rect};
 
 const MOD_ALT: i64 = 1;
 const MOD_CTRL: i64 = 2;
@@ -121,24 +121,67 @@ fn connect_err_str(err: impl std::fmt::Display) -> BrowserError {
     BrowserError::Connect(err.to_string())
 }
 
+pub(crate) async fn page_jpeg(
+    page: &chromey::page::Page,
+    quality: i64,
+) -> Result<Vec<u8>, BrowserError> {
+    let params = CaptureScreenshotParams::builder()
+        .format(CaptureScreenshotFormat::Jpeg)
+        .quality(quality)
+        .build();
+    let resp = page.execute(params).await.map_err(connect_err)?;
+    let data: String = resp.result.data.into();
+    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
+        .map_err(|err| BrowserError::Connect(format!("invalid base64 screenshot data: {err}")))
+}
+
+fn content_box_rect(val: &[f64]) -> Result<Rect, BrowserError> {
+    if val.len() < 8 || !val.len().is_multiple_of(2) {
+        return Err(BrowserError::Connect(
+            "empty content box for element".to_string(),
+        ));
+    }
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for pair in val.chunks(2) {
+        min_x = min_x.min(pair[0]);
+        min_y = min_y.min(pair[1]);
+        max_x = max_x.max(pair[0]);
+        max_y = max_y.max(pair[1]);
+    }
+    Ok(Rect {
+        x: min_x,
+        y: min_y,
+        width: max_x - min_x,
+        height: max_y - min_y,
+    })
+}
+
 impl BrowserHub {
     pub async fn navigate(&self, handle: &str, url: &str) -> Result<PageState, BrowserError> {
         let page = self.active_page(handle).await?;
         page.goto(url).await.map_err(connect_err)?;
-        self.settle(&page).await
+        let state = self.settle(&page).await?;
+        self.emit_action(handle, ActionKind::Navigate, None);
+        self.emit_tabs(handle);
+        Ok(state)
     }
 
     pub async fn click(&self, handle: &str, r: &str) -> Result<PageState, BrowserError> {
         let page = self.active_page(handle).await?;
         let backend = self.resolve_ref(handle, r).await?;
-        Self::click_backend(&page, *backend.inner()).await?;
-        self.settle(&page).await
+        let rect = Self::click_backend(&page, *backend.inner()).await?;
+        let state = self.settle(&page).await?;
+        self.emit_action(handle, ActionKind::Click, Some(rect));
+        Ok(state)
     }
 
     pub async fn fill(&self, handle: &str, r: &str, text: &str) -> Result<PageState, BrowserError> {
         let page = self.active_page(handle).await?;
         let backend = self.resolve_ref(handle, r).await?;
-        Self::click_backend(&page, *backend.inner()).await?;
+        let rect = Self::click_backend(&page, *backend.inner()).await?;
         let select = DispatchKeyEventParams::builder()
             .r#type(DispatchKeyEventType::RawKeyDown)
             .key("a")
@@ -181,14 +224,18 @@ impl BrowserHub {
                 .map_err(connect_err_str)?;
             page.execute(params).await.map_err(connect_err)?;
         }
-        self.settle(&page).await
+        let state = self.settle(&page).await?;
+        self.emit_action(handle, ActionKind::Fill, Some(rect));
+        Ok(state)
     }
 
     pub async fn press(&self, handle: &str, key: &str) -> Result<PageState, BrowserError> {
         let spec = parse_key(key)?;
         let page = self.active_page(handle).await?;
         self.dispatch_key(&page, &spec).await?;
-        self.settle(&page).await
+        let state = self.settle(&page).await?;
+        self.emit_action(handle, ActionKind::Press, None);
+        Ok(state)
     }
 
     pub async fn scroll(&self, handle: &str, dx: f64, dy: f64) -> Result<PageState, BrowserError> {
@@ -203,19 +250,14 @@ impl BrowserHub {
             .build()
             .map_err(connect_err_str)?;
         page.execute(params).await.map_err(connect_err)?;
-        self.settle(&page).await
+        let state = self.settle(&page).await?;
+        self.emit_action(handle, ActionKind::Scroll, None);
+        Ok(state)
     }
 
     pub async fn screenshot(&self, handle: &str) -> Result<Vec<u8>, BrowserError> {
         let page = self.active_page(handle).await?;
-        let params = CaptureScreenshotParams::builder()
-            .format(CaptureScreenshotFormat::Jpeg)
-            .quality(60)
-            .build();
-        let resp = page.execute(params).await.map_err(connect_err)?;
-        let data: String = resp.result.data.into();
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
-            .map_err(|err| BrowserError::Connect(format!("invalid base64 screenshot data: {err}")))
+        page_jpeg(&page, 60).await
     }
 
     async fn settle(&self, page: &chromey::page::Page) -> Result<PageState, BrowserError> {
@@ -263,7 +305,7 @@ impl BrowserHub {
         }
     }
 
-    async fn click_backend(page: &chromey::page::Page, id: i64) -> Result<(), BrowserError> {
+    async fn click_backend(page: &chromey::page::Page, id: i64) -> Result<Rect, BrowserError> {
         let scroll = ScrollIntoViewIfNeededParams::builder()
             .backend_node_id(chromey::cdp::browser_protocol::dom::BackendNodeId::new(id))
             .build();
@@ -276,12 +318,8 @@ impl BrowserHub {
             )
             .await
             .map_err(connect_err)?;
-        let val = box_resp.result.model.content.0;
-        if val.len() < 8 || val.len() % 2 != 0 {
-            return Err(BrowserError::Connect(
-                "empty content box for element".to_string(),
-            ));
-        }
+        let val = &box_resp.result.model.content.0;
+        let rect = content_box_rect(val)?;
         let mut cx = 0.0;
         let mut cy = 0.0;
         for pair in val.chunks(2) {
@@ -318,7 +356,7 @@ impl BrowserHub {
             .build()
             .map_err(connect_err_str)?;
         page.execute(released).await.map_err(connect_err)?;
-        Ok(())
+        Ok(rect)
     }
 
     async fn dispatch_key(
