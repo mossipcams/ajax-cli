@@ -1,8 +1,11 @@
 pub(super) use std::collections::VecDeque;
 
 pub(super) use super::drop_task::{
-    complete_drop_task_operation, drop_op_execution_decision, execute_drop_task_operation,
-    plan_drop_task_operation, DropExecutionDecision, DropTaskCompletion,
+    complete_drop_task_operation, drop_cleanup_resource_is_already_missing,
+    drop_op_execution_decision, execute_drop_task_operation, git_error_says_branch_missing,
+    git_error_says_remote_branch_missing, git_error_says_worktree_missing,
+    plan_drop_task_operation, receipt_matches_present_resource, DropExecutionDecision,
+    DropTaskCompletion,
 };
 pub(super) use super::kernel::execute_external_plan;
 pub(super) use super::operator_dispatch::{
@@ -18,14 +21,15 @@ pub(super) use crate::models::StepReceipt;
 pub(super) use crate::{
     adapters::{CommandOutput, CommandRunner, CommandSpec},
     commands::{
-        CommandContext, CommandError, CommandPlan, NewTaskRequest, OpenMode, ResourceState,
+        CommandContext, CommandError, CommandPlan, DropObservation, NewTaskRequest, OpenMode,
+        ResourceState,
     },
     config::{Config, ManagedRepo, TestCommand},
     models::{
         AgentClient, AgentRuntimeStatus, GitStatus, LifecycleStatus, LiveObservation,
         LiveStatusKind, SideFlag, Task, TaskId, TaskOperationKind, TaskWindowStatus, TmuxStatus,
     },
-    registry::{InMemoryRegistry, Registry},
+    registry::{InMemoryRegistry, Registry, RegistryEventKind},
 };
 
 #[derive(Default)]
@@ -267,6 +271,8 @@ mod suite_2;
 mod suite_3;
 mod suite_4;
 mod suite_5;
+mod suite_6;
+mod suite_7;
 
 fn sweep_success_runner_outputs(context: &CommandContext<InMemoryRegistry>) -> Vec<CommandOutput> {
     let candidates = crate::commands::sweep_cleanup_candidates(context);
