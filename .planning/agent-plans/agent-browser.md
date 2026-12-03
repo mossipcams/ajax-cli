@@ -372,19 +372,19 @@ Frontend:
   shared/lib/routes.ts and app/routes/TaskBrowserRoute.tsx.
 
 Phase 4 slices:
-- [ ] 4a ajax-browser settings, modes, viewport, relaunch, restart, reset,
+- [x] 4a ajax-browser settings, modes, viewport, relaunch, restart, reset,
       all_tabs, user_navigate + tests
-- [ ] 4b ajax-web settings routes, global socket, mode/all_tabs, headed ids
-- [ ] 4c web: global view + route, Settings section, help Switch to headed,
+- [x] 4b ajax-web settings routes, global socket, mode/all_tabs, headed ids
+- [x] 4c web: global view + route, Settings section, help Switch to headed,
       vitest + Playwright e2e
-- [ ] 4d docs (web-cockpit.md, DESIGN.md, architecture.md if needed)
+- [x] 4d docs (web-cockpit.md, DESIGN.md, architecture.md if needed)
 
 ## Phases
 
 - [x] P1 ajax-browser core + MCP, headless only (PRs #1737-#1740, open)
 - [x] P2 read-only live view (PRs #1742-#1745, open)
 - [x] P3 takeover + help requests (PRs #1746-#1748, open)
-- [ ] P4 headed mode + global browser + Settings (PR 4)
+- [x] P4 headed mode + global browser + Settings (stacked on #1748, open)
 
 Each phase updates `architecture.md` (crates table), `web-cockpit.md`, and
 `DESIGN.md` where it changes their contracts.

@@ -13,6 +13,7 @@ import {
 } from "./orchestrationChatPreference";
 import { Button } from "@/shared/ui/button";
 import AgentSignIn from "./AgentSignIn";
+import BrowserSettings from "./BrowserSettings";
 import StableUpdates from "./StableUpdates";
 import {
   runPushNotificationTest,
@@ -124,6 +125,8 @@ export default function SettingsView({
       </div>
 
       <AgentSignIn />
+
+      <BrowserSettings />
 
       <div className="settings-section" data-testid="ajax-web-session-settings">
         <h3>Ajax web session</h3>
