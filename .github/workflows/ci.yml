@@ -275,6 +275,17 @@ jobs:
       - name: Architecture tests
         run: npm run verify:arch
 
+      - name: Install Rust src
+        run: rustup component add rust-src
+
+      - name: Install cargo-bylaw
+        uses: taiki-e/install-action@eaa248e7e83aa1d4f575fb2e231e8a5da93dabc3
+        with:
+          tool: cargo-bylaw@0.1.0
+
+      - name: Cargo bylaw gate
+        run: npm run rust:bylaw
+
   audit:
     name: Cargo Audit
     runs-on: ubuntu-latest

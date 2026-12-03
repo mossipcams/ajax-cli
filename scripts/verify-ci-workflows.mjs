@@ -312,6 +312,9 @@ function verifyCi(ci, fail, root) {
   if (!architectureSteps.includes("npm run verify:arch")) {
     fail("ci.yml architecture job must run npm run verify:arch.");
   }
+  if (!architectureSteps.includes("rust:bylaw")) {
+    fail("ci.yml architecture job must run npm run rust:bylaw.");
+  }
 
   for (const job of RELEASE_SKIP_JOBS) {
     if (!jobs[job]) {

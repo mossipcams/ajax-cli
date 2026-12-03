@@ -71,7 +71,11 @@ Mechanisms                   adapters/*, registry/sqlite, ajax-supervisor
 ```
 
 Hand-rolled architecture tests in each crate's `architecture.rs` enforce slice
-isolation and layer direction. See Validation below for fast local commands.
+isolation and layer direction, and the dependency-direction rules are also enforced
+semantically by cargo-bylaw from the workspace-root `bylaw.toml` (run as
+`npm run rust:bylaw`), covering production and test code. The `architecture.rs`
+tests guard source-shape and web asset contracts. See Validation below for fast
+local commands.
 
 ### Shared-kernel admission
 
@@ -313,7 +317,11 @@ Run the same command locally before opening a PR that changes crate boundaries
 or web embed contracts. That job asserts crate import rules, the Vite/CSS embed
 contract, and the `styles/chat/` + `styles/task-workspace/` stylesheet inventory
 (`ajax-web` `architecture.rs`, test
-`web_src_stylesheet_graph_uses_manifest_and_owned_modules`). Chat capability
+`web_src_stylesheet_graph_uses_manifest_and_owned_modules`). The dependency-direction
+rules are also enforced semantically by cargo-bylaw from the workspace-root
+`bylaw.toml`, run as `npm run rust:bylaw` in the same job, covering production and
+test code; the `architecture.rs` tests guard source-shape and web asset contracts.
+Chat capability
 import direction stays in the **Web Unit** job (`npm run web:lint` / ESLint),
 not in Architecture.
 

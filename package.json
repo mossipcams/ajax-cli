@@ -13,6 +13,7 @@
     "web:lint": "eslint --config crates/ajax-web/web/eslint.config.mjs crates/ajax-web/web/src crates/ajax-web/web/e2e",
     "web:sg": "ast-grep scan crates/ajax-web/web/src",
     "web:sg:test": "ast-grep test",
+    "rust:bylaw": "node scripts/check-bylaw-report.mjs",
     "rust:fallow": "cargo fallow check --only parse,deps,files,visibility,boundaries --fail-on-issues --locked",
     "web:fallow": "fallow dead-code",
     "web:test": "vitest --config crates/ajax-web/web/vite.config.mts",
