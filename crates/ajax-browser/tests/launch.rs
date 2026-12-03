@@ -92,3 +92,65 @@ async fn launch_navigate_and_relaunch() {
     server.abort();
     let _ = std::fs::remove_dir_all(&profile_dir);
 }
+
+#[tokio::test]
+#[ignore]
+async fn relaunch_reclaims_orphaned_chrome() {
+    let chrome = std::env::var("AJAX_BROWSER_TEST_CHROME")
+        .expect("AJAX_BROWSER_TEST_CHROME must be set for the launch integration test");
+    let profile_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("orphan-test-profile");
+    let _ = std::fs::remove_dir_all(&profile_dir);
+    std::fs::create_dir_all(&profile_dir).unwrap();
+
+    let config = BrowserConfig {
+        chrome_path: Some(PathBuf::from(chrome)),
+        profile_dir: profile_dir.clone(),
+        extra_args: vec!["--no-sandbox".to_string()],
+        tabs_file: None,
+        settings_file: None,
+    };
+
+    let hub1 = BrowserHub::new(config.clone()).await.unwrap();
+    let _browser1 = hub1.browser().await.unwrap();
+    let old_pid = hub1.chrome_pid().await.expect("chrome pid");
+    std::mem::forget(hub1);
+    let _ = std::fs::remove_file(profile_dir.join("DevToolsActivePort"));
+
+    let hub2 = BrowserHub::new(config).await.unwrap();
+    let _browser2 = tokio::time::timeout(std::time::Duration::from_secs(30), hub2.browser())
+        .await
+        .expect("hub2 browser launch timed out")
+        .unwrap();
+    hub2.open_tab("t", "about:blank").await.unwrap();
+
+    let new_pid = hub2.chrome_pid().await.expect("chrome pid");
+    assert_ne!(new_pid, old_pid, "expected a fresh chrome process");
+
+    let mut gone = false;
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(10) {
+        let status = std::process::Command::new("kill")
+            .args(["-0", &old_pid.to_string()])
+            .status()
+            .unwrap();
+        if !status.success() {
+            gone = true;
+            break;
+        }
+        let state = std::process::Command::new("ps")
+            .args(["-o", "state=", "-p", &old_pid.to_string()])
+            .output()
+            .unwrap();
+        if String::from_utf8_lossy(&state.stdout)
+            .trim()
+            .starts_with('Z')
+        {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert!(gone, "orphaned chrome {old_pid} still alive after 10s");
+
+    let _ = std::fs::remove_dir_all(&profile_dir);
+}

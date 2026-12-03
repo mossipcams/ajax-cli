@@ -57,6 +57,7 @@ export default function GlobalBrowserView({ onBack }: GlobalBrowserViewProps) {
   const addressInputRef = useRef<HTMLInputElement | null>(null);
   const autoTakeAttemptedRef = useRef(false);
   const lockFromSocketRef = useRef(false);
+  const prevActiveUrlRef = useRef("");
 
   const { driving } = browserStripState(lockHolder, GLOBAL_BROWSER_HANDLE, status, tabs, true);
 
@@ -128,7 +129,11 @@ export default function GlobalBrowserView({ onBack }: GlobalBrowserViewProps) {
           handle={GLOBAL_BROWSER_HANDLE}
           onTabsChange={(next) => {
             setTabs(next);
-            clearError();
+            const nextUrl = activeTabUrl(next);
+            if (nextUrl && nextUrl !== prevActiveUrlRef.current) {
+              prevActiveUrlRef.current = nextUrl;
+              clearError();
+            }
           }}
           onStatusChange={setStatus}
           onLockChange={(holder) => {
