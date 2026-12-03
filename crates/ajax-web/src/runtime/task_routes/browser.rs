@@ -1,0 +1,352 @@
+use ajax_browser::{ActionKind, BrowserHub, LiveEvent, Rect, TabInfo};
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        FromRequestParts, Request as AxumRequest, State,
+    },
+    http::{header, HeaderValue, StatusCode},
+    response::{IntoResponse, Response as AxumResponse},
+};
+use serde_json::{json, Value};
+use std::time::Duration;
+
+use crate::adapters::http::{json_value_response, text_axum_response};
+use crate::runtime::bridge::RuntimeBridge;
+use crate::runtime::browser::browser_hub;
+use crate::runtime::state::WebAppState;
+use ajax_core::{adapters::CommandRunner, registry::Registry};
+
+use super::cockpit::transcript_origin_allowed;
+use super::live::websocket_origin_allowed;
+
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+const DIM_MIN: u32 = 64;
+const DIM_MAX: u32 = 2048;
+
+fn clamp_dim(value: f64) -> u32 {
+    if !value.is_finite() || value <= 0.0 {
+        return DIM_MIN;
+    }
+    (value.round() as u32).clamp(DIM_MIN, DIM_MAX)
+}
+
+fn parse_hello(text: &str) -> Option<(u32, u32)> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    if value.get("type")?.as_str()? != "hello" {
+        return None;
+    }
+    let width = value.get("width")?.as_f64()?;
+    let height = value.get("height")?.as_f64()?;
+    let dpr = value.get("dpr")?.as_f64()?;
+    Some((clamp_dim(width * dpr), clamp_dim(height * dpr)))
+}
+
+fn parse_ack(text: &str) -> bool {
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("type")
+                .and_then(Value::as_str)
+                .map(|t| t == "ack")
+        })
+        .unwrap_or(false)
+}
+
+fn event_text(value: Value, fallback: &str) -> String {
+    serde_json::to_string(&value).unwrap_or_else(|_| fallback.to_string())
+}
+
+fn tabs_message(tabs: &[TabInfo]) -> String {
+    event_text(
+        json!({ "type": "tabs", "tabs": tabs }),
+        r#"{"type":"tabs","tabs":[]}"#,
+    )
+}
+
+fn viewport_message(width: u32, height: u32) -> String {
+    event_text(
+        json!({ "type": "viewport", "width": width, "height": height }),
+        r#"{"type":"viewport","width":0,"height":0}"#,
+    )
+}
+
+fn action_message(kind: ActionKind, rect: Option<Rect>) -> String {
+    let kind = match kind {
+        ActionKind::Navigate => "navigate",
+        ActionKind::Click => "click",
+        ActionKind::Fill => "fill",
+        ActionKind::Press => "press",
+        ActionKind::Scroll => "scroll",
+    };
+    let rect = match rect {
+        Some(r) => json!({ "x": r.x, "y": r.y, "width": r.width, "height": r.height }),
+        None => Value::Null,
+    };
+    event_text(
+        json!({ "type": "action", "kind": kind, "rect": rect }),
+        r#"{"type":"action","kind":"navigate","rect":null}"#,
+    )
+}
+
+fn task_registered<C, B>(state: &WebAppState<C, B>, handle: &str) -> bool
+where
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
+{
+    let guard = state.shared();
+    guard
+        .context
+        .registry
+        .list_tasks()
+        .into_iter()
+        .any(|task| task.qualified_handle() == handle)
+}
+
+fn not_found_json() -> AxumResponse {
+    json_value_response(404, json!({ "ok": false, "error": "not found" }))
+}
+
+pub(crate) async fn axum_task_browser<C, B>(
+    State(state): State<WebAppState<C, B>>,
+    handle: String,
+    req: AxumRequest,
+) -> AxumResponse
+where
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
+{
+    if !req
+        .headers()
+        .get(header::UPGRADE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
+    {
+        return text_axum_response(400, "websocket upgrade required");
+    }
+    if !websocket_origin_allowed(req.headers()) {
+        return text_axum_response(403, "websocket origin forbidden");
+    }
+    state.mark_browser_cockpit_seen();
+    if !task_registered(&state, &handle) {
+        return json_value_response(404, json!({ "ok": false, "error": "task not found" }));
+    }
+    let Some(hub) = browser_hub() else {
+        return text_axum_response(503, "browser unavailable");
+    };
+    let (mut parts, body) = req.into_parts();
+    let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &state).await {
+        Ok(upgrade) => upgrade,
+        Err(_) => return text_axum_response(400, "websocket upgrade required"),
+    };
+    let _ = body;
+    upgrade.on_upgrade(move |socket| async move {
+        bridge_browser_socket(socket, hub, handle).await;
+    })
+}
+
+pub(crate) async fn axum_task_browser_frame<C, B>(
+    State(state): State<WebAppState<C, B>>,
+    handle: String,
+    frame_id: String,
+    req: AxumRequest,
+) -> AxumResponse
+where
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
+{
+    if !transcript_origin_allowed(req.headers()) {
+        return json_value_response(403, json!({ "ok": false, "error": "origin forbidden" }));
+    }
+    if !task_registered(&state, &handle) {
+        return json_value_response(404, json!({ "ok": false, "error": "task not found" }));
+    }
+    let parsed = if frame_id == "latest" {
+        None
+    } else {
+        match frame_id.parse::<u64>() {
+            Ok(id) => Some(id),
+            Err(_) => {
+                return json_value_response(
+                    400,
+                    json!({ "ok": false, "error": "invalid frame id" }),
+                );
+            }
+        }
+    };
+    let Some(hub) = browser_hub() else {
+        return not_found_json();
+    };
+    let (bytes, cache_control) = match parsed {
+        None => match hub.latest_frame(&handle).await {
+            Some((_, jpeg)) => (jpeg, "no-store"),
+            None => return not_found_json(),
+        },
+        Some(id) => match hub.frame(&handle, id).await {
+            Some(jpeg) => (jpeg, "private, max-age=31536000, immutable"),
+            None => return not_found_json(),
+        },
+    };
+    let mut response = (StatusCode::OK, bytes).into_response();
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+    response.headers_mut().insert(
+        header::HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    if let Ok(value) = HeaderValue::from_str(cache_control) {
+        response.headers_mut().insert(header::CACHE_CONTROL, value);
+    }
+    response
+}
+
+async fn recv_hello(socket: &mut WebSocket) -> Option<(u32, u32)> {
+    loop {
+        match socket.recv().await {
+            Some(Ok(Message::Text(text))) => {
+                return parse_hello(&text);
+            }
+            Some(Ok(Message::Close(_))) | None => return None,
+            Some(Ok(Message::Ping(payload))) => {
+                if socket.send(Message::Pong(payload)).await.is_err() {
+                    return None;
+                }
+            }
+            Some(Ok(Message::Pong(_))) | Some(Ok(Message::Binary(_))) => {}
+            Some(Err(_)) => return None,
+        }
+    }
+}
+
+async fn bridge_browser_socket(mut socket: WebSocket, hub: BrowserHub, handle: String) {
+    let first = match tokio::time::timeout(HELLO_TIMEOUT, recv_hello(&mut socket)).await {
+        Ok(Some(dims)) => dims,
+        _ => {
+            let _ = socket.send(Message::Close(None)).await;
+            return;
+        }
+    };
+    let mut live = match hub.live(&handle, first.0, first.1).await.ok() {
+        Some(view) => view,
+        None => {
+            let _ = socket.send(Message::Close(None)).await;
+            return;
+        }
+    };
+    let mut last_viewport: Option<(u32, u32)> = None;
+    loop {
+        tokio::select! {
+            biased;
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Some(dims) = parse_hello(&text) {
+                            live = match hub.live(&handle, dims.0, dims.1).await.ok() {
+                                Some(view) => view,
+                                None => break,
+                            };
+                            last_viewport = None;
+                        } else if parse_ack(&text) {
+                            live.ack().await;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Ping(payload))) => {
+                        if socket.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Pong(_))) | Some(Ok(Message::Binary(_))) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+            ev = live.next() => {
+                match ev {
+                    Some(LiveEvent::Frame { jpeg, width, height }) => {
+                        if last_viewport != Some((width, height)) {
+                            let text = viewport_message(width, height);
+                            if socket.send(Message::Text(text.into())).await.is_err() {
+                                break;
+                            }
+                            last_viewport = Some((width, height));
+                        }
+                        if socket.send(Message::Binary(jpeg.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(LiveEvent::Tabs(tabs)) => {
+                        let text = tabs_message(&tabs);
+                        if socket.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(LiveEvent::Action { kind, rect }) => {
+                        let text = action_message(kind, rect);
+                        if socket.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    let _ = socket.send(Message::Close(None)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ajax_browser::{ActionKind, Rect, TabId};
+
+    #[test]
+    fn hello_parsing_includes_clamp_and_rejects() {
+        let (w, h) = parse_hello(r#"{"type":"hello","width":400,"height":300,"dpr":2}"#).unwrap();
+        assert_eq!((w, h), (800, 600));
+        let (w, h) = parse_hello(r#"{"type":"hello","width":2000,"height":2000,"dpr":2}"#).unwrap();
+        assert_eq!((w, h), (DIM_MAX, DIM_MAX));
+        let (w, h) = parse_hello(r#"{"type":"hello","width":1,"height":1,"dpr":1}"#).unwrap();
+        assert_eq!((w, h), (DIM_MIN, DIM_MIN));
+        assert!(parse_hello(r#"{"type":"ack"}"#).is_none());
+        assert!(parse_hello("not json").is_none());
+        assert!(parse_hello(r#"{"type":"hello","width":1}"#).is_none());
+    }
+
+    #[test]
+    fn ack_parsing() {
+        assert!(parse_ack(r#"{"type":"ack"}"#));
+        assert!(!parse_ack(
+            r#"{"type":"hello","width":1,"height":1,"dpr":1}"#
+        ));
+        assert!(!parse_ack("garbage"));
+    }
+
+    #[test]
+    fn wire_json_shapes() {
+        let viewport: Value = serde_json::from_str(&viewport_message(390, 844)).unwrap();
+        assert_eq!(viewport["type"], "viewport");
+        let tabs = vec![TabInfo {
+            id: TabId("t1".to_string()),
+            url: "https://example.com".to_string(),
+            title: "Example".to_string(),
+            active: true,
+        }];
+        let tabs_json: Value = serde_json::from_str(&tabs_message(&tabs)).unwrap();
+        assert_eq!(tabs_json["tabs"][0]["id"], "t1");
+        let action: Value = serde_json::from_str(&action_message(
+            ActionKind::Click,
+            Some(Rect {
+                x: 1.0,
+                y: 2.0,
+                width: 3.0,
+                height: 4.0,
+            }),
+        ))
+        .unwrap();
+        assert_eq!(action["kind"], "click");
+        let navigate: Value =
+            serde_json::from_str(&action_message(ActionKind::Navigate, None)).unwrap();
+        assert!(navigate["rect"].is_null());
+    }
+}

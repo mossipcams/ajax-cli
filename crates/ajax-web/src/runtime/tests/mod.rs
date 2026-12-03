@@ -629,6 +629,7 @@ fn state_with_bridge_and_task(bridge: TestBridge) -> WebAppState<OkRunner, TestB
     )
 }
 
+mod browser_route;
 mod heartbeat_loop;
 mod session_image_route;
 mod session_transcript_route;

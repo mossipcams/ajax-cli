@@ -114,6 +114,10 @@ async fn ensure_pi_mcp_entry(mcp_url: String) {
     }
 }
 
+pub(super) fn browser_hub() -> Option<BrowserHub> {
+    BROWSER.get().map(|runtime| runtime.hub.clone())
+}
+
 pub(crate) fn spawn_browser_mcp<C, B>(state: &WebAppState<C, B>)
 where
     C: CommandRunner + Clone + Send + Sync + 'static,

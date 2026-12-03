@@ -40,6 +40,8 @@ fn axum_api_access_policy_classifies_public_and_protected_routes() {
         ("GET", "/api/tasks/web%2Ffix-login"),
         ("GET", "/api/tasks/web%2Ffix-login/session"),
         ("GET", "/api/tasks/web%2Ffix-login/terminal"),
+        ("GET", "/api/tasks/web%2Ffix-login/browser"),
+        ("GET", "/api/tasks/web%2Ffix-login/browser/frames/latest"),
         ("GET", "/api/training/status"),
         ("GET", "/api/training/models"),
         ("POST", "/api/training/start"),
