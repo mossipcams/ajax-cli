@@ -1,6 +1,6 @@
 use ajax_browser::{
-    ActionKind, BrowserHub, BrowserMode, BrowserSettings, HubEvent, LiveEvent, LockHolder, Rect,
-    TabInfo, Viewport,
+    ActionKind, BrowserHub, BrowserMode, BrowserSettings, FieldRect, HistoryAction, HubEvent,
+    LiveEvent, LockHolder, Rect, TabInfo, Viewport,
 };
 use axum::{
     extract::{
@@ -90,6 +90,7 @@ enum ClientInput {
     Key { key: String },
     Tab { id: String },
     Navigate { url: String },
+    History(HistoryAction),
 }
 
 fn finite_f64(value: &Value) -> Option<f64> {
@@ -144,6 +145,12 @@ fn parse_client_message(text: &str) -> Option<ClientInput> {
                 url: url.to_string(),
             })
         }
+        "history" => match value.get("action")?.as_str()? {
+            "back" => Some(ClientInput::History(HistoryAction::Back)),
+            "forward" => Some(ClientInput::History(HistoryAction::Forward)),
+            "reload" => Some(ClientInput::History(HistoryAction::Reload)),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -206,6 +213,73 @@ async fn handle_client_input(
             }
         }
         ClientInput::Navigate { .. } => None,
+        ClientInput::History(action) => {
+            if let Err(error) = hub.user_history(handle, action).await {
+                tracing::debug!(handle = %handle, error = %error, "browser history rejected");
+                Some(error.to_string())
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn fields_message(rects: &[FieldRect]) -> String {
+    event_text(
+        json!({ "type": "fields", "rects": rects }),
+        r#"{"type":"fields","rects":[]}"#,
+    )
+}
+
+async fn client_holds_lock(hub: &BrowserHub, handle: &str) -> bool {
+    matches!(hub.lock().await, LockHolder::User(ref h) if h == handle)
+}
+
+async fn send_fields_message(
+    socket: &mut WebSocket,
+    hub: &BrowserHub,
+    handle: &str,
+    last_fields_json: &mut Option<String>,
+    force: bool,
+) -> bool {
+    if !client_holds_lock(hub, handle).await {
+        return true;
+    }
+    let rects = match hub.user_fields(handle).await {
+        Ok(rects) => rects,
+        Err(_) => return true,
+    };
+    let text = fields_message(&rects);
+    if !force && last_fields_json.as_deref() == Some(text.as_str()) {
+        return true;
+    }
+    *last_fields_json = Some(text.clone());
+    socket.send(Message::Text(text.into())).await.is_ok()
+}
+
+async fn send_empty_fields_message(
+    socket: &mut WebSocket,
+    last_fields_json: &mut Option<String>,
+) -> bool {
+    let text = fields_message(&[]);
+    if last_fields_json.as_deref() == Some(text.as_str()) {
+        return true;
+    }
+    *last_fields_json = Some(text.clone());
+    socket.send(Message::Text(text.into())).await.is_ok()
+}
+
+fn input_triggers_fields(input: &ClientInput, global: bool) -> bool {
+    match input {
+        ClientInput::Take
+        | ClientInput::Tap { .. }
+        | ClientInput::Scroll { .. }
+        | ClientInput::Text { .. }
+        | ClientInput::Key { .. }
+        | ClientInput::Tab { .. }
+        | ClientInput::History(_) => true,
+        ClientInput::Navigate { .. } => global,
+        ClientInput::Release => false,
     }
 }
 
@@ -473,6 +547,9 @@ pub(super) async fn bridge_browser_socket(
         return;
     }
     let mut last_viewport: Option<(u32, u32)> = None;
+    let mut last_fields_json: Option<String> = None;
+    let mut fields_interval = tokio::time::interval(Duration::from_millis(700));
+    fields_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             biased;
@@ -495,6 +572,8 @@ pub(super) async fn bridge_browser_socket(
                         } else if parse_ack(&text) {
                             live.ack().await;
                         } else if let Some(input) = parse_client_message(&text) {
+                            let release = matches!(input, ClientInput::Release);
+                            let refresh_fields = input_triggers_fields(&input, global);
                             if let Some(err) =
                                 handle_client_input(&hub, &handle, input, global).await
                             {
@@ -502,6 +581,24 @@ pub(super) async fn bridge_browser_socket(
                                 if socket.send(Message::Text(msg.into())).await.is_err() {
                                     break;
                                 }
+                            }
+                            if release {
+                                if !send_empty_fields_message(&mut socket, &mut last_fields_json)
+                                    .await
+                                {
+                                    break;
+                                }
+                            } else if refresh_fields
+                                && !send_fields_message(
+                                    &mut socket,
+                                    &hub,
+                                    &handle,
+                                    &mut last_fields_json,
+                                    true,
+                                )
+                                .await
+                            {
+                                break;
                             }
                         } else {
                             tracing::debug!(handle = %handle, message = %text, "browser socket ignored message");
@@ -548,6 +645,11 @@ pub(super) async fn bridge_browser_socket(
                         if socket.send(Message::Text(text.into())).await.is_err() {
                             break;
                         }
+                        if !matches!(holder, LockHolder::User(ref h) if h == &handle)
+                            && !send_empty_fields_message(&mut socket, &mut last_fields_json).await
+                        {
+                            break;
+                        }
                     }
                     Some(LiveEvent::Mode(settings)) => {
                         let text = mode_message(&settings);
@@ -568,6 +670,19 @@ pub(super) async fn bridge_browser_socket(
                     if !send_all_tabs(&mut socket, &hub).await {
                         break;
                     }
+                }
+            }
+            _ = fields_interval.tick() => {
+                if !send_fields_message(
+                    &mut socket,
+                    &hub,
+                    &handle,
+                    &mut last_fields_json,
+                    false,
+                )
+                .await
+                {
+                    break;
                 }
             }
         }
@@ -708,6 +823,37 @@ mod tests {
         assert!(parse_client_message(r#"{"type":"navigate"}"#).is_none());
         assert!(parse_client_message(r#"{"type":"nope"}"#).is_none());
         assert!(parse_client_message("not json").is_none());
+        assert_eq!(
+            parse_client_message(r#"{"type":"history","action":"back"}"#),
+            Some(ClientInput::History(HistoryAction::Back))
+        );
+        assert_eq!(
+            parse_client_message(r#"{"type":"history","action":"forward"}"#),
+            Some(ClientInput::History(HistoryAction::Forward))
+        );
+        assert_eq!(
+            parse_client_message(r#"{"type":"history","action":"reload"}"#),
+            Some(ClientInput::History(HistoryAction::Reload))
+        );
+        assert!(parse_client_message(r#"{"type":"history","action":"stop"}"#).is_none());
+        assert!(parse_client_message(r#"{"type":"history"}"#).is_none());
+    }
+
+    #[test]
+    fn fields_message_shape() {
+        let parsed: Value = serde_json::from_str(&fields_message(&[FieldRect {
+            x: 1.0,
+            y: 2.0,
+            width: 100.0,
+            height: 24.0,
+        }]))
+        .unwrap();
+        assert_eq!(parsed["type"], "fields");
+        assert_eq!(parsed["rects"][0]["x"], 1.0);
+        assert_eq!(parsed["rects"][0]["width"], 100.0);
+        let empty: Value = serde_json::from_str(&fields_message(&[])).unwrap();
+        assert_eq!(empty["type"], "fields");
+        assert!(empty["rects"].as_array().unwrap().is_empty());
     }
 
     #[test]

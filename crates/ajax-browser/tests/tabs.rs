@@ -14,11 +14,15 @@ struct TestServer {
 
 const INDEX_BODY: &str = "<html><head><title>Tab Test</title></head><body><a id=\"link\" target=\"_blank\" href=\"/popup\">popup</a></body></html>";
 const POPUP_BODY: &str = "<html><head><title>Popup Page</title></head><body>popup</body></html>";
+const SECOND_BODY: &str = "<html><head><title>Second</title></head><body>second</body></html>";
 
 impl TestServer {
     async fn start() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let selfnav_body = format!(
+            "<html><head><title>First</title></head><body><script>setTimeout(function(){{location.href='http://{addr}/second'}},200)</script></body></html>"
+        );
         let task = tokio::spawn(async move {
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else {
@@ -41,10 +45,11 @@ impl TestServer {
                 }
                 let text = String::from_utf8_lossy(&request).to_string();
                 let path = text.split_whitespace().nth(1).unwrap_or("/").to_string();
-                let body = if path == "/popup" {
-                    POPUP_BODY
-                } else {
-                    INDEX_BODY
+                let body = match path.as_str() {
+                    "/popup" => POPUP_BODY.to_string(),
+                    "/second" => SECOND_BODY.to_string(),
+                    "/selfnav" => selfnav_body.clone(),
+                    _ => INDEX_BODY.to_string(),
                 };
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -252,4 +257,50 @@ async fn tabs_restore_after_sigkill() {
     assert!(urls[1].ends_with("/popup"));
 
     cleanup("tabs-test-restore");
+}
+
+#[tokio::test]
+#[ignore]
+async fn self_navigation_updates_tab_info() {
+    let (profile, tabs_file) = test_paths("tabs-test-selfnav");
+    let server = TestServer::start().await;
+    let config = BrowserConfig {
+        chrome_path: Some(PathBuf::from(env_chrome())),
+        profile_dir: profile,
+        extra_args: vec!["--no-sandbox".to_string()],
+        tabs_file: Some(tabs_file),
+        settings_file: None,
+    };
+    let hub = BrowserHub::new(config).await.unwrap();
+
+    let mut rx = hub.subscribe();
+    let tab = hub
+        .open_tab("handle-a", &server.url("/selfnav"))
+        .await
+        .unwrap();
+
+    let mut updated = false;
+    let mut tabs_event = false;
+    for _ in 0..50 {
+        while let Ok(event) = rx.try_recv() {
+            if matches!(event, ajax_browser::HubEvent::Tabs { .. }) {
+                tabs_event = true;
+            }
+        }
+        let tabs = hub.tabs("handle-a").await.unwrap();
+        if let Some(info) = tabs.iter().find(|t| t.id == tab && t.active) {
+            if info.title == "Second" && info.url.ends_with("/second") {
+                updated = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(updated, "tab info did not follow self navigation");
+    assert!(
+        tabs_event,
+        "no HubEvent::Tabs for handle-a after self navigation"
+    );
+
+    cleanup("tabs-test-selfnav");
 }

@@ -4,9 +4,58 @@ use chromey::cdp::browser_protocol::input::{
     DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventType,
     InsertTextParams, MouseButton,
 };
+use chromey::cdp::browser_protocol::page::{
+    GetNavigationHistoryParams, NavigateToHistoryEntryParams, ReloadParams,
+};
 
 use crate::actions::{connect_err_str, parse_key};
 use crate::{connect_err, BrowserError, BrowserHub, TabId};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryAction {
+    Back,
+    Forward,
+    Reload,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct FieldRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+const FIELDS_SCRIPT: &str = r#"(() => {
+  const skip = new Set(['button','submit','reset','checkbox','radio','file','image','range','color','hidden']);
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const out = [];
+  for (const el of document.querySelectorAll('textarea, [contenteditable], input')) {
+    if (out.length >= 50) break;
+    if (el.tagName === 'INPUT') {
+      const t = (el.type || 'text').toLowerCase();
+      if (skip.has(t)) continue;
+    } else if (el.getAttribute('contenteditable') === 'false') {
+      continue;
+    }
+    if (el.disabled || el.readOnly) continue;
+    const style = getComputedStyle(el);
+    if (style.visibility === 'hidden') continue;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    if (r.right < 0 || r.bottom < 0 || r.left > vw || r.top > vh) continue;
+    out.push({ x: r.x, y: r.y, width: r.width, height: r.height });
+    for (const label of el.labels ?? []) {
+      if (out.length >= 50) break;
+      const lr = label.getBoundingClientRect();
+      if (lr.width <= 0 || lr.height <= 0) continue;
+      if (lr.right < 0 || lr.bottom < 0 || lr.left > vw || lr.top > vh) continue;
+      out.push({ x: lr.x, y: lr.y, width: lr.width, height: lr.height });
+    }
+  }
+  return out;
+})()"#;
 
 impl BrowserHub {
     pub async fn user_tap(&self, handle: &str, x: f64, y: f64) -> Result<(), BrowserError> {
@@ -69,6 +118,108 @@ impl BrowserHub {
         self.persist_tabs().await?;
         self.emit_tabs(handle);
         Ok(())
+    }
+
+    pub async fn user_history(
+        &self,
+        handle: &str,
+        action: HistoryAction,
+    ) -> Result<(), BrowserError> {
+        self.require_user_lock(handle).await?;
+        let page = self.active_page_for_user(handle).await?;
+        let pre_url = page.url().await.ok().flatten();
+        let mut navigated = false;
+        match action {
+            HistoryAction::Back => {
+                let hist = page
+                    .execute(GetNavigationHistoryParams {})
+                    .await
+                    .map_err(connect_err)?
+                    .result;
+                let idx = hist.current_index;
+                if idx > 0 {
+                    if let Some(entry) = hist.entries.get((idx - 1) as usize) {
+                        page.execute(NavigateToHistoryEntryParams::new(entry.id))
+                            .await
+                            .map_err(connect_err)?;
+                        navigated = true;
+                    }
+                }
+            }
+            HistoryAction::Forward => {
+                let hist = page
+                    .execute(GetNavigationHistoryParams {})
+                    .await
+                    .map_err(connect_err)?
+                    .result;
+                let next = hist.current_index + 1;
+                if let Some(entry) = hist.entries.get(next as usize) {
+                    page.execute(NavigateToHistoryEntryParams::new(entry.id))
+                        .await
+                        .map_err(connect_err)?;
+                    navigated = true;
+                }
+            }
+            HistoryAction::Reload => {
+                page.execute(ReloadParams::default())
+                    .await
+                    .map_err(connect_err)?;
+                navigated = true;
+            }
+        }
+        if navigated {
+            let _ = page.wait_for_navigation().await;
+            if matches!(action, HistoryAction::Back | HistoryAction::Forward) {
+                for _ in 0..50 {
+                    match (&pre_url, page.url().await.ok().flatten()) {
+                        (Some(pre), Some(next)) if *pre != next => break,
+                        _ => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+                    }
+                }
+            }
+        }
+        self.persist_tabs().await?;
+        self.emit_tabs(handle);
+        Ok(())
+    }
+
+    pub async fn user_fields(&self, handle: &str) -> Result<Vec<FieldRect>, BrowserError> {
+        self.require_user_lock(handle).await?;
+        let Some(page) = self.active_page_without_create(handle).await else {
+            return Err(BrowserError::NoActiveTab);
+        };
+        let resp = page.evaluate(FIELDS_SCRIPT).await.map_err(connect_err)?;
+        let value = resp.value().unwrap_or(&serde_json::Value::Null);
+        let arr = value.as_array().ok_or(BrowserError::Connect(
+            "fields script did not return an array".to_string(),
+        ))?;
+        let mut rects = Vec::with_capacity(arr.len().min(50));
+        for item in arr.iter().take(50) {
+            let (Some(x), Some(y), Some(width), Some(height)) = (
+                item.get("x").and_then(|v| v.as_f64()),
+                item.get("y").and_then(|v| v.as_f64()),
+                item.get("width").and_then(|v| v.as_f64()),
+                item.get("height").and_then(|v| v.as_f64()),
+            ) else {
+                continue;
+            };
+            if !x.is_finite()
+                || !y.is_finite()
+                || !width.is_finite()
+                || !height.is_finite()
+                || width <= 0.0
+                || height <= 0.0
+            {
+                continue;
+            }
+            rects.push(FieldRect {
+                x,
+                y,
+                width,
+                height,
+            });
+        }
+        Ok(rects)
     }
 
     async fn active_page_for_user(

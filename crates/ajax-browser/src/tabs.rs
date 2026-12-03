@@ -77,6 +77,16 @@ impl TabRegistry {
         self.owner_of_target.get(target_id).cloned()
     }
 
+    pub fn page_info(&self, target_id: &str) -> Option<(String, String)> {
+        let handle = self.owner_of_target.get(target_id)?;
+        self.by_handle
+            .get(handle)?
+            .entries
+            .iter()
+            .find(|e| e.id.0 == target_id)
+            .map(|e| (e.url.clone(), e.title.clone()))
+    }
+
     pub fn infos(&self, handle: &str) -> Vec<TabInfo> {
         let Some(tabs) = self.by_handle.get(handle) else {
             return Vec::new();
@@ -254,5 +264,23 @@ mod tests {
         let info = reg.infos("h")[0].clone();
         assert_eq!(info.url, "http://c/");
         assert_eq!(info.title, "new");
+    }
+
+    #[test]
+    fn page_info_reads_url_and_title() {
+        let mut reg = TabRegistry::default();
+        reg.add(
+            "h",
+            "http://a/".to_string(),
+            "title".to_string(),
+            "t1",
+            true,
+        );
+
+        assert_eq!(
+            reg.page_info("t1"),
+            Some(("http://a/".to_string(), "title".to_string()))
+        );
+        assert_eq!(reg.page_info("missing"), None);
     }
 }
