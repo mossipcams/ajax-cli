@@ -47,8 +47,9 @@ mod state_query;
 mod task_activity_write;
 mod task_routes;
 use task_routes::{
-    axum_action, axum_cockpit, axum_presence, axum_start_task, axum_task_get, axum_task_post,
-    refresh_cockpit_and_cache,
+    axum_action, axum_browser_reset_profile, axum_browser_restart, axum_browser_settings_get,
+    axum_browser_settings_post, axum_cockpit, axum_global_browser, axum_presence, axum_start_task,
+    axum_task_get, axum_task_post, refresh_cockpit_and_cache,
 };
 
 pub use bridge::{ActionFailure, RuntimeBridge};
@@ -111,6 +112,16 @@ where
         .route("/api/push/test", post(axum_push_test::<C, B>))
         .route("/api/version", get(axum_version))
         .route("/api/server/restart", post(axum_server_restart))
+        .route(
+            "/api/browser/settings",
+            get(axum_browser_settings_get).post(axum_browser_settings_post),
+        )
+        .route("/api/browser/restart", post(axum_browser_restart))
+        .route(
+            "/api/browser/reset-profile",
+            post(axum_browser_reset_profile),
+        )
+        .route("/api/browser", get(axum_global_browser))
         .route(
             "/api/update",
             get(crate::slices::self_update::axum_update_overview)

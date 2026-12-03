@@ -71,6 +71,7 @@ pub(crate) enum TaskSessionCommand {
     InjectHelp {
         title: String,
         detail: String,
+        needs_headed: bool,
         reply: oneshot::Sender<Result<String, String>>,
     },
     AnswerElicitation {
@@ -640,13 +641,15 @@ async fn handle_command(state: &mut TaskSessionState, command: TaskSessionComman
         TaskSessionCommand::InjectHelp {
             title,
             detail,
+            needs_headed,
             reply,
         } => {
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0);
-            let request_id = format!("{}help:{nanos}", super::BROWSER_HELP_REQUEST_PREFIX);
+            let kind = if needs_headed { "headed" } else { "help" };
+            let request_id = format!("{}{kind}:{nanos}", super::BROWSER_HELP_REQUEST_PREFIX);
             let result = state
                 .append_to_log(vec![SessionServerEvent::PermissionRequest {
                     request_id: request_id.clone(),

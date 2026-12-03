@@ -29,6 +29,7 @@ fn inject_help_without_live_session_returns_err() {
             "web/missing",
             "Help in the browser".into(),
             "need login".into(),
+            false,
         ));
     assert!(err.is_err(), "expected error for missing session slot");
 }
@@ -63,6 +64,7 @@ fn inject_help_appends_permission_request_visible_in_outbound() {
                 handle,
                 "Help in the browser".into(),
                 "CAPTCHA".into(),
+                false,
             ))
             .expect("inject");
 
@@ -154,6 +156,7 @@ fn inject_help_after_turn_end_reports_awaiting_input() {
                 handle,
                 "Help in the browser".into(),
                 "MFA".into(),
+                false,
             ))
             .expect("inject");
 
@@ -220,6 +223,7 @@ fn answer_browser_help_permission_resolves_without_harness() {
                     handle,
                     "Help in the browser".into(),
                     "stuck".into(),
+                    false,
                 ))
                 .expect("inject");
 
@@ -260,6 +264,61 @@ fn answer_browser_help_permission_resolves_without_harness() {
                 "expected latest activity after help resolution to leave WaitingForInput; got {activities:?}"
             );
         }
+    });
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn inject_help_needs_headed_uses_headed_request_id_and_resolves() {
+    init_browser_help_hook();
+    hook_log().lock().unwrap().clear();
+
+    let dir = scratch_dir("inject-headed-help");
+    let handle = "web/inject-headed";
+    let directory = BlockingSessionDirectory::new(dir.clone());
+    let script = fake_acp_fixture();
+
+    with_test_acp_program(&script, || {
+        directory
+            .acquire(handle, &dir, "auto", AgentClient::Cursor)
+            .expect("acquire");
+        directory.record(
+            handle,
+            SessionServerEvent::PromptAccepted {
+                client_message_id: "m1".into(),
+            },
+        );
+        directory.record(
+            handle,
+            SessionServerEvent::TurnEnd {
+                stop_reason: Some("end_turn".into()),
+            },
+        );
+
+        let request_id = directory
+            .runtime_handle()
+            .block_on(directory.inner().inject_help(
+                handle,
+                "Help in the browser".into(),
+                "blocked on MFA".into(),
+                true,
+            ))
+            .expect("inject");
+
+        assert!(
+            request_id.starts_with(&format!("{BROWSER_HELP_REQUEST_PREFIX}headed:")),
+            "request id was {request_id}"
+        );
+
+        directory
+            .runtime_handle()
+            .block_on(
+                directory
+                    .inner()
+                    .answer_permission(handle, &request_id, true, None),
+            )
+            .expect("answer headed help");
     });
 
     let _ = std::fs::remove_dir_all(dir);
