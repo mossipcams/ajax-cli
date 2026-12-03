@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { mockFetch, emulateCoarsePointer } from "./fixtures";
+import { mockFetch, emulateCoarsePointer, sessionSnapshotJson } from "./fixtures";
 
 test("global browser fills viewport, navigates localhost, and shows errors", async ({ page }) => {
   await page.setViewportSize({ width: 393, height: 852 });
@@ -8,6 +8,13 @@ test("global browser fills viewport, navigates localhost, and shows errors", asy
 
   const received: { type: string; url?: string }[] = [];
 
+  let taskCreatePosts = 0;
+  page.on("request", (request) => {
+    const pathname = new URL(request.url()).pathname;
+    if (/^\/api\/tasks\/?$/.test(pathname) && request.method() === "POST") {
+      taskCreatePosts += 1;
+    }
+  });
   const sendLiveTabPayload = (socket: { send: (data: string | Buffer) => void }) => {
     socket.send(
       JSON.stringify({
@@ -85,6 +92,12 @@ test("global browser fills viewport, navigates localhost, and shows errors", asy
     });
   });
 
+  const chatSocketUrls: string[] = [];
+  await page.routeWebSocket(/\/api\/browser\/chat\//, (socket) => {
+    chatSocketUrls.push(socket.url());
+    socket.send(sessionSnapshotJson({ cursor: 0, model: "auto", turnState: "idle" }));
+  });
+
   await page.goto("/app.html#/browser");
 
   await expect(page.locator(".cockpit-chrome")).toHaveCount(0);
@@ -136,7 +149,43 @@ test("global browser fills viewport, navigates localhost, and shows errors", asy
   await expect(page.getByTestId("browser-error")).toContainText("Navigation blocked");
 
   await page.getByTestId("browser-ask-agent").click();
-  await expect(page.locator("#new-task-title-input")).toBeVisible();
+  await expect(page.getByTestId("browser-ask-panel")).toBeVisible();
+  await expect(page.locator(".agent-option")).toHaveCount(4);
+  await page.locator(".agent-option", { hasText: "Claude" }).click();
+  await page.locator(".model-option", { hasText: "Cursor Grok 4.6" }).click();
+  await expect(page.getByTestId("browser-ask-start")).toBeEnabled({ timeout: 10_000 });
+  await page.getByTestId("browser-ask-start").click();
+
+  await expect.poll(() => chatSocketUrls.length).toBeGreaterThan(0);
+  const chatUrl = new URL(chatSocketUrls[0]);
+  expect(chatUrl.pathname).toBe("/api/browser/chat/claude");
+  expect(chatUrl.searchParams.has("model")).toBe(true);
+
+  await expect(page.getByTestId("browser-chat")).toBeVisible();
+  await expect(page.getByTestId("browser-chat").getByTestId("session-chat")).toBeVisible();
+  await expect(page.getByTestId("browser-chat-head")).toContainText("Claude");
+
+  const chatCanvasHeight = await page.getByTestId("browser-canvas").evaluate((el) => el.offsetHeight);
+  expect(chatCanvasHeight).toBeGreaterThanOrEqual(240);
+  const chatBox = await page.getByTestId("browser-chat").boundingBox();
+  expect(chatBox).not.toBeNull();
+  expect(chatBox!.y + chatBox!.height).toBeLessThanOrEqual(852);
+
+  const chatOverflow = await page.evaluate(() => {
+    const nodes = [document.documentElement, document.body, document.getElementById("app")].filter(
+      Boolean,
+    ) as HTMLElement[];
+    return nodes.map((node) => node.scrollHeight - node.clientHeight);
+  });
+  for (const overflow of chatOverflow) {
+    expect(overflow).toBeLessThanOrEqual(1);
+  }
+
+  await page.getByTestId("browser-chat-change").click();
+  await expect(page.getByTestId("browser-ask-panel")).toBeVisible();
+
+  await page.waitForTimeout(250);
+  expect(taskCreatePosts).toBe(0);
 });
 
 const MINIMAL_JPEG = Buffer.from(

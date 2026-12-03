@@ -16,8 +16,48 @@ use ajax_core::registry::Registry;
 
 pub(crate) const GLOBAL_BROWSER_HANDLE: &str = "@global";
 
+const BROWSER_CHAT_HANDLES: [&str; 4] = [
+    "@browser:claude",
+    "@browser:codex",
+    "@browser:cursor",
+    "@browser:pi",
+];
+
 type Resolve = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 type QueueBrowserPrompt = Arc<dyn Fn(String, String, String) + Send + Sync>;
+
+static LAST_BROWSER_CHAT_HANDLE: Mutex<Option<String>> = Mutex::new(None);
+
+pub(crate) fn browser_chat_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join("browser-chat")
+}
+
+pub(crate) fn set_last_browser_chat_handle(handle: &str) {
+    if !BROWSER_CHAT_HANDLES.contains(&handle) {
+        return;
+    }
+    if let Ok(mut guard) = LAST_BROWSER_CHAT_HANDLE.lock() {
+        *guard = Some(handle.to_string());
+    }
+}
+
+fn last_browser_chat_handle() -> Option<String> {
+    LAST_BROWSER_CHAT_HANDLE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+fn help_delivery_handle(handle: &str) -> Option<String> {
+    if handle == GLOBAL_BROWSER_HANDLE {
+        return last_browser_chat_handle();
+    }
+    Some(handle.to_string())
+}
+
+fn is_browser_chat_prompt_handle(handle: &str) -> bool {
+    handle.starts_with("@browser:")
+}
 
 struct BrowserRuntime {
     hub: BrowserHub,
@@ -97,6 +137,20 @@ where
     let queue: QueueBrowserPrompt = Arc::new(move |handle, client_message_id, text| {
         let state = state.clone();
         tokio::spawn(async move {
+            let Some(delivery) = help_delivery_handle(&handle) else {
+                tracing::warn!(handle = %handle, "browser help prompt: no browser chat attached");
+                return;
+            };
+            let directory = Arc::clone(&state.task_session_directory);
+            if is_browser_chat_prompt_handle(&delivery) {
+                if let Err(error) = directory
+                    .submit_prompt_with_id(&delivery, client_message_id, text, Vec::new())
+                    .await
+                {
+                    tracing::warn!(handle = %delivery, error = %error, "browser help prompt failed");
+                }
+                return;
+            }
             let task = {
                 let guard = state.shared();
                 guard
@@ -104,17 +158,16 @@ where
                     .registry
                     .list_tasks()
                     .into_iter()
-                    .find(|task| task.qualified_handle() == handle)
+                    .find(|task| task.qualified_handle() == delivery)
                     .cloned()
             };
             let Some(task) = task else {
-                tracing::warn!(handle = %handle, "browser help prompt: task not found");
+                tracing::warn!(handle = %delivery, "browser help prompt: task not found");
                 return;
             };
-            let directory = Arc::clone(&state.task_session_directory);
             if let Err(error) = submit_chat_prompt(&directory, &task, client_message_id, text).await
             {
-                tracing::warn!(handle = %handle, error = %error, "browser help prompt failed");
+                tracing::warn!(handle = %delivery, error = %error, "browser help prompt failed");
             }
         });
     });
@@ -126,9 +179,13 @@ fn queue_browser_help_prompt(handle: &str, text: &str) {
         tracing::warn!(handle = %handle, "browser help prompt queue unavailable");
         return;
     };
+    let Some(delivery) = help_delivery_handle(handle) else {
+        tracing::warn!(handle = %handle, "browser help prompt: no browser chat attached");
+        return;
+    };
     let nanos = unix_nanos();
-    let client_message_id = format!("browser-help:{handle}:{nanos}");
-    queue(handle.to_string(), client_message_id, text.to_string());
+    let client_message_id = format!("browser-help:{delivery}:{nanos}");
+    queue(delivery, client_message_id, text.to_string());
 }
 
 pub(super) async fn user_released(handle: &str) {
@@ -248,8 +305,8 @@ where
         ensure_pi_mcp_entry(mcp_url).await;
 
         let state_for_help = state.clone();
-        let help: ajax_browser::Help =
-            Arc::new(move |handle: String, reason: String, needs_headed: bool| {
+        let help: ajax_browser::Help = Arc::new(
+            move |handle: String, reason: String, needs_headed: bool| {
                 let state = state_for_help.clone();
                 let detail = if needs_headed {
                     format!("{reason} · needs a visible browser")
@@ -257,13 +314,23 @@ where
                     reason
                 };
                 Box::pin(async move {
+                    let Some(delivery) = help_delivery_handle(&handle) else {
+                        tracing::warn!(handle = %handle, "browser help ask: no browser chat attached");
+                        return Ok(());
+                    };
                     state
                         .task_session_directory
-                        .inject_help(&handle, "Help in the browser".into(), detail, needs_headed)
+                        .inject_help(
+                            &delivery,
+                            "Help in the browser".into(),
+                            detail,
+                            needs_headed,
+                        )
                         .await
                         .map(|_| ())
                 })
-            });
+            },
+        );
 
         let hub_for_hook = hub.clone();
         set_browser_help_hook(Box::new(move |handle: String, approved: bool| {
@@ -286,22 +353,22 @@ where
         }));
 
         let state_for_resolve = state.clone();
+        let state_dir_for_resolve = state_dir.clone();
         let resolve: Resolve = Arc::new(move |token: &str| {
-            let pairs: Vec<(String, String)> = {
+            let browser_chat = browser_chat_dir(state_dir_for_resolve.as_ref())
+                .to_string_lossy()
+                .to_string();
+            let mut pairs: Vec<(String, String)> =
+                vec![(browser_chat, GLOBAL_BROWSER_HANDLE.to_string())];
+            {
                 let guard = state_for_resolve.shared();
-                guard
-                    .context
-                    .registry
-                    .list_tasks()
-                    .into_iter()
-                    .map(|task| {
-                        (
-                            task.worktree_path.to_string_lossy().to_string(),
-                            task.qualified_handle(),
-                        )
-                    })
-                    .collect()
-            };
+                pairs.extend(guard.context.registry.list_tasks().into_iter().map(|task| {
+                    (
+                        task.worktree_path.to_string_lossy().to_string(),
+                        task.qualified_handle(),
+                    )
+                }));
+            }
             let worktrees: Vec<&str> = pairs
                 .iter()
                 .map(|(worktree, _)| worktree.as_str())
@@ -321,7 +388,8 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_mcp_port;
+    use super::{browser_chat_dir, resolve_mcp_port};
+    use std::path::Path;
 
     #[test]
     fn unset_port_defaults_to_8797() {
@@ -336,5 +404,20 @@ mod tests {
     #[test]
     fn garbage_port_defaults_to_8797() {
         assert_eq!(resolve_mcp_port(Some("not-a-port")), 8797);
+    }
+
+    #[test]
+    fn browser_chat_dir_is_under_state_dir() {
+        let state_dir = Path::new("/tmp/ajax-state");
+        assert_eq!(
+            browser_chat_dir(state_dir),
+            Path::new("/tmp/ajax-state/browser-chat")
+        );
+    }
+
+    #[test]
+    fn browser_chat_handles_list_agents() {
+        assert_eq!(super::BROWSER_CHAT_HANDLES.len(), 4);
+        assert!(super::BROWSER_CHAT_HANDLES.contains(&"@browser:cursor"));
     }
 }

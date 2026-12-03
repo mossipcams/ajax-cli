@@ -290,7 +290,7 @@ pub(crate) fn origin_authority(origin: &str) -> Option<&str> {
     Some(authority)
 }
 
-fn percent_decode_model(raw: &str) -> String {
+pub(super) fn percent_decode_model(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let bytes = raw.as_bytes();
     let mut i = 0;

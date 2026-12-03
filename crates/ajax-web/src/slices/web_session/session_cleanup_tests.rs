@@ -71,6 +71,25 @@ fn issue_977_startup_keeps_owned_recoverable_task_transcripts() {
 }
 
 #[test]
+fn browser_chat_handles_are_never_pruned() {
+    let dir = scratch_dir("browser-prune");
+    web_session_store::append_events(&dir, "@browser:claude", &[note("chat")]);
+    web_session_store::append_events(&dir, "web/orphan", &[note("orphan")]);
+
+    let pruned = prune_stale_persisted_sessions(
+        &super::SessionStorage::under(dir.clone()),
+        &std::collections::HashSet::new(),
+    );
+    assert_eq!(pruned, vec!["web/orphan".to_string()]);
+    assert_eq!(
+        web_session_store::load::<serde_json::Value>(&dir, "@browser:claude").events,
+        vec![note("chat")]
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn issue_977_removed_tasks_are_not_session_owners() {
     let mut task = crate::test_support::fix_login_task();
     task.lifecycle_status = LifecycleStatus::Removed;
@@ -275,6 +294,44 @@ fn issue_1436_registry_reload_keeps_sessions_when_every_handle_is_owned() {
             "owned transcript {handle} must survive"
         );
     }
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn issue_1436_cleanup_unowned_keeps_browser_chat_sessions() {
+    use super::test_support::BlockingSessionDirectory;
+    use crate::adapters::web_session_acp::{with_test_acp_extra_args, with_test_acp_program};
+    use ajax_core::models::AgentClient;
+
+    let dir = scratch_dir("browser-unowned");
+    let handle = "@browser:pi";
+    web_session_store::append_events(&dir, handle, &[note("chat transcript")]);
+    let directory = BlockingSessionDirectory::new(dir.clone());
+    let script = super::test_support::fake_acp_fixture();
+
+    with_test_acp_program(&script, || {
+        with_test_acp_extra_args(&["--hold-prompt"], || {
+            directory
+                .acquire(handle, &dir, "auto", AgentClient::Pi)
+                .expect("acquire browser session");
+        });
+    });
+
+    directory
+        .runtime_handle()
+        .block_on(directory.inner().cleanup_unowned(|_| false));
+
+    assert!(
+        directory.inner().has_live_entry(handle),
+        "taskless browser chat session must stay live"
+    );
+    assert!(
+        web_session_store::load::<serde_json::Value>(&dir, handle)
+            .events
+            .contains(&note("chat transcript")),
+        "browser chat transcript must survive cleanup"
+    );
 
     let _ = std::fs::remove_dir_all(dir);
 }

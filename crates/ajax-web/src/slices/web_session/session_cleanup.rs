@@ -4,6 +4,10 @@ use std::collections::HashSet;
 use super::session_storage::SessionStorage;
 use crate::adapters::web_session_store;
 
+pub(crate) fn is_browser_chat_handle(handle: &str) -> bool {
+    handle.starts_with("@browser:")
+}
+
 #[cfg(test)]
 pub fn is_session_owned<R: Registry>(context: &CommandContext<R>, handle: &str) -> bool {
     context.registry.list_tasks().into_iter().any(|task| {
@@ -28,6 +32,7 @@ pub fn prune_stale_persisted_sessions(
     web_session_store::list_persisted_handles(&storage.registry_store(), &storage.state_dir)
         .into_iter()
         .filter(|handle| !owned.contains(handle))
+        .filter(|handle| !is_browser_chat_handle(handle))
         .filter(|handle| {
             web_session_store::delete_session(&storage.registry_store(), &storage.state_dir, handle)
         })

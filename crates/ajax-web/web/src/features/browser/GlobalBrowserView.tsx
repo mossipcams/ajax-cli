@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState, type FocusEvent, type FormEvent } from "react";
-import type { BrowserCockpitView, RepoSummary } from "@/shared/lib/types";
-import { NewTaskSheet } from "@/features/task/public";
+import { useEffect, useRef, useState, type FocusEvent, type FormEvent, type ReactNode } from "react";
+import { agentLabel } from "@/features/task/public";
 import { taskBrowserHash } from "@/shared/lib/routes";
 import BrowserPane, {
   type BrowserConnectionStatus,
@@ -14,6 +13,17 @@ import {
   type BrowserAllTabInfo,
   type BrowserConnection,
 } from "./browserConnection";
+import BrowserAskPanel from "./BrowserAskPanel";
+
+const CHAT_AGENT_KEY = "ajax.browserChat.agent";
+
+function storedChatValue(key: string): string {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
 
 function capitalize(word: string): string {
   if (!word) return word;
@@ -42,13 +52,18 @@ function activeTabHost(tabs: BrowserTabInfo[]): string | null {
 
 interface GlobalBrowserViewProps {
   onBack?: () => void;
-  repos: RepoSummary[];
-  onCockpit?: (cockpit: BrowserCockpitView) => void;
+  renderChat?: (handle: string, onBusyChange: (busy: boolean) => void) => ReactNode;
 }
 
-export default function GlobalBrowserView({ onBack, repos, onCockpit }: GlobalBrowserViewProps) {
+export default function GlobalBrowserView({ onBack, renderChat }: GlobalBrowserViewProps) {
   const [tabs, setTabs] = useState<BrowserTabInfo[]>([]);
-  const [askSheetOpen, setAskSheetOpen] = useState(false);
+  const [askOpen, setAskOpen] = useState(false);
+  const [chatStarted, setChatStarted] = useState(false);
+  const [chatAgent, setChatAgent] = useState<string>(() => storedChatValue(CHAT_AGENT_KEY) || "claude");
+  const [chatModel, setChatModel] = useState<string>(() => {
+    const agent = storedChatValue(CHAT_AGENT_KEY) || "claude";
+    return storedChatValue(`ajax.browserChat.model.${agent}`);
+  });
   const [allTabs, setAllTabs] = useState<BrowserAllTabInfo[]>([]);
   const [status, setStatus] = useState<BrowserConnectionStatus>("connecting");
   const [lockHolder, setLockHolder] = useState<BrowserLockHolder>({ kind: "agent" });
@@ -126,8 +141,27 @@ export default function GlobalBrowserView({ onBack, repos, onCockpit }: GlobalBr
     window.location.hash = taskBrowserHash(tab.owner);
   };
 
+  const onPickAgent = (nextAgent: string) => {
+    if (nextAgent === chatAgent) return;
+    setChatAgent(nextAgent);
+    setChatModel(storedChatValue(`ajax.browserChat.model.${nextAgent}`));
+  };
+
+  const onStartChat = () => {
+    try {
+      localStorage.setItem(CHAT_AGENT_KEY, chatAgent);
+      localStorage.setItem(`ajax.browserChat.model.${chatAgent}`, chatModel);
+    } catch {
+    }
+    setChatStarted(true);
+  };
+
+  const onSessionBusy = (busy: boolean) => {
+    if (busy && driving) controlRef.current?.release();
+  };
+
   return (
-    <div className="browser-workspace task-detail global-browser" data-testid="global-browser-view">
+    <div className={`browser-workspace task-detail global-browser${askOpen ? " browser-chat-open" : ""}`} data-testid="global-browser-view">
       <div className="browser-safe-top" aria-hidden="true" />
       <section className="browser-pane-host">
         <BrowserPane
@@ -182,19 +216,29 @@ export default function GlobalBrowserView({ onBack, repos, onCockpit }: GlobalBr
         allTabs={allTabs}
         activeGlobalTabId={activeGlobalTabId}
         onAllTabSelect={onAllTabSelect}
-        onAskAgent={() => setAskSheetOpen(true)}
+        onAskAgent={() => setAskOpen((open) => !open)}
       />
-      {askSheetOpen ? (
-        <NewTaskSheet
-          repos={repos}
-          onClose={() => setAskSheetOpen(false)}
-          onCockpit={onCockpit}
-          onOpenTask={(handle, latestCockpit) => {
-            if (latestCockpit) onCockpit?.(latestCockpit);
-            setAskSheetOpen(false);
-            window.location.hash = taskBrowserHash(handle);
-          }}
-        />
+      {askOpen ? (
+        chatStarted ? (
+          <section className="browser-chat" data-testid="browser-chat">
+<div
+              className="browser-chat-head"
+              data-testid="browser-chat-head"
+            >
+              <span>
+                {agentLabel(chatAgent)} · {chatModel}
+              </span>
+              <button type="button" className="browser-toolbar-btn" data-testid="browser-chat-change" onClick={() => setChatStarted(false)}>
+                Change
+              </button>
+            </div>
+            {renderChat?.("@browser:" + chatAgent, onSessionBusy)}
+          </section>
+        ) : (
+<section className="browser-chat" data-testid="browser-ask-region">
+            <BrowserAskPanel agent={chatAgent} model={chatModel} onAgentChange={onPickAgent} onModelChange={setChatModel} onStart={onStartChat} />
+          </section>
+        )
       ) : null}
     </div>
   );

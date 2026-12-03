@@ -1,6 +1,24 @@
 import type { WebSessionSocket, WebSessionTransportPlatform } from "./contracts";
 
 const OPEN_READY_STATE = 1;
+const BROWSER_CHAT_HANDLE_PREFIX = "@browser:";
+
+export function browserChatHandle(agent: string): string {
+  return `${BROWSER_CHAT_HANDLE_PREFIX}${agent}`;
+}
+
+export function browserChatModelKey(agent: string): string {
+  return `ajax.browserChat.model.${agent}`;
+}
+
+function readBrowserChatModel(agent: string): string | undefined {
+  try {
+    const value = localStorage.getItem(browserChatModelKey(agent));
+    return value?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export function sessionSocketUrl(
   handle: string,
@@ -11,9 +29,17 @@ export function sessionSocketUrl(
   const protocol =
     typeof location !== "undefined" && location.protocol === "https:" ? "wss:" : "ws:";
   const host = typeof location !== "undefined" ? location.host : "localhost";
-  const base = `${protocol}//${host}/api/tasks/${encodeURIComponent(handle)}/session`;
+  let base: string;
+  let effectiveModel = model;
+  if (handle.startsWith(BROWSER_CHAT_HANDLE_PREFIX)) {
+    const agent = handle.slice(BROWSER_CHAT_HANDLE_PREFIX.length);
+    effectiveModel = model ?? readBrowserChatModel(agent);
+    base = `${protocol}//${host}/api/browser/chat/${encodeURIComponent(agent)}`;
+  } else {
+    base = `${protocol}//${host}/api/tasks/${encodeURIComponent(handle)}/session`;
+  }
   const params = new URLSearchParams();
-  if (model) params.set("model", model);
+  if (effectiveModel) params.set("model", effectiveModel);
   if (cursor !== undefined) params.set("cursor", String(cursor));
   if (tailSnapshot === true) params.set("snapshotTail", "1");
   const qs = params.toString();
