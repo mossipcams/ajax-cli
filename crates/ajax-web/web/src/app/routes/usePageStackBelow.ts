@@ -1,6 +1,7 @@
 import { createElement, type ReactNode, type RefObject } from "react";
 import { parseRoute, sessionHash, type Route } from "@/shared/lib/routes";
 import { detailSessionCapable, resolveTaskWorkspaceHash } from "@/features/task-workspace/public";
+import { isTaskStackRoute, isTaskWorkspaceRoute } from "./taskRouteKinds";
 import type { PageCrossSlideContextValue } from "@/shared/hooks/useSwipePageTransition";
 import type { useCockpitResource } from "@/shared/hooks/useCockpitResource";
 import type { RemoteResource, BrowserTaskDetail } from "@/shared/lib/types";
@@ -27,19 +28,19 @@ export function usePageStackBelow({
     crossSlideActive &&
     (route.kind === "dashboard" || route.kind === "project") &&
     leavingRoute?.handle &&
-    (leavingRoute.kind === "task" || leavingRoute.kind === "session" || leavingRoute.kind === "diff")
-      ? leavingRoute.handle
+    isTaskStackRoute(leavingRoute)
+      ? leavingRoute.handle ?? null
       : null;
   const belowRoute = (() => {
     if (!crossSlide?.belowActive && !pushing) return null;
     if (crossSlideActive && leavingRoute) {
       return (
         (route.kind === "dashboard" || route.kind === "project") &&
-        (leavingRoute.kind === "task" || leavingRoute.kind === "session") ? route : null
+        isTaskWorkspaceRoute(leavingRoute) ? route : null
       );
     }
     return (
-      (route.kind === "task" || route.kind === "session") && route.handle
+      isTaskWorkspaceRoute(route) && route.handle
         ? parseRoute(listRouteRef.current)
         : null
     );

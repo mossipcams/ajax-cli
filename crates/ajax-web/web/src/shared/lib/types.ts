@@ -9,7 +9,15 @@ export type ConnectionState =
   | "stale session"
   | "sign-in expired";
 
-export type RouteKind = "dashboard" | "project" | "task" | "diff" | "settings" | "session" | "training";
+export type RouteKind =
+  | "dashboard"
+  | "project"
+  | "task"
+  | "diff"
+  | "browser"
+  | "settings"
+  | "session"
+  | "training";
 
 export interface PullRequestView {
   number: number;

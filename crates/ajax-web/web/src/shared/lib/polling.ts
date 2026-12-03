@@ -24,6 +24,7 @@ export type PollingRouteKind =
   | "project"
   | "task"
   | "diff"
+  | "browser"
   | "settings"
   | "session"
   | "training";
@@ -34,7 +35,11 @@ export function cockpitRefreshIntervalMs(input: {
   fleetQuiet?: boolean;
 }): number {
   if (input.visibilityState !== "visible") return REFRESH_INTERVAL_HIDDEN_MS;
-  if (input.routeKind === "task" || input.routeKind === "session") {
+  if (
+    input.routeKind === "task" ||
+    input.routeKind === "session" ||
+    input.routeKind === "browser"
+  ) {
     return REFRESH_INTERVAL_TERMINAL_MS;
   }
   if (
@@ -58,7 +63,11 @@ export function versionPollIntervalMs(input: {
   routeKind: PollingRouteKind;
 }): number {
   if (input.visibilityState !== "visible") return VERSION_POLL_HIDDEN_MS;
-  if (input.routeKind === "task" || input.routeKind === "session") {
+  if (
+    input.routeKind === "task" ||
+    input.routeKind === "session" ||
+    input.routeKind === "browser"
+  ) {
     return VERSION_POLL_TERMINAL_MS;
   }
   return VERSION_POLL_MS;

@@ -41,6 +41,8 @@ import RouteScroll from "./RouteScroll";
 import WorkspaceStack from "./routes/WorkspaceStack";
 import { usePageStackBelow, usePageStackBelowChrome } from "./routes/usePageStackBelow";
 import TaskWorkspaceRoute from "./routes/TaskWorkspaceRoute";
+import TaskBrowserRoute from "./routes/TaskBrowserRoute";
+import { isTaskStackRoute, isTaskWorkspaceRoute } from "./routes/taskRouteKinds";
 import { PULL_THRESHOLD } from "@/shared/gestures/pullToRefresh";
 import { useHashRoute } from "@/shared/hooks/useHashRoute";
 import { useRouteFocus } from "@/shared/hooks/useRouteFocus";
@@ -99,7 +101,7 @@ function routeStillOnDroppedTask(
   handle: string,
 ): boolean {
   return (
-    (current.kind === "task" || current.kind === "diff" || current.kind === "session") &&
+    isTaskStackRoute(current) &&
     current.handle === handle
   );
 }
@@ -117,6 +119,9 @@ function crossSlideSurfaceKey(activeRoute: Route): string {
   }
   if (activeRoute.kind === "diff" && activeRoute.handle) {
     return `surface-diff-${activeRoute.handle}`;
+  }
+  if (activeRoute.kind === "browser" && activeRoute.handle) {
+    return `surface-browser-${activeRoute.handle}`;
   }
   if (activeRoute.kind === "project" && activeRoute.project) {
     return `surface-project-${activeRoute.project}`;
@@ -155,11 +160,11 @@ function AppContent() {
   const [swipeEnter, setSwipeEnter] = useState<SwipeEnterDirection | "none" | null>(null);
   const [pushDone, setPushDone] = useState(true);
   const pushing =
-    !crossSlideActive && !pushDone && swipeEnter === "left" && (route.kind === "task" || route.kind === "session");
+    !crossSlideActive && !pushDone && swipeEnter === "left" && isTaskWorkspaceRoute(route);
   const { belowRoute, leavingStackHandle } = usePageStackBelow({ route, listRouteRef, crossSlide, pushing });
   const taskOpenHandle = (() => {
     if (leavingStackHandle) return leavingStackHandle;
-    if (route.kind === "task" || route.kind === "diff" || route.kind === "session") {
+    if (isTaskStackRoute(route)) {
       return route.handle ?? null;
     }
     return null;
@@ -312,7 +317,7 @@ function AppContent() {
         onResult: showResult,
         onMutated: () => {
           if (
-            (route.kind === "task" || route.kind === "session") &&
+            isTaskWorkspaceRoute(route) &&
             route.handle
           ) {
             reload();
@@ -528,6 +533,8 @@ function AppContent() {
       document.title = `${route.handle} — Ajax`;
     } else if (kind === "diff" && route.handle) {
       document.title = `${route.handle} diff — Ajax`;
+    } else if (kind === "browser" && route.handle) {
+      document.title = `${route.handle} browser — Ajax`;
     } else if (kind === "session" && route.handle) {
       document.title = `${route.handle} — Ajax`;
     } else if (kind === "session") {
@@ -550,6 +557,7 @@ function AppContent() {
       kind === "training" ||
       (kind === "session" && (!route.handle || detail.status !== "loading")) ||
       (kind === "task" && detail.status !== "loading" && detail.data) ||
+      (kind === "browser" && detail.status !== "loading" && detail.data) ||
       kind === "diff" ||
       cockpit.data !== null;
     if (!contentReady) {
@@ -570,12 +578,12 @@ function AppContent() {
     // swipe-enter on their outlet plays the same motion again once the slide finishes (#1601).
     // "none" stays set after the slide settles so the base fade never starts on that outlet (#1600).
     const crossSlideOwnsOutlet =
-      crossSlideRef.current?.active === true &&
-      (route.kind === "task" || route.kind === "session" || route.kind === "diff");
+      crossSlideRef.current?.active === true && isTaskStackRoute(route);
     const popOwnsOutlet =
       crossSlideRef.current?.active === true &&
       (route.kind === "dashboard" || route.kind === "project") &&
-      (crossSlideRef.current.leavingRoute?.kind === "task" || crossSlideRef.current.leavingRoute?.kind === "session");
+      crossSlideRef.current.leavingRoute != null &&
+      isTaskWorkspaceRoute(crossSlideRef.current.leavingRoute);
     setSwipeEnter(crossSlideOwnsOutlet || popOwnsOutlet ? "none" : direction);
     setPushDone(direction !== "left");
   }, [route]);
@@ -682,6 +690,25 @@ function AppContent() {
                 />
               )}
             </section>
+          ),
+          browser: (
+            <TaskBrowserRoute
+              handle={handle}
+              orchestrationChat={orchestrationChat}
+              cockpit={cockpit.data}
+              detail={detail}
+              reload={reload}
+              outletClassName={
+                route.kind === "browser" && !crossSlideActive ? swipeOutletClass || undefined : undefined
+              }
+              onGo={go}
+              onGoBack={goBack}
+              onCockpit={applyCockpit}
+              onResult={showResult}
+              onDismiss={() => go(dashboardHash())}
+              pendingConfirmAction={pendingConfirm?.action.action ?? null}
+              onCancelPendingConfirm={cancelPendingConfirm}
+            />
           ),
         }}
       />

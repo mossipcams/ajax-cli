@@ -203,6 +203,34 @@
   gap: 8px;
 }
 
+.session-toolcard-thumb-btn {
+  display: inline-block;
+  width: auto;
+  margin: 2px 0 4px;
+  padding: 0;
+  border: none;
+  background: none;
+  min-height: 44px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.session-toolcard-thumb-btn:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.session-toolcard-thumb {
+  display: block;
+  width: 72px;
+  height: 96px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+  object-position: top;
+}
+
 /* A failed call paints its own surface — the failure is the loudest thing in
    the expanded turn, not a word in the far-right column. */
 .session-toolcard-body.is-failure {

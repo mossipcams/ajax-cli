@@ -402,6 +402,7 @@ mod tests {
                 PathBuf::from("web/src/styles/task/meta.css"),
                 PathBuf::from("web/src/styles/task/new-task.css"),
                 PathBuf::from("web/src/styles/task/test-in-dev.css"),
+                PathBuf::from("web/src/styles/task-workspace/browser.css"),
                 PathBuf::from("web/src/styles/task-workspace/sheets.css"),
                 PathBuf::from("web/src/styles/task-workspace.css"),
                 PathBuf::from("web/src/styles/task.css"),

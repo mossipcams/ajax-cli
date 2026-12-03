@@ -62,6 +62,13 @@ export function parseRoute(hash: string): Route {
       const pr = parsePrQuery(query);
       return pr !== undefined ? { kind: "diff", handle, pr } : { kind: "diff", handle };
     }
+    if (segments.length === 2 && segments[1] === "browser") {
+      const encodedHandle = segments[0];
+      if (!encodedHandle) return { kind: "dashboard" };
+      const handle = safeDecode(encodedHandle);
+      if (isBlankDecoded(handle)) return { kind: "dashboard" };
+      return { kind: "browser", handle };
+    }
     if (segments.length === 1) {
       const handle = safeDecode(segments[0]);
       if (isBlankDecoded(handle)) return { kind: "dashboard" };
@@ -100,6 +107,10 @@ export function taskHash(handle: string): string {
 export function taskDiffHash(handle: string, pr?: number): string {
   const base = `${TASK_PREFIX}${encodeURIComponent(handle)}${DIFF_SUFFIX}`;
   return pr !== undefined ? `${base}?pr=${pr}` : base;
+}
+
+export function taskBrowserHash(handle: string): string {
+  return `${TASK_PREFIX}${encodeURIComponent(handle)}/browser`;
 }
 
 export function sessionHash(handle?: string): string {

@@ -1,0 +1,257 @@
+import {
+  attemptSessionExpiryNavigation,
+  isRenewalNetworkFailure,
+  renewBrowserSession,
+} from "@/shared/lib/api";
+
+export type BrowserConnectionStatus =
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "unavailable";
+
+export interface BrowserTabInfo {
+  id: string;
+  url: string;
+  title: string;
+  active: boolean;
+}
+
+export interface BrowserActionRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface BrowserConnectionEvents {
+  onFrame(buf: ArrayBuffer): void;
+  onTabs(tabs: BrowserTabInfo[]): void;
+  onViewport(width: number, height: number): void;
+  onAction(kind: string, rect: BrowserActionRect | null): void;
+  onStatus(status: BrowserConnectionStatus): void;
+  onOpen(isReconnect: boolean): void;
+}
+
+export interface BrowserConnection {
+  ack(): void;
+  resize(width: number, height: number, dpr: number): void;
+  reconnectNow(): void;
+  dispose(): void;
+}
+
+const RECONNECT_MAX_DELAY_MS = 15000;
+const IMMEDIATE_FAILURE_LIMIT = 5;
+const STABLE_OPEN_MS = 1000;
+
+function taskBrowserWebSocketUrl(handle: string): string {
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/api/tasks/${encodeURIComponent(handle)}/browser`;
+}
+
+export function connectTaskBrowser(
+  handle: string,
+  events: BrowserConnectionEvents,
+): BrowserConnection {
+  let socket: WebSocket | undefined;
+  let reconnectAttempts = 0;
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  let everOpened = false;
+  let dialOpened = false;
+  let dialOpenedAt: number | undefined;
+  let unstableOpenFailures = 0;
+  let sessionRenewTried = false;
+  let disposed = false;
+  let supersedingDial = false;
+  let status: BrowserConnectionStatus = "connecting";
+  let paneWidth = 0;
+  let paneHeight = 0;
+  let paneDpr = 1;
+
+  const setStatus = (next: BrowserConnectionStatus) => {
+    status = next;
+    events.onStatus(next);
+  };
+
+  const sendHello = () => {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    if (paneWidth <= 0 || paneHeight <= 0) return;
+    socket.send(
+      JSON.stringify({ type: "hello", width: paneWidth, height: paneHeight, dpr: paneDpr }),
+    );
+  };
+
+  const handleJsonMessage = (text: string) => {
+    let payload: {
+      type?: string;
+      tabs?: BrowserTabInfo[];
+      width?: number;
+      height?: number;
+      kind?: string;
+      rect?: BrowserActionRect | null;
+    };
+    try {
+      payload = JSON.parse(text) as typeof payload;
+    } catch {
+      return;
+    }
+    if (payload.type === "tabs" && Array.isArray(payload.tabs)) {
+      events.onTabs(payload.tabs);
+      return;
+    }
+    if (payload.type === "viewport") {
+      if (typeof payload.width === "number" && typeof payload.height === "number") {
+        events.onViewport(payload.width, payload.height);
+      }
+      return;
+    }
+    if (payload.type === "action") {
+      const rect =
+        payload.rect &&
+        typeof payload.rect === "object" &&
+        typeof payload.rect.x === "number"
+          ? payload.rect
+          : null;
+      events.onAction(payload.kind ?? "", rect);
+    }
+  };
+
+  const onSocketMessage = (event: MessageEvent) => {
+    const raw = event.data;
+    if (typeof raw === "string") {
+      handleJsonMessage(raw);
+      return;
+    }
+    if (raw instanceof ArrayBuffer) {
+      events.onFrame(raw);
+    }
+  };
+
+  const scheduleReconnect = (stableOpen = false) => {
+    if (disposed) return;
+    setStatus("reconnecting");
+    const immediateAfterOpen =
+      stableOpen && document.visibilityState === "visible" && reconnectAttempts === 0;
+    const delay = immediateAfterOpen
+      ? 0
+      : Math.min(RECONNECT_MAX_DELAY_MS, 1000 * 2 ** reconnectAttempts);
+    reconnectAttempts += 1;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(() => {
+      if (disposed) return;
+      if (document.visibilityState !== "visible") return;
+      connect();
+    }, delay);
+  };
+
+  const redialNow = () => {
+    if (disposed) return;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
+    }
+    reconnectAttempts = 0;
+    setStatus("connecting");
+    connect();
+  };
+
+  const reconnectNow = () => {
+    unstableOpenFailures = 0;
+    redialNow();
+  };
+
+  function connect() {
+    dialOpened = false;
+    dialOpenedAt = undefined;
+    const priorSocket = socket;
+    const dialSocket = new WebSocket(taskBrowserWebSocketUrl(handle));
+    socket = dialSocket;
+    dialSocket.binaryType = "arraybuffer";
+    if (priorSocket) {
+      supersedingDial = true;
+      priorSocket.close();
+      supersedingDial = false;
+    }
+    dialSocket.addEventListener("open", () => {
+      if (socket !== dialSocket) return;
+      const isReconnect = everOpened;
+      everOpened = true;
+      dialOpened = true;
+      dialOpenedAt = Date.now();
+      sessionRenewTried = false;
+      setStatus("connected");
+      sendHello();
+      events.onOpen(isReconnect);
+    });
+    dialSocket.addEventListener("message", onSocketMessage);
+    dialSocket.addEventListener("error", () => {});
+    dialSocket.addEventListener("close", () => {
+      if (socket !== dialSocket) return;
+      if (supersedingDial) return;
+      if (disposed) return;
+      const stableOpen =
+        dialOpenedAt !== undefined && Date.now() - dialOpenedAt >= STABLE_OPEN_MS;
+      if (dialOpened) {
+        if (stableOpen) {
+          unstableOpenFailures = 0;
+          reconnectAttempts = 0;
+        } else {
+          unstableOpenFailures += 1;
+          if (unstableOpenFailures >= IMMEDIATE_FAILURE_LIMIT) {
+            setStatus("unavailable");
+            return;
+          }
+        }
+      }
+      if (!dialOpened && !sessionRenewTried) {
+        sessionRenewTried = true;
+        setStatus("reconnecting");
+        void renewBrowserSession().then(
+          () => {
+            if (!disposed) redialNow();
+          },
+          (error: unknown) => {
+            if (!isRenewalNetworkFailure(error)) attemptSessionExpiryNavigation();
+            if (!disposed) scheduleReconnect();
+          },
+        );
+        return;
+      }
+      if (!everOpened && reconnectAttempts >= IMMEDIATE_FAILURE_LIMIT) {
+        setStatus("unavailable");
+        return;
+      }
+      scheduleReconnect(stableOpen);
+    });
+  }
+
+  const onVisibility = () => {
+    if (document.visibilityState === "visible" && status === "reconnecting") {
+      redialNow();
+    }
+  };
+  document.addEventListener("visibilitychange", onVisibility);
+
+  connect();
+
+  return {
+    ack() {
+      if (!socket || socket.readyState !== WebSocket.OPEN) return;
+      socket.send(JSON.stringify({ type: "ack" }));
+    },
+    resize(width: number, height: number, dpr: number) {
+      paneWidth = width;
+      paneHeight = height;
+      paneDpr = dpr;
+      sendHello();
+    },
+    reconnectNow,
+    dispose() {
+      disposed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      socket?.close();
+      socket = undefined;
+    },
+  };
+}
