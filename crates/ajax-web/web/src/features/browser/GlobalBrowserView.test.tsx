@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, act, fireEvent, within } from "@testing-library/react";
+import { render, screen, act, fireEvent } from "@testing-library/react";
 import GlobalBrowserView from "./GlobalBrowserView";
 import { GLOBAL_BROWSER_HANDLE } from "./browserConnection";
 
@@ -103,7 +103,27 @@ describe("GlobalBrowserView", () => {
     });
   }
 
-  it("shows the mode line from onMode", () => {
+  it("auto-takes once when the agent holds the lock", () => {
+    render(<GlobalBrowserView />);
+    act(() => paneOnLock?.({ kind: "agent" }));
+    act(() => paneOnStatus?.("connected"));
+    expect(mockControl.take).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not auto-take when another handle holds the lock", () => {
+    render(<GlobalBrowserView />);
+    act(() => paneOnLock?.({ kind: "user", handle: "web/other-task" }));
+    act(() => paneOnStatus?.("connected"));
+    expect(mockControl.take).not.toHaveBeenCalled();
+  });
+
+  it("does not auto-take before the socket reports lock", () => {
+    render(<GlobalBrowserView />);
+    act(() => paneOnStatus?.("connected"));
+    expect(mockControl.take).not.toHaveBeenCalled();
+  });
+
+  it("shows the mode line in the empty state", () => {
     render(<GlobalBrowserView />);
     act(() => paneOnMode?.("headed", "desktop"));
     expect(screen.getByTestId("browser-mode-line").textContent).toBe("Headed · Desktop");
@@ -114,17 +134,18 @@ describe("GlobalBrowserView", () => {
     seedConnected();
     const address = screen.getByTestId("browser-address") as HTMLInputElement;
     expect(address).not.toBeDisabled();
-    expect(screen.getByTestId("browser-address-go")).not.toBeDisabled();
     expect(address.value).toBe("https://global.example");
   });
 
   it("sends take then navigate when not driving", () => {
     render(<GlobalBrowserView />);
     seedConnected();
+    mockControl.take.mockReset();
+    act(() => paneOnLock?.({ kind: "user", handle: "web/other-task" }));
     const address = screen.getByTestId("browser-address");
     fireEvent.focus(address);
     fireEvent.change(address, { target: { value: "example.com" } });
-    fireEvent.click(screen.getByTestId("browser-address-go"));
+    fireEvent.submit(screen.getByTestId("browser-address-form"));
     expect(mockControl.take).toHaveBeenCalledTimes(1);
     expect(mockControl.navigate).toHaveBeenCalledWith("https://example.com");
   });
@@ -132,21 +153,14 @@ describe("GlobalBrowserView", () => {
   it("uses http for localhost and skip take when already driving", () => {
     render(<GlobalBrowserView />);
     seedConnected();
+    mockControl.take.mockReset();
     act(() => paneOnLock?.({ kind: "user", handle: GLOBAL_BROWSER_HANDLE }));
     const address = screen.getByTestId("browser-address");
     fireEvent.focus(address);
     fireEvent.change(address, { target: { value: "localhost:3000" } });
-    fireEvent.click(screen.getByTestId("browser-address-go"));
+    fireEvent.submit(screen.getByTestId("browser-address-form"));
     expect(mockControl.take).not.toHaveBeenCalled();
     expect(mockControl.navigate).toHaveBeenCalledWith("http://localhost:3000");
-  });
-
-  it("shows Not in use strip with agent lock", () => {
-    render(<GlobalBrowserView />);
-    seedConnected();
-    expect(screen.getByTestId("browser-strip-label").textContent).toBe("Not in use");
-    expect(screen.getByTestId("browser-strip-dot")).toHaveClass("tone-muted");
-    expect(screen.getByTestId("browser-strip-dot")).not.toHaveClass("is-live");
   });
 
   it("shows error from socket and clears on submit", () => {
@@ -154,7 +168,7 @@ describe("GlobalBrowserView", () => {
     seedConnected();
     act(() => paneOnError?.("Navigation failed"));
     expect(screen.getByTestId("browser-error").textContent).toBe("Navigation failed");
-    fireEvent.click(screen.getByTestId("browser-address-go"));
+    fireEvent.submit(screen.getByTestId("browser-address-form"));
     expect(screen.queryByTestId("browser-error")).not.toBeInTheDocument();
   });
 
@@ -172,17 +186,11 @@ describe("GlobalBrowserView", () => {
     expect(screen.queryByTestId("browser-all-tabs")).not.toBeInTheDocument();
   });
 
-  it("shows the all-tabs select in the header when two tabs exist", () => {
-    render(<GlobalBrowserView />);
-    act(() => paneOnAllTabs?.(allTabs));
-    const header = screen.getByRole("banner");
-    expect(within(header).getByTestId("browser-all-tabs")).toBeInTheDocument();
-  });
-
   it("switches global tabs via select", () => {
     render(<GlobalBrowserView />);
     act(() => paneOnAllTabs?.(allTabs));
     act(() => paneOnLock?.({ kind: "user", handle: GLOBAL_BROWSER_HANDLE }));
+    mockControl.take.mockReset();
     const select = screen.getByTestId("browser-all-tabs");
     fireEvent.change(select, { target: { value: "g1" } });
     expect(mockControl.switchTab).toHaveBeenCalledWith("g1");
@@ -191,6 +199,8 @@ describe("GlobalBrowserView", () => {
   it("takes before switchTab when not driving", () => {
     render(<GlobalBrowserView />);
     act(() => paneOnAllTabs?.(allTabs));
+    mockControl.take.mockReset();
+    act(() => paneOnLock?.({ kind: "user", handle: "web/other-task" }));
     const select = screen.getByTestId("browser-all-tabs");
     fireEvent.change(select, { target: { value: "g1" } });
     expect(mockControl.take).toHaveBeenCalledTimes(1);

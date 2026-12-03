@@ -87,7 +87,11 @@ export function usePageStackBelowChrome({
       sessionCapable:
         !taskSessionLoaded || detailSessionCapable(detail.data, chromeRoute.handle, cockpit.data),
     }) === sessionHash(chromeRoute.handle);
-  const isChatWorkspace = (chromeRoute.kind === "session" && orchestrationChat) || diffReturnsToChat;
+  const isChatWorkspace =
+    (chromeRoute.kind === "session" && orchestrationChat) ||
+    diffReturnsToChat ||
+    chromeRoute.kind === "browser" ||
+    chromeRoute.kind === "global-browser";
   const belowLayer = createElement(
     PageStackBelow,
     {

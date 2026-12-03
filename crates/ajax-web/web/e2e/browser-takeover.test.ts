@@ -63,7 +63,7 @@ test("browser help request survives turn end and opens the browser", async ({ pa
 });
 
 test("take over, tap, type and release", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width: 393, height: 852 });
   await mockFetch(page, {
     __detail__: { ...DETAIL_FIXTURE, session_capable: true },
   });
@@ -142,6 +142,27 @@ test("take over, tap, type and release", async ({ page }) => {
   await page.goto("/app.html#/t/web%2Ffix-login/browser");
 
   await expect.poll(() => hello).not.toBeNull();
+
+  await expect(page.locator(".cockpit-chrome")).toHaveCount(0);
+  await expect(page.locator(".bottom-nav")).toHaveCount(0);
+
+  const canvasHeight = await page.getByTestId("browser-canvas").evaluate((el) => el.offsetHeight);
+  expect(canvasHeight).toBeGreaterThanOrEqual(560);
+
+  const stripBox = await page.getByTestId("browser-interact-strip").boundingBox();
+  expect(stripBox).not.toBeNull();
+  expect(stripBox!.y + stripBox!.height).toBeLessThanOrEqual(852);
+
+  const scrollOverflow = await page.evaluate(() => {
+    const nodes = [document.documentElement, document.body, document.getElementById("app")].filter(
+      Boolean,
+    ) as HTMLElement[];
+    return nodes.map((node) => node.scrollHeight - node.clientHeight);
+  });
+  for (const overflow of scrollOverflow) {
+    expect(overflow).toBeLessThanOrEqual(1);
+  }
+
   await expect(page.getByTestId("browser-strip-label")).toContainText("Agent driving", {
     timeout: 10_000,
   });

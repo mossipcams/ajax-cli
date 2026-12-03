@@ -22,7 +22,7 @@ test.beforeEach(({}, testInfo) => {
 test("browser route receives hello, renders a frame, and returns to the task page", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width: 393, height: 852 });
   await mockFetch(page, {
     __detail__: { ...DETAIL_FIXTURE, session_capable: true },
   });
@@ -83,9 +83,25 @@ test("browser route receives hello, renders a frame, and returns to the task pag
   expect(paneBox).not.toBeNull();
   expect(stripBox).not.toBeNull();
   expect(paneBox!.height).toBeGreaterThan(200);
-  expect(stripBox!.y + stripBox!.height).toBeLessThanOrEqual(844);
+  expect(stripBox!.y + stripBox!.height).toBeLessThanOrEqual(852);
 
-  const back = page.getByTestId("task-detail").getByRole("button", { name: "← Back" });
+  await expect(page.locator(".cockpit-chrome")).toHaveCount(0);
+  await expect(page.locator(".bottom-nav")).toHaveCount(0);
+
+  const canvasHeight = await page.getByTestId("browser-canvas").evaluate((el) => el.offsetHeight);
+  expect(canvasHeight).toBeGreaterThanOrEqual(560);
+
+  const scrollOverflow = await page.evaluate(() => {
+    const nodes = [document.documentElement, document.body, document.getElementById("app")].filter(
+      Boolean,
+    ) as HTMLElement[];
+    return nodes.map((node) => node.scrollHeight - node.clientHeight);
+  });
+  for (const overflow of scrollOverflow) {
+    expect(overflow).toBeLessThanOrEqual(1);
+  }
+
+  const back = page.getByTestId("browser-done");
   await back.click();
 
   await expect.poll(() => page.evaluate(() => window.location.hash)).toBe(TASK_HASH);
@@ -112,7 +128,7 @@ async function topmostAt(
 test("session tool-card viewer covers the screen and browsing head shows the host", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width: 393, height: 852 });
   await mockFetch(page, {
     __detail__: { ...DETAIL_FIXTURE, session_capable: true },
   });
