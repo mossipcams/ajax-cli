@@ -273,6 +273,7 @@ ajax-web:
   released control. Call browser_snapshot, then continue.` Prompts go through
   the TaskSession FIFO with the CI delivery path (acquire, submit_prompt_with_id,
   release), client ids `browser-help:<handle>:<nanos>`.
+- Every agent refused with user-has-control while the user drove also gets the continue prompt on release (`BrowserHub::drain_refused`). The lock is not released when the socket drops.
 - Browser socket client messages: `take`, `release`, `tap {x,y}`, `scroll
   {x,y,dx,dy}` (client coalesces per frame), `text {text}`, `key {key}`, `tab
   {id}`; coordinates are viewport CSS px. Server adds `{"type":"lock",
@@ -297,11 +298,11 @@ Frontend:
 Phase 3 slices:
 - [x] 3a ajax-browser lock, fail-fast, stale, user input + Chrome tests
 - [x] 3b ajax-core HelpRequested + ajax-web acp_execution_map mapping + tests
-- [ ] 3c ajax-browser browser_request_help + ajax-web inject_help, answer
+- [x] 3c ajax-browser browser_request_help + ajax-web inject_help, answer
       intercept, hook, prompts, socket input/lock messages + tests
-- [ ] 3d web: connection input + lock, pane input, strip, keyboard, head
+- [x] 3d web: connection input + lock, pane input, strip, keyboard, head
       Open browser, reducer turn_end, vitest + Playwright e2e
-- [ ] 3e docs (web-cockpit.md, DESIGN.md driving state)
+- [x] 3e docs (web-cockpit.md, DESIGN.md driving state)
 
 ## Phases
 

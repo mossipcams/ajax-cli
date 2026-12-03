@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, act, waitFor } from "@testing-library/react";
+import { render, screen, act, waitFor, fireEvent } from "@testing-library/react";
 import BrowserPane from "./BrowserPane";
 import type { BrowserConnection } from "./browserConnection";
 
@@ -19,17 +19,33 @@ const createImageBitmap = vi.fn(async () => ({
 
 describe("BrowserPane", () => {
   let ack: ReturnType<typeof vi.fn>;
+  let tap: ReturnType<typeof vi.fn>;
+  let scroll: ReturnType<typeof vi.fn>;
+  let text: ReturnType<typeof vi.fn>;
+  let keyFn: ReturnType<typeof vi.fn>;
+  let rafCallbacks: Array<FrameRequestCallback>;
   let connectionEvents: {
     onFrame: (buf: ArrayBuffer) => void;
     onTabs: (tabs: unknown[]) => void;
     onViewport: (w: number, h: number) => void;
     onAction: (kind: string, rect: unknown) => void;
     onStatus: (status: string) => void;
+    onLock: (holder: unknown) => void;
     onOpen: () => void;
   };
 
   beforeEach(() => {
     ack = vi.fn();
+    tap = vi.fn();
+    scroll = vi.fn();
+    text = vi.fn();
+    keyFn = vi.fn();
+    rafCallbacks = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
     connectTaskBrowser.mockReset();
     createImageBitmap.mockClear();
     vi.stubGlobal("createImageBitmap", createImageBitmap);
@@ -55,6 +71,7 @@ describe("BrowserPane", () => {
       onViewport: () => {},
       onAction: () => {},
       onStatus: () => {},
+      onLock: () => {},
       onOpen: () => {},
     };
     connectTaskBrowser.mockImplementation((_handle, events) => {
@@ -64,6 +81,13 @@ describe("BrowserPane", () => {
         resize: vi.fn(),
         reconnectNow: vi.fn(),
         dispose: vi.fn(),
+        take: vi.fn(),
+        release: vi.fn(),
+        tap: (...args: number[]) => tap(...args),
+        scroll: (...args: number[]) => scroll(...args),
+        text: (s: string) => text(s),
+        key: (k: string) => keyFn(k),
+        switchTab: vi.fn(),
       };
     });
   });
@@ -114,7 +138,7 @@ describe("BrowserPane", () => {
       connectionEvents.onAction("click", { x: 10, y: 20, width: 30, height: 40 }),
     );
     const ripple = await screen.findByTestId("browser-ripple");
-    const drawnScale = (400 / 390) * Math.min(1, (800 / 844));
+    const drawnScale = (400 / 390) * Math.min(1, 800 / 844);
     expect(Number.parseFloat(ripple.style.left)).toBeGreaterThan(10 * drawnScale * 0.5);
     expect(Number.parseFloat(ripple.style.top)).toBeGreaterThan(0);
     expect(Number.parseFloat(ripple.style.width)).toBeGreaterThan(0);
@@ -129,5 +153,126 @@ describe("BrowserPane", () => {
     });
     expect(screen.getByTestId("browser-empty")).toBeInTheDocument();
     expect(screen.getByText("No browser tab yet")).toBeInTheDocument();
+  });
+
+  it("sends tap at page coords through letterboxed frame when driving", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 400,
+      height: 800,
+      top: 0,
+      left: 0,
+      right: 400,
+      bottom: 800,
+      x: 0,
+      y: 0,
+      toJSON() {
+        return {};
+      },
+    } as DOMRect);
+    render(<BrowserPane handle="web/fix" driving />);
+    act(() => {
+      connectionEvents.onViewport(390, 844);
+      connectionEvents.onOpen();
+    });
+    act(() => connectionEvents.onFrame(new ArrayBuffer(4)));
+    await waitFor(() => expect(createImageBitmap).toHaveBeenCalled());
+    const canvas = screen.getByTestId("browser-canvas");
+    fireEvent.pointerDown(canvas, { clientX: 200, clientY: 400, pointerId: 1 });
+    fireEvent.pointerUp(canvas, { clientX: 200, clientY: 400, pointerId: 1 });
+    expect(tap).toHaveBeenCalledTimes(1);
+    const [pageX, pageY] = tap.mock.calls[0];
+    expect(pageX).toBeCloseTo(195, 0);
+    expect(pageY).toBeCloseTo(422, 0);
+  });
+
+  it("coalesces drag scroll to one message per animation frame", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 390,
+      height: 844,
+      top: 0,
+      left: 0,
+      right: 390,
+      bottom: 844,
+      x: 0,
+      y: 0,
+      toJSON() {
+        return {};
+      },
+    } as DOMRect);
+    render(<BrowserPane handle="web/fix" driving />);
+    act(() => {
+      connectionEvents.onViewport(390, 844);
+      connectionEvents.onOpen();
+    });
+    act(() => connectionEvents.onFrame(new ArrayBuffer(4)));
+    await waitFor(() => expect(createImageBitmap).toHaveBeenCalled());
+    const canvas = screen.getByTestId("browser-canvas");
+    fireEvent.pointerDown(canvas, { clientX: 195, clientY: 500, pointerId: 2 });
+    fireEvent.pointerMove(canvas, { clientX: 195, clientY: 460, pointerId: 2 });
+    fireEvent.pointerMove(canvas, { clientX: 195, clientY: 420, pointerId: 2 });
+    expect(scroll).not.toHaveBeenCalled();
+    act(() => {
+      for (const cb of rafCallbacks) cb(performance.now());
+    });
+    expect(scroll).toHaveBeenCalledTimes(1);
+    const [, , , dy] = scroll.mock.calls[0];
+    expect(dy).toBeGreaterThan(0);
+    fireEvent.pointerUp(canvas, { clientX: 195, clientY: 420, pointerId: 2 });
+  });
+
+  it("sends keyboard text and key events when driving", () => {
+    render(<BrowserPane handle="web/fix" driving />);
+    const input = screen.getByTestId("browser-keyboard-input");
+    fireEvent.input(input, { target: { value: "hi" } });
+    expect(text).toHaveBeenCalledWith("hi");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(keyFn).toHaveBeenCalledWith("Enter");
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(keyFn).toHaveBeenCalledWith("ArrowUp");
+  });
+
+  it("sends exactly one text message when beforeinput and input fire for one character", () => {
+    render(<BrowserPane handle="web/fix" driving />);
+    const input = screen.getByTestId("browser-keyboard-input") as HTMLInputElement;
+    input.dispatchEvent(
+      new InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        data: "a",
+        inputType: "insertText",
+      }),
+    );
+    input.value = "a";
+    fireEvent.input(input, { target: input });
+    expect(text).toHaveBeenCalledTimes(1);
+    expect(text).toHaveBeenCalledWith("a");
+    expect(input.value).toBe("");
+  });
+
+  it("does not send tap when not driving", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 390,
+      height: 844,
+      top: 0,
+      left: 0,
+      right: 390,
+      bottom: 844,
+      x: 0,
+      y: 0,
+      toJSON() {
+        return {};
+      },
+    } as DOMRect);
+    render(<BrowserPane handle="web/fix" />);
+    act(() => {
+      connectionEvents.onViewport(390, 844);
+      connectionEvents.onOpen();
+    });
+    act(() => connectionEvents.onFrame(new ArrayBuffer(4)));
+    await waitFor(() => expect(createImageBitmap).toHaveBeenCalled());
+    const canvas = screen.getByTestId("browser-canvas");
+    fireEvent.pointerDown(canvas, { clientX: 195, clientY: 422, pointerId: 3 });
+    fireEvent.pointerUp(canvas, { clientX: 195, clientY: 422, pointerId: 3 });
+    expect(tap).not.toHaveBeenCalled();
   });
 });

@@ -4,11 +4,11 @@ import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 export const BASELINE = {
-  sourceStylesCssBytes: 152_676,
-  builtAppCssBytes: 126_516,
-  builtAppCssGzipBytes: 20_690,
-  classSelectorLines: 873,
-  hasSelectors: 32,
+  sourceStylesCssBytes: 155_148,
+  builtAppCssBytes: 128_536,
+  builtAppCssGzipBytes: 20_852,
+  classSelectorLines: 878,
+  hasSelectors: 40,
 } as const;
 
 export const STYLES_MANIFEST_REL = "styles.css";

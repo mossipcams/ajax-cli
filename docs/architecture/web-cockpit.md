@@ -662,8 +662,15 @@ header on session/new, load and resume when the agent advertises
 - Web: route `#/t/<handle>/browser` (TaskBrowserView in features/browser, a WorkspaceStack surface rendered by app/routes/TaskBrowserRoute.tsx) with canvas renderer, action ripples and the read-only `Agent driving · <host>` strip. Entry points are the task details sheet `Browser` button (chat and terminal modes), the chat head `Browsing <host>…` row with a frame thumbnail and live dot while a browser tool runs, and browser tool cards with frame thumbnails that open a full-screen viewer with `Open live view`. Turn summaries count `visited N pages` / `filled N forms`.
 - Known gap: the Cursor mapper drops array-shaped MCP results, so Cursor tool cards may lack thumbnails.
 
-Phase 1 is headless only; live view, takeover/help, headed mode and global
-browser are later phases.
+**Takeover and help (Phase 3).**
+- One takeover lock per browser, `agent` or `user(<handle>)`. While a user holds it every agent's navigate/click/fill/press/scroll and tab open/close/switch fail fast with `user has control of the browser...`; snapshot, screenshot and tab list stay allowed. After release the driven task must call `browser_snapshot` before its next action (`The user changed the page...`).
+- Browser socket client messages `take`, `release`, `tap {x,y}`, `scroll {x,y,dx,dy}`, `text {text}`, `key {key}`, `tab {id}` (viewport CSS px, real CDP input to the task's active tab, only while that task holds the lock; input errors are logged and never close the socket). The server adds `lock {holder, handle?}` events.
+- `browser_request_help {reason, needs_headed?}` injects a permission ask (`ajax-browser:help:<nanos>`, title `Help in the browser`) into the task's chat session; ajax-core keeps it pending across turn end so the task shows Needs input. Answers never reach the harness: approve takes the lock for that task, reject queues `The user declined the browser help request...`. On release the continue prompt (`...Call browser_snapshot, then continue.`) goes to the help task and to every agent refused while the user drove, through the TaskSession FIFO.
+- Web: the strip reads `Agent driving · <host>` + `Take over`, `You're driving` + `Keyboard` + `Release`, or `<handle> is driving`; a tab select appears with more than one tab. While driving, taps map through the drawn frame to page coordinates, one-finger drags become rAF-coalesced scrolls, and a hidden 16px input carries the iOS keyboard. A help ask renders `Open browser` (approve, then `#/t/<handle>/browser`) and `Not now` in the chat head.
+- The lock is not released when the socket drops (switching to a password manager on iOS closes it); the user releases explicitly. `needs_headed` is shown in the ask's detail until headed mode lands in Phase 4.
+
+Phase 1 is headless only; headed mode and global
+browser are Phase 4.
 
 ### Task-session module ownership
 

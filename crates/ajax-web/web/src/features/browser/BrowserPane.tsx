@@ -1,9 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type RefObject,
+} from "react";
 import {
   connectTaskBrowser,
   type BrowserActionRect,
   type BrowserConnection,
   type BrowserConnectionStatus,
+  type BrowserLockHolder,
   type BrowserTabInfo,
 } from "./browserConnection";
 
@@ -31,13 +39,37 @@ const STATUS_LABELS: Record<BrowserConnectionStatus, string> = {
   unavailable: "Unavailable",
 };
 
+const TAP_THRESHOLD_PX = 10;
+const DRIVING_KEYS = new Set([
+  "Enter",
+  "Backspace",
+  "Tab",
+  "Escape",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+]);
+
 interface Props {
   handle: string;
   onTabsChange?: (tabs: BrowserTabInfo[]) => void;
   onStatusChange?: (status: BrowserConnectionStatus) => void;
+  onLockChange?: (holder: BrowserLockHolder) => void;
+  controlRef?: RefObject<BrowserConnection | null>;
+  keyboardInputRef?: RefObject<HTMLInputElement | null>;
+  driving?: boolean;
 }
 
-export default function BrowserPane({ handle, onTabsChange, onStatusChange }: Props) {
+export default function BrowserPane({
+  handle,
+  onTabsChange,
+  onStatusChange,
+  onLockChange,
+  controlRef,
+  keyboardInputRef,
+  driving = false,
+}: Props) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const connectionRef = useRef<BrowserConnection | null>(null);
@@ -47,8 +79,25 @@ export default function BrowserPane({ handle, onTabsChange, onStatusChange }: Pr
   const rippleKeyRef = useRef(0);
   const onTabsChangeRef = useRef(onTabsChange);
   const onStatusChangeRef = useRef(onStatusChange);
+  const onLockChangeRef = useRef(onLockChange);
+  const drivingRef = useRef(driving);
   onTabsChangeRef.current = onTabsChange;
   onStatusChangeRef.current = onStatusChange;
+  onLockChangeRef.current = onLockChange;
+  drivingRef.current = driving;
+
+  const pointerRef = useRef<{
+    startClientX: number;
+    startClientY: number;
+    lastClientX: number;
+    lastClientY: number;
+    pageX: number;
+    pageY: number;
+    dragging: boolean;
+    pointerId: number;
+  } | null>(null);
+  const scrollAccumRef = useRef({ dx: 0, dy: 0 });
+  const scrollFrameRef = useRef<number | null>(null);
 
   const [status, setStatus] = useState<BrowserConnectionStatus>("connecting");
   const [tabs, setTabs] = useState<BrowserTabInfo[]>([]);
@@ -57,6 +106,130 @@ export default function BrowserPane({ handle, onTabsChange, onStatusChange }: Pr
   const statusVisible = status !== "connected";
   const showReconnect = status === "reconnecting" || status === "unavailable";
   const emptyTabs = tabs.length === 0 && status === "connected";
+
+  const pageCoordsFromClient = useCallback((clientX: number, clientY: number) => {
+    const wrap = wrapRef.current;
+    const metrics = drawMetricsRef.current;
+    if (!wrap || !metrics || metrics.viewportWidth <= 0 || metrics.drawnWidth <= 0) return null;
+    const rect = wrap.getBoundingClientRect();
+    const cssX = clientX - rect.left;
+    const cssY = clientY - rect.top;
+    if (
+      cssX < metrics.offsetX ||
+      cssY < metrics.offsetY ||
+      cssX > metrics.offsetX + metrics.drawnWidth ||
+      cssY > metrics.offsetY + metrics.drawnHeight
+    ) {
+      return null;
+    }
+    const scale = metrics.drawnWidth / metrics.viewportWidth;
+    return {
+      x: (cssX - metrics.offsetX) / scale,
+      y: (cssY - metrics.offsetY) / scale,
+    };
+  }, []);
+
+  const flushScroll = useCallback(() => {
+    scrollFrameRef.current = null;
+    const pointer = pointerRef.current;
+    const { dx, dy } = scrollAccumRef.current;
+    if (!pointer || (dx === 0 && dy === 0)) return;
+    connectionRef.current?.scroll(pointer.pageX, pointer.pageY, dx, dy);
+    scrollAccumRef.current = { dx: 0, dy: 0 };
+  }, []);
+
+  const queueScrollDelta = useCallback(
+    (fingerDx: number, fingerDy: number) => {
+      const metrics = drawMetricsRef.current;
+      if (!metrics || metrics.viewportWidth <= 0 || metrics.drawnWidth <= 0) return;
+      const scale = metrics.drawnWidth / metrics.viewportWidth;
+      scrollAccumRef.current.dx += fingerDx / scale;
+      scrollAccumRef.current.dy += fingerDy / scale;
+      if (scrollFrameRef.current === null) {
+        scrollFrameRef.current = requestAnimationFrame(flushScroll);
+      }
+    },
+    [flushScroll],
+  );
+
+  const onCanvasPointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (!drivingRef.current) return;
+    const page = pageCoordsFromClient(event.clientX, event.clientY);
+    if (!page) return;
+    if (typeof event.currentTarget.setPointerCapture === "function") {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    }
+    pointerRef.current = {
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      lastClientX: event.clientX,
+      lastClientY: event.clientY,
+      pageX: page.x,
+      pageY: page.y,
+      dragging: false,
+      pointerId: event.pointerId,
+    };
+  };
+
+  const onCanvasPointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (!drivingRef.current) return;
+    const pointer = pointerRef.current;
+    if (!pointer || pointer.pointerId !== event.pointerId) return;
+    const distX = event.clientX - pointer.startClientX;
+    const distY = event.clientY - pointer.startClientY;
+    if (!pointer.dragging && Math.hypot(distX, distY) >= TAP_THRESHOLD_PX) {
+      pointer.dragging = true;
+    }
+    if (pointer.dragging) {
+      const fingerDx = pointer.lastClientX - event.clientX;
+      const fingerDy = pointer.lastClientY - event.clientY;
+      queueScrollDelta(fingerDx, fingerDy);
+      pointer.lastClientX = event.clientX;
+      pointer.lastClientY = event.clientY;
+    }
+  };
+
+  const onCanvasPointerUp = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (!drivingRef.current) return;
+    const pointer = pointerRef.current;
+    if (!pointer || pointer.pointerId !== event.pointerId) return;
+    if (scrollFrameRef.current !== null) {
+      cancelAnimationFrame(scrollFrameRef.current);
+      scrollFrameRef.current = null;
+      flushScroll();
+    }
+    if (!pointer.dragging) {
+      connectionRef.current?.tap(pointer.pageX, pointer.pageY);
+    }
+    pointerRef.current = null;
+  };
+
+  const onCanvasPointerCancel = () => {
+    if (scrollFrameRef.current !== null) {
+      cancelAnimationFrame(scrollFrameRef.current);
+      scrollFrameRef.current = null;
+      flushScroll();
+    }
+    pointerRef.current = null;
+  };
+
+  const onKeyboardInput = (event: React.FormEvent<HTMLInputElement>) => {
+    if (!drivingRef.current) return;
+    const el = event.currentTarget;
+    const value = el.value;
+    if (value) {
+      connectionRef.current?.text(value);
+      el.value = "";
+    }
+  };
+
+  const onKeyboardKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!drivingRef.current) return;
+    if (DRIVING_KEYS.has(event.key)) {
+      event.preventDefault();
+      connectionRef.current?.key(event.key);
+    }
+  };
 
   const measureAndResize = () => {
     const wrap = wrapRef.current;
@@ -194,11 +367,15 @@ export default function BrowserPane({ handle, onTabsChange, onStatusChange }: Pr
         setStatus(next);
         onStatusChangeRef.current?.(next);
       },
+      onLock: (holder) => {
+        onLockChangeRef.current?.(holder);
+      },
       onOpen: () => {
         measureAndResize();
       },
     });
     connectionRef.current = connection;
+    if (controlRef) controlRef.current = connection;
 
     const observer = new ResizeObserver(() => measureAndResize());
     if (wrapRef.current) observer.observe(wrapRef.current);
@@ -210,8 +387,9 @@ export default function BrowserPane({ handle, onTabsChange, onStatusChange }: Pr
       observer.disconnect();
       connection.dispose();
       connectionRef.current = null;
+      if (controlRef) controlRef.current = null;
     };
-  }, [handle]);
+  }, [handle, controlRef]);
 
   return (
     <section
@@ -220,7 +398,30 @@ export default function BrowserPane({ handle, onTabsChange, onStatusChange }: Pr
       aria-label="Task browser"
     >
       <div className="browser-view-wrap" ref={wrapRef} data-testid="browser-view-wrap">
-        <canvas ref={canvasRef} className="browser-canvas" data-testid="browser-canvas" />
+        <canvas
+          ref={canvasRef}
+          className="browser-canvas"
+          data-testid="browser-canvas"
+          style={driving ? { touchAction: "none" } : undefined}
+          onPointerDown={driving ? onCanvasPointerDown : undefined}
+          onPointerMove={driving ? onCanvasPointerMove : undefined}
+          onPointerUp={driving ? onCanvasPointerUp : undefined}
+          onPointerCancel={driving ? onCanvasPointerCancel : undefined}
+        />
+        <input
+          ref={keyboardInputRef}
+          type="text"
+          className="browser-keyboard-input"
+          data-testid="browser-keyboard-input"
+          aria-label="Type into the browser"
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          tabIndex={driving ? 0 : -1}
+          onInput={onKeyboardInput}
+          onKeyDown={onKeyboardKeyDown}
+        />
         {ripples.map((ripple) => (
           <span
             key={ripple.key}
@@ -266,4 +467,4 @@ export default function BrowserPane({ handle, onTabsChange, onStatusChange }: Pr
   );
 }
 
-export type { BrowserTabInfo, BrowserConnectionStatus };
+export type { BrowserTabInfo, BrowserConnectionStatus, BrowserLockHolder };

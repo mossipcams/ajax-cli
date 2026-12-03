@@ -59,6 +59,7 @@ describe("connectTaskBrowser", () => {
   let viewportPayloads: unknown[] = [];
   let actionPayloads: unknown[] = [];
   let statuses: string[] = [];
+  let lockPayloads: unknown[] = [];
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -68,6 +69,7 @@ describe("connectTaskBrowser", () => {
     viewportPayloads = [];
     actionPayloads = [];
     statuses = [];
+    lockPayloads = [];
     renewBrowserSession.mockReset();
     renewBrowserSession.mockResolvedValue(undefined);
     vi.stubGlobal("WebSocket", MockWebSocket);
@@ -98,6 +100,7 @@ describe("connectTaskBrowser", () => {
       onAction: (kind, rect) => actionPayloads.push({ kind, rect }),
       onStatus: (status) => statuses.push(status),
       onOpen: () => {},
+      onLock: (holder) => lockPayloads.push(holder),
     });
     return connection;
   }
@@ -152,6 +155,61 @@ describe("connectTaskBrowser", () => {
     ]);
   });
 
+  it("parses agent and user lock messages", () => {
+    createConnection();
+    latestSocket().readyState = MockWebSocket.OPEN;
+    latestSocket().fire("open");
+    latestSocket().fire("message", {
+      data: JSON.stringify({ type: "lock", holder: "agent" }),
+    } as MessageEvent);
+    latestSocket().fire("message", {
+      data: JSON.stringify({ type: "lock", holder: "user", handle: "web/fix" }),
+    } as MessageEvent);
+    expect(lockPayloads).toEqual([{ kind: "agent" }, { kind: "user", handle: "web/fix" }]);
+  });
+
+  it("ignores malformed lock messages", () => {
+    createConnection();
+    latestSocket().readyState = MockWebSocket.OPEN;
+    latestSocket().fire("open");
+    latestSocket().fire("message", {
+      data: JSON.stringify({ type: "lock", holder: "user" }),
+    } as MessageEvent);
+    latestSocket().fire("message", {
+      data: JSON.stringify({ type: "lock", holder: "nope" }),
+    } as MessageEvent);
+    expect(lockPayloads).toHaveLength(0);
+  });
+
+  it("sends take, release, tap, scroll, text, key, and tab when open", () => {
+    createConnection();
+    latestSocket().readyState = MockWebSocket.OPEN;
+    latestSocket().fire("open");
+    connection.take();
+    connection.release();
+    connection.tap(10, 20);
+    connection.scroll(1, 2, 0, 3);
+    connection.text("hello");
+    connection.key("Enter");
+    connection.switchTab("tab-1");
+    expect(latestSocket().sent).toContainEqual(JSON.stringify({ type: "take" }));
+    expect(latestSocket().sent).toContainEqual(JSON.stringify({ type: "release" }));
+    expect(latestSocket().sent).toContainEqual(JSON.stringify({ type: "tap", x: 10, y: 20 }));
+    expect(latestSocket().sent).toContainEqual(
+      JSON.stringify({ type: "scroll", x: 1, y: 2, dx: 0, dy: 3 }),
+    );
+    expect(latestSocket().sent).toContainEqual(JSON.stringify({ type: "text", text: "hello" }));
+    expect(latestSocket().sent).toContainEqual(JSON.stringify({ type: "key", key: "Enter" }));
+    expect(latestSocket().sent).toContainEqual(JSON.stringify({ type: "tab", id: "tab-1" }));
+  });
+
+  it("drops outgoing messages when socket is not open", () => {
+    createConnection();
+    connection.take();
+    connection.tap(1, 2);
+    expect(latestSocket().sent).toHaveLength(0);
+  });
+
   it("routes binary frames to onFrame", () => {
     createConnection();
     latestSocket().readyState = MockWebSocket.OPEN;
@@ -170,6 +228,7 @@ describe("connectTaskBrowser", () => {
     expect(tabPayloads).toHaveLength(0);
     expect(viewportPayloads).toHaveLength(0);
     expect(actionPayloads).toHaveLength(0);
+    expect(lockPayloads).toHaveLength(0);
   });
 
   it("reconnects with backoff after close", async () => {
