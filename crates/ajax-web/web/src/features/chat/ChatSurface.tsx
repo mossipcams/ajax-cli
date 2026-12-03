@@ -193,6 +193,7 @@ function ChatSessionBody({
                   connected={connected}
                   onApprove={() => respondPermission(true)}
                   onReject={() => respondPermission(false)}
+                  onOpenBrowser={onOpenBrowser}
                 />
               ) : null
             }

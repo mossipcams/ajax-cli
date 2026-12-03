@@ -24,6 +24,8 @@ export interface BrowserActionRect {
   height: number;
 }
 
+export type BrowserLockHolder = { kind: "agent" } | { kind: "user"; handle: string };
+
 interface BrowserConnectionEvents {
   onFrame(buf: ArrayBuffer): void;
   onTabs(tabs: BrowserTabInfo[]): void;
@@ -31,6 +33,7 @@ interface BrowserConnectionEvents {
   onAction(kind: string, rect: BrowserActionRect | null): void;
   onStatus(status: BrowserConnectionStatus): void;
   onOpen(isReconnect: boolean): void;
+  onLock(holder: BrowserLockHolder): void;
 }
 
 export interface BrowserConnection {
@@ -38,6 +41,13 @@ export interface BrowserConnection {
   resize(width: number, height: number, dpr: number): void;
   reconnectNow(): void;
   dispose(): void;
+  take(): void;
+  release(): void;
+  tap(x: number, y: number): void;
+  scroll(x: number, y: number, dx: number, dy: number): void;
+  text(text: string): void;
+  key(key: string): void;
+  switchTab(id: string): void;
 }
 
 const RECONNECT_MAX_DELAY_MS = 15000;
@@ -81,6 +91,11 @@ export function connectTaskBrowser(
     );
   };
 
+  const sendJson = (payload: object) => {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify(payload));
+  };
+
   const handleJsonMessage = (text: string) => {
     let payload: {
       type?: string;
@@ -89,6 +104,8 @@ export function connectTaskBrowser(
       height?: number;
       kind?: string;
       rect?: BrowserActionRect | null;
+      holder?: string;
+      handle?: string;
     };
     try {
       payload = JSON.parse(text) as typeof payload;
@@ -113,6 +130,14 @@ export function connectTaskBrowser(
           ? payload.rect
           : null;
       events.onAction(payload.kind ?? "", rect);
+      return;
+    }
+    if (payload.type === "lock") {
+      if (payload.holder === "agent") {
+        events.onLock({ kind: "agent" });
+      } else if (payload.holder === "user" && typeof payload.handle === "string") {
+        events.onLock({ kind: "user", handle: payload.handle });
+      }
     }
   };
 
@@ -236,8 +261,7 @@ export function connectTaskBrowser(
 
   return {
     ack() {
-      if (!socket || socket.readyState !== WebSocket.OPEN) return;
-      socket.send(JSON.stringify({ type: "ack" }));
+      sendJson({ type: "ack" });
     },
     resize(width: number, height: number, dpr: number) {
       paneWidth = width;
@@ -252,6 +276,27 @@ export function connectTaskBrowser(
       document.removeEventListener("visibilitychange", onVisibility);
       socket?.close();
       socket = undefined;
+    },
+    take() {
+      sendJson({ type: "take" });
+    },
+    release() {
+      sendJson({ type: "release" });
+    },
+    tap(x: number, y: number) {
+      sendJson({ type: "tap", x, y });
+    },
+    scroll(x: number, y: number, dx: number, dy: number) {
+      sendJson({ type: "scroll", x, y, dx, dy });
+    },
+    text(text: string) {
+      sendJson({ type: "text", text });
+    },
+    key(key: string) {
+      sendJson({ type: "key", key });
+    },
+    switchTab(id: string) {
+      sendJson({ type: "tab", id });
     },
   };
 }

@@ -1,6 +1,11 @@
 import { applyActivityEvent, isActivityEvent } from "./activityProjection";
 import { applyErrorEvent, isErrorOrTurnEndEvent } from "./errorProjection";
-import { applyDecided, applyPermissionEvent, isPermissionEvent } from "./permissionProjection";
+import {
+  applyDecided,
+  applyDecidedOnTurnEnd,
+  applyPermissionEvent,
+  isPermissionEvent,
+} from "./permissionProjection";
 import { applyElicitationAnswered, applyElicitationEvent, isElicitationEvent } from "./elicitationProjection";
 import { applyStatusEvent, isStatusEvent } from "./statusProjection";
 import { applyTurnEvent, applyOptimisticPrompt, isTurnEvent } from "./turnProjection";
@@ -35,7 +40,7 @@ function applyChatSessionEvent(
   state: ChatSessionReducerState,
   event: ChatSessionEvent,
 ): ChatSessionReducerState {
-  if (event.type === "turn_end") return applyErrorEvent(applyDecided(state), event);
+  if (event.type === "turn_end") return applyErrorEvent(applyDecidedOnTurnEnd(state), event);
   if (isErrorOrTurnEndEvent(event)) return applyErrorEvent(state, event);
   if (event.type === "transcript_snapshot") return applyTranscriptSnapshot(state, event);
   if (isPermissionEvent(event)) return applyPermissionEvent(state, event);

@@ -116,6 +116,13 @@ export function applyDecided(state: ChatSessionReducerState): ChatSessionReducer
   return decision ? resolvePermission(state, decision.requestId) : state;
 }
 
+export function applyDecidedOnTurnEnd(state: ChatSessionReducerState): ChatSessionReducerState {
+  const decision = state.view.permission.decision;
+  if (!decision) return state;
+  if (decision.requestId.startsWith("ajax-browser:")) return state;
+  return resolvePermission(state, decision.requestId);
+}
+
 export function isPermissionEvent(event: ChatSessionEvent): boolean {
   return event.type === "permission_request" || event.type === "permission_resolved";
 }

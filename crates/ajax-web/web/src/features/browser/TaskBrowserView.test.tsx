@@ -1,21 +1,37 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, act } from "@testing-library/react";
+import { render, screen, act, fireEvent } from "@testing-library/react";
 import type { BrowserTaskDetail } from "@/shared/lib/types";
 import TaskBrowserView from "./TaskBrowserView";
 
 let paneOnTabs: ((tabs: unknown[]) => void) | undefined;
 let paneOnStatus: ((status: string) => void) | undefined;
+let paneOnLock: ((holder: unknown) => void) | undefined;
+const mockControl: {
+  take: ReturnType<typeof vi.fn>;
+  release: ReturnType<typeof vi.fn>;
+  switchTab: ReturnType<typeof vi.fn>;
+} = {
+  take: vi.fn(),
+  release: vi.fn(),
+  switchTab: vi.fn(),
+};
 
 vi.mock("./BrowserPane", () => ({
   default: ({
     onTabsChange,
     onStatusChange,
+    onLockChange,
+    controlRef,
   }: {
     onTabsChange?: (tabs: unknown[]) => void;
     onStatusChange?: (status: string) => void;
+    onLockChange?: (holder: unknown) => void;
+    controlRef?: { current: typeof mockControl | null };
   }) => {
     paneOnTabs = onTabsChange;
     paneOnStatus = onStatusChange;
+    paneOnLock = onLockChange;
+    if (controlRef) controlRef.current = mockControl;
     return <div data-testid="browser-pane-mock" />;
   },
 }));
@@ -49,10 +65,19 @@ function detail(overrides: Partial<BrowserTaskDetail> = {}): BrowserTaskDetail {
   };
 }
 
+const tabs = [
+  { id: "1", url: "https://example.com/page", title: "Ex", active: true },
+  { id: "2", url: "https://other.test", title: "Other", active: false },
+];
+
 describe("TaskBrowserView", () => {
   beforeEach(() => {
     paneOnTabs = undefined;
     paneOnStatus = undefined;
+    paneOnLock = undefined;
+    mockControl.take.mockReset();
+    mockControl.release.mockReset();
+    mockControl.switchTab.mockReset();
     vi.stubGlobal(
       "ResizeObserver",
       class MockResizeObserver {
@@ -66,22 +91,24 @@ describe("TaskBrowserView", () => {
     vi.unstubAllGlobals();
   });
 
-  it("shows strip text with host and tab count", () => {
-    render(<TaskBrowserView detail={detail()} />);
+  function seedConnected() {
     act(() => {
       paneOnStatus?.("connected");
-      paneOnTabs?.([
-        { id: "1", url: "https://example.com/page", title: "Ex", active: true },
-        { id: "2", url: "https://other.test", title: "Other", active: false },
-      ]);
+      paneOnTabs?.(tabs);
     });
+  }
+
+  it("shows agent strip with host and Take over", () => {
+    render(<TaskBrowserView detail={detail()} />);
+    seedConnected();
     expect(screen.getByTestId("browser-strip-label").textContent).toBe(
       "Agent driving · example.com",
     );
-    expect(screen.getByTestId("browser-strip-tab-count").textContent).toBe("2 tabs");
+    expect(screen.getByTestId("browser-take-over")).toBeInTheDocument();
+    expect(screen.queryByTestId("browser-release")).not.toBeInTheDocument();
   });
 
-  it("shows live dot only when connected with a tab", () => {
+  it("shows live dot only when connected with a tab and agent holds lock", () => {
     render(<TaskBrowserView detail={detail()} />);
     act(() => {
       paneOnStatus?.("connected");
@@ -94,5 +121,49 @@ describe("TaskBrowserView", () => {
     expect(screen.getByTestId("browser-strip-dot")).toHaveClass("is-live");
     act(() => paneOnStatus?.("reconnecting"));
     expect(screen.getByTestId("browser-strip-dot")).not.toHaveClass("is-live");
+  });
+
+  it("shows You're driving strip with neutral dot and Release", () => {
+    render(<TaskBrowserView detail={detail()} />);
+    seedConnected();
+    act(() => paneOnLock?.({ kind: "user", handle: "web/fix-login" }));
+    expect(screen.getByTestId("browser-strip-label").textContent).toBe("You're driving");
+    expect(screen.getByTestId("browser-strip-dot")).toHaveClass("tone-muted");
+    expect(screen.getByTestId("browser-strip-dot")).not.toHaveClass("is-live");
+    expect(screen.getByTestId("browser-release")).toBeInTheDocument();
+    expect(screen.queryByTestId("browser-take-over")).not.toBeInTheDocument();
+  });
+
+  it("shows other handle strip without live dot", () => {
+    render(<TaskBrowserView detail={detail()} />);
+    seedConnected();
+    act(() => paneOnLock?.({ kind: "user", handle: "web/other-task" }));
+    expect(screen.getByTestId("browser-strip-label").textContent).toBe(
+      "web/other-task is driving",
+    );
+    expect(screen.getByTestId("browser-strip-dot")).not.toHaveClass("is-live");
+    expect(screen.getByTestId("browser-strip-dot")).toHaveClass("tone-muted");
+    expect(screen.getByTestId("browser-take-over")).toBeInTheDocument();
+  });
+
+  it("Take over and Release call the connection", () => {
+    render(<TaskBrowserView detail={detail()} />);
+    seedConnected();
+    fireEvent.click(screen.getByTestId("browser-take-over"));
+    expect(mockControl.take).toHaveBeenCalledTimes(1);
+    act(() => paneOnLock?.({ kind: "user", handle: "web/fix-login" }));
+    fireEvent.click(screen.getByTestId("browser-release"));
+    expect(mockControl.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("tab select enabled only while driving and sends switchTab", () => {
+    render(<TaskBrowserView detail={detail()} />);
+    seedConnected();
+    const select = screen.getByTestId("browser-tab-select") as HTMLSelectElement;
+    expect(select.disabled).toBe(true);
+    act(() => paneOnLock?.({ kind: "user", handle: "web/fix-login" }));
+    expect(select.disabled).toBe(false);
+    fireEvent.change(select, { target: { value: "2" } });
+    expect(mockControl.switchTab).toHaveBeenCalledWith("2");
   });
 });
