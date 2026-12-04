@@ -184,19 +184,18 @@ describe("SettingsView", () => {
       .mockResolvedValueOnce("disabled");
 
     render(<SettingsView />);
-    await vi.waitFor(() =>
-      expect(screen.getByTestId("push-subscription-status")).toHaveTextContent("Disabled"),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Enable push notifications" }));
+    const toggle = screen.getByRole("checkbox", { name: "Push notifications" });
+    await vi.waitFor(() => expect(toggle).not.toBeChecked());
+    fireEvent.click(toggle);
     await vi.waitFor(() =>
       expect(screen.getByText("Push notifications enabled.")).toBeInTheDocument(),
     );
-    expect(screen.getByTestId("push-subscription-status")).toHaveTextContent("Enabled");
-    fireEvent.click(screen.getByRole("button", { name: "Disable push notifications" }));
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
     await vi.waitFor(() =>
       expect(screen.getByText("Push notifications disabled.")).toBeInTheDocument(),
     );
-    expect(screen.getByTestId("push-subscription-status")).toHaveTextContent("Disabled");
+    expect(toggle).not.toBeChecked();
   });
 
   it("shows unavailable push status when pushManager is missing", async () => {
@@ -207,8 +206,94 @@ describe("SettingsView", () => {
 
     render(<SettingsView />);
     await vi.waitFor(() =>
-      expect(screen.getByTestId("push-subscription-status")).toHaveTextContent("Unavailable"),
+      expect(screen.getByTestId("push-subscription-status")).toHaveTextContent(/unavailable/i),
     );
+    expect(screen.getByRole("checkbox", { name: "Push notifications" })).toBeInTheDocument();
+  });
+
+  it("shows server version from the version query", async () => {
+    vi.spyOn(api, "fetchVersion").mockResolvedValue({
+      version: "2.5.0",
+    });
+
+    render(<SettingsView />);
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("server-version")).toHaveTextContent("Server version 2.5.0"),
+    );
+  });
+
+  it("shows a stale warning when app and server versions differ", async () => {
+    vi.spyOn(api, "fetchVersion").mockResolvedValue({
+      version: "2.5.0",
+    });
+    const meta = document.createElement("meta");
+    meta.name = "ajax-app-version";
+    meta.content = "2.4.0";
+    document.head.appendChild(meta);
+
+    render(<SettingsView />);
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("app-version-stale-warning")).toHaveTextContent(/reload/i),
+    );
+
+    meta.remove();
+  });
+
+  it("does not show a stale warning when app and server versions match", async () => {
+    vi.spyOn(api, "fetchVersion").mockResolvedValue({
+      version: "2.5.0",
+    });
+    const meta = document.createElement("meta");
+    meta.name = "ajax-app-version";
+    meta.content = "2.5.0";
+    document.head.appendChild(meta);
+
+    render(<SettingsView />);
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("server-version")).toHaveTextContent("Server version 2.5.0"),
+    );
+    expect(screen.queryByTestId("app-version-stale-warning")).not.toBeInTheDocument();
+
+    meta.remove();
+  });
+
+  it("restarts Ajax web after two taps and reports success via onRestarted", async () => {
+    vi.spyOn(api, "fetchVersion").mockResolvedValue({
+      version: "1.0.0",
+    });
+    const restartSpy = vi.spyOn(api, "restartServer").mockResolvedValue({ ok: true });
+    const waitSpy = vi.spyOn(api, "waitForServerRestart").mockResolvedValue(true);
+    const onRestarted = vi.fn();
+
+    render(<SettingsView onRestarted={onRestarted} />);
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("server-version")).toHaveTextContent("Server version 1.0.0"),
+    );
+    const button = screen.getByRole("button", { name: "Restart Ajax web" });
+    fireEvent.click(button);
+    expect(screen.getByRole("button", { name: "Tap again to restart" })).toBeInTheDocument();
+    expect(restartSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Tap again to restart" }));
+    await vi.waitFor(() => expect(restartSpy).toHaveBeenCalledOnce());
+    expect(waitSpy).toHaveBeenCalledWith({ previousVersion: "1.0.0" });
+    await vi.waitFor(() => expect(onRestarted).toHaveBeenCalledOnce());
+  });
+
+  it("reports restartServer failures via onResult", async () => {
+    vi.spyOn(api, "fetchVersion").mockResolvedValue({
+      version: "1.0.0",
+    });
+    vi.spyOn(api, "restartServer").mockRejectedValue(new Error("restart denied"));
+    const waitSpy = vi.spyOn(api, "waitForServerRestart");
+    const onResult = vi.fn();
+
+    render(<SettingsView onResult={onResult} />);
+    fireEvent.click(screen.getByRole("button", { name: "Restart Ajax web" }));
+    fireEvent.click(screen.getByRole("button", { name: "Tap again to restart" }));
+    await vi.waitFor(() =>
+      expect(onResult).toHaveBeenCalledWith("restart denied", null, true),
+    );
+    expect(waitSpy).not.toHaveBeenCalled();
   });
 
   it("shows push test errors from the helper", async () => {
