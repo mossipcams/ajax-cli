@@ -243,7 +243,10 @@ PTY paste. The ACP child negotiates stable ACP protocol v1; the browser
   explicitly changed.
 - Agent processes launched by Ajax run in a `docker run` container on OrbStack.
   Launch fails closed when docker is unreachable or the `ajax-agent` image is not
-  built. `AJAX_SANDBOX=off` turns it off for every task; a per-task marker under
+  built; a successful readiness check and each task's volume setup are remembered
+  for the life of the process. On VMs with at least four CPUs every agent container
+  is pinned (`--cpuset-cpus`) to all but two of them, so docker's own launch work
+  keeps CPU when agent builds saturate the VM. `AJAX_SANDBOX=off` turns it off for every task; a per-task marker under
   `~/.config/ajax/unsandboxed/` (Web Chat launches only) turns it off for one task.
   Policy lives in `ajax-core` `adapters::sandbox`, `adapters::task_sandbox`, and
   `adapters::docker_sandbox`; spawn sites must route through it rather than spawning

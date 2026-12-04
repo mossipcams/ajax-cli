@@ -34,14 +34,19 @@ struct ImagePlan<'a> {
 }
 
 pub fn ensure_image_in_background() {
+    ensure_image_then(|| {});
+}
+
+pub fn ensure_image_then(after: impl FnOnce() + Send + 'static) {
     if !sandbox_enabled() || BUILD_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
     let spawned = thread::Builder::new()
         .name("ajax-sandbox-image".to_string())
-        .spawn(|| {
+        .spawn(move || {
             build_missing_image();
             BUILD_STARTED.store(false, Ordering::SeqCst);
+            after();
         });
     if let Err(error) = spawned {
         tracing::warn!(target: "ajax_web", error = %error, "sandbox image build thread did not start");
