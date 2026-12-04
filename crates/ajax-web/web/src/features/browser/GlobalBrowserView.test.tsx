@@ -255,31 +255,37 @@ describe("GlobalBrowserView", () => {
     stubCatalog();
     render(<GlobalBrowserView />);
     fireEvent.click(screen.getByTestId("browser-ask-agent"));
-    await waitFor(() => expect(screen.getByTestId("browser-ask-start")).toBeEnabled());
+    await waitFor(() => expect(screen.getByTestId("browser-ask-model")).toHaveTextContent(/Model 0/));
     fireEvent.click(screen.getByRole("radio", { name: "Claude" }));
-    await waitFor(() => expect(screen.getByTestId("browser-ask-start")).toBeEnabled());
+    await waitFor(() => expect(screen.getByTestId("browser-ask-model")).toHaveTextContent(/Model 0/));
   });
-  it("starts a taskless chat on Start and renders the surface for @browser:<agent>", () => {
+
+  it("starts a taskless chat on send and renders the surface for @browser:<agent>", () => {
     stubCatalog();
     localStorage.setItem("ajax.browserChat.agent", "codex");
     localStorage.setItem("ajax.browserChat.model.codex", CATALOG.default);
     const renderChat = vi.fn(() => <div data-testid="chat-surface-mock" />);
     render(<GlobalBrowserView renderChat={renderChat} />);
     fireEvent.click(screen.getByTestId("browser-ask-agent"));
-    fireEvent.click(screen.getByTestId("browser-ask-start"));
-    expect(renderChat).toHaveBeenCalledWith("@browser:codex", expect.any(Function));
+    fireEvent.change(screen.getByTestId("browser-ask-input"), { target: { value: "check the page" } });
+    fireEvent.click(screen.getByTestId("browser-ask-send"));
+    expect(renderChat).toHaveBeenCalledWith("@browser:codex", expect.any(Function), "check the page", expect.any(Function));
     expect(screen.getByTestId("browser-chat")).toBeInTheDocument();
-    expect(renderChat.mock.calls[0]?.[1]).toBeTypeOf("function");
+    const onInitialPromptSent = renderChat.mock.calls[0]?.[3];
+    expect(onInitialPromptSent).toBeTypeOf("function");
+    act(() => onInitialPromptSent?.());
+    expect(renderChat).toHaveBeenLastCalledWith("@browser:codex", expect.any(Function), undefined, expect.any(Function));
   });
 
-  it("returns to the ask panel from Change", () => {
+  it("returns to the ask panel from New chat", () => {
     stubCatalog();
     localStorage.setItem("ajax.browserChat.model.claude", CATALOG.default);
     render(
       <GlobalBrowserView renderChat={() => <div data-testid="chat-surface-mock" />} />,
     );
     fireEvent.click(screen.getByTestId("browser-ask-agent"));
-    fireEvent.click(screen.getByTestId("browser-ask-start"));
+    fireEvent.change(screen.getByTestId("browser-ask-input"), { target: { value: "hello" } });
+    fireEvent.click(screen.getByTestId("browser-ask-send"));
     expect(screen.getByTestId("browser-chat")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("browser-chat-change"));
     expect(screen.queryByTestId("browser-chat")).not.toBeInTheDocument();
@@ -298,7 +304,8 @@ describe("GlobalBrowserView", () => {
     act(() => paneOnLock?.({ kind: "user", handle: GLOBAL_BROWSER_HANDLE }));
     mockControl.release.mockReset();
     fireEvent.click(screen.getByTestId("browser-ask-agent"));
-    fireEvent.click(screen.getByTestId("browser-ask-start"));
+    fireEvent.change(screen.getByTestId("browser-ask-input"), { target: { value: "hello" } });
+    fireEvent.click(screen.getByTestId("browser-ask-send"));
     expect(mockControl.release).toHaveBeenCalledTimes(1);
   });
 });

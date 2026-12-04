@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { mockFetch, emulateCoarsePointer, sessionSnapshotJson } from "./fixtures";
+import { mockFetch, emulateCoarsePointer, sessionSnapshotJson, sessionEventJson } from "./fixtures";
 
 test("global browser fills viewport, navigates localhost, and shows errors", async ({ page }) => {
   await page.setViewportSize({ width: 393, height: 852 });
@@ -93,9 +93,25 @@ test("global browser fills viewport, navigates localhost, and shows errors", asy
   });
 
   const chatSocketUrls: string[] = [];
+  const chatPrompts: string[] = [];
   await page.routeWebSocket(/\/api\/browser\/chat\//, (socket) => {
     chatSocketUrls.push(socket.url());
     socket.send(sessionSnapshotJson({ cursor: 0, model: "auto", turnState: "idle" }));
+    socket.onMessage((message) => {
+      if (typeof message !== "string") return;
+      let event: Record<string, unknown>;
+      try {
+        event = JSON.parse(message) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (event.type === "prompt" && typeof event.text === "string") {
+        chatPrompts.push(event.text);
+        socket.send(
+          sessionEventJson(0, { type: "prompt_accepted", clientMessageId: event.clientMessageId }),
+        );
+      }
+    });
   });
 
   await page.goto("/app.html#/browser");
@@ -150,11 +166,19 @@ test("global browser fills viewport, navigates localhost, and shows errors", asy
 
   await page.getByTestId("browser-ask-agent").click();
   await expect(page.getByTestId("browser-ask-panel")).toBeVisible();
-  await expect(page.locator(".agent-option")).toHaveCount(4);
-  await page.locator(".agent-option", { hasText: "Claude" }).click();
+  await expect(page.locator(".browser-ask-tab")).toHaveCount(4);
+  await page.locator(".browser-ask-tab", { hasText: "Claude" }).click();
+  await page.waitForTimeout(250);
+  expect(chatSocketUrls.length).toBe(0);
+
+  await page.getByTestId("browser-ask-model").click();
+  await expect(page.getByTestId("browser-ask-menu")).toBeVisible();
   await page.locator(".model-option", { hasText: "Cursor Grok 4.6" }).click();
-  await expect(page.getByTestId("browser-ask-start")).toBeEnabled({ timeout: 10_000 });
-  await page.getByTestId("browser-ask-start").click();
+  await expect(page.getByTestId("browser-ask-menu")).toBeHidden();
+  await expect(page.getByTestId("browser-ask-model")).toContainText("Cursor Grok 4.6");
+
+  await page.getByTestId("browser-ask-input").fill("Find a USB-C hub under $40");
+  await page.getByTestId("browser-ask-send").click();
 
   await expect.poll(() => chatSocketUrls.length).toBeGreaterThan(0);
   const chatUrl = new URL(chatSocketUrls[0]);
@@ -164,6 +188,10 @@ test("global browser fills viewport, navigates localhost, and shows errors", asy
   await expect(page.getByTestId("browser-chat")).toBeVisible();
   await expect(page.getByTestId("browser-chat").getByTestId("session-chat")).toBeVisible();
   await expect(page.getByTestId("browser-chat-head")).toContainText("Claude");
+  await expect(page.getByTestId("browser-chat-head")).toContainText("Cursor Grok 4.6");
+
+  await expect.poll(() => chatPrompts.length).toBe(1);
+  expect(chatPrompts[0]).toBe("Find a USB-C hub under $40");
 
   const chatCanvasHeight = await page.getByTestId("browser-canvas").evaluate((el) => el.offsetHeight);
   expect(chatCanvasHeight).toBeGreaterThanOrEqual(240);
@@ -181,6 +209,7 @@ test("global browser fills viewport, navigates localhost, and shows errors", asy
     expect(overflow).toBeLessThanOrEqual(1);
   }
 
+  await expect(page.getByTestId("browser-chat-change")).toContainText("New chat");
   await page.getByTestId("browser-chat-change").click();
   await expect(page.getByTestId("browser-ask-panel")).toBeVisible();
 
