@@ -595,6 +595,7 @@ where
     if let Err(rejection) = state.operations().try_begin(Some(&request_id), &task_key) {
         return gate_rejection_response(rejection, Some(&request_id), &task_key, "task start");
     }
+    let warm_chat = request.orchestration_chat;
     let state_for_finish = state.clone();
     let error_request_id = request_id.clone();
     let task_key_for_finish = task_key.clone();
@@ -612,7 +613,43 @@ where
         state_for_finish.finish_operation(Some(&error_request_id), &task_key_for_finish, &response);
         response
     });
+    if warm_chat && response.status_code == 200 {
+        warm_task_session(state_for_finish, task_key_for_finish);
+    }
     response.into_axum_response()
+}
+
+fn warm_task_session<C, B>(state: WebAppState<C, B>, handle: String)
+where
+    C: CommandRunner + Clone + Send + 'static,
+    B: RuntimeBridge<C> + Clone + Send + 'static,
+{
+    let directory = Arc::clone(&state.task_session_directory);
+    tokio::spawn(async move {
+        let prepare_handle = handle.clone();
+        let plan = tokio::task::spawn_blocking(move || {
+            state.prepare_task_session_attach(&prepare_handle, "auto")
+        })
+        .await;
+        let Ok(Ok(plan)) = plan else {
+            tracing::debug!(target: "ajax_web", %handle, "warm start: no session plan");
+            return;
+        };
+        match directory
+            .acquire(
+                &plan.qualified_handle,
+                &plan.worktree_path,
+                &plan.model,
+                plan.agent,
+            )
+            .await
+        {
+            Ok(()) => directory.release(&plan.qualified_handle).await,
+            Err(error) => {
+                tracing::warn!(target: "ajax_web", %handle, %error, "warm start failed")
+            }
+        }
+    });
 }
 
 fn gate_rejection_response(

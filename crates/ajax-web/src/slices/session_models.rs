@@ -44,6 +44,9 @@ struct Cache {
 static CACHE: Mutex<Option<HashMap<String, Cache>>> = Mutex::new(None);
 
 pub fn harness_version(agent: AgentClient) -> String {
+    if crate::adapters::program::sandbox_on() {
+        return String::new();
+    }
     let program = match agent {
         AgentClient::Cursor => "agent",
         AgentClient::Codex => "codex",
@@ -57,6 +60,23 @@ pub fn harness_version(agent: AgentClient) -> String {
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
         .unwrap_or_default()
+}
+
+fn catalog_cache_version(agent: AgentClient) -> String {
+    if crate::adapters::program::sandbox_on() {
+        ajax_core::adapters::docker_sandbox::image_tag()
+    } else {
+        harness_version(agent)
+    }
+}
+
+pub fn prewarm_catalogs() {
+    if cfg!(test) {
+        return;
+    }
+    for agent in ["claude", "codex", "cursor", "pi"] {
+        let _ = list_session_models(agent);
+    }
 }
 
 pub fn agent_client_from_name(agent: &str) -> AgentClient {
@@ -77,7 +97,7 @@ pub fn list_session_models(agent: &str) -> SessionModelsResponse {
         key
     };
 
-    let version = harness_version(agent_client_from_name(&key));
+    let version = catalog_cache_version(agent_client_from_name(&key));
 
     if let Ok(guard) = CACHE.lock() {
         if let Some(cache) = guard.as_ref().and_then(|entries| entries.get(&key)) {
@@ -610,6 +630,33 @@ mod tests {
     #[test]
     fn a_sandboxed_harness_version_never_reads_the_host_binary() {
         assert!(with_test_sandbox(true, || harness_version(AgentClient::Pi)).is_empty());
+    }
+
+    #[test]
+    fn sandboxed_list_session_models_keys_cache_on_image_tag_issue_1764() {
+        use ajax_core::adapters::docker_sandbox::image_tag;
+
+        with_test_sandbox(true, || {
+            assert!(harness_version(AgentClient::Claude).is_empty());
+            let tag = image_tag();
+            let first = list_session_models("claude");
+            assert_eq!(first.harness_version, tag);
+            assert!(
+                !tag.is_empty(),
+                "the sandbox cache key must be the non-empty image tag"
+            );
+            let second = list_session_models("claude");
+            assert_eq!(second.harness_version, tag);
+            if first.error.is_none() {
+                assert_eq!(second.models, first.models);
+                assert!(
+                    cached_versions()
+                        .iter()
+                        .any(|(agent, cached)| agent == "claude" && cached == &tag),
+                    "a successful sandbox catalog must be cached under the image tag"
+                );
+            }
+        });
     }
 
     #[test]

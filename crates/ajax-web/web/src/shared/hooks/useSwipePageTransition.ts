@@ -11,6 +11,7 @@ import {
   type RefObject,
   type TransitionEvent as ReactTransitionEvent,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   EDGE_ZONE_PX,
   RELEASE_VELOCITY_WINDOW_MS,
@@ -39,6 +40,7 @@ import { shouldSuppressPageSwipe } from "@/shared/lib/terminalSelecting";
 export const SWIPE_PAGE_COMMIT_MS = 220;
 export const SERIAL_SWIPE_COMMIT_BUDGET_MS = SWIPE_PAGE_COMMIT_MS * 2;
 export const CROSS_SLIDE_ARMED_SLACK_MS = 80;
+export const LIST_BACK_SETTLE_CAP_MS = 1000;
 const SWIPE_COMMIT_MIN_MS = 80;
 const SWIPE_COMMIT_VELOCITY_FLOOR = 0.45;
 const EDGE_ARM_WINDOW_MS = 300;
@@ -202,11 +204,19 @@ export function PageCrossSlideProvider({ children }: { children: ReactNode }) {
   activeRef.current = active;
   const settleHeldRef = useRef(false);
   const settleFallbackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const listBackCapRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearSettleFallback = () => {
     if (settleFallbackRef.current !== null) {
       window.clearTimeout(settleFallbackRef.current);
       settleFallbackRef.current = null;
+    }
+  };
+
+  const clearListBackCap = () => {
+    if (listBackCapRef.current !== null) {
+      window.clearTimeout(listBackCapRef.current);
+      listBackCapRef.current = null;
     }
   };
 
@@ -226,6 +236,7 @@ export function PageCrossSlideProvider({ children }: { children: ReactNode }) {
 
   const finishCrossSlide = useCallback(() => {
     clearSettleFallback();
+    clearListBackCap();
     const slide = activeRef.current;
     if (!slide) return;
     const settle_ms = Math.round(performance.now() - slide.settleStartedAt);
@@ -276,12 +287,6 @@ export function PageCrossSlideProvider({ children }: { children: ReactNode }) {
       pageWidth: params.pageWidth,
       settleStartedAt: performance.now(),
     };
-    activeRef.current = nextActive;
-    setActive(nextActive);
-    if (params.direction === "right") setBelowActive(true);
-    markNavigationStart(params.fromRoute, "swipe");
-    params.navigate();
-
     const scheduleSettleFallback = (delayMs: number) => {
       clearSettleFallback();
       settleFallbackRef.current = window.setTimeout(() => {
@@ -290,9 +295,7 @@ export function PageCrossSlideProvider({ children }: { children: ReactNode }) {
       }, delayMs);
     };
 
-    scheduleSettleFallback(commitMs + 40 + CROSS_SLIDE_ARMED_SLACK_MS);
-
-    const flip = () => scheduleCrossSlideAnimatingFlip(() => {
+    const flipToAnimating = (scheduleSettle: boolean) => {
       if (activeRef.current !== nextActive) return;
       if (nextActive.direction === "right" && belowElRef.current) {
         writeBelowLayer(belowElRef.current, params.dragX / params.pageWidth, params.pageWidth, null);
@@ -310,9 +313,65 @@ export function PageCrossSlideProvider({ children }: { children: ReactNode }) {
         activeRef.current = animating;
         return animating;
       });
-      scheduleSettleFallback(commitMs + 40);
-    });
-    afterPendingHistoryBack(flip);
+      if (scheduleSettle) scheduleSettleFallback(commitMs + 40);
+    };
+
+    const scheduleListBackSettle = () => {
+      const releaseAt = performance.now();
+      let hashLanded = false;
+
+      const scheduleFinishAfterMinDuration = () => {
+        const elapsed = performance.now() - releaseAt;
+        const delay = Math.max(0, commitMs + 40 - elapsed);
+        scheduleSettleFallback(delay);
+      };
+
+      afterPendingHistoryBack(() => {
+        hashLanded = true;
+        scheduleFinishAfterMinDuration();
+      });
+
+      window.setTimeout(() => {
+        if (hashLanded) scheduleFinishAfterMinDuration();
+      }, commitMs + 40);
+
+      clearListBackCap();
+      listBackCapRef.current = window.setTimeout(() => {
+        listBackCapRef.current = null;
+        finishCrossSlide();
+      }, LIST_BACK_SETTLE_CAP_MS);
+    };
+
+    const listBackRelease =
+      params.direction === "right" &&
+      params.dragX !== 0 &&
+      (leavingRoute.kind === "task" || leavingRoute.kind === "session");
+
+    if (listBackRelease) {
+      flushSync(() => {
+        activeRef.current = nextActive;
+        setActive(nextActive);
+        setBelowActive(true);
+      });
+      document.documentElement.getBoundingClientRect();
+      flushSync(() => {
+        flipToAnimating(false);
+      });
+    } else {
+      activeRef.current = nextActive;
+      setActive(nextActive);
+      if (params.direction === "right") setBelowActive(true);
+      scheduleSettleFallback(commitMs + 40 + CROSS_SLIDE_ARMED_SLACK_MS);
+    }
+
+    markNavigationStart(params.fromRoute, "swipe");
+    params.navigate();
+
+    if (listBackRelease) {
+      scheduleListBackSettle();
+    } else {
+      afterPendingHistoryBack(() => scheduleCrossSlideAnimatingFlip(() => flipToAnimating(true)));
+    }
     return true;
   }, [finishCrossSlide]);
 

@@ -1,14 +1,17 @@
 mod volumes;
 
 pub use volumes::{
-    ensure_task_volumes, sweep_orphan_task_volumes, task_volumes, volume_init_argv, volume_rm_argv,
+    ensure_task_volumes, ensure_task_volumes_once, forget_ensured_task_volumes,
+    sweep_orphan_task_volumes, task_volumes, volume_init_argv, volume_rm_argv,
 };
 
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 pub const DOCKERFILE: &str = include_str!("agent.Dockerfile");
 
@@ -111,6 +114,7 @@ pub fn task_containers_argv(key: &str) -> Vec<String> {
 }
 
 pub fn remove_task_resources(key: &str) {
+    forget_ensured_task_volumes(key);
     if cfg!(test) {
         return;
     }
@@ -274,6 +278,15 @@ pub fn resolve_docker() -> Result<PathBuf, String> {
         .ok_or_else(|| DOCKER_MISSING.to_string())
 }
 
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ReadyMemoKey {
+    docker: PathBuf,
+    server: String,
+    tag: String,
+}
+
+static DOCKER_READY: Mutex<BTreeSet<ReadyMemoKey>> = Mutex::new(BTreeSet::new());
+
 pub fn check_ready(tag: &str, run: impl Fn(&[&str]) -> io::Result<Output>) -> Result<(), String> {
     if !succeeded(run(&["info", "--format", "{{.ServerVersion}}"])) {
         return Err(DAEMON_UNREACHABLE.to_string());
@@ -284,6 +297,51 @@ pub fn check_ready(tag: &str, run: impl Fn(&[&str]) -> io::Result<Output>) -> Re
         ));
     }
     Ok(())
+}
+
+pub fn check_ready_once(
+    docker: &Path,
+    server: &str,
+    tag: &str,
+    run: impl Fn(&[&str]) -> io::Result<Output>,
+) -> Result<(), String> {
+    let memo_key = ReadyMemoKey {
+        docker: docker.to_path_buf(),
+        server: server.to_string(),
+        tag: tag.to_string(),
+    };
+    let ready = || DOCKER_READY.lock().unwrap_or_else(PoisonError::into_inner);
+    if ready().contains(&memo_key) {
+        return Ok(());
+    }
+    check_ready(tag, run)?;
+    ready().insert(memo_key);
+    Ok(())
+}
+
+const RESERVED_CPUS: usize = 2;
+
+static AGENT_CPUSET: OnceLock<Option<String>> = OnceLock::new();
+
+pub fn agent_cpuset_for(ncpu: usize) -> Option<String> {
+    (ncpu >= RESERVED_CPUS * 2).then(|| format!("0-{}", ncpu - RESERVED_CPUS - 1))
+}
+
+pub fn agent_cpuset(run: impl Fn(&[&str]) -> io::Result<Output>) -> Option<String> {
+    if cfg!(test) {
+        return None;
+    }
+    if let Some(cpuset) = AGENT_CPUSET.get() {
+        return cpuset.clone();
+    }
+    let output = run(&["info", "--format", "{{.NCPU}}"])
+        .ok()
+        .filter(|output| output.status.success())?;
+    let ncpu = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .ok()?;
+    AGENT_CPUSET.get_or_init(|| agent_cpuset_for(ncpu)).clone()
 }
 
 fn succeeded(result: io::Result<Output>) -> bool {
@@ -683,6 +741,14 @@ mod tests {
                 "/ctx",
             ])
         );
+    }
+
+    #[test]
+    fn agent_cpuset_leaves_two_cpus_free_for_docker_issue_1764() {
+        assert_eq!(agent_cpuset_for(8).as_deref(), Some("0-5"));
+        assert_eq!(agent_cpuset_for(4).as_deref(), Some("0-1"));
+        assert_eq!(agent_cpuset_for(3), None);
+        assert_eq!(agent_cpuset_for(0), None);
     }
 
     #[test]

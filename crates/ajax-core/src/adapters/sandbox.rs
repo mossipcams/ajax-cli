@@ -16,8 +16,8 @@ use std::time::Duration;
 use nix::unistd::{getgid, getuid};
 
 use super::docker_sandbox::{
-    check_ready, docker_argv, ensure_task_volumes, image_tag, resolve_docker, stable_hash,
-    task_key, DockerLaunch,
+    agent_cpuset, check_ready_once, docker_argv, ensure_task_volumes_once, image_tag,
+    resolve_docker, stable_hash, task_key, DockerLaunch,
 };
 use super::trusted_git::{self, TrustedGit};
 
@@ -254,7 +254,9 @@ pub fn docker_command(
 ) -> Result<(PathBuf, Vec<String>), String> {
     let docker = (host.resolve)()?;
     let image = image_tag();
-    check_ready(&image, |docker_args| (host.run)(&docker, docker_args))?;
+    check_ready_once(&docker, &host.server, &image, |docker_args| {
+        (host.run)(&docker, docker_args)
+    })?;
     let common = trust_linked_worktree(host.store.as_deref(), cwd)?;
     let home = host.home.as_deref().ok_or_else(|| HOME_UNSET.to_string())?;
     let relay = if cfg!(test) {
@@ -286,9 +288,16 @@ pub fn docker_command(
         args,
         env: &env,
     };
-    let argv = docker_argv(&launch, Path::exists);
+    let mut argv = docker_argv(&launch, Path::exists);
+    if let Some(cpuset) = agent_cpuset(|docker_args| (host.run)(&docker, docker_args)) {
+        let at = argv
+            .iter()
+            .position(|arg| arg == &image)
+            .unwrap_or(argv.len());
+        argv.splice(at..at, ["--cpuset-cpus".to_string(), cpuset]);
+    }
     repair_home_once(host, &docker, &image, &argv, home)?;
-    ensure_task_volumes(
+    ensure_task_volumes_once(
         &docker,
         &image,
         &task_key(cwd),
@@ -396,6 +405,7 @@ fn trust_linked_worktree(store: Option<&Path>, cwd: &Path) -> Result<Option<Path
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::docker_sandbox::forget_ensured_task_volumes;
     use std::cell::RefCell;
     use std::io::{Read, Write};
     use std::os::unix::net::UnixListener;
@@ -718,6 +728,52 @@ mod tests {
 
     fn is_home_repair(call: &[String]) -> bool {
         call.starts_with(&["run", "--rm", "--user", "0"].map(String::from))
+    }
+
+    fn probe_call_counts(calls: &[Vec<String>]) -> (usize, usize, usize) {
+        let info = calls
+            .iter()
+            .filter(|call| call.first().is_some_and(|arg| arg == "info"))
+            .count();
+        let image = calls
+            .iter()
+            .filter(|call| call.first().is_some_and(|arg| arg == "image"))
+            .count();
+        let volume_inspect = calls
+            .iter()
+            .filter(|call| call.len() >= 2 && call[0] == "volume" && call[1] == "inspect")
+            .count();
+        (info, image, volume_inspect)
+    }
+
+    #[test]
+    fn docker_launch_probes_run_once_per_host_and_worktree_issue_1764() {
+        let home = PathBuf::from("/ajax-memo-probes-home");
+        let host = DockerHost {
+            run: recording_docker,
+            ..fake_docker_host(Some(home))
+        };
+        let cwd = Path::new("/ajax-memo-probes-home/w/task");
+        let key = task_key(cwd);
+        DOCKER_CALLS.with(|calls| calls.borrow_mut().clear());
+
+        docker_command(&host, "claude", &[], cwd, &[], &[], false).expect("first launch");
+        docker_command(&host, "claude", &[], cwd, &[], &[], false).expect("second launch");
+
+        let calls = DOCKER_CALLS.with(|calls| calls.borrow().clone());
+        let (info, image, volume_inspect) = probe_call_counts(&calls);
+        assert_eq!(info, 1, "{calls:?}");
+        assert_eq!(image, 1, "{calls:?}");
+        assert_eq!(volume_inspect, 2, "{calls:?}");
+
+        forget_ensured_task_volumes(&key);
+        docker_command(&host, "claude", &[], cwd, &[], &[], false).expect("third launch");
+
+        let calls_after = DOCKER_CALLS.with(|calls| calls.borrow().clone());
+        let (info_after, image_after, volume_inspect_after) = probe_call_counts(&calls_after);
+        assert_eq!(info_after, 1, "{calls_after:?}");
+        assert_eq!(image_after, 1, "{calls_after:?}");
+        assert_eq!(volume_inspect_after, 4, "{calls_after:?}");
     }
 
     #[test]

@@ -8,6 +8,7 @@ import {
   SWIPE_PAGE_COMMIT_MS,
   CROSS_SLIDE_ARMED_SLACK_MS,
 } from "./useSwipePageTransition";
+import { crossSlideLeavingTarget } from "@/shared/gestures/navigateSwipe";
 import { gestureBusyGate } from "@/shared/lib/cockpitPoll";
 import { taskHash } from "@/shared/lib/routes";
 import {
@@ -557,6 +558,7 @@ describe("useSwipePageTransition", () => {
   it("holds the leaving pane until a swipe-back history traversal lands", async () => {
     history.replaceState({ ajaxPrevHash: "#/" }, "");
     const back = vi.spyOn(history, "back").mockImplementation(() => {});
+    const leavingTarget = crossSlideLeavingTarget("right", 390);
     try {
       render(
         <PageCrossSlideProvider>
@@ -576,15 +578,22 @@ describe("useSwipePageTransition", () => {
       });
       expect(back).toHaveBeenCalledOnce();
       const pane = screen.getByTestId("leaving-pane");
-      expect(pane.style.transition).toBe("none");
+      expect(pane.style.transition).toContain("transform");
+      expect(pane.style.transform).toBe(`translate3d(${leavingTarget}px, 0px, 0px)`);
+      expect(gestureBusyGate.isBusy()).toBe(true);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 40);
+      });
+      expect(gestureBusyGate.isBusy()).toBe(true);
+      expect(pane.style.transition).toContain("transform");
 
       await act(async () => {
         history.replaceState(null, "", "#/");
         window.dispatchEvent(new Event("hashchange"));
         await vi.advanceTimersByTimeAsync(0);
       });
-      expect(pane.style.transform).toBe("translate3d(390px, 0px, 0px)");
-      expect(pane.style.transition).toContain("transform");
+      expect(gestureBusyGate.isBusy()).toBe(false);
     } finally {
       back.mockRestore();
     }

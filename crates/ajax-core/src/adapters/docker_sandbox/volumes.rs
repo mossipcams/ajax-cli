@@ -1,7 +1,8 @@
 use std::collections::{BTreeSet, HashSet};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::sync::{Mutex, PoisonError};
 
 use super::{pair, strings, succeeded, AJAX_SANDBOX_OFF};
 
@@ -78,8 +79,27 @@ pub fn sweep_orphan_task_volumes(docker: &Path, server_id: &str, live_keys: &Has
         return;
     };
     for volume in sweep_volumes_to_remove(&listing, live_keys) {
+        if let Some(key) = volume_key(&volume) {
+            forget_ensured_task_volumes(key);
+        }
         let _ = super::run_quietly(docker, &sweep_volume_rm_argv(std::slice::from_ref(&volume)));
     }
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct VolumeEnsuredKey {
+    docker: PathBuf,
+    server: String,
+    task_key: String,
+}
+
+static TASK_VOLUMES_ENSURED: Mutex<BTreeSet<VolumeEnsuredKey>> = Mutex::new(BTreeSet::new());
+
+pub fn forget_ensured_task_volumes(task_key: &str) {
+    let mut ensured = TASK_VOLUMES_ENSURED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    ensured.retain(|key| key.task_key != task_key);
 }
 
 pub fn ensure_task_volumes(
@@ -107,6 +127,33 @@ pub fn ensure_task_volumes(
             return Err(volume_error("chown", &volume));
         }
     }
+    Ok(())
+}
+
+pub fn ensure_task_volumes_once(
+    docker: &Path,
+    image: &str,
+    key: &str,
+    server_id: &str,
+    uid: u32,
+    gid: u32,
+    run: impl Fn(&Path, &[&str]) -> io::Result<Output>,
+) -> Result<(), String> {
+    let memo_key = VolumeEnsuredKey {
+        docker: docker.to_path_buf(),
+        server: server_id.to_string(),
+        task_key: key.to_string(),
+    };
+    let ensured = || {
+        TASK_VOLUMES_ENSURED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    };
+    if ensured().contains(&memo_key) {
+        return Ok(());
+    }
+    ensure_task_volumes(docker, image, key, server_id, uid, gid, run)?;
+    ensured().insert(memo_key);
     Ok(())
 }
 

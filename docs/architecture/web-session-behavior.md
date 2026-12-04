@@ -574,6 +574,13 @@ append the same authentication error repeatedly.
   (oldest released first) and the idle cap can reclaim it. Reattach clears the
   release marker; in-flight turns, queued prompts, held slots, and non-restore
   harnesses are never evicted regardless of grace.
+- A successful `POST /api/tasks` with `orchestration_chat` warms the chat slot in
+  the background: it prepares the same attach plan as the session route (model
+  `auto`, so the stored session model wins), acquires, then releases at once.
+  The first open then attaches to the live child instead of paying the spawn.
+  The warmed slot is an ordinary released slot under the grace and idle rules
+  above; a failed warm spawn is only logged, and the open retries the spawn as
+  before ([#1764](https://github.com/mossipcams/ajax-cli/issues/1764)).
 - Idle eviction never evicts a session whose transcript backlog is unsaved or
   that has a transcript durability fault
   ([#1558](https://github.com/mossipcams/ajax-cli/issues/1558)).
