@@ -2,6 +2,33 @@
 
 All notable Ajax CLI changes should be recorded here.
 
+## [0.63.0](https://github.com/mossipcams/ajax-cli/compare/ajax-cli-v0.62.2...ajax-cli-v0.63.0) (2026-12-04)
+
+
+### Features
+
+* **web:** make the Settings tab useful ([#1768](https://github.com/mossipcams/ajax-cli/issues/1768)) ([42e42a4](https://github.com/mossipcams/ajax-cli/commit/42e42a42b5693fd87299b1184f2cf0011f7f93da))
+
+
+### Bug Fixes
+
+* **deps:** update all non-major dependencies ([#1670](https://github.com/mossipcams/ajax-cli/issues/1670)) ([40f63f7](https://github.com/mossipcams/ajax-cli/commit/40f63f7b7ddd3d7e9bf54e3f5f65c504de3a83ff))
+* **sandbox:** route LLM VM ssh through the host loopback tunnel ([#1754](https://github.com/mossipcams/ajax-cli/issues/1754)) ([2865cad](https://github.com/mossipcams/ajax-cli/commit/2865cadfc07083b3048ee797b1e7cba503266777))
+* **web:** address chat UX review findings ([#1727](https://github.com/mossipcams/ajax-cli/issues/1727)) ([d0daba8](https://github.com/mossipcams/ajax-cli/commit/d0daba8f9d441dd822927f41d7f2c87de1f18d65))
+* **web:** apply the Stop hard-kill to every harness and harness-started turns ([#1735](https://github.com/mossipcams/ajax-cli/issues/1735)) ([0a46075](https://github.com/mossipcams/ajax-cli/commit/0a46075ae02aa88bcdeba7dce47d79144872bdd3))
+* **web:** chat ux issues ([#1725](https://github.com/mossipcams/ajax-cli/issues/1725)) ([60bc448](https://github.com/mossipcams/ajax-cli/commit/60bc4481155687b924d596e1f60109eca960e3e2))
+* **web:** keep working task order ([#1733](https://github.com/mossipcams/ajax-cli/issues/1733)) ([7847c63](https://github.com/mossipcams/ajax-cli/commit/7847c631bd4067e41efb542a3138c6b60d642fb0))
+* **web:** make chat Stop reliably end the active turn ([#1734](https://github.com/mossipcams/ajax-cli/issues/1734)) ([32a65ed](https://github.com/mossipcams/ajax-cli/commit/32a65ed004fbf303e1623c98112d4c13f09c235e))
+* **web:** swipe back below layer ([#1770](https://github.com/mossipcams/ajax-cli/issues/1770)) ([5771fc9](https://github.com/mossipcams/ajax-cli/commit/5771fc93d197cd81851c931d25d41fcf86cce112))
+* **web:** swipe back freeze ([#1767](https://github.com/mossipcams/ajax-cli/issues/1767)) ([7526182](https://github.com/mossipcams/ajax-cli/commit/752618214b95cc1e5744f193f0bb3e23fb25dffa))
+* **web:** training eta accuracy ([#1731](https://github.com/mossipcams/ajax-cli/issues/1731)) ([95d07a0](https://github.com/mossipcams/ajax-cli/commit/95d07a0bc093fb26f646e0f2bf86c806b807a125))
+
+
+### Performance Improvements
+
+* **web:** sandbox launch latency ([#1765](https://github.com/mossipcams/ajax-cli/issues/1765)) ([e9e707c](https://github.com/mossipcams/ajax-cli/commit/e9e707c21250383e3c8bbc7bcd3e39ad2262c789))
+* **web:** warm chat agent on create ([#1766](https://github.com/mossipcams/ajax-cli/issues/1766)) ([51e2033](https://github.com/mossipcams/ajax-cli/commit/51e20330e0b58575d6e60999b30997866d6d8e74))
+
 ## [0.62.2](https://github.com/mossipcams/ajax-cli/compare/ajax-cli-v0.62.1...ajax-cli-v0.62.2) (2026-12-02)
 
 
