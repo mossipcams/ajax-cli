@@ -2,11 +2,13 @@
 
 use chromey::cdp::browser_protocol::input::{
     DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventType,
-    InsertTextParams, MouseButton,
+    DispatchTouchEventReturns, DispatchTouchEventType, InsertTextParams, MouseButton, TouchPoint,
 };
+
 use chromey::cdp::browser_protocol::page::{
     GetNavigationHistoryParams, NavigateToHistoryEntryParams, ReloadParams,
 };
+use serde::Serialize;
 
 use crate::actions::{connect_err_str, parse_key};
 use crate::{connect_err, BrowserError, BrowserHub, TabId};
@@ -16,6 +18,14 @@ pub enum HistoryAction {
     Back,
     Forward,
     Reload,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TouchPhase {
+    Start,
+    Move,
+    End,
+    Cancel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
@@ -75,6 +85,35 @@ impl BrowserHub {
         self.require_user_lock(handle).await?;
         let page = self.active_page_for_user(handle).await?;
         wheel_at(&page, x, y, dx, dy).await
+    }
+
+    pub async fn user_touch(
+        &self,
+        handle: &str,
+        phase: TouchPhase,
+        x: f64,
+        y: f64,
+    ) -> Result<(), BrowserError> {
+        self.require_user_lock(handle).await?;
+        let page = self.active_page_unprepared(handle).await?;
+        touch_at(&page, phase, x, y).await
+    }
+
+    async fn active_page_unprepared(
+        &self,
+        handle: &str,
+    ) -> Result<chromey::page::Page, BrowserError> {
+        let existing = {
+            let reg = self.inner.registry.lock().await;
+            reg.infos(handle).into_iter().find(|t| t.active)
+        };
+        let Some(info) = existing else {
+            return Err(BrowserError::NoActiveTab);
+        };
+        let browser = self.browser().await?;
+        Self::page_for_target(&browser, &info.id.0)
+            .await
+            .ok_or(BrowserError::NoActiveTab)
     }
 
     pub async fn user_text(&self, handle: &str, text: &str) -> Result<(), BrowserError> {
@@ -292,6 +331,48 @@ pub(crate) async fn wheel_at(
         .map_err(connect_err_str)?;
     page.execute(params).await.map_err(connect_err)?;
     Ok(())
+}
+
+async fn touch_at(
+    page: &chromey::page::Page,
+    phase: TouchPhase,
+    x: f64,
+    y: f64,
+) -> Result<(), BrowserError> {
+    let event_type = match phase {
+        TouchPhase::Start => DispatchTouchEventType::TouchStart,
+        TouchPhase::Move => DispatchTouchEventType::TouchMove,
+        TouchPhase::End => DispatchTouchEventType::TouchEnd,
+        TouchPhase::Cancel => DispatchTouchEventType::TouchCancel,
+    };
+    let points = match phase {
+        TouchPhase::Start | TouchPhase::Move => vec![TouchPoint::new(x, y)],
+        TouchPhase::End | TouchPhase::Cancel => Vec::new(),
+    };
+    let params = RawTouchCommand {
+        r#type: event_type,
+        touch_points: points,
+    };
+    page.execute(params).await.map_err(connect_err)?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct RawTouchCommand {
+    #[serde(rename = "type")]
+    r#type: DispatchTouchEventType,
+    #[serde(rename = "touchPoints")]
+    touch_points: Vec<TouchPoint>,
+}
+
+impl chromey::Method for RawTouchCommand {
+    fn identifier(&self) -> chromey::types::MethodId {
+        "Input.dispatchTouchEvent".into()
+    }
+}
+
+impl chromey::Command for RawTouchCommand {
+    type Response = DispatchTouchEventReturns;
 }
 
 pub(crate) async fn insert_text(

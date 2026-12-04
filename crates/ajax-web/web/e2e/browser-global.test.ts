@@ -6,7 +6,7 @@ test("global browser fills viewport, navigates localhost, and shows errors", asy
   await emulateCoarsePointer(page);
   await mockFetch(page);
 
-  const received: { type: string; url?: string }[] = [];
+  const received: { type: string; url?: string; phase?: string; x?: number; y?: number }[] = [];
 
   let taskCreatePosts = 0;
   page.on("request", (request) => {
@@ -70,7 +70,13 @@ test("global browser fills viewport, navigates localhost, and shows errors", asy
         return;
       }
       const type = payload.type as string | undefined;
-      received.push({ type: type ?? "", url: payload.url as string | undefined });
+      received.push({
+        type: type ?? "",
+        url: payload.url as string | undefined,
+        phase: payload.phase as string | undefined,
+        x: payload.x as number | undefined,
+        y: payload.y as number | undefined,
+      });
       if (type === "hello") {
         socket.send(JSON.stringify({ type: "mode", mode: "headless", viewport: "mobile" }));
         return;
@@ -153,6 +159,28 @@ test("global browser fills viewport, navigates localhost, and shows errors", asy
       received.some((m) => m.type === "navigate" && m.url === "http://localhost:3000/login"),
     )
     .toBe(true);
+
+  const touchCanvas = page.getByTestId("browser-canvas");
+  const touchBox = await touchCanvas.boundingBox();
+  expect(touchBox).not.toBeNull();
+  await page.mouse.click(touchBox!.x + touchBox!.width / 2, touchBox!.y + touchBox!.height / 2);
+
+  await expect
+    .poll(() => received.some((m) => m.type === "touch" && m.phase === "start"))
+    .toBe(true);
+  await expect
+    .poll(() => received.some((m) => m.type === "touch" && m.phase === "end"))
+    .toBe(true);
+
+  const touchStartIndex = received.findIndex((m) => m.type === "touch" && m.phase === "start");
+  const touchEndIndex = received.findIndex((m) => m.type === "touch" && m.phase === "end");
+  expect(touchStartIndex).toBeGreaterThanOrEqual(0);
+  expect(touchEndIndex).toBeGreaterThan(touchStartIndex);
+  for (const index of [touchStartIndex, touchEndIndex]) {
+    expect(Number.isFinite(received[index].x)).toBe(true);
+    expect(Number.isFinite(received[index].y)).toBe(true);
+  }
+  expect(received.some((m) => m.type === "tap")).toBe(false);
 
   const canvasHeight = await page.getByTestId("browser-canvas").evaluate((el) => el.offsetHeight);
   expect(canvasHeight).toBeGreaterThanOrEqual(560);

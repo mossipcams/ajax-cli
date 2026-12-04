@@ -22,7 +22,7 @@ mod token;
 
 pub use actions::PageState;
 pub use chrome::apply_user_agent;
-pub use input::{FieldRect, HistoryAction};
+pub use input::{FieldRect, HistoryAction, TouchPhase};
 pub use live::{LiveEvent, LiveView};
 pub use lock::LockHolder;
 pub use mcp::{serve_mcp, Help};
