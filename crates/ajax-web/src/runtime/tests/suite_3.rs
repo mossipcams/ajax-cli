@@ -906,3 +906,51 @@ fn completed_request_replays_through_a_second_app_state_on_the_same_dir() {
     assert_eq!(replayed.body, completed_outcome_response().body);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn chat_task_start_spawns_the_agent_before_first_open_issue_1764() {
+    use crate::adapters::web_session_acp::with_test_acp_program;
+    use ajax_core::models::AgentClient;
+
+    let worktrees = scratch_dir("warm-start-worktrees");
+    let context = context_with_provisioned_cursor_tasks(&worktrees);
+    let worktree = worktrees.join("web-fix-login");
+    let script =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_acp.js");
+    let (state, cookie, app) = app_with(context, TestBridge::default(), "warm-start");
+    let directory = Arc::clone(&state.task_session_directory);
+    let handle = "web/fix-login";
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .expect("test runtime");
+
+    with_test_acp_program(&script, || {
+        rt.block_on(async {
+            let response = post_json(
+                &app,
+                &cookie,
+                "/api/tasks",
+                r#"{"request_id":"warm-1","repo":"web","title":"Fix login","agent":"cursor","orchestration_chat":true}"#,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut warm_child = None;
+            while warm_child.is_none() && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                warm_child = directory.child_id(handle).await;
+            }
+            assert!(warm_child.is_some(), "task start did not spawn the agent");
+
+            directory
+                .acquire(handle, &worktree, "auto", AgentClient::Cursor)
+                .await
+                .expect("open attaches");
+            assert_eq!(directory.child_id(handle).await, warm_child);
+        });
+    });
+    let _ = std::fs::remove_dir_all(&worktrees);
+}
