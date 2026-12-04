@@ -239,6 +239,26 @@ describe("SettingsView", () => {
     meta.remove();
   });
 
+  it("shows em dash app version and no stale warning for unreplaced version placeholder", async () => {
+    vi.spyOn(api, "fetchVersion").mockResolvedValue({
+      version: "2.5.0",
+    });
+    const meta = document.createElement("meta");
+    meta.name = "ajax-app-version";
+    meta.content = "__AJAX_APP_VERSION__";
+    document.head.appendChild(meta);
+
+    render(<SettingsView />);
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("server-version")).toHaveTextContent("Server version 2.5.0"),
+    );
+    const diagnosticsSection = screen.getByTestId("dev-settings");
+    expect(within(diagnosticsSection).getByText("App version —")).toBeInTheDocument();
+    expect(screen.queryByTestId("app-version-stale-warning")).not.toBeInTheDocument();
+
+    meta.remove();
+  });
+
   it("does not show a stale warning when app and server versions match", async () => {
     vi.spyOn(api, "fetchVersion").mockResolvedValue({
       version: "2.5.0",

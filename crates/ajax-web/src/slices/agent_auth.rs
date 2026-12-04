@@ -16,6 +16,7 @@ use std::{
 
 const WORKER_FAILED: &str = "agent auth worker failed";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const PROBE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const PROBE_READ_GRACE: Duration = Duration::from_millis(500);
 const UNDETERMINED: &str = "Could not determine sign-in status";
@@ -53,6 +54,15 @@ impl Harness {
             Self::Pi => "Run `pi` on the host and sign in with /login",
         }
     }
+
+    fn version_program(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Cursor => "agent",
+            Self::Pi => "pi",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -62,6 +72,7 @@ pub struct HarnessAuthStatus {
     pub installed: bool,
     pub signed_in: Option<bool>,
     pub detail: Option<String>,
+    pub version: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -106,7 +117,18 @@ fn probe_all() -> AgentAuthReport {
 }
 
 fn probe_harness(harness: Harness) -> HarnessAuthStatus {
-    match harness {
+    let (version_sender, version_receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let version = probe_command(harness.version_program(), &["--version"])
+            .ok()
+            .and_then(|command| run_probe(command, VERSION_PROBE_TIMEOUT))
+            .filter(|output| output.success)
+            .and_then(|output| version_from_output(&output.stdout));
+        let _ = version_sender.send(version);
+    });
+    let version_deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
+
+    let mut status = match harness {
         Harness::Claude => cli_status(
             harness,
             probe_command("claude", &["auth", "status", "--json"]),
@@ -139,6 +161,19 @@ fn probe_harness(harness: Harness) -> HarnessAuthStatus {
             ),
             |output| pi_signed_in(&output.stdout),
         ),
+    };
+    status.version = version_receiver
+        .recv_timeout(version_deadline.saturating_duration_since(Instant::now()))
+        .unwrap_or(None);
+    status
+}
+
+fn version_from_output(output: &str) -> Option<String> {
+    let first = output.lines().next().unwrap_or("").trim();
+    if first.is_empty() {
+        None
+    } else {
+        Some(first.to_string())
     }
 }
 
@@ -148,6 +183,7 @@ fn undetermined(harness: Harness) -> HarnessAuthStatus {
         installed: true,
         signed_in: None,
         detail: detail(harness, true, None),
+        version: None,
     }
 }
 
@@ -165,6 +201,7 @@ fn cli_status(
                 installed: true,
                 signed_in: None,
                 detail: Some(error.to_string()),
+                version: None,
             }
         }
     };
@@ -174,6 +211,7 @@ fn cli_status(
         installed,
         signed_in,
         detail: detail(harness, installed, signed_in),
+        version: None,
     }
 }
 
@@ -189,6 +227,7 @@ fn cursor_status(installed: bool, status: Option<&CursorCredentialStatus>) -> Ha
         } else {
             detail(Harness::Cursor, installed, signed_in)
         },
+        version: None,
     }
 }
 
@@ -472,6 +511,7 @@ mod tests {
                 installed: true,
                 signed_in: None,
                 detail: Some(UNDETERMINED.to_string()),
+                version: Some("1.2.3".to_string()),
             }],
         };
         assert_eq!(
@@ -481,9 +521,24 @@ mod tests {
                     "harness": "codex",
                     "installed": true,
                     "signedIn": null,
-                    "detail": UNDETERMINED
+                    "detail": UNDETERMINED,
+                    "version": "1.2.3"
                 }]
             })
+        );
+    }
+
+    #[test]
+    fn version_from_output_uses_the_first_non_empty_line() {
+        assert_eq!(version_from_output(""), None);
+        assert_eq!(version_from_output("\n  \n"), None);
+        assert_eq!(
+            version_from_output("1.0.0\nmore"),
+            Some("1.0.0".to_string())
+        );
+        assert_eq!(
+            version_from_output("  2.1.3-beta  \n"),
+            Some("2.1.3-beta".to_string())
         );
     }
 }

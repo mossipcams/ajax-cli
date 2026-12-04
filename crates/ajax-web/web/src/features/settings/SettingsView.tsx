@@ -118,10 +118,7 @@ export default function SettingsView({
     setPushTestStatus(result.error);
   }
 
-  const appVersion =
-    readAppVersion() ??
-    document.querySelector<HTMLMetaElement>('meta[name="ajax-app-version"]')?.content ??
-    "—";
+  const appVersion = readAppVersion() ?? "—";
   const serverVersion = versionInfo?.version;
   const appIsStale =
     appVersion !== "—" &&
@@ -201,19 +198,21 @@ export default function SettingsView({
             Push notifications are unavailable in this browser.
           </p>
         ) : null}
-        <label className="settings-toggle" htmlFor="push-notifications-toggle">
-          <input
-            id="push-notifications-toggle"
-            data-testid="push-notifications-toggle"
-            type="checkbox"
-            checked={pushSubscriptionStatus === "enabled"}
-            disabled={testingPush}
-            onChange={(event) => {
-              void togglePush(event.target.checked);
-            }}
-          />
-          Push notifications
-        </label>
+        <div className="settings-note">
+          <label className="settings-toggle" htmlFor="push-notifications-toggle">
+            <input
+              id="push-notifications-toggle"
+              data-testid="push-notifications-toggle"
+              type="checkbox"
+              checked={pushSubscriptionStatus === "enabled"}
+              disabled={testingPush}
+              onChange={(event) => {
+                void togglePush(event.target.checked);
+              }}
+            />
+            Push notifications
+          </label>
+        </div>
         <Button
           type="button"
           variant="secondary"
@@ -234,7 +233,7 @@ export default function SettingsView({
           Server version {serverVersion ?? "—"}
         </p>
         {appIsStale ? (
-          <p className="settings-status" role="alert" data-testid="app-version-stale-warning">
+          <p className="settings-note" role="alert" data-testid="app-version-stale-warning">
             App is stale — reload to get the latest build.
           </p>
         ) : null}
