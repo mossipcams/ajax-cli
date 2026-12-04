@@ -5,7 +5,9 @@ import {
   summarizeDiagnosticChecks,
   type DiagnosticCheckSummary,
 } from "./diagnostics";
+import { restartServer, waitForServerRestart } from "@/shared/lib/api";
 import { copyText } from "@/shared/lib/clipboard";
+import { CONFIRM_TIMEOUT_MS } from "@/shared/lib/polling";
 import { readAppVersion } from "@/shared/lib/telemetry";
 import {
   readOrchestrationChatEnabled,
@@ -32,6 +34,7 @@ interface Props {
 export default function SettingsView({
   detailHandle = null,
   onResult,
+  onRestarted,
   onBack,
 }: Props) {
   const [diagnosticChecks, setDiagnosticChecks] = useState<DiagnosticCheckSummary[] | null>(null);
@@ -41,7 +44,10 @@ export default function SettingsView({
     useState<PushSubscriptionStatus>("disabled");
   const [testingPush, setTestingPush] = useState(false);
   const [orchestrationChat, setOrchestrationChat] = useState(readOrchestrationChatEnabled);
+  const [confirmingRestart, setConfirmingRestart] = useState(false);
+  const [restarting, setRestarting] = useState(false);
   const diagnosticsLatchRef = useRef(false);
+  const restartConfirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { data: versionInfo } = useVersionQuery();
 
   async function refreshPushSubscriptionStatus() {
@@ -60,6 +66,12 @@ export default function SettingsView({
     };
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (restartConfirmTimerRef.current) clearTimeout(restartConfirmTimerRef.current);
+    };
+  }, []);
+
   async function copyDiagnostics() {
     if (diagnosticsLatchRef.current) return;
     diagnosticsLatchRef.current = true;
@@ -75,23 +87,20 @@ export default function SettingsView({
     }
   }
 
-  async function enablePush() {
+  async function togglePush(enabled: boolean) {
     setTestingPush(true);
     setPushTestStatus(null);
-    const result = await enablePushNotifications(setPushTestStatus);
+    const result = enabled
+      ? await enablePushNotifications(setPushTestStatus)
+      : await disablePushNotifications(setPushTestStatus);
     setTestingPush(false);
-    setPushTestStatus(result.ok ? "Push notifications enabled." : result.error);
-    if (result.ok) {
-      await refreshPushSubscriptionStatus();
-    }
-  }
-
-  async function disablePush() {
-    setTestingPush(true);
-    setPushTestStatus(null);
-    const result = await disablePushNotifications(setPushTestStatus);
-    setTestingPush(false);
-    setPushTestStatus(result.ok ? "Push notifications disabled." : result.error);
+    setPushTestStatus(
+      result.ok
+        ? enabled
+          ? "Push notifications enabled."
+          : "Push notifications disabled."
+        : result.error,
+    );
     if (result.ok) {
       await refreshPushSubscriptionStatus();
     }
@@ -109,10 +118,41 @@ export default function SettingsView({
     setPushTestStatus(result.error);
   }
 
-  const appVersion =
-    readAppVersion() ??
-    document.querySelector<HTMLMetaElement>('meta[name="ajax-app-version"]')?.content ??
-    "—";
+  const appVersion = readAppVersion() ?? "—";
+  const serverVersion = versionInfo?.version;
+  const appIsStale =
+    appVersion !== "—" &&
+    serverVersion != null &&
+    serverVersion !== "" &&
+    appVersion !== serverVersion;
+
+  async function beginRestart() {
+    if (!confirmingRestart) {
+      if (restartConfirmTimerRef.current) clearTimeout(restartConfirmTimerRef.current);
+      setConfirmingRestart(true);
+      restartConfirmTimerRef.current = setTimeout(() => setConfirmingRestart(false), CONFIRM_TIMEOUT_MS);
+      return;
+    }
+    if (restartConfirmTimerRef.current) clearTimeout(restartConfirmTimerRef.current);
+    setConfirmingRestart(false);
+    setRestarting(true);
+    try {
+      await restartServer();
+    } catch (error) {
+      setRestarting(false);
+      onResult?.(error instanceof Error ? error.message : "Restart failed", null, true);
+      return;
+    }
+    const restarted = await waitForServerRestart({
+      previousVersion: versionInfo?.version ?? null,
+    });
+    setRestarting(false);
+    if (restarted) {
+      onRestarted?.();
+      return;
+    }
+    onResult?.("Restart did not finish in time", null, true);
+  }
 
   return (
     <section className="settings-view" aria-labelledby="settings-heading">
@@ -153,34 +193,26 @@ export default function SettingsView({
 
       <div className="settings-section" data-testid="notifications-settings">
         <h3>Notifications</h3>
-        <dl className="settings-debug" data-testid="dev-settings-push">
-          <div>
-            <dt>Status</dt>
-            <dd data-testid="push-subscription-status">
-              {pushSubscriptionStatus === "enabled"
-                ? "Enabled"
-                : pushSubscriptionStatus === "disabled"
-                  ? "Disabled"
-                  : "Unavailable"}
-            </dd>
-          </div>
-        </dl>
-        <Button
-          type="button"
-          variant="secondary"
-          disabled={testingPush}
-          onClick={enablePush}
-        >
-          Enable push notifications
-        </Button>
-        <Button
-          type="button"
-          variant="secondary"
-          disabled={testingPush}
-          onClick={disablePush}
-        >
-          Disable push notifications
-        </Button>
+        {pushSubscriptionStatus === "unavailable" ? (
+          <p className="settings-note" data-testid="push-subscription-status">
+            Push notifications are unavailable in this browser.
+          </p>
+        ) : null}
+        <div className="settings-note">
+          <label className="settings-toggle" htmlFor="push-notifications-toggle">
+            <input
+              id="push-notifications-toggle"
+              data-testid="push-notifications-toggle"
+              type="checkbox"
+              checked={pushSubscriptionStatus === "enabled"}
+              disabled={testingPush}
+              onChange={(event) => {
+                void togglePush(event.target.checked);
+              }}
+            />
+            Push notifications
+          </label>
+        </div>
         <Button
           type="button"
           variant="secondary"
@@ -197,8 +229,24 @@ export default function SettingsView({
       <div className="settings-section" data-testid="dev-settings">
         <h3>Diagnostics</h3>
         <p className="settings-note">App version {appVersion}</p>
+        <p className="settings-note" data-testid="server-version">
+          Server version {serverVersion ?? "—"}
+        </p>
+        {appIsStale ? (
+          <p className="settings-note" role="alert" data-testid="app-version-stale-warning">
+            App is stale — reload to get the latest build.
+          </p>
+        ) : null}
         <Button type="button" variant="secondary" onClick={copyDiagnostics}>
           Copy diagnostics report
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={restarting}
+          onClick={() => void beginRestart()}
+        >
+          {confirmingRestart ? "Tap again to restart" : "Restart Ajax web"}
         </Button>
         {diagnosticChecks ? (
           <dl className="settings-debug" data-testid="diagnostics-checks">
