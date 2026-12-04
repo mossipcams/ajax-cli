@@ -163,6 +163,59 @@ describe("App page-stack below layer", () => {
     for (const indicator of indicators) expect(indicator).not.toHaveClass("is-pulling");
   });
 
+  it("keeps the same below copy mounted from release until hashchange lands on list back", async () => {
+    const back = vi.spyOn(history, "back").mockImplementation(() => {});
+    try {
+      render(<App />);
+      setHash(taskHash("web/fix-login"));
+      history.replaceState({ ajaxPrevHash: "#/" }, "");
+      const detail = await screen.findByTestId("task-detail");
+
+      vi.useFakeTimers();
+      const halfWidth = Math.floor(window.innerWidth / 2);
+      await act(async () => {
+        detail.dispatchEvent(touch("touchstart", 4, 40, undefined, 1000));
+        detail.dispatchEvent(touch("touchmove", 30, 42, undefined, 1150));
+        detail.dispatchEvent(touch("touchmove", halfWidth + 60, 42, undefined, 1250));
+      });
+      const belowBeforeRelease = screen.getByTestId("page-stack-below");
+      await act(async () => {
+        detail.dispatchEvent(touch("touchend", halfWidth + 60, 42, undefined, 1300));
+      });
+      expect(document.contains(belowBeforeRelease)).toBe(true);
+      expect(screen.getByTestId("page-stack-below")).toBe(belowBeforeRelease);
+    } finally {
+      back.mockRestore();
+    }
+  });
+
+  it("keeps the same below copy mounted from release until hashchange lands on session list back", async () => {
+    const back = vi.spyOn(history, "back").mockImplementation(() => {});
+    try {
+      render(<App />);
+      setHash(sessionHash("web/fix-login"));
+      history.replaceState({ ajaxPrevHash: "#/" }, "");
+      await waitFor(() => expect(gestureTarget()).toBeTruthy());
+
+      vi.useFakeTimers();
+      const halfWidth = Math.floor(window.innerWidth / 2);
+      const target = gestureTarget();
+      await act(async () => {
+        target.dispatchEvent(touch("touchstart", 4, 40, undefined, 1000));
+        target.dispatchEvent(touch("touchmove", 30, 42, undefined, 1150));
+        target.dispatchEvent(touch("touchmove", halfWidth + 60, 42, undefined, 1250));
+      });
+      const belowBeforeRelease = screen.getByTestId("page-stack-below");
+      await act(async () => {
+        target.dispatchEvent(touch("touchend", halfWidth + 60, 42, undefined, 1300));
+      });
+      expect(document.contains(belowBeforeRelease)).toBe(true);
+      expect(screen.getByTestId("page-stack-below")).toBe(belowBeforeRelease);
+    } finally {
+      back.mockRestore();
+    }
+  });
+
   it("keeps the leaving workspace in route-scroll until the pop cross-slide settles", async () => {
     render(<App />);
     setHash(taskHash("web/fix-login"));

@@ -33,10 +33,20 @@ export function usePageStackBelow({
   const belowRoute = (() => {
     if (!crossSlide?.belowActive && !pushing) return null;
     if (crossSlideActive && leavingRoute) {
-      return (
-        (route.kind === "dashboard" || route.kind === "project") &&
-        (leavingRoute.kind === "task" || leavingRoute.kind === "session") ? route : null
-      );
+      if (
+        (leavingRoute.kind === "task" || leavingRoute.kind === "session") &&
+        (route.kind === "dashboard" || route.kind === "project")
+      ) {
+        return route;
+      }
+      if (
+        (leavingRoute.kind === "task" || leavingRoute.kind === "session") &&
+        route.kind === leavingRoute.kind &&
+        route.handle === leavingRoute.handle
+      ) {
+        return parseRoute(listRouteRef.current);
+      }
+      return null;
     }
     return (
       (route.kind === "task" || route.kind === "session") && route.handle

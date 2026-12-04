@@ -360,7 +360,7 @@ export function PageCrossSlideProvider({ children }: { children: ReactNode }) {
     } else {
       activeRef.current = nextActive;
       setActive(nextActive);
-      if (params.direction === "right") setBelowActive(true);
+      setBelowActive(params.direction === "right");
       scheduleSettleFallback(commitMs + 40 + CROSS_SLIDE_ARMED_SLACK_MS);
     }
 
