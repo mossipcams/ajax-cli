@@ -1,11 +1,12 @@
 //! Backpressured live screencast view per task handle.
 
-use std::pin::Pin;
-
 use base64::Engine;
 use futures::Stream;
 use futures::StreamExt;
+use std::pin::Pin;
+use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::time::{Instant, Sleep};
 
 use chromey::cdp::browser_protocol::page::{
     EventScreencastFrame, ScreencastFrameAckParams, StartScreencastFormat, StartScreencastParams,
@@ -201,6 +202,11 @@ async fn live_task(p: LiveTaskParams) {
     let mut hub_rx = hub.subscribe();
     let mut screencast: Option<ScreencastSession> = None;
     let mut awaiting_ack = false;
+    let mut first_frame_sleep = Box::pin(tokio::time::sleep_until(
+        Instant::now() + Duration::from_secs(86400),
+    ));
+    let mut first_frame_armed = false;
+    let mut first_frame_retries: u8 = 0;
 
     let holder = hub.lock().await;
     if !send(&event_tx, &hub, &handle, gen, LiveEvent::Lock(holder)).await {
@@ -226,6 +232,11 @@ async fn live_task(p: LiveTaskParams) {
             return;
         }
         screencast = start_screencast(&hub, &handle, max_width, max_height).await;
+        begin_first_frame_cycle(
+            &mut first_frame_sleep,
+            &mut first_frame_armed,
+            &mut first_frame_retries,
+        );
     }
 
     loop {
@@ -252,10 +263,35 @@ async fn live_task(p: LiveTaskParams) {
                             break;
                         }
                         awaiting_ack = true;
+                        disarm_first_frame(
+                            &mut first_frame_sleep,
+                            &mut first_frame_armed,
+                            &mut first_frame_retries,
+                        );
                     }
                     None => {
                         screencast = None;
                         awaiting_ack = false;
+                        disarm_first_frame(
+                            &mut first_frame_sleep,
+                            &mut first_frame_armed,
+                            &mut first_frame_retries,
+                        );
+                    }
+                }
+            }
+            _ = first_frame_sleep.as_mut(), if first_frame_armed
+                && screencast.is_some()
+                && !awaiting_ack =>
+            {
+                first_frame_armed = false;
+                if first_frame_retries < 5 {
+                    first_frame_retries += 1;
+                    stop_screencast_if_current(&hub, &handle, gen, &mut screencast).await;
+                    screencast =
+                        start_screencast(&hub, &handle, max_width, max_height).await;
+                    if screencast.is_some() {
+                        arm_first_frame(&mut first_frame_sleep, &mut first_frame_armed);
                     }
                 }
             }
@@ -263,13 +299,24 @@ async fn live_task(p: LiveTaskParams) {
                 match hub_ev {
                     Ok(HubEvent::Tabs { handle: h }) if h == handle => {
                         awaiting_ack = false;
+                        disarm_first_frame(
+                            &mut first_frame_sleep,
+                            &mut first_frame_armed,
+                            &mut first_frame_retries,
+                        );
                         stop_screencast_if_current(&hub, &handle, gen, &mut screencast).await;
                         let tabs = hub.tabs_info(&handle).await;
                         if !send(&event_tx, &hub, &handle, gen, LiveEvent::Tabs(tabs.clone())).await {
                             break;
                         }
                         if !tabs.is_empty() {
-                            screencast = start_screencast(&hub, &handle, max_width, max_height).await;
+                            screencast =
+                                start_screencast(&hub, &handle, max_width, max_height).await;
+                            begin_first_frame_cycle(
+                                &mut first_frame_sleep,
+                                &mut first_frame_armed,
+                                &mut first_frame_retries,
+                            );
                         }
                     }
                     Ok(HubEvent::Action { handle: h, kind, rect }) if h == handle => {
@@ -292,6 +339,11 @@ async fn live_task(p: LiveTaskParams) {
                     }
                     Ok(HubEvent::Mode { settings }) => {
                         awaiting_ack = false;
+                        disarm_first_frame(
+                            &mut first_frame_sleep,
+                            &mut first_frame_armed,
+                            &mut first_frame_retries,
+                        );
                         stop_screencast_if_current(&hub, &handle, gen, &mut screencast).await;
                         if !send(
                             &event_tx,
@@ -308,6 +360,11 @@ async fn live_task(p: LiveTaskParams) {
                         if !tabs.is_empty() {
                             screencast =
                                 start_screencast(&hub, &handle, max_width, max_height).await;
+                            begin_first_frame_cycle(
+                                &mut first_frame_sleep,
+                                &mut first_frame_armed,
+                                &mut first_frame_retries,
+                            );
                         }
                     }
                     Ok(_) => {}
@@ -352,6 +409,26 @@ async fn send(
     tx.send(ev).await.is_ok()
 }
 
+fn begin_first_frame_cycle(sleep: &mut Pin<Box<Sleep>>, armed: &mut bool, retries: &mut u8) {
+    *retries = 0;
+    arm_first_frame(sleep, armed);
+}
+
+fn arm_first_frame(sleep: &mut Pin<Box<Sleep>>, armed: &mut bool) {
+    *armed = true;
+    sleep
+        .as_mut()
+        .reset(Instant::now() + Duration::from_millis(500));
+}
+
+fn disarm_first_frame(sleep: &mut Pin<Box<Sleep>>, armed: &mut bool, retries: &mut u8) {
+    *armed = false;
+    *retries = 0;
+    sleep
+        .as_mut()
+        .reset(Instant::now() + Duration::from_secs(86400));
+}
+
 async fn next_frame(session: &mut Option<ScreencastSession>) -> Option<(Vec<u8>, u32, u32, i64)> {
     let s = session.as_mut()?;
     let frame = s.frames.next().await?;
@@ -368,6 +445,21 @@ fn decode_frame(frame: &EventScreencastFrame) -> Option<(Vec<u8>, u32, u32)> {
 }
 
 async fn start_screencast(
+    hub: &BrowserHub,
+    handle: &str,
+    max_width: u32,
+    max_height: u32,
+) -> Option<ScreencastSession> {
+    for _ in 0..5 {
+        if let Some(session) = try_start_screencast(hub, handle, max_width, max_height).await {
+            return Some(session);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    None
+}
+
+async fn try_start_screencast(
     hub: &BrowserHub,
     handle: &str,
     max_width: u32,

@@ -194,6 +194,17 @@
   flex: none;
 }
 
+.browser-chat-head > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-chat-head > button {
+  flex: none;
+}
+
 .browser-chat .session-page.session-chat {
   display: flex;
   flex-direction: column;
