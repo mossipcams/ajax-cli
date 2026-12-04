@@ -37,6 +37,7 @@ export interface AgentAuthStatus {
   installed: boolean;
   signedIn: boolean | null;
   detail: string | null;
+  version: string | null;
 }
 
 interface AgentAuthReport {

@@ -16,10 +16,12 @@ type AgentAuthState =
   | { kind: "ready"; harnesses: AgentAuthStatus[] };
 
 function stateText(status: AgentAuthStatus): string {
-  if (!status.installed) return "Not installed";
-  if (status.signedIn === true) return "Signed in";
-  if (status.signedIn === false) return "Signed out";
-  return "Unknown";
+  let base: string;
+  if (!status.installed) base = "Not installed";
+  else if (status.signedIn === true) base = "Signed in";
+  else if (status.signedIn === false) base = "Signed out";
+  else base = "Unknown";
+  return status.version ? `${base} · ${status.version}` : base;
 }
 
 export default function AgentSignIn() {

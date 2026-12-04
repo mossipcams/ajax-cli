@@ -20,10 +20,10 @@ describe("AgentSignIn", () => {
   it("renders one row per harness in server order", async () => {
     mockCursor();
     mockAgents([
-      { harness: "claude", installed: true, signedIn: true, detail: null },
-      { harness: "codex", installed: true, signedIn: false, detail: "Run `codex login` on the host" },
-      { harness: "cursor", installed: true, signedIn: null, detail: "Could not determine sign-in status" },
-      { harness: "pi", installed: false, signedIn: null, detail: "pi is not installed on the host" },
+      { harness: "claude", installed: true, signedIn: true, detail: null, version: null },
+      { harness: "codex", installed: true, signedIn: false, detail: "Run `codex login` on the host", version: null },
+      { harness: "cursor", installed: true, signedIn: null, detail: "Could not determine sign-in status", version: null },
+      { harness: "pi", installed: false, signedIn: null, detail: "pi is not installed on the host", version: null },
     ]);
 
     render(<AgentSignIn />);
@@ -41,8 +41,8 @@ describe("AgentSignIn", () => {
   it("renders all harness rows inside one status list", async () => {
     mockCursor();
     mockAgents([
-      { harness: "claude", installed: true, signedIn: true, detail: null },
-      { harness: "codex", installed: true, signedIn: false, detail: "Run `codex login` on the host" },
+      { harness: "claude", installed: true, signedIn: true, detail: null, version: null },
+      { harness: "codex", installed: true, signedIn: false, detail: "Run `codex login` on the host", version: null },
     ]);
 
     render(<AgentSignIn />);
@@ -56,10 +56,10 @@ describe("AgentSignIn", () => {
   it("maps signedIn and installed to the four state labels", async () => {
     mockCursor();
     mockAgents([
-      { harness: "claude", installed: true, signedIn: true, detail: null },
-      { harness: "codex", installed: true, signedIn: false, detail: null },
-      { harness: "cursor", installed: true, signedIn: null, detail: null },
-      { harness: "pi", installed: false, signedIn: false, detail: null },
+      { harness: "claude", installed: true, signedIn: true, detail: null, version: null },
+      { harness: "codex", installed: true, signedIn: false, detail: null, version: null },
+      { harness: "cursor", installed: true, signedIn: null, detail: null, version: null },
+      { harness: "pi", installed: false, signedIn: false, detail: null, version: null },
     ]);
 
     render(<AgentSignIn />);
@@ -73,10 +73,10 @@ describe("AgentSignIn", () => {
   it("shows the server detail text when present", async () => {
     mockCursor();
     mockAgents([
-      { harness: "claude", installed: true, signedIn: false, detail: "Run `claude auth login` on the host" },
-      { harness: "codex", installed: true, signedIn: true, detail: null },
-      { harness: "cursor", installed: true, signedIn: true, detail: null },
-      { harness: "pi", installed: true, signedIn: true, detail: null },
+      { harness: "claude", installed: true, signedIn: false, detail: "Run `claude auth login` on the host", version: null },
+      { harness: "codex", installed: true, signedIn: true, detail: null, version: null },
+      { harness: "cursor", installed: true, signedIn: true, detail: null, version: null },
+      { harness: "pi", installed: true, signedIn: true, detail: null, version: null },
     ]);
 
     render(<AgentSignIn />);
@@ -88,10 +88,10 @@ describe("AgentSignIn", () => {
   it("keeps the detail in the state cell of its own row", async () => {
     mockCursor();
     mockAgents([
-      { harness: "claude", installed: true, signedIn: false, detail: "Run `claude auth login` on the host" },
-      { harness: "codex", installed: true, signedIn: true, detail: null },
-      { harness: "cursor", installed: true, signedIn: true, detail: null },
-      { harness: "pi", installed: true, signedIn: true, detail: null },
+      { harness: "claude", installed: true, signedIn: false, detail: "Run `claude auth login` on the host", version: null },
+      { harness: "codex", installed: true, signedIn: true, detail: null, version: null },
+      { harness: "cursor", installed: true, signedIn: true, detail: null, version: null },
+      { harness: "pi", installed: true, signedIn: true, detail: null, version: null },
     ]);
 
     render(<AgentSignIn />);
@@ -143,10 +143,10 @@ describe("AgentSignIn", () => {
   it("renders the Cursor sign-in controls once, outside the status list", async () => {
     mockCursor();
     mockAgents([
-      { harness: "claude", installed: true, signedIn: true, detail: null },
-      { harness: "codex", installed: true, signedIn: true, detail: null },
-      { harness: "cursor", installed: true, signedIn: false, detail: null },
-      { harness: "pi", installed: true, signedIn: true, detail: null },
+      { harness: "claude", installed: true, signedIn: true, detail: null, version: null },
+      { harness: "codex", installed: true, signedIn: true, detail: null, version: null },
+      { harness: "cursor", installed: true, signedIn: false, detail: null, version: null },
+      { harness: "pi", installed: true, signedIn: true, detail: null, version: null },
     ]);
 
     render(<AgentSignIn />);
@@ -157,14 +157,29 @@ describe("AgentSignIn", () => {
     expect(within(screen.getByTestId("agent-signin-list")).queryByTestId("cursor-sign-in")).not.toBeInTheDocument();
   });
 
+  it("shows the harness version when present and omits it when null", async () => {
+    mockCursor();
+    mockAgents([
+      { harness: "claude", installed: true, signedIn: true, detail: null, version: "2.1.3" },
+      { harness: "codex", installed: true, signedIn: true, detail: null, version: null },
+    ]);
+
+    render(<AgentSignIn />);
+
+    const claudeRow = await screen.findByTestId("agent-signin-claude");
+    expect(within(claudeRow).getByRole("definition")).toHaveTextContent("Signed in · 2.1.3");
+    expect(within(screen.getByTestId("agent-signin-codex")).getByRole("definition")).toHaveTextContent("Signed in");
+    expect(within(screen.getByTestId("agent-signin-codex")).getByRole("definition")).not.toHaveTextContent("·");
+  });
+
   it("refetches the report after Cursor sign-in completes", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     mockCursor();
     const agentSpy = mockAgents([
-      { harness: "claude", installed: true, signedIn: true, detail: null },
-      { harness: "codex", installed: true, signedIn: true, detail: null },
-      { harness: "cursor", installed: true, signedIn: false, detail: null },
-      { harness: "pi", installed: true, signedIn: true, detail: null },
+      { harness: "claude", installed: true, signedIn: true, detail: null, version: null },
+      { harness: "codex", installed: true, signedIn: true, detail: null, version: null },
+      { harness: "cursor", installed: true, signedIn: false, detail: null, version: null },
+      { harness: "pi", installed: true, signedIn: true, detail: null, version: null },
     ]);
     vi.spyOn(api, "fetchCursorLoginPhase")
       .mockResolvedValueOnce({ phase: "idle" })
