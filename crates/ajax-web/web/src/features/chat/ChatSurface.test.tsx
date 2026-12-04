@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { fireEvent, screen, act } from "@testing-library/react";
+import { fireEvent, screen, act, render } from "@testing-library/react";
 import { SWIPE_PAGE_COMMIT_MS } from "@/shared/hooks/useSwipePageTransition";
 import * as webSessionTransport from "./session/transport/public";
 import {
@@ -11,6 +11,7 @@ import {
   send,
   transport,
 } from "./ChatSurface.testHarness";
+import ChatSurface from "./ChatSurface";
 import {
   installTranscriptScrollIntoViewMock,
   scrollThreadToHistory,
@@ -274,5 +275,55 @@ describe("ChatSurface detail refetch", () => {
     expect(recovered.scrollTop).toBe(-1920);
     expect(screen.getAllByTestId(/^session-message-/)).toHaveLength(visibleBefore);
     expect(screen.getByTestId("session-jump")).toBeInTheDocument();
+  });
+});
+
+describe("ChatSurface initial prompt", () => {
+  beforeEach(() => {
+    prepareChatSurface();
+  });
+
+  it("sends the initial prompt exactly once when the session connects and reports it sent", () => {
+    chatH.autoReady = false;
+    const onInitialPromptSent = vi.fn();
+    render(
+      <ChatSurface handle="web/ask-chat" detail={null} detailStatus="ready" initialPrompt="Ship it" onInitialPromptSent={onInitialPromptSent} />
+    );
+    expect(transport.sendPrompt).not.toHaveBeenCalled();
+
+    act(() => chatH.ready?.("auto"));
+    flushRaf();
+
+    expect(transport.sendPrompt).toHaveBeenCalledExactlyOnceWith("Ship it", [], undefined);
+    expect(onInitialPromptSent).toHaveBeenCalledOnce();
+    expect(screen.getByTestId("session-message-user")).toHaveTextContent("Ship it");
+  });
+
+  it("does not resend the initial prompt when re-rendered with the same props", () => {
+    chatH.autoReady = false;
+    const onInitialPromptSent = vi.fn();
+    const element = (
+      <ChatSurface handle="web/ask-chat" detail={null} detailStatus="ready" initialPrompt="Ship it" onInitialPromptSent={onInitialPromptSent} />
+    );
+    const { rerender } = render(element);
+
+    act(() => chatH.ready?.("auto"));
+    flushRaf();
+
+    rerender(element);
+    flushRaf();
+
+    expect(transport.sendPrompt).toHaveBeenCalledOnce();
+    expect(onInitialPromptSent).toHaveBeenCalledOnce();
+  });
+
+  it("sends nothing when no initial prompt is provided", () => {
+    chatH.autoReady = false;
+    render(<ChatSurface handle="web/ask-chat" detail={null} detailStatus="ready" />);
+
+    act(() => chatH.ready?.("auto"));
+    flushRaf();
+
+    expect(transport.sendPrompt).not.toHaveBeenCalled();
   });
 });

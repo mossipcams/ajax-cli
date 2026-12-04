@@ -11,8 +11,15 @@ export default function GlobalBrowserRoute({ outletClassName, onBack }: GlobalBr
     <section className={outletClassName || undefined} data-outlet="global-browser" data-testid="outlet-global-browser">
       <GlobalBrowserView
         onBack={onBack}
-        renderChat={(handle, onBusyChange) => (
-          <ChatSurface handle={handle} detail={null} detailStatus="ready" onSessionActivity={({ busy }) => onBusyChange(busy)} />
+        renderChat={(handle, onBusyChange, initialPrompt, onInitialPromptSent) => (
+          <ChatSurface
+            handle={handle}
+            detail={null}
+            detailStatus="ready"
+            onSessionActivity={({ busy }) => onBusyChange(busy)}
+            initialPrompt={initialPrompt}
+            onInitialPromptSent={onInitialPromptSent}
+          />
         )}
       />
     </section>

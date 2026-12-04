@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FocusEvent, type FormEvent, type ReactNode } from "react";
-import { agentLabel } from "@/features/task/public";
+import { agentLabel, useSessionModelsQuery } from "@/features/task/public";
 import { taskBrowserHash } from "@/shared/lib/routes";
 import BrowserPane, {
   type BrowserConnectionStatus,
@@ -52,13 +52,19 @@ function activeTabHost(tabs: BrowserTabInfo[]): string | null {
 
 interface GlobalBrowserViewProps {
   onBack?: () => void;
-  renderChat?: (handle: string, onBusyChange: (busy: boolean) => void) => ReactNode;
+  renderChat?: (
+    handle: string,
+    onBusyChange: (busy: boolean) => void,
+    initialPrompt: string | undefined,
+    onInitialPromptSent: () => void,
+  ) => ReactNode;
 }
 
 export default function GlobalBrowserView({ onBack, renderChat }: GlobalBrowserViewProps) {
   const [tabs, setTabs] = useState<BrowserTabInfo[]>([]);
   const [askOpen, setAskOpen] = useState(false);
   const [chatStarted, setChatStarted] = useState(false);
+  const [pendingPrompt, setPendingPrompt] = useState<string | undefined>();
   const [chatAgent, setChatAgent] = useState<string>(() => storedChatValue(CHAT_AGENT_KEY) || "claude");
   const [chatModel, setChatModel] = useState<string>(() => {
     const agent = storedChatValue(CHAT_AGENT_KEY) || "claude";
@@ -80,6 +86,10 @@ export default function GlobalBrowserView({ onBack, renderChat }: GlobalBrowserV
   const prevActiveUrlRef = useRef("");
 
   const { driving } = browserStripState(lockHolder, GLOBAL_BROWSER_HANDLE, status, tabs, true);
+
+  const { data: modelCatalog } = useSessionModelsQuery(chatAgent);
+  const modelLabel =
+    modelCatalog?.models.find((entry) => entry.id === chatModel)?.label ?? (chatModel || "Default");
 
   const activeUrl = activeTabUrl(tabs);
   const activeGlobalTabId = tabs.find((tab) => tab.active)?.id ?? tabs[0]?.id ?? "";
@@ -147,13 +157,15 @@ export default function GlobalBrowserView({ onBack, renderChat }: GlobalBrowserV
     setChatModel(storedChatValue(`ajax.browserChat.model.${nextAgent}`));
   };
 
-  const onStartChat = () => {
+  const onSend = (text: string) => {
     try {
       localStorage.setItem(CHAT_AGENT_KEY, chatAgent);
       localStorage.setItem(`ajax.browserChat.model.${chatAgent}`, chatModel);
-    } catch {
+    } catch (error) {
+      void error;
     }
     setChatStarted(true);
+    setPendingPrompt(text);
   };
 
   const onSessionBusy = (busy: boolean) => {
@@ -226,17 +238,20 @@ export default function GlobalBrowserView({ onBack, renderChat }: GlobalBrowserV
               data-testid="browser-chat-head"
             >
               <span>
-                {agentLabel(chatAgent)} · {chatModel}
+                {agentLabel(chatAgent)} · {modelLabel}
               </span>
-              <button type="button" className="browser-toolbar-btn" data-testid="browser-chat-change" onClick={() => setChatStarted(false)}>
-                Change
+<button type="button" className="browser-toolbar-btn" data-testid="browser-chat-change" onClick={() => {
+                setChatStarted(false);
+                setPendingPrompt(undefined);
+              }}>
+                New chat
               </button>
             </div>
-            {renderChat?.("@browser:" + chatAgent, onSessionBusy)}
+            {renderChat?.("@browser:" + chatAgent, onSessionBusy, pendingPrompt, () => setPendingPrompt(undefined))}
           </section>
         ) : (
 <section className="browser-chat" data-testid="browser-ask-region">
-            <BrowserAskPanel agent={chatAgent} model={chatModel} onAgentChange={onPickAgent} onModelChange={setChatModel} onStart={onStartChat} />
+<BrowserAskPanel agent={chatAgent} model={chatModel} onAgentChange={onPickAgent} onModelChange={setChatModel} onSend={onSend} />
           </section>
         )
       ) : null}

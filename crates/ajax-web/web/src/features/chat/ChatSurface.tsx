@@ -60,6 +60,8 @@ interface Props {
   headActions?: ReactNode;
   taskAttention?: ChatTaskAttention | null;
   workspaceHeader?: ReactNode;
+  initialPrompt?: string;
+  onInitialPromptSent?: () => void;
   onSessionActivity?: (activity: {
     model: string;
     busy: boolean;
@@ -302,6 +304,8 @@ export default function ChatSurface({
   headActions = null,
   taskAttention = null,
   workspaceHeader = null,
+  initialPrompt,
+  onInitialPromptSent,
   onSessionActivity,
 }: Props) {
   const rootRef = useRef<HTMLElement | null>(null);
@@ -313,6 +317,7 @@ export default function ChatSurface({
   });
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const composerClearRef = useRef<(() => boolean) | null>(null);
+  const initialPromptSentRef = useRef(false);
   const { notice, showNotice, dismissNotice } = useSessionModelNotice();
   const { modelSheetOpen, setModelSheetOpen } = useSessionModelSheet();
 
@@ -358,6 +363,14 @@ export default function ChatSurface({
     if (!root) return;
     return attachComposerKeyboardDismiss(root, composerRef);
   }, [handle]);
+
+  useEffect(() => {
+    if (!connected || !initialPrompt?.trim() || initialPromptSentRef.current) return;
+    const id = sendPrompt(initialPrompt);
+    if (!id) return;
+    initialPromptSentRef.current = true;
+    onInitialPromptSent?.();
+  }, [connected, initialPrompt, sendPrompt, onInitialPromptSent]);
 
   if (!handle) return null;
 
