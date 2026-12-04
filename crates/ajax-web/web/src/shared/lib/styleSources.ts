@@ -4,10 +4,10 @@ import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 export const BASELINE = {
-  sourceStylesCssBytes: 161_426,
-  builtAppCssBytes: 133_953,
-  builtAppCssGzipBytes: 21_871,
-  classSelectorLines: 935,
+  sourceStylesCssBytes: 161_590,
+  builtAppCssBytes: 134_083,
+  builtAppCssGzipBytes: 21_885,
+  classSelectorLines: 937,
   hasSelectors: 35,
 } as const;
 

@@ -92,6 +92,9 @@ pub(crate) fn try_report_session_activity(
     let Some(report) = report else {
         return Ok(());
     };
+    if super::session_cleanup::is_browser_chat_handle(qualified_handle) {
+        return Ok(());
+    }
     for _ in 0..ACTIVITY_REPORT_MAX_ATTEMPTS {
         if report(qualified_handle, activity) {
             return Ok(());
@@ -847,5 +850,32 @@ mod tests {
         assert_eq!(first_attach_activity(true, false, true), None);
         assert_eq!(first_attach_activity(true, true, false), None);
         assert_eq!(first_attach_activity(false, false, false), None);
+    }
+
+    #[test]
+    fn browser_chat_handles_skip_the_activity_report() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = calls.clone();
+        let report: ReportSessionActivity = std::sync::Arc::new(move |_handle, _activity| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            false
+        });
+
+        assert!(try_report_session_activity(
+            &Some(report.clone()),
+            "@browser:pi",
+            SessionActivity::TurnEnded,
+        )
+        .is_ok());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let error =
+            try_report_session_activity(&Some(report), "web/fix-login", SessionActivity::TurnEnded)
+                .unwrap_err();
+        assert!(error.to_string().contains("task activity report failed"));
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            ACTIVITY_REPORT_MAX_ATTEMPTS
+        );
     }
 }

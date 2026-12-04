@@ -73,6 +73,7 @@ export default function GlobalBrowserView({ onBack, renderChat }: GlobalBrowserV
   const [allTabs, setAllTabs] = useState<BrowserAllTabInfo[]>([]);
   const [status, setStatus] = useState<BrowserConnectionStatus>("connecting");
   const [lockHolder, setLockHolder] = useState<BrowserLockHolder>({ kind: "agent" });
+  const [agentBusy, setAgentBusy] = useState(false);
   const [mode, setMode] = useState("headless");
   const [viewport, setViewport] = useState("mobile");
   const [addressDraft, setAddressDraft] = useState("");
@@ -107,13 +108,14 @@ export default function GlobalBrowserView({ onBack, renderChat }: GlobalBrowserV
       !lockFromSocketRef.current ||
       status !== "connected" ||
       lockHolder.kind !== "agent" ||
+      agentBusy ||
       autoTakeAttemptedRef.current
     ) {
       return;
     }
     autoTakeAttemptedRef.current = true;
     controlRef.current?.take();
-  }, [lockHolder, status]);
+  }, [lockHolder, status, agentBusy]);
 
   const clearError = () => setErrorMessage("");
 
@@ -169,7 +171,11 @@ export default function GlobalBrowserView({ onBack, renderChat }: GlobalBrowserV
   };
 
   const onSessionBusy = (busy: boolean) => {
-    if (busy && driving) controlRef.current?.release();
+    setAgentBusy(busy);
+    if (busy) {
+      autoTakeAttemptedRef.current = false;
+      if (driving) controlRef.current?.release();
+    }
   };
 
   return (

@@ -295,8 +295,9 @@ describe("GlobalBrowserView", () => {
   it("releases the drive when the agent turn starts", () => {
     stubCatalog();
     localStorage.setItem("ajax.browserChat.model.claude", CATALOG.default);
-    const renderChat = vi.fn((handle: string, onBusyChange: (busy: boolean) => void) => {
-      onBusyChange(true);
+    let onBusyChange: ((busy: boolean) => void) | undefined;
+    const renderChat = vi.fn((handle: string, busyChange: (busy: boolean) => void) => {
+      onBusyChange = busyChange;
       return <div data-testid="chat-surface-mock" />;
     });
     render(<GlobalBrowserView renderChat={renderChat} />);
@@ -306,6 +307,72 @@ describe("GlobalBrowserView", () => {
     fireEvent.click(screen.getByTestId("browser-ask-agent"));
     fireEvent.change(screen.getByTestId("browser-ask-input"), { target: { value: "hello" } });
     fireEvent.click(screen.getByTestId("browser-ask-send"));
+    act(() => onBusyChange?.(true));
     expect(mockControl.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes the drive back once when the agent turn ends", () => {
+    stubCatalog();
+    localStorage.setItem("ajax.browserChat.model.claude", CATALOG.default);
+    let onBusyChange: ((busy: boolean) => void) | undefined;
+    const renderChat = vi.fn((handle: string, busyChange: (busy: boolean) => void) => {
+      onBusyChange = busyChange;
+      return <div data-testid="chat-surface-mock" />;
+    });
+    render(<GlobalBrowserView renderChat={renderChat} />);
+    seedConnected();
+    act(() => paneOnLock?.({ kind: "user", handle: GLOBAL_BROWSER_HANDLE }));
+    mockControl.take.mockReset();
+    fireEvent.click(screen.getByTestId("browser-ask-agent"));
+    fireEvent.change(screen.getByTestId("browser-ask-input"), { target: { value: "hello" } });
+    fireEvent.click(screen.getByTestId("browser-ask-send"));
+    act(() => onBusyChange?.(true));
+    act(() => paneOnLock?.({ kind: "agent" }));
+    expect(mockControl.take).not.toHaveBeenCalled();
+    act(() => onBusyChange?.(false));
+    expect(mockControl.take).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not auto-take again on a repeat agent lock after the turn ends", () => {
+    stubCatalog();
+    localStorage.setItem("ajax.browserChat.model.claude", CATALOG.default);
+    let onBusyChange: ((busy: boolean) => void) | undefined;
+    const renderChat = vi.fn((handle: string, busyChange: (busy: boolean) => void) => {
+      onBusyChange = busyChange;
+      return <div data-testid="chat-surface-mock" />;
+    });
+    render(<GlobalBrowserView renderChat={renderChat} />);
+    seedConnected();
+    act(() => paneOnLock?.({ kind: "user", handle: GLOBAL_BROWSER_HANDLE }));
+    mockControl.take.mockReset();
+    fireEvent.click(screen.getByTestId("browser-ask-agent"));
+    fireEvent.change(screen.getByTestId("browser-ask-input"), { target: { value: "hello" } });
+    fireEvent.click(screen.getByTestId("browser-ask-send"));
+    act(() => onBusyChange?.(true));
+    act(() => paneOnLock?.({ kind: "agent" }));
+    act(() => onBusyChange?.(false));
+    expect(mockControl.take).toHaveBeenCalledTimes(1);
+    act(() => paneOnLock?.({ kind: "agent" }));
+    expect(mockControl.take).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not auto-take when another handle holds the lock after the turn ends", () => {
+    stubCatalog();
+    localStorage.setItem("ajax.browserChat.model.claude", CATALOG.default);
+    let onBusyChange: ((busy: boolean) => void) | undefined;
+    const renderChat = vi.fn((handle: string, busyChange: (busy: boolean) => void) => {
+      onBusyChange = busyChange;
+      return <div data-testid="chat-surface-mock" />;
+    });
+    render(<GlobalBrowserView renderChat={renderChat} />);
+    seedConnected();
+    act(() => paneOnLock?.({ kind: "user", handle: "web/other-task" }));
+    mockControl.take.mockReset();
+    fireEvent.click(screen.getByTestId("browser-ask-agent"));
+    fireEvent.change(screen.getByTestId("browser-ask-input"), { target: { value: "hello" } });
+    fireEvent.click(screen.getByTestId("browser-ask-send"));
+    act(() => onBusyChange?.(true));
+    act(() => onBusyChange?.(false));
+    expect(mockControl.take).not.toHaveBeenCalled();
   });
 });

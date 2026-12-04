@@ -20,6 +20,126 @@ const ANIMATE_BODY: &str = r#"<!DOCTYPE html>
 
 const STATIC_BODY: &str = r#"<!DOCTYPE html>
 <html><head><title>Tab B</title></head><body><h1>second tab</h1></body></html>"#;
+const STATIC_HOME: &str = r#"<!DOCTYPE html>
+<html><head><title>Home</title></head><body><h1>home page</h1></body></html>"#;
+const TAP_HOME: &str = r#"<!DOCTYPE html>
+<html><head><title>Home</title>
+<meta name="viewport" content="width=390">
+</head><body>
+<a href="/b" style="display:block;height:200px">go to b</a>
+</body></html>"#;
+
+#[tokio::test]
+#[ignore]
+async fn navigation_keeps_frames_flowing() {
+    let (profile, tabs_file) = test_paths("live-nav");
+    let server = TestServer::start(&[("/", STATIC_HOME), ("/b", STATIC_BODY)]).await;
+    let config = BrowserConfig {
+        chrome_path: Some(PathBuf::from(env_chrome())),
+        profile_dir: profile,
+        extra_args: vec!["--no-sandbox".to_string()],
+        tabs_file: Some(tabs_file),
+        settings_file: None,
+    };
+    let hub = BrowserHub::new(config).await.unwrap();
+    hub.open_tab("h", &server.url("/")).await.unwrap();
+
+    let mut live = hub.live("h", 390, 844).await.unwrap();
+
+    for _ in 0..20 {
+        let Some(ev) = wait_event(&mut live, 5).await else {
+            break;
+        };
+        if matches!(ev, LiveEvent::Frame { .. }) {
+            live.ack().await;
+            break;
+        }
+    }
+
+    for path in ["/b", "/", "/b"] {
+        hub.navigate("h", &server.url(path)).await.unwrap();
+        let mut saw_tabs = false;
+        for _ in 0..10 {
+            let Some(ev) = wait_event(&mut live, 2).await else {
+                break;
+            };
+            match ev {
+                LiveEvent::Tabs(_) => {
+                    saw_tabs = true;
+                    break;
+                }
+                LiveEvent::Frame { .. } => live.ack().await,
+                _ => {}
+            }
+        }
+        assert!(saw_tabs, "expected Tabs event after navigation to {path}");
+
+        let frame = deadline_wait(&mut live, 5).await;
+        assert!(
+            matches!(frame, Some(LiveEvent::Frame { .. })),
+            "no frame within 5s of Tabs after navigation to {path}, got {frame:?}"
+        );
+        live.ack().await;
+    }
+
+    cleanup("live-nav");
+}
+
+#[tokio::test]
+#[ignore]
+async fn tap_navigation_keeps_frames_flowing() {
+    let (profile, tabs_file) = test_paths("live-tap-nav");
+    let server = TestServer::start(&[("/", TAP_HOME), ("/b", STATIC_BODY)]).await;
+    let config = BrowserConfig {
+        chrome_path: Some(PathBuf::from(env_chrome())),
+        profile_dir: profile,
+        extra_args: vec!["--no-sandbox".to_string()],
+        tabs_file: Some(tabs_file),
+        settings_file: None,
+    };
+    let hub = BrowserHub::new(config).await.unwrap();
+    hub.open_tab("h", &server.url("/")).await.unwrap();
+    hub.take("h").await;
+
+    let mut live = hub.live("h", 390, 844).await.unwrap();
+
+    for _ in 0..20 {
+        let Some(ev) = wait_event(&mut live, 5).await else {
+            break;
+        };
+        if matches!(ev, LiveEvent::Frame { .. }) {
+            live.ack().await;
+            break;
+        }
+    }
+
+    hub.user_tap("h", 50.0, 100.0).await.unwrap();
+
+    let mut saw_tabs = false;
+    for _ in 0..20 {
+        let Some(ev) = wait_event(&mut live, 5).await else {
+            break;
+        };
+        match ev {
+            LiveEvent::Tabs(_) => {
+                saw_tabs = true;
+                break;
+            }
+            LiveEvent::Frame { .. } => live.ack().await,
+            _ => {}
+        }
+    }
+    assert!(saw_tabs, "expected Tabs event after tap navigation");
+
+    let frame = deadline_wait(&mut live, 5).await;
+    assert!(
+        matches!(frame, Some(LiveEvent::Frame { .. })),
+        "no frame within 5s of Tabs after tap navigation, got {frame:?}"
+    );
+    live.ack().await;
+
+    cleanup("live-tap-nav");
+}
 
 impl TestServer {
     async fn start(pages: &[(&str, &str)]) -> Self {
@@ -103,6 +223,26 @@ async fn wait_event(live: &mut ajax_browser::LiveView, secs: u64) -> Option<Live
     tokio::time::timeout(Duration::from_secs(secs), live.next())
         .await
         .unwrap_or_default()
+}
+
+async fn deadline_wait(live: &mut ajax_browser::LiveView, secs: u64) -> Option<LiveEvent> {
+    let started = tokio::time::Instant::now();
+    loop {
+        let elapsed = started.elapsed();
+        if elapsed >= Duration::from_secs(secs) {
+            return None;
+        }
+        match wait_event(
+            live,
+            ((secs * 1000 - elapsed.as_millis() as u64) / 500).max(1),
+        )
+        .await
+        {
+            Some(ev @ LiveEvent::Frame { .. }) => return Some(ev),
+            Some(_) => continue,
+            None => return None,
+        }
+    }
 }
 
 #[tokio::test]
