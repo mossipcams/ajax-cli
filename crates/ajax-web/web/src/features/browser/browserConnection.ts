@@ -92,6 +92,7 @@ export interface BrowserConnection {
   release(): void;
   tap(x: number, y: number): void;
   scroll(x: number, y: number, dx: number, dy: number): void;
+  touch(phase: "start" | "move" | "end" | "cancel", x: number, y: number): void;
   text(text: string): void;
   key(key: string): void;
   switchTab(id: string): void;
@@ -376,6 +377,9 @@ export function connectTaskBrowser(
     },
     scroll(x: number, y: number, dx: number, dy: number) {
       sendJson({ type: "scroll", x, y, dx, dy });
+    },
+    touch(phase: "start" | "move" | "end" | "cancel", x: number, y: number) {
+      sendJson({ type: "touch", phase, x, y });
     },
     text(text: string) {
       sendJson({ type: "text", text });

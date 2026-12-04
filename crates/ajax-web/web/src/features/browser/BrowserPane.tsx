@@ -121,6 +121,9 @@ export default function BrowserPane({
   } | null>(null);
   const scrollAccumRef = useRef({ dx: 0, dy: 0 });
   const scrollFrameRef = useRef<number | null>(null);
+  const touchMoveRef = useRef<{ x: number; y: number } | null>(null);
+  const touchFrameRef = useRef<number | null>(null);
+  const viewportRef = useRef("desktop");
   const fieldRectsRef = useRef<BrowserFieldRect[]>([]);
 
   useEffect(() => {
@@ -166,6 +169,14 @@ export default function BrowserPane({
     scrollAccumRef.current = { dx: 0, dy: 0 };
   }, []);
 
+  const flushTouchMove = useCallback(() => {
+    touchFrameRef.current = null;
+    const point = touchMoveRef.current;
+    if (!point) return;
+    touchMoveRef.current = null;
+    connectionRef.current?.touch("move", point.x, point.y);
+  }, []);
+
   const queueScrollDelta = useCallback(
     (fingerDx: number, fingerDy: number) => {
       const metrics = drawMetricsRef.current;
@@ -197,6 +208,9 @@ export default function BrowserPane({
       dragging: false,
       pointerId: event.pointerId,
     };
+    if (viewportRef.current === "mobile") {
+      connectionRef.current?.touch("start", page.x, page.y);
+    }
   };
 
   const onCanvasPointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -211,7 +225,19 @@ export default function BrowserPane({
     if (pointer.dragging) {
       const fingerDx = pointer.lastClientX - event.clientX;
       const fingerDy = pointer.lastClientY - event.clientY;
-      queueScrollDelta(fingerDx, fingerDy);
+      if (viewportRef.current === "mobile") {
+        const page = pageCoordsFromClient(event.clientX, event.clientY);
+        if (page) {
+          pointer.pageX = page.x;
+          pointer.pageY = page.y;
+          touchMoveRef.current = { x: page.x, y: page.y };
+          if (touchFrameRef.current === null) {
+            touchFrameRef.current = requestAnimationFrame(flushTouchMove);
+          }
+        }
+      } else {
+        queueScrollDelta(fingerDx, fingerDy);
+      }
       pointer.lastClientX = event.clientX;
       pointer.lastClientY = event.clientY;
     }
@@ -221,7 +247,13 @@ export default function BrowserPane({
     if (!drivingRef.current) return;
     const pointer = pointerRef.current;
     if (!pointer || pointer.pointerId !== event.pointerId) return;
-    if (scrollFrameRef.current !== null) {
+    if (viewportRef.current === "mobile") {
+      if (touchFrameRef.current !== null) {
+        cancelAnimationFrame(touchFrameRef.current);
+        touchFrameRef.current = null;
+      }
+      flushTouchMove();
+    } else if (scrollFrameRef.current !== null) {
       cancelAnimationFrame(scrollFrameRef.current);
       scrollFrameRef.current = null;
       flushScroll();
@@ -239,6 +271,10 @@ export default function BrowserPane({
         if (inField) input.focus({ preventScroll: true });
         else if (document.activeElement === input) input.blur();
       }
+    }
+    if (viewportRef.current === "mobile") {
+      connectionRef.current?.touch("end", pointer.pageX, pointer.pageY);
+    } else if (!pointer.dragging) {
       connectionRef.current?.tap(pointer.pageX, pointer.pageY);
     }
     pointerRef.current = null;
@@ -249,6 +285,15 @@ export default function BrowserPane({
   };
 
   const onCanvasPointerCancel = () => {
+    if (touchFrameRef.current !== null) {
+      cancelAnimationFrame(touchFrameRef.current);
+      touchFrameRef.current = null;
+      touchMoveRef.current = null;
+    }
+    const pointer = pointerRef.current;
+    if (viewportRef.current === "mobile" && pointer) {
+      connectionRef.current?.touch("cancel", pointer.pageX, pointer.pageY);
+    }
     if (scrollFrameRef.current !== null) {
       cancelAnimationFrame(scrollFrameRef.current);
       scrollFrameRef.current = null;
@@ -416,6 +461,7 @@ export default function BrowserPane({
       },
       onMode: (mode, viewport) => {
         onModeChangeRef.current?.(mode, viewport);
+        viewportRef.current = viewport;
       },
       onAllTabs: (allTabs) => {
         onAllTabsChangeRef.current?.(allTabs);

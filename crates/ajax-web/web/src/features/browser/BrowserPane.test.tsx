@@ -21,6 +21,7 @@ describe("BrowserPane", () => {
   let ack: ReturnType<typeof vi.fn>;
   let tap: ReturnType<typeof vi.fn>;
   let scroll: ReturnType<typeof vi.fn>;
+  let touch: ReturnType<typeof vi.fn>;
   let text: ReturnType<typeof vi.fn>;
   let keyFn: ReturnType<typeof vi.fn>;
   let rafCallbacks: Array<FrameRequestCallback>;
@@ -42,6 +43,7 @@ describe("BrowserPane", () => {
     ack = vi.fn();
     tap = vi.fn();
     scroll = vi.fn();
+    touch = vi.fn();
     text = vi.fn();
     keyFn = vi.fn();
     rafCallbacks = [];
@@ -89,6 +91,7 @@ describe("BrowserPane", () => {
         release: vi.fn(),
         tap: (...args: number[]) => tap(...args),
         scroll: (...args: number[]) => scroll(...args),
+        touch: (phase: string, x: number, y: number) => touch(phase, x, y),
         text: (s: string) => text(s),
         key: (k: string) => keyFn(k),
         switchTab: vi.fn(),
@@ -505,5 +508,144 @@ describe("BrowserPane", () => {
     fireEvent.pointerDown(canvas, { clientX: 195, clientY: 422, pointerId: 3 });
     fireEvent.pointerUp(canvas, { clientX: 195, clientY: 422, pointerId: 3 });
     expect(tap).not.toHaveBeenCalled();
+  });
+
+  it("sends touch start and end instead of tap in the mobile viewport", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 390,
+      height: 844,
+      top: 0,
+      left: 0,
+      right: 390,
+      bottom: 844,
+      x: 0,
+      y: 0,
+      toJSON() {
+        return {};
+      },
+    } as DOMRect);
+    render(<BrowserPane handle="web/fix" driving />);
+    act(() => {
+      connectionEvents.onViewport(390, 844);
+      connectionEvents.onOpen();
+      connectionEvents.onMode?.("headed", "mobile");
+    });
+    act(() => connectionEvents.onFrame(new ArrayBuffer(4)));
+    await waitFor(() => expect(createImageBitmap).toHaveBeenCalled());
+    const canvas = screen.getByTestId("browser-canvas");
+    fireEvent.pointerDown(canvas, { clientX: 100, clientY: 200, pointerId: 20 });
+    fireEvent.pointerUp(canvas, { clientX: 100, clientY: 200, pointerId: 20 });
+    expect(touch).toHaveBeenCalledTimes(2);
+    expect(touch.mock.calls[0]).toEqual(["start", 100, 200]);
+    expect(touch.mock.calls[1]).toEqual(["end", 100, 200]);
+    expect(tap).not.toHaveBeenCalled();
+  });
+
+  it("coalesces mobile drag into touch start, move, and end instead of scroll", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 390,
+      height: 844,
+      top: 0,
+      left: 0,
+      right: 390,
+      bottom: 844,
+      x: 0,
+      y: 0,
+      toJSON() {
+        return {};
+      },
+    } as DOMRect);
+    render(<BrowserPane handle="web/fix" driving />);
+    act(() => {
+      connectionEvents.onViewport(390, 844);
+      connectionEvents.onOpen();
+      connectionEvents.onMode?.("headed", "mobile");
+    });
+    act(() => connectionEvents.onFrame(new ArrayBuffer(4)));
+    await waitFor(() => expect(createImageBitmap).toHaveBeenCalled());
+    const canvas = screen.getByTestId("browser-canvas");
+    fireEvent.pointerDown(canvas, { clientX: 195, clientY: 600, pointerId: 21 });
+    fireEvent.pointerMove(canvas, { clientX: 195, clientY: 540, pointerId: 21 });
+    fireEvent.pointerMove(canvas, { clientX: 195, clientY: 480, pointerId: 21 });
+    expect(touch).toHaveBeenCalledTimes(1);
+    act(() => {
+      for (const cb of rafCallbacks) cb(performance.now());
+    });
+    expect(touch).toHaveBeenCalledTimes(2);
+    expect(touch.mock.calls[1]).toEqual(["move", 195, 480]);
+    fireEvent.pointerUp(canvas, { clientX: 195, clientY: 480, pointerId: 21 });
+    expect(touch).toHaveBeenCalledTimes(3);
+    expect(touch.mock.calls[2]).toEqual(["end", 195, 480]);
+    expect(scroll).not.toHaveBeenCalled();
+    expect(tap).not.toHaveBeenCalled();
+  });
+
+  it("focuses the keyboard input before touch end on a mobile field tap", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 390,
+      height: 844,
+      top: 0,
+      left: 0,
+      right: 390,
+      bottom: 844,
+      x: 0,
+      y: 0,
+      toJSON() {
+        return {};
+      },
+    } as DOMRect);
+    const calls: string[] = [];
+    vi.spyOn(HTMLInputElement.prototype, "focus").mockImplementation(() => calls.push("focus"));
+    touch.mockImplementation((phase: string) => calls.push(`touch-${phase}`));
+    const keyboardInputRef = { current: null as HTMLInputElement | null };
+    render(<BrowserPane handle="web/fix" driving keyboardInputRef={keyboardInputRef} />);
+    act(() => {
+      connectionEvents.onViewport(390, 844);
+      connectionEvents.onOpen();
+      connectionEvents.onMode?.("headed", "mobile");
+    });
+    act(() => connectionEvents.onFrame(new ArrayBuffer(4)));
+    await waitFor(() => expect(createImageBitmap).toHaveBeenCalled());
+    act(() => {
+      connectionEvents.onFields?.([{ x: 20, y: 20, width: 60, height: 40 }]);
+    });
+    const canvas = screen.getByTestId("browser-canvas");
+    fireEvent.pointerDown(canvas, { clientX: 50, clientY: 40, pointerId: 22 });
+    fireEvent.pointerUp(canvas, { clientX: 50, clientY: 40, pointerId: 22 });
+    expect(calls).toEqual(["touch-start", "focus", "touch-end"]);
+    expect(touch).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends touch cancel on pointercancel in the mobile viewport", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 390,
+      height: 844,
+      top: 0,
+      left: 0,
+      right: 390,
+      bottom: 844,
+      x: 0,
+      y: 0,
+      toJSON() {
+        return {};
+      },
+    } as DOMRect);
+    render(<BrowserPane handle="web/fix" driving />);
+    act(() => {
+      connectionEvents.onViewport(390, 844);
+      connectionEvents.onOpen();
+      connectionEvents.onMode?.("headed", "mobile");
+    });
+    act(() => connectionEvents.onFrame(new ArrayBuffer(4)));
+    await waitFor(() => expect(createImageBitmap).toHaveBeenCalled());
+    const canvas = screen.getByTestId("browser-canvas");
+    fireEvent.pointerDown(canvas, { clientX: 100, clientY: 200, pointerId: 23 });
+    fireEvent.pointerMove(canvas, { clientX: 100, clientY: 260, pointerId: 23 });
+    fireEvent.pointerCancel(canvas, { pointerId: 23 });
+    expect(touch).toHaveBeenCalledTimes(2);
+    expect(touch.mock.calls[0]).toEqual(["start", 100, 200]);
+    expect(touch.mock.calls[1]).toEqual(["cancel", 100, 260]);
+    expect(tap).not.toHaveBeenCalled();
+    expect(scroll).not.toHaveBeenCalled();
   });
 });

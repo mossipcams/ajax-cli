@@ -263,6 +263,34 @@ describe("connectTaskBrowser", () => {
     expect(latestSocket().sent).toContainEqual(JSON.stringify({ type: "tab", id: "tab-1" }));
   });
 
+  it("sends touch payloads for each phase when open", () => {
+    createConnection();
+    latestSocket().readyState = MockWebSocket.OPEN;
+    latestSocket().fire("open");
+    connection.touch("start", 5, 6);
+    connection.touch("move", 7, 8);
+    connection.touch("end", 9, 10);
+    connection.touch("cancel", 11, 12);
+    expect(latestSocket().sent).toContainEqual(
+      JSON.stringify({ type: "touch", phase: "start", x: 5, y: 6 }),
+    );
+    expect(latestSocket().sent).toContainEqual(
+      JSON.stringify({ type: "touch", phase: "move", x: 7, y: 8 }),
+    );
+    expect(latestSocket().sent).toContainEqual(
+      JSON.stringify({ type: "touch", phase: "end", x: 9, y: 10 }),
+    );
+    expect(latestSocket().sent).toContainEqual(
+      JSON.stringify({ type: "touch", phase: "cancel", x: 11, y: 12 }),
+    );
+  });
+
+  it("drops touch payloads when socket is not open", () => {
+    createConnection();
+    connection.touch("start", 1, 2);
+    expect(latestSocket().sent).toHaveLength(0);
+  });
+
   it("drops outgoing messages when socket is not open", () => {
     createConnection();
     connection.take();

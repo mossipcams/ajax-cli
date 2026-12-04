@@ -1,6 +1,6 @@
 use ajax_browser::{
     ActionKind, BrowserHub, BrowserMode, BrowserSettings, FieldRect, HistoryAction, HubEvent,
-    LiveEvent, LockHolder, Rect, TabInfo, Viewport,
+    LiveEvent, LockHolder, Rect, TabInfo, TouchPhase, Viewport,
 };
 use axum::{
     extract::{
@@ -86,6 +86,7 @@ enum ClientInput {
     Release,
     Tap { x: f64, y: f64 },
     Scroll { x: f64, y: f64, dx: f64, dy: f64 },
+    Touch { phase: TouchPhase, x: f64, y: f64 },
     Text { text: String },
     Key { key: String },
     Tab { id: String },
@@ -119,6 +120,17 @@ fn parse_client_message(text: &str) -> Option<ClientInput> {
             let dx = finite_f64(value.get("dx")?)?;
             let dy = finite_f64(value.get("dy")?)?;
             Some(ClientInput::Scroll { x, y, dx, dy })
+        }
+        "touch" => {
+            let (x, y) = finite_coord_pair(&value, "x", "y")?;
+            let phase = match value.get("phase")?.as_str()? {
+                "start" => TouchPhase::Start,
+                "move" => TouchPhase::Move,
+                "end" => TouchPhase::End,
+                "cancel" => TouchPhase::Cancel,
+                _ => return None,
+            };
+            Some(ClientInput::Touch { phase, x, y })
         }
         "text" => {
             let text = value.get("text")?.as_str()?.to_string();
@@ -181,6 +193,12 @@ async fn handle_client_input(
         ClientInput::Scroll { x, y, dx, dy } => {
             if let Err(error) = hub.user_scroll(handle, x, y, dx, dy).await {
                 tracing::debug!(handle = %handle, error = %error, "browser scroll rejected");
+            }
+            None
+        }
+        ClientInput::Touch { phase, x, y } => {
+            if let Err(error) = hub.user_touch(handle, phase, x, y).await {
+                tracing::debug!(handle = %handle, error = %error, "browser touch rejected");
             }
             None
         }
@@ -280,6 +298,9 @@ fn input_triggers_fields(input: &ClientInput, global: bool) -> bool {
         | ClientInput::History(_) => true,
         ClientInput::Navigate { .. } => global,
         ClientInput::Release => false,
+        ClientInput::Touch { phase, .. } => {
+            matches!(*phase, TouchPhase::End | TouchPhase::Cancel)
+        }
     }
 }
 
@@ -783,6 +804,38 @@ mod tests {
             })
         );
         assert_eq!(
+            parse_client_message(r#"{"type":"touch","phase":"start","x":10.5,"y":20.25}"#),
+            Some(ClientInput::Touch {
+                phase: TouchPhase::Start,
+                x: 10.5,
+                y: 20.25
+            })
+        );
+        assert_eq!(
+            parse_client_message(r#"{"type":"touch","phase":"move","x":10.5,"y":20.25}"#),
+            Some(ClientInput::Touch {
+                phase: TouchPhase::Move,
+                x: 10.5,
+                y: 20.25
+            })
+        );
+        assert_eq!(
+            parse_client_message(r#"{"type":"touch","phase":"end","x":10.5,"y":20.25}"#),
+            Some(ClientInput::Touch {
+                phase: TouchPhase::End,
+                x: 10.5,
+                y: 20.25
+            })
+        );
+        assert_eq!(
+            parse_client_message(r#"{"type":"touch","phase":"cancel","x":10.5,"y":20.25}"#),
+            Some(ClientInput::Touch {
+                phase: TouchPhase::Cancel,
+                x: 10.5,
+                y: 20.25
+            })
+        );
+        assert_eq!(
             parse_client_message(r#"{"type":"text","text":"hello"}"#),
             Some(ClientInput::Text {
                 text: "hello".to_string()
@@ -813,6 +866,12 @@ mod tests {
         assert!(parse_client_message(r#"{"type":"tab"}"#).is_none());
         assert!(parse_client_message(r#"{"type":"tap","x":"bad","y":1.0}"#).is_none());
         assert!(parse_client_message(r#"{"type":"tap","x":null,"y":1.0}"#).is_none());
+        assert!(
+            parse_client_message(r#"{"type":"touch","phase":"hover","x":1.0,"y":1.0}"#).is_none()
+        );
+        assert!(
+            parse_client_message(r#"{"type":"touch","phase":"start","x":null,"y":1.0}"#).is_none()
+        );
         assert_eq!(
             parse_client_message(r#"{"type":"navigate","url":"https://example.com"}"#),
             Some(ClientInput::Navigate {
@@ -836,6 +895,19 @@ mod tests {
             Some(ClientInput::History(HistoryAction::Reload))
         );
         assert!(parse_client_message(r#"{"type":"history","action":"stop"}"#).is_none());
+        for (phase, expected) in [
+            (TouchPhase::Start, false),
+            (TouchPhase::Move, false),
+            (TouchPhase::End, true),
+            (TouchPhase::Cancel, true),
+        ] {
+            let input = ClientInput::Touch {
+                phase,
+                x: 0.0,
+                y: 0.0,
+            };
+            assert_eq!(input_triggers_fields(&input, false), expected);
+        }
         assert!(parse_client_message(r#"{"type":"history"}"#).is_none());
     }
 

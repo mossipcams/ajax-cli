@@ -46,6 +46,24 @@ fn normal_user_agent(ua: &str) -> String {
     ua.replace("HeadlessChrome", "Chrome")
 }
 
+fn chrome_major(ua: &str) -> Option<&str> {
+    for needle in ["HeadlessChrome/", "Chrome/"] {
+        if let Some(idx) = ua.find(needle) {
+            return Some(ua[idx + needle.len()..].split('.').next().unwrap_or(""));
+        }
+    }
+    None
+}
+
+fn mobile_user_agent(ua: &str) -> String {
+    match chrome_major(ua).filter(|m| !m.is_empty()) {
+        Some(major) => format!(
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Mobile Safari/537.36"
+        ),
+        None => normal_user_agent(ua),
+    }
+}
+
 pub struct Session {
     pub browser: Arc<chromey::Browser>,
     child: tokio::process::Child,
@@ -327,6 +345,55 @@ pub async fn apply_viewport(
     Ok(())
 }
 
+pub async fn apply_mobile_user_agent(
+    browser: &chromey::Browser,
+    page: &chromey::page::Page,
+) -> Result<(), BrowserError> {
+    use chromey::cdp::browser_protocol::emulation::{
+        SetUserAgentOverrideParams, UserAgentBrandVersion, UserAgentMetadata,
+    };
+    let ua = browser
+        .user_agent()
+        .await
+        .map_err(|err| BrowserError::Connect(err.to_string()))?;
+    let major = chrome_major(&ua).unwrap_or_default();
+    let metadata = UserAgentMetadata {
+        brands: Some(vec![
+            UserAgentBrandVersion {
+                brand: "Chromium".to_string(),
+                version: major.to_string(),
+            },
+            UserAgentBrandVersion {
+                brand: "Google Chrome".to_string(),
+                version: major.to_string(),
+            },
+            UserAgentBrandVersion {
+                brand: "Not?A_Brand".to_string(),
+                version: "99".to_string(),
+            },
+        ]),
+        full_version_list: None,
+        platform: "Android".to_string(),
+        platform_version: "10".to_string(),
+        architecture: String::new(),
+        model: "K".to_string(),
+        mobile: true,
+        bitness: None,
+        wow64: None,
+        form_factors: None,
+    };
+    let params = SetUserAgentOverrideParams {
+        user_agent: mobile_user_agent(&ua),
+        accept_language: None,
+        platform: Some("Linux armv8l".to_string()),
+        user_agent_metadata: Some(metadata),
+    };
+    page.execute(params)
+        .await
+        .map_err(|err| BrowserError::Connect(err.to_string()))?;
+    Ok(())
+}
+
 pub async fn prepare_new_page(
     browser: &chromey::Browser,
     page: &chromey::page::Page,
@@ -337,7 +404,9 @@ pub async fn prepare_new_page(
     page.execute(SetFocusEmulationEnabledParams::new(true))
         .await
         .map_err(|err| BrowserError::Connect(err.to_string()))?;
-    if settings.mode == BrowserMode::Headless {
+    if settings.viewport == ViewportSetting::Mobile {
+        apply_mobile_user_agent(browser, page).await?;
+    } else if settings.mode == BrowserMode::Headless {
         apply_user_agent(browser, page).await?;
     }
     Ok(())
@@ -408,5 +477,12 @@ mod tests {
             "Mozilla/5.0 Chrome/120.0"
         );
         assert_eq!(normal_user_agent("plain"), "plain");
+    }
+
+    #[test]
+    fn mobile_user_agent_is_android_chrome() {
+        let ua = mobile_user_agent("Mozilla/5.0 HeadlessChrome/131.0.6778.0 Safari/537.36");
+        assert!(ua.contains("Android"));
+        assert!(ua.contains("Chrome/131.0.0.0 Mobile Safari/537.36"));
     }
 }
