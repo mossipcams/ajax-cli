@@ -5,347 +5,166 @@ import {
   isStandalonePause,
   isStandaloneStartOver,
   speechReducer,
+  type SpeechInputModel,
 } from "./speechState";
 
-const startListening = (sessionId = "session-1") => {
-  const connecting = speechReducer(createSpeechInputModel(), {
-    type: "start",
-    sessionId,
-  });
-  return speechReducer(connecting, {
-    type: "provider_ready",
-    sessionId,
-    pauseGracePeriodMs: DEFAULT_SPEECH_CONFIG.pauseGracePeriodMs,
-  });
-};
+const SID = "session-1";
+const startListening = (sessionId = SID) =>
+  speechReducer(
+    speechReducer(createSpeechInputModel(), { type: "start", sessionId }),
+    {
+      type: "provider_ready",
+      sessionId,
+      pauseGracePeriodMs: DEFAULT_SPEECH_CONFIG.pauseGracePeriodMs,
+    },
+  );
+
+const final = (
+  model: SpeechInputModel,
+  sequence: number,
+  text: string,
+  nowMs: number,
+  sessionId = SID,
+) => speechReducer(model, { type: "final", sessionId, sequence, text, nowMs });
+
+const partial = (model: SpeechInputModel, text: string, sequence = 0) =>
+  speechReducer(model, { type: "partial", sessionId: SID, sequence, text });
 
 describe("speech state", () => {
   it("allows one active session and rejects duplicate starts", () => {
-    const connecting = speechReducer(createSpeechInputModel(), {
-      type: "start",
-      sessionId: "session-1",
-    });
-
+    const connecting = speechReducer(createSpeechInputModel(), { type: "start", sessionId: SID });
     expect(connecting.state).toBe("connecting");
-    expect(
-      speechReducer(connecting, { type: "start", sessionId: "session-2" }),
-    ).toBe(connecting);
+    expect(speechReducer(connecting, { type: "start", sessionId: "session-2" })).toBe(connecting);
   });
 
-  it("recognizes punctuated standalone pause and rejects sentence uses", () => {
-    expect(isStandalonePause("pause")).toBe(true);
-    expect(isStandalonePause("Pause.")).toBe(true);
-    expect(isStandalonePause("Pause,")).toBe(true);
-    expect(isStandalonePause("Pause!")).toBe(true);
-    expect(isStandalonePause("Pause?")).toBe(true);
-    expect(isStandalonePause("PAUSE")).toBe(true);
-    expect(isStandalonePause("Add a pause between retries.")).toBe(false);
-    expect(isStandalonePause("Pause the build after the tests.")).toBe(false);
-    expect(isStandalonePause("The pause command is broken.")).toBe(false);
-    expect(isStandalonePause("Create a pause command.")).toBe(false);
-
-    const listening = startListening();
-    const paused = speechReducer(listening, {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 0,
-      text: "Pause,",
-      nowMs: 1000,
-    });
-
-    expect(paused.state).toBe("pause_pending");
-    expect(paused.finalTranscript).toBe("");
-    expect(paused.partialTranscript).toBe("");
-    expect(paused.pauseDeadlineMs).toBe(1000 + DEFAULT_SPEECH_CONFIG.pauseGracePeriodMs);
+  it.each([
+    [isStandalonePause, "pause", true],
+    [isStandalonePause, "Pause.", true],
+    [isStandalonePause, "Pause,", true],
+    [isStandalonePause, "Pause!", true],
+    [isStandalonePause, "Pause?", true],
+    [isStandalonePause, "PAUSE", true],
+    [isStandalonePause, "Add a pause between retries.", false],
+    [isStandalonePause, "Pause the build after the tests.", false],
+    [isStandalonePause, "The pause command is broken.", false],
+    [isStandalonePause, "Create a pause command.", false],
+    [isStandaloneStartOver, "start over", true],
+    [isStandaloneStartOver, "Start over.", true],
+    [isStandaloneStartOver, "start fresh", true],
+    [isStandaloneStartOver, "Start fresh!", true],
+    [isStandaloneStartOver, "please start over now", false],
+  ] as const)("%p %#", (fn, text, expected) => {
+    expect(fn(text)).toBe(expected);
   });
 
   it("clears finals on standalone start over / start fresh and continues sequences", () => {
-    expect(isStandaloneStartOver("start over")).toBe(true);
-    expect(isStandaloneStartOver("Start over.")).toBe(true);
-    expect(isStandaloneStartOver("start fresh")).toBe(true);
-    expect(isStandaloneStartOver("Start fresh!")).toBe(true);
-    expect(isStandaloneStartOver("please start over now")).toBe(false);
     expect(isStandalonePause("start over")).toBe(false);
-
-    let model = startListening();
-    model = speechReducer(model, {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 0,
-      text: "Hello",
-      nowMs: 1000,
-    });
-    model = speechReducer(model, {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 1,
-      text: "world",
-      nowMs: 1100,
-    });
+    let model = final(final(startListening(), 0, "Hello", 1000), 1, "world", 1100);
     expect(model.finalTranscript).toBe("Hello world");
-
-    model = speechReducer(model, {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 2,
-      text: "Start over.",
-      nowMs: 1200,
-    });
+    model = final(model, 2, "Start over.", 1200);
     expect(model.state).toBe("listening");
     expect(model.finalTranscript).toBe("");
     expect(model.finalSegments).toEqual({});
     expect(model.nextExpectedSequence).toBe(3);
-
-    model = speechReducer(model, {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 3,
-      text: "Again",
-      nowMs: 1300,
-    });
+    model = final(model, 3, "Again", 1300);
     expect(model.finalTranscript).toBe("Again");
   });
 
-  it("uses server-provided pause grace period for pause deadline", () => {
-    const connecting = speechReducer(createSpeechInputModel(), {
+  it("handles pause grace, comma pause finals, sentences, and speech cancel", () => {
+    const commaPause = final(startListening(), 0, "Pause,", 1000);
+    expect(commaPause.state).toBe("pause_pending");
+    expect(commaPause.finalTranscript).toBe("");
+    expect(commaPause.partialTranscript).toBe("");
+    expect(commaPause.pauseDeadlineMs).toBe(1000 + DEFAULT_SPEECH_CONFIG.pauseGracePeriodMs);
+
+    const listening = speechReducer(speechReducer(createSpeechInputModel(), {
       type: "start",
-      sessionId: "session-1",
-    });
-    const listening = speechReducer(connecting, {
+      sessionId: SID,
+    }), {
       type: "provider_ready",
-      sessionId: "session-1",
+      sessionId: SID,
       pauseGracePeriodMs: 4000,
     });
-    const paused = speechReducer(listening, {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 0,
-      text: "pause",
-      nowMs: 1000,
-    });
+    expect(final(listening, 0, "pause", 1000).pauseDeadlineMs).toBe(5000);
 
-    expect(paused.pauseDeadlineMs).toBe(5000);
-  });
+    const paused = final(startListening(), 0, "pause", 1000);
+    const ignored = final(paused, 1, "Late phrase.", 1100);
+    expect(ignored).toBe(paused);
+    expect(ignored.finalTranscript).toBe("");
+    expect(ignored.finalSegments).toEqual({});
 
-  it("ignores ordinary finals while pause_pending", () => {
-    const paused = speechReducer(startListening(), {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 0,
-      text: "pause",
-      nowMs: 1000,
-    });
-    const withFinal = speechReducer(paused, {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 1,
-      text: "Late phrase.",
-      nowMs: 1100,
-    });
+    const sentence = final(startListening(), 0, "Add a pause between retries.", 1000);
+    expect(sentence.state).toBe("listening");
+    expect(sentence.finalTranscript).toBe("Add a pause between retries.");
 
-    expect(withFinal).toBe(paused);
-    expect(withFinal.finalTranscript).toBe("");
-    expect(withFinal.finalSegments).toEqual({});
-  });
-
-  it("keeps sentence uses of pause as transcript content", () => {
-    const result = speechReducer(startListening(), {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 0,
-      text: "Add a pause between retries.",
-      nowMs: 1000,
-    });
-
-    expect(result.state).toBe("listening");
-    expect(result.finalTranscript).toBe("Add a pause between retries.");
-  });
-
-  it("cancels a pause timer immediately on speech activity", () => {
-    const paused = speechReducer(startListening(), {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 0,
-      text: "pause",
-      nowMs: 1000,
-    });
-    const resumed = speechReducer(paused, {
-      type: "speech_started",
-      sessionId: "session-1",
-    });
-
+    const resumed = speechReducer(paused, { type: "speech_started", sessionId: SID });
     expect(resumed.state).toBe("listening");
     expect(resumed.pauseDeadlineMs).toBeUndefined();
     expect(
       speechReducer(resumed, {
         type: "pause_elapsed",
-        sessionId: "session-1",
+        sessionId: SID,
         timerToken: paused.pauseTimerToken!,
       }),
     ).toBe(resumed);
   });
 
-  it("finalizes on request_stop from listening or pause_pending", () => {
+  it("honors request_stop and ignores stale sessions or connecting state", () => {
     const listening = startListening();
-    const fromListening = speechReducer(listening, {
-      type: "request_stop",
-      sessionId: "session-1",
-    });
-    expect(fromListening.state).toBe("finalizing");
-
-    const paused = speechReducer(listening, {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 0,
-      text: "pause",
-      nowMs: 1000,
-    });
-    const fromPaused = speechReducer(paused, {
-      type: "request_stop",
-      sessionId: "session-1",
-    });
-    expect(fromPaused.state).toBe("finalizing");
+    expect(speechReducer(listening, { type: "request_stop", sessionId: SID }).state).toBe(
+      "finalizing",
+    );
+    const paused = final(listening, 0, "pause", 1000);
+    expect(speechReducer(paused, { type: "request_stop", sessionId: SID }).state).toBe("finalizing");
+    const other = startListening("session-2");
+    expect(speechReducer(other, { type: "request_stop", sessionId: SID })).toBe(other);
+    const connecting = speechReducer(createSpeechInputModel(), { type: "start", sessionId: SID });
+    expect(speechReducer(connecting, { type: "request_stop", sessionId: SID })).toBe(connecting);
   });
 
-  it("ignores request_stop from other states or stale sessions", () => {
-    const listening = startListening("session-2");
-    expect(
-      speechReducer(listening, { type: "request_stop", sessionId: "session-1" }),
-    ).toBe(listening);
-    const connecting = speechReducer(createSpeechInputModel(), {
-      type: "start",
-      sessionId: "session-1",
-    });
-    expect(
-      speechReducer(connecting, { type: "request_stop", sessionId: "session-1" }),
-    ).toBe(connecting);
-  });
-
-  it("finalizes only after the active pause timer and preserves finals on cancel", () => {
-    const paused = speechReducer(startListening(), {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 0,
-      text: "pause",
-      nowMs: 1000,
-    });
+  it("finalizes after pause timer and preserves finals on cancel", () => {
+    const paused = final(startListening(), 0, "pause", 1000);
     const finalizing = speechReducer(paused, {
       type: "pause_elapsed",
-      sessionId: "session-1",
+      sessionId: SID,
       timerToken: paused.pauseTimerToken!,
     });
-
     expect(finalizing.state).toBe("finalizing");
     expect(
-      speechReducer(finalizing, {
-        type: "finalization_complete",
-        sessionId: "session-1",
-      }).state,
+      speechReducer(finalizing, { type: "finalization_complete", sessionId: SID }).state,
     ).toBe("idle");
-
-    const withFinal = speechReducer(startListening(), {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 0,
-      text: "Keep this.",
-      nowMs: 1000,
-    });
-    const cancelled = speechReducer(withFinal, {
+    const cancelled = speechReducer(final(startListening(), 0, "Keep this.", 1000), {
       type: "cancel",
-      sessionId: "session-1",
+      sessionId: SID,
     });
     expect(cancelled.state).toBe("idle");
     expect(cancelled.finalTranscript).toBe("Keep this.");
   });
 
-  it("buffers out-of-order finals and applies them only in sequence order", () => {
-    let model = startListening();
-    model = speechReducer(model, {
-      type: "partial",
-      sessionId: "session-1",
-      sequence: 0,
-      text: "Hello wor",
-    });
-    model = speechReducer(model, {
-      type: "partial",
-      sessionId: "session-1",
-      sequence: 0,
-      text: "Hello world",
-    });
+  it("orders finals by sequence and ignores duplicates and gaps", () => {
+    let model = partial(partial(startListening(), "Hello wor"), "Hello world");
     expect(model.partialTranscript).toBe("Hello world");
-
-    model = speechReducer(model, {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 1,
-      text: "world.",
-      nowMs: 1000,
-    });
+    model = final(model, 1, "world.", 1000);
     expect(model.finalTranscript).toBe("");
     expect(model.nextExpectedSequence).toBe(0);
-
-    model = speechReducer(model, {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 0,
-      text: "Hello",
-      nowMs: 1100,
-    });
+    model = final(model, 0, "Hello", 1100);
     expect(model.finalTranscript).toBe("Hello world.");
     expect(model.nextExpectedSequence).toBe(2);
     expect(model.partialTranscript).toBe("");
+    expect(final(model, 0, "Hello", 1200)).toBe(model);
 
-    const duplicate = speechReducer(model, {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 0,
-      text: "Hello",
-      nowMs: 1200,
-    });
-    expect(duplicate).toBe(model);
-  });
-
-  it("ignores delayed missing-gap future segments until the gap fills", () => {
-    let model = speechReducer(startListening(), {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 2,
-      text: "three",
-      nowMs: 1000,
-    });
+    model = final(startListening(), 2, "three", 1000);
     expect(model.finalTranscript).toBe("");
-    model = speechReducer(model, {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 0,
-      text: "one",
-      nowMs: 1100,
-    });
+    model = final(model, 0, "one", 1100);
     expect(model.finalTranscript).toBe("one");
-    expect(model.nextExpectedSequence).toBe(1);
-    model = speechReducer(model, {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 1,
-      text: "two",
-      nowMs: 1200,
-    });
+    model = final(model, 1, "two", 1200);
     expect(model.finalTranscript).toBe("one two three");
     expect(model.nextExpectedSequence).toBe(3);
   });
 
   it("ignores stale session and timer events", () => {
     const model = startListening("session-2");
-
-    expect(
-      speechReducer(model, {
-        type: "final",
-        sessionId: "session-1",
-        sequence: 0,
-        text: "stale",
-        nowMs: 1000,
-      }),
-    ).toBe(model);
+    expect(final(model, 0, "stale", 1000, "session-1")).toBe(model);
     expect(
       speechReducer(model, {
         type: "pause_elapsed",
@@ -355,121 +174,60 @@ describe("speech state", () => {
     ).toBe(model);
   });
 
-  it("enters an explicit recoverable error state for the active session", () => {
+  it("recovers from errors with a fresh session", () => {
     const errored = speechReducer(startListening(), {
       type: "error",
-      sessionId: "session-1",
+      sessionId: SID,
       message: "Microphone permission denied.",
     });
-
     expect(errored.state).toBe("error");
     expect(errored.errorMessage).toBe("Microphone permission denied.");
-  });
-
-  it("allows a recoverable error to start a fresh session", () => {
-    const errored = speechReducer(startListening(), {
-      type: "error",
-      sessionId: "session-1",
-      message: "Provider unavailable.",
-    });
-    const retry = speechReducer(errored, { type: "start", sessionId: "session-2" });
-
+    const retry = speechReducer(
+      speechReducer(startListening(), {
+        type: "error",
+        sessionId: SID,
+        message: "Provider unavailable.",
+      }),
+      { type: "start", sessionId: "session-2" },
+    );
     expect(retry.state).toBe("connecting");
     expect(retry.sessionId).toBe("session-2");
     expect(retry.errorMessage).toBeUndefined();
   });
 
   it("walks the full dictation lifecycle into idle without submitting", () => {
-    let model = speechReducer(createSpeechInputModel(), {
-      type: "start",
-      sessionId: "session-1",
-    });
+    let model = speechReducer(createSpeechInputModel(), { type: "start", sessionId: SID });
     expect(model.state).toBe("connecting");
-
-    model = speechReducer(model, {
-      type: "partial",
-      sessionId: "session-1",
-      sequence: 0,
-      text: "too early",
-    });
-    expect(model.partialTranscript).toBe("");
-
-    model = speechReducer(model, {
-      type: "provider_ready",
-      sessionId: "session-1",
-      pauseGracePeriodMs: 9_000,
-    });
+    expect(partial(model, "too early").partialTranscript).toBe("");
+    model = speechReducer(model, { type: "provider_ready", sessionId: SID, pauseGracePeriodMs: 9_000 });
     expect(model.state).toBe("listening");
-
-    model = speechReducer(model, {
-      type: "partial",
-      sessionId: "session-1",
-      sequence: 0,
-      text: "Hello wor",
-    });
+    model = partial(model, "Hello wor");
     expect(model.partialTranscript).toBe("Hello wor");
     expect(model.finalTranscript).toBe("");
-
-    model = speechReducer(model, {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 0,
-      text: "Hello world",
-      nowMs: 1_000,
-    });
+    model = final(model, 0, "Hello world", 1_000);
     expect(model.finalTranscript).toBe("Hello world");
     expect(model.partialTranscript).toBe("");
-
-    model = speechReducer(model, {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 1,
-      text: "and more",
-      nowMs: 1_100,
-    });
+    model = final(model, 1, "and more", 1_100);
     expect(model.finalTranscript).toBe("Hello world and more");
     expect(model.state).toBe("listening");
-
-    model = speechReducer(model, {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 2,
-      text: "Pause.",
-      nowMs: 1_200,
-    });
+    model = final(model, 2, "Pause.", 1_200);
     expect(model.state).toBe("pause_pending");
     expect(model.finalTranscript).toBe("Hello world and more");
     expect(model.pauseDeadlineMs).toBe(1_200 + 9_000);
-
-    model = speechReducer(model, {
-      type: "speech_started",
-      sessionId: "session-1",
-    });
+    model = speechReducer(model, { type: "speech_started", sessionId: SID });
     expect(model.state).toBe("listening");
     expect(model.pauseDeadlineMs).toBeUndefined();
-
-    model = speechReducer(model, {
-      type: "final",
-      sessionId: "session-1",
-      sequence: 3,
-      text: "pause",
-      nowMs: 2_000,
-    });
+    model = final(model, 3, "pause", 2_000);
     const pauseToken = model.pauseTimerToken;
     expect(model.state).toBe("pause_pending");
     expect(pauseToken).toBeDefined();
-
     model = speechReducer(model, {
       type: "pause_elapsed",
-      sessionId: "session-1",
+      sessionId: SID,
       timerToken: pauseToken!,
     });
     expect(model.state).toBe("finalizing");
-
-    model = speechReducer(model, {
-      type: "finalization_complete",
-      sessionId: "session-1",
-    });
+    model = speechReducer(model, { type: "finalization_complete", sessionId: SID });
     expect(model.state).toBe("idle");
     expect(model.sessionId).toBeUndefined();
     expect(model.finalTranscript).toBe("Hello world and more");

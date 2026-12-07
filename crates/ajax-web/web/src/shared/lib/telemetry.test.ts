@@ -20,12 +20,7 @@ import {
 } from "./telemetry";
 
 vi.mock("posthog-js", () => ({
-  default: {
-    init: vi.fn(),
-    identify: vi.fn(),
-    register: vi.fn(),
-    capture: vi.fn(),
-  },
+  default: { init: vi.fn(), identify: vi.fn(), register: vi.fn(), capture: vi.fn() },
 }));
 
 const mockedPosthog = vi.mocked(posthog);
@@ -52,28 +47,26 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe("readAppVersion", () => {
-  it("reads ajax-app-version when substituted", () => {
-    document.head.innerHTML =
-      '<meta name="ajax-app-version" content="1.2.3-test">';
-    expect(readAppVersion()).toBe("1.2.3-test");
+const versionMeta = (content: string) => {
+  document.head.innerHTML = `<meta name="ajax-app-version" content="${content}">`;
+};
+
+describe("telemetry", () => {
+  it.each([
+    ["1.2.3-test", "1.2.3-test"],
+    ["__AJAX_APP_VERSION__", undefined],
+  ] as const)("readAppVersion %#", (content, version) => {
+    versionMeta(content);
+    expect(readAppVersion()).toBe(version);
   });
 
-  it("ignores the build placeholder", () => {
-    document.head.innerHTML =
-      '<meta name="ajax-app-version" content="__AJAX_APP_VERSION__">';
-    expect(readAppVersion()).toBeUndefined();
-  });
-});
-
-describe("initTelemetry", () => {
-  it("no-ops when VITE_POSTHOG_KEY explicitly disables telemetry", () => {
+  it("bootstraps PostHog from env, host, and version metadata", () => {
     vi.stubEnv("VITE_POSTHOG_KEY", "off");
     initTelemetry();
     expect(mockedPosthog.init).not.toHaveBeenCalled();
-  });
 
-  it("falls back to the default project write key when env is unset", () => {
+    resetTelemetryForTests();
+    mockedPosthog.init.mockReset();
     vi.stubEnv("VITE_POSTHOG_KEY", "");
     initTelemetry();
     expect(mockedPosthog.init).toHaveBeenCalledWith(
@@ -83,11 +76,11 @@ describe("initTelemetry", () => {
         disable_session_recording: true,
       }),
     );
-  });
 
-  it("initializes PostHog Cloud with env key, web vitals, and replay off", () => {
-    document.head.innerHTML =
-      '<meta name="ajax-app-version" content="9.8.7">';
+    resetTelemetryForTests();
+    mockedPosthog.init.mockReset();
+    vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_key");
+    versionMeta("9.8.7");
     initTelemetry();
     expect(mockedPosthog.init).toHaveBeenCalledWith("phc_test_key", {
       api_host: "https://us.i.posthog.com",
@@ -105,32 +98,26 @@ describe("initTelemetry", () => {
       disable_session_recording: true,
       capture_exceptions: false,
     });
-  });
 
-  it("uses VITE_POSTHOG_HOST when provided", () => {
+    resetTelemetryForTests();
+    mockedPosthog.init.mockReset();
     vi.stubEnv("VITE_POSTHOG_HOST", "https://eu.i.posthog.com");
     initTelemetry();
     expect(mockedPosthog.init).toHaveBeenCalledWith(
       "phc_test_key",
       expect.objectContaining({ api_host: "https://eu.i.posthog.com" }),
     );
-  });
 
-  it("identifies the operator surface with host metadata", () => {
-    document.head.innerHTML =
-      '<meta name="ajax-app-version" content="4.5.6">';
+    resetTelemetryForTests();
+    mockedPosthog.identify.mockReset();
+    mockedPosthog.register.mockReset();
+    versionMeta("4.5.6");
     initTelemetry();
     expect(mockedPosthog.identify).toHaveBeenCalledWith(telemetryDistinctId(), {
       host: window.location.hostname,
       origin: window.location.origin,
       app_version: "4.5.6",
     });
-  });
-
-  it("registers super-properties for automatic events", () => {
-    document.head.innerHTML =
-      '<meta name="ajax-app-version" content="4.5.6">';
-    initTelemetry();
     expect(mockedPosthog.register).toHaveBeenCalledWith(
       expect.objectContaining({
         standalone: expect.any(Boolean),
@@ -141,32 +128,29 @@ describe("initTelemetry", () => {
     );
   });
 
-  it("only initializes once", () => {
+  it("only initializes once and fails soft when PostHog throws", () => {
     initTelemetry();
     initTelemetry();
     expect(mockedPosthog.init).toHaveBeenCalledTimes(1);
-  });
-
-  it("fails soft when PostHog throws", () => {
     mockedPosthog.init.mockImplementation(() => {
       throw new Error("network down");
     });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    resetTelemetryForTests();
     expect(() => initTelemetry()).not.toThrow();
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
   });
-});
 
-describe("track", () => {
-  it("no-ops before init", () => {
+  it("tracks enriched cockpit events and tap feedback", () => {
     vi.stubEnv("VITE_POSTHOG_KEY", "off");
     initTelemetry();
     track("ajax_swipe", { direction: "left" });
     expect(mockedPosthog.capture).not.toHaveBeenCalled();
-  });
 
-  it("enriches events with context and forwards to posthog.capture", () => {
+    resetTelemetryForTests();
+    mockedPosthog.capture.mockReset();
+    vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_key");
     initTelemetry();
     track("ajax_swipe", { direction: "left", duration_ms: 120 });
     expect(mockedPosthog.capture).toHaveBeenCalledWith(
@@ -189,13 +173,15 @@ describe("track", () => {
         standalone: expect.any(Boolean),
       }),
     );
-  });
 
-  it("records tap-to-feedback and tap-to-operation-complete durations", () => {
-    initTelemetry();
     const id = beginInteraction("drop");
     endTapToFeedback(id, "confirm");
     endTapToOperationComplete(id, { ok: true, op: "drop" });
+    const cancelled = beginInteraction("drop");
+    endTapToFeedback(cancelled, "confirm");
+    endTapToOperationComplete(cancelled, { ok: false, op: "drop", error_kind: "undo" });
+    const failed = beginInteraction("review");
+    endTapToOperationComplete(failed, { ok: false, op: "review", error_kind: "network" });
     expect(mockedPosthog.capture).toHaveBeenCalledWith(
       "ajax_tap_to_feedback",
       expect.objectContaining({
@@ -218,47 +204,16 @@ describe("track", () => {
         duration_ms: expect.any(Number),
       }),
     );
-  });
-
-  it("classifies cancelled and failed operation outcomes", () => {
-    initTelemetry();
-    const cancelled = beginInteraction("drop");
-    endTapToFeedback(cancelled, "confirm");
-    endTapToOperationComplete(cancelled, {
-      ok: false,
-      op: "drop",
-      error_kind: "undo",
-    });
-    const failed = beginInteraction("review");
-    endTapToOperationComplete(failed, {
-      ok: false,
-      op: "review",
-      error_kind: "network",
-    });
     expect(mockedPosthog.capture).toHaveBeenCalledWith(
       "ajax_tap_to_operation_complete",
-      expect.objectContaining({
-        control: "drop",
-        outcome: "cancelled",
-        error_kind: "undo",
-      }),
+      expect.objectContaining({ control: "drop", outcome: "cancelled", error_kind: "undo" }),
     );
     expect(mockedPosthog.capture).toHaveBeenCalledWith(
       "ajax_tap_to_operation_complete",
-      expect.objectContaining({
-        control: "review",
-        outcome: "failed",
-        error_kind: "network",
-      }),
+      expect.objectContaining({ control: "review", outcome: "failed", error_kind: "network" }),
     );
-  });
 
-  it("filters sensitive properties before capture", () => {
-    initTelemetry();
-    track("ajax_tap_to_feedback", {
-      control: "run",
-      terminal_output: "should drop",
-    });
+    track("ajax_tap_to_feedback", { control: "run", terminal_output: "should drop" });
     expect(mockedPosthog.capture).toHaveBeenCalledWith(
       "ajax_tap_to_feedback",
       expect.objectContaining({ control: "run" }),
@@ -267,28 +222,19 @@ describe("track", () => {
       "ajax_tap_to_feedback",
       expect.objectContaining({ terminal_output: expect.anything() }),
     );
-  });
-
-  it("does not let caller props override event context", () => {
-    initTelemetry();
     track("ajax_swipe", {
       direction: "left",
       sequence: 999999,
       event_id: "caller-override",
       standalone: true,
     });
-    const props = mockedPosthog.capture.mock.calls[0]?.[1] as Record<
-      string,
-      unknown
-    >;
+    const props = mockedPosthog.capture.mock.calls.at(-1)?.[1] as Record<string, unknown>;
     expect(props.event_id).not.toBe("caller-override");
     expect(props.sequence).not.toBe(999999);
     expect(typeof props.standalone).toBe("boolean");
   });
-});
 
-describe("captureSwipe", () => {
-  it("records completed and cancelled swipe metrics", () => {
+  it("records swipe, navigation, and PWA lifecycle events", () => {
     initTelemetry();
     captureSwipe({
       direction: "left",
@@ -330,12 +276,7 @@ describe("captureSwipe", () => {
         outcome: "cancelled",
       }),
     );
-  });
-});
 
-describe("route and PWA helpers", () => {
-  it("captures route visible after navigation start", () => {
-    initTelemetry();
     markNavigationStart("#/", "hash");
     captureRouteVisible({ to_route: "#/t/h1" });
     expect(mockedPosthog.capture).toHaveBeenCalledWith(
@@ -349,24 +290,15 @@ describe("route and PWA helpers", () => {
       }),
     );
     expect(isNavigationPending()).toBe(false);
-  });
 
-  it("markNavigationStart overwrites a pending swipe navigation mark", () => {
-    initTelemetry();
     markNavigationStart("#/t/h1", "swipe");
     markNavigationStart(undefined, "hash");
     captureRouteVisible({ to_route: "#/settings" });
     expect(mockedPosthog.capture).toHaveBeenCalledWith(
       "ajax_route_visible",
-      expect.objectContaining({
-        nav_trigger: "hash",
-        to_route: "#/settings",
-      }),
+      expect.objectContaining({ nav_trigger: "hash", to_route: "#/settings" }),
     );
-  });
 
-  it("captures PWA launch with navigation timing when available", () => {
-    initTelemetry();
     const navEntry = {
       type: "navigate",
       domInteractive: 1234.7,
@@ -382,11 +314,7 @@ describe("route and PWA helpers", () => {
       }),
     );
     vi.mocked(performance.getEntriesByType).mockRestore();
-  });
 
-  it("captures PWA launch once and resume timing", () => {
-    initTelemetry();
-    capturePwaLaunch(500);
     capturePwaLaunch(900);
     capturePwaResume({
       hidden_ms: 1200,
@@ -396,11 +324,9 @@ describe("route and PWA helpers", () => {
       online: true,
       cockpit_ok: true,
     });
-    expect(mockedPosthog.capture).toHaveBeenCalledTimes(2);
-    expect(mockedPosthog.capture).toHaveBeenCalledWith(
-      "ajax_pwa_launch",
-      expect.objectContaining({ duration_ms: 500 }),
-    );
+    expect(
+      mockedPosthog.capture.mock.calls.filter(([event]) => event === "ajax_pwa_launch"),
+    ).toHaveLength(1);
     expect(mockedPosthog.capture).toHaveBeenCalledWith(
       "ajax_pwa_resume",
       expect.objectContaining({
