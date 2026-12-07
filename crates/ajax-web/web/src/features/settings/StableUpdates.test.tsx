@@ -26,6 +26,11 @@ async function settle() {
   });
 }
 
+async function confirmStable(buttonName: string | RegExp) {
+  fireEvent.click(await screen.findByRole("button", { name: buttonName }));
+  fireEvent.click(screen.getByRole("button", { name: "Tap to confirm" }));
+}
+
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -34,9 +39,7 @@ afterEach(() => {
 
 describe("StableUpdates", () => {
   it("renders nothing when the stable service is not installed", async () => {
-    vi.spyOn(api, "fetchUpdateOverview").mockResolvedValue(
-      overview({ installed: null }),
-    );
+    vi.spyOn(api, "fetchUpdateOverview").mockResolvedValue(overview({ installed: null }));
     const { container } = render(<StableUpdates restartsThisInstance={false} />);
     await vi.waitFor(() => expect(api.fetchUpdateOverview).toHaveBeenCalledOnce());
     expect(container).toBeEmptyDOMElement();
@@ -90,8 +93,7 @@ describe("StableUpdates", () => {
       replace,
     });
     render(<StableUpdates restartsThisInstance />);
-    fireEvent.click(await screen.findByRole("button", { name: "Test in Stable" }));
-    fireEvent.click(screen.getByRole("button", { name: "Tap to confirm" }));
+    await confirmStable("Test in Stable");
 
     await settle();
     expect(screen.getByTestId("stable-update-status")).toHaveTextContent("Downloading…");
@@ -113,9 +115,7 @@ describe("StableUpdates", () => {
     vi.spyOn(api, "startUpdate").mockResolvedValue();
     const onResult = vi.fn();
     render(<StableUpdates restartsThisInstance={false} onResult={onResult} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Test in Stable" }));
-    fireEvent.click(screen.getByRole("button", { name: "Tap to confirm" }));
-
+    await confirmStable("Test in Stable");
     await settle();
 
     expect(onResult).toHaveBeenCalledWith(
@@ -132,8 +132,7 @@ describe("StableUpdates", () => {
     vi.spyOn(api, "startUpdate").mockRejectedValue(new Error("an update is already in progress"));
     const onResult = vi.fn();
     render(<StableUpdates restartsThisInstance={false} onResult={onResult} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Test in Stable" }));
-    fireEvent.click(screen.getByRole("button", { name: "Tap to confirm" }));
+    await confirmStable("Test in Stable");
 
     await vi.waitFor(() =>
       expect(onResult).toHaveBeenCalledWith("an update is already in progress", null, true),

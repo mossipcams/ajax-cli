@@ -12,13 +12,14 @@ afterEach(() => {
 });
 
 describe("orchestrationChatPreference", () => {
-  it("defaults orchestration chat to true when the key is missing", () => {
-    expect(readOrchestrationChatEnabled()).toBe(true);
-  });
-
-  it("disables orchestration chat only when explicitly set to false", () => {
-    localStorage.setItem(ORCHESTRATION_CHAT_STORAGE_KEY, "false");
-    expect(readOrchestrationChatEnabled()).toBe(false);
+  it.each([
+    ["missing key", null, true],
+    ["explicit false", "false", false],
+  ])("reads orchestration chat when %s", (_label, stored, expected) => {
+    if (stored !== null) {
+      localStorage.setItem(ORCHESTRATION_CHAT_STORAGE_KEY, stored);
+    }
+    expect(readOrchestrationChatEnabled()).toBe(expected);
   });
 
   it("persists enabled preference in localStorage", () => {

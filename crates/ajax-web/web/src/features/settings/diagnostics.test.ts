@@ -1,6 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { diagnosticFetch, buildDiagnosticsReport } from "./diagnostics";
 
+const fetchOpts = {
+  cache: "no-store",
+  credentials: "same-origin",
+  redirect: "manual",
+  headers: { "X-Requested-With": "XMLHttpRequest" },
+};
+
 describe("diagnosticFetch", () => {
   beforeEach(() => {
     vi.stubGlobal("fetch", vi.fn());
@@ -18,12 +25,7 @@ describe("diagnosticFetch", () => {
     vi.stubGlobal("fetch", mockFetch);
 
     const result = await diagnosticFetch("/api/version");
-    expect(mockFetch).toHaveBeenCalledWith("/api/version", {
-      cache: "no-store",
-      credentials: "same-origin",
-      redirect: "manual",
-      headers: { "X-Requested-With": "XMLHttpRequest" },
-    });
+    expect(mockFetch).toHaveBeenCalledWith("/api/version", fetchOpts);
     expect(result.ok).toBe(true);
     expect(result.status).toBe(200);
     expect(result.error).toBeNull();
@@ -81,7 +83,6 @@ describe("diagnosticFetch", () => {
         text: () => Promise.resolve("Service Unavailable"),
       }),
     );
-
     const result = await diagnosticFetch("/api/health");
     expect(result.ok).toBe(false);
     expect(result.status).toBe(503);
@@ -92,7 +93,6 @@ describe("diagnosticFetch", () => {
       "fetch",
       vi.fn().mockRejectedValue(new Error("Failed to fetch")),
     );
-
     const result = await diagnosticFetch("/api/health");
     expect(result.ok).toBe(false);
     expect(result.status).toBeNull();

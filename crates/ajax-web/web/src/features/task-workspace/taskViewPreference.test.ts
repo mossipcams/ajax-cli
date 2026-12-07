@@ -15,16 +15,14 @@ describe("taskViewPreference", () => {
     expect(readTaskTerminalPreferred("web/fix-login")).toBe(false);
   });
 
-  it("persists terminal preference per handle in localStorage", () => {
+  it("persists and clears terminal preference per handle", () => {
     writeTaskTerminalPreferred("web/fix-login");
     expect(localStorage.getItem(TASK_TERMINAL_PREFERENCE_STORAGE_KEY)).toBe(
       JSON.stringify(["web/fix-login"]),
     );
     expect(readTaskTerminalPreferred("web/fix-login")).toBe(true);
     expect(readTaskTerminalPreferred("web/other")).toBe(false);
-  });
 
-  it("clears terminal preference for one handle without affecting others", () => {
     writeTaskTerminalPreferred("web/a");
     writeTaskTerminalPreferred("web/b");
     clearTaskTerminalPreferred("web/a");

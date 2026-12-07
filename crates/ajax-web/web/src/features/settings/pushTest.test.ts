@@ -26,184 +26,159 @@ function installPushManager(
   return { subscribe, getSubscription };
 }
 
-describe("urlSafeBase64ToUint8Array", () => {
+function installPushRunMocks() {
+  vi.spyOn(api, "fetchPushVapidPublicKey").mockResolvedValue({ public_key: "AQID" });
+  vi.spyOn(api, "sendPushSubscribe").mockResolvedValue();
+  vi.spyOn(api, "sendPushTest").mockResolvedValue();
+  vi.spyOn(telemetry, "isStandaloneDisplay").mockReturnValue(true);
+  vi.stubGlobal("Notification", {
+    permission: "granted",
+    requestPermission: vi.fn().mockResolvedValue("granted"),
+  });
+}
+
+describe("pushTest", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
   it("decodes url-safe base64 without padding", () => {
     const bytes = urlSafeBase64ToUint8Array("AQID");
     expect(Array.from(bytes)).toEqual([1, 2, 3]);
   });
-});
 
-describe("getPushSubscriptionStatus", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("returns unavailable when pushManager is missing", async () => {
+  it("getPushSubscriptionStatus returns unavailable when pushManager is missing", async () => {
     expect(await getPushSubscriptionStatus()).toBe("unavailable");
   });
 
-  it("returns enabled when a subscription exists", async () => {
-    installPushManager(undefined, vi.fn().mockResolvedValue({ toJSON: () => mockSubscriptionPayload }));
+  it("getPushSubscriptionStatus returns enabled when a subscription exists", async () => {
+    installPushManager(
+      undefined,
+      vi.fn().mockResolvedValue({ toJSON: () => mockSubscriptionPayload }),
+    );
     expect(await getPushSubscriptionStatus()).toBe("enabled");
   });
 
-  it("returns disabled when pushManager has no subscription", async () => {
+  it("getPushSubscriptionStatus returns disabled when pushManager has no subscription", async () => {
     installPushManager();
     expect(await getPushSubscriptionStatus()).toBe("disabled");
   });
-});
 
-describe("runPushNotificationTest", () => {
-  beforeEach(() => {
-    vi.spyOn(api, "fetchPushVapidPublicKey").mockResolvedValue({
-      public_key: "AQID",
+  describe("runPushNotificationTest", () => {
+    beforeEach(() => {
+      installPushRunMocks();
     });
-    vi.spyOn(api, "sendPushSubscribe").mockResolvedValue();
-    vi.spyOn(api, "sendPushTest").mockResolvedValue();
-    vi.spyOn(telemetry, "isStandaloneDisplay").mockReturnValue(true);
-    vi.stubGlobal("Notification", {
-      permission: "granted",
-      requestPermission: vi.fn().mockResolvedValue("granted"),
+
+    it.each([
+      [
+        "pushManager is missing",
+        {},
+        { ok: false, error: "Declarative push is not supported in this browser." },
+      ],
+      [
+        "not installed",
+        { standalone: false },
+        { ok: false, error: "Add Ajax to the Home Screen, then enable notifications here." },
+      ],
+    ] as const)('returns "%s" guidance', async (_label, opts, expected) => {
+      if (opts.standalone === false) {
+        vi.mocked(telemetry.isStandaloneDisplay).mockReturnValue(false);
+      }
+      expect(await runPushNotificationTest(vi.fn())).toEqual(expected);
     });
-  });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
+    it("posts the subscription immediately with a server-side delay", async () => {
+      const { subscribe } = installPushManager();
+      const statuses: string[] = [];
+      const result = await runPushNotificationTest((status) => statuses.push(status));
 
-  it("returns unsupported when pushManager is missing", async () => {
-    const result = await runPushNotificationTest(vi.fn());
-    expect(result).toEqual({
-      ok: false,
-      error: "Declarative push is not supported in this browser.",
+      expect(subscribe).toHaveBeenCalledWith({
+        userVisibleOnly: true,
+        applicationServerKey: urlSafeBase64ToUint8Array("AQID"),
+      });
+      expect(statuses).toContain("Scheduled — close or background the app now");
+      expect(api.fetchPushVapidPublicKey).toHaveBeenCalledOnce();
+      expect(api.sendPushSubscribe).toHaveBeenCalledWith(mockSubscriptionPayload);
+      expect(api.sendPushTest).toHaveBeenCalledWith({
+        ...mockSubscriptionPayload,
+        delay_ms: PUSH_TEST_DELAY_MS,
+      });
+      expect(result).toEqual({ ok: true });
     });
-  });
 
-  it("prompts for Home Screen when not installed", async () => {
-    vi.mocked(telemetry.isStandaloneDisplay).mockReturnValue(false);
-    const result = await runPushNotificationTest(vi.fn());
-    expect(result).toEqual({
-      ok: false,
-      error: "Add Ajax to the Home Screen, then enable notifications here.",
+    it("unsubscribes a stale subscription before resubscribing", async () => {
+      const unsubscribe = vi.fn().mockResolvedValue(true);
+      const stale = { toJSON: () => mockSubscriptionPayload, unsubscribe };
+      const subscribe = vi.fn().mockResolvedValue({
+        toJSON: () => mockSubscriptionPayload,
+        unsubscribe: vi.fn().mockResolvedValue(true),
+      });
+      const getSubscription = vi.fn().mockResolvedValue(stale);
+      installPushManager(subscribe, getSubscription);
+
+      const result = await runPushNotificationTest(vi.fn());
+      expect(unsubscribe).toHaveBeenCalledOnce();
+      expect(getSubscription).toHaveBeenCalledOnce();
+      expect(subscribe).toHaveBeenCalledOnce();
+      expect(result).toEqual({ ok: true });
     });
-  });
 
-  it("posts the subscription immediately with a server-side delay", async () => {
-    const { subscribe } = installPushManager();
-    const statuses: string[] = [];
-
-    const result = await runPushNotificationTest((status) => statuses.push(status));
-
-    expect(subscribe).toHaveBeenCalledWith({
-      userVisibleOnly: true,
-      applicationServerKey: urlSafeBase64ToUint8Array("AQID"),
+    it("requests notification permission when needed", async () => {
+      const requestPermission = vi.fn().mockResolvedValue("granted");
+      vi.stubGlobal("Notification", { permission: "default", requestPermission });
+      installPushManager();
+      const result = await runPushNotificationTest(vi.fn());
+      expect(requestPermission).toHaveBeenCalledOnce();
+      expect(result).toEqual({ ok: true });
     });
-    expect(statuses).toContain("Scheduled — close or background the app now");
-    expect(api.fetchPushVapidPublicKey).toHaveBeenCalledOnce();
-    expect(api.sendPushSubscribe).toHaveBeenCalledWith(mockSubscriptionPayload);
-    expect(api.sendPushTest).toHaveBeenCalledWith({
-      ...mockSubscriptionPayload,
-      delay_ms: PUSH_TEST_DELAY_MS,
+
+    it("returns a clear error when permission is denied", async () => {
+      vi.stubGlobal("Notification", {
+        permission: "default",
+        requestPermission: vi.fn().mockResolvedValue("denied"),
+      });
+      installPushManager();
+      const result = await runPushNotificationTest(vi.fn());
+      expect(result).toEqual({
+        ok: false,
+        error: "Notification permission was denied.",
+      });
     });
-    expect(result).toEqual({ ok: true });
-  });
 
-  it("unsubscribes a stale subscription before resubscribing", async () => {
-    const unsubscribe = vi.fn().mockResolvedValue(true);
-    const stale = {
-      toJSON: () => mockSubscriptionPayload,
-      unsubscribe,
-    };
-    const subscribe = vi.fn().mockResolvedValue({
-      toJSON: () => mockSubscriptionPayload,
-      unsubscribe: vi.fn().mockResolvedValue(true),
-    });
-    const getSubscription = vi.fn().mockResolvedValue(stale);
-    vi.stubGlobal("pushManager", { subscribe, getSubscription });
-
-    const result = await runPushNotificationTest(vi.fn());
-    expect(unsubscribe).toHaveBeenCalledOnce();
-    expect(getSubscription).toHaveBeenCalledOnce();
-    expect(subscribe).toHaveBeenCalledOnce();
-    expect(result).toEqual({ ok: true });
-  });
-
-  it("requests notification permission when needed", async () => {
-    const requestPermission = vi.fn().mockResolvedValue("granted");
-    vi.stubGlobal("Notification", { permission: "default", requestPermission });
-    installPushManager();
-
-    const result = await runPushNotificationTest(vi.fn());
-
-    expect(requestPermission).toHaveBeenCalledOnce();
-    expect(result).toEqual({ ok: true });
-  });
-
-  it("returns a clear error when permission is denied", async () => {
-    vi.stubGlobal("Notification", {
-      permission: "default",
-      requestPermission: vi.fn().mockResolvedValue("denied"),
-    });
-    installPushManager();
-
-    const result = await runPushNotificationTest(vi.fn());
-    expect(result).toEqual({
-      ok: false,
-      error: "Notification permission was denied.",
+    it("surfaces API errors", async () => {
+      installPushManager();
+      vi.mocked(api.sendPushTest).mockRejectedValue(new api.ApiError("http", "HTTP 502"));
+      const result = await runPushNotificationTest(vi.fn());
+      expect(result).toEqual({ ok: false, error: "HTTP 502" });
     });
   });
 
-  it("surfaces API errors", async () => {
-    installPushManager();
-    vi.mocked(api.sendPushTest).mockRejectedValue(new api.ApiError("http", "HTTP 502"));
+  describe("enablePushNotifications", () => {
+    beforeEach(() => {
+      installPushRunMocks();
+    });
 
-    const result = await runPushNotificationTest(vi.fn());
-
-    expect(result).toEqual({ ok: false, error: "HTTP 502" });
-  });
-});
-
-describe("enablePushNotifications", () => {
-  beforeEach(() => {
-    vi.spyOn(api, "fetchPushVapidPublicKey").mockResolvedValue({ public_key: "AQID" });
-    vi.spyOn(api, "sendPushSubscribe").mockResolvedValue();
-    vi.spyOn(telemetry, "isStandaloneDisplay").mockReturnValue(true);
-    vi.stubGlobal("Notification", {
-      permission: "granted",
-      requestPermission: vi.fn().mockResolvedValue("granted"),
+    it("persists the subscription on the server", async () => {
+      installPushManager();
+      const result = await enablePushNotifications(vi.fn());
+      expect(api.sendPushSubscribe).toHaveBeenCalledWith(mockSubscriptionPayload);
+      expect(result).toEqual({ ok: true });
     });
   });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
+  describe("disablePushNotifications", () => {
+    it("clears the server store even without a local subscription", async () => {
+      vi.spyOn(api, "sendPushUnsubscribe").mockResolvedValue();
+      vi.stubGlobal("pushManager", {
+        subscribe: vi.fn(),
+        getSubscription: vi.fn().mockResolvedValue(null),
+      });
 
-  it("persists the subscription on the server", async () => {
-    installPushManager();
-    const result = await enablePushNotifications(vi.fn());
-    expect(api.sendPushSubscribe).toHaveBeenCalledWith(mockSubscriptionPayload);
-    expect(result).toEqual({ ok: true });
-  });
-});
+      const result = await disablePushNotifications(vi.fn());
 
-describe("disablePushNotifications", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
-
-  it("clears the server store even without a local subscription", async () => {
-    vi.spyOn(api, "sendPushUnsubscribe").mockResolvedValue();
-    vi.stubGlobal("pushManager", {
-      subscribe: vi.fn(),
-      getSubscription: vi.fn().mockResolvedValue(null),
+      expect(api.sendPushUnsubscribe).toHaveBeenCalledWith(undefined, { all: true });
+      expect(result).toEqual({ ok: true });
     });
-
-    const result = await disablePushNotifications(vi.fn());
-
-    expect(api.sendPushUnsubscribe).toHaveBeenCalledWith(undefined, { all: true });
-    expect(result).toEqual({ ok: true });
   });
 });
