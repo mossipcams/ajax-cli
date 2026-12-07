@@ -64,7 +64,7 @@ scanning (`scripts/health-check` keeps that).
 - [x] B1. `useHealthQuery` + api fn + Settings Health section + diagnostics +
       vitest
 - [x] B2. Header dot + CSS + vitest + `web:build` (dist)
-- [ ] C. Docs: web-cockpit.md section; budget table cross-ref
+- [x] C. Docs: web-cockpit.md section; budget table cross-ref
 - [ ] Gate: workspace clippy `--all-targets --all-features`, workspace nextest
       (`env -u RUST_LOG`), web:check, web:lint, web:test, web:build, web:smoke
 
