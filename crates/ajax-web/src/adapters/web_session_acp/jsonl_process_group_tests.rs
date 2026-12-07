@@ -18,10 +18,6 @@ fn pid_alive(pid: u64) -> bool {
         .unwrap_or(false)
 }
 
-fn pid_dead(pid: u64) -> bool {
-    !pid_alive(pid)
-}
-
 #[test]
 fn dropping_the_process_also_kills_its_grandchildren() {
     let script = r#"sleep 300 & printf '{"grandchild":%s}\n' "$!"; exec sleep 300"#;
@@ -56,7 +52,6 @@ fn dropping_the_process_also_kills_its_grandchildren() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let grandchild = grandchild.expect("grandchild pid");
-
     assert!(
         pid_alive(grandchild),
         "grandchild must be running before the drop"
@@ -67,14 +62,12 @@ fn dropping_the_process_also_kills_its_grandchildren() {
     while Instant::now() < deadline && pid_alive(grandchild) {
         std::thread::sleep(Duration::from_millis(100));
     }
-    let gone = pid_dead(grandchild);
-
+    let gone = !pid_alive(grandchild);
     if !gone {
         let _ = Command::new("kill")
             .args(["-9", &grandchild.to_string()])
             .status();
     }
-
     assert!(
         gone,
         "grandchild {grandchild} survived dropping JsonlProcess: the child must run in its own process group and the group must be killed"
@@ -82,7 +75,7 @@ fn dropping_the_process_also_kills_its_grandchildren() {
 }
 
 #[test]
-fn issue_1278_failed_reader_start_kills_and_reaps_the_child() {
+fn issue_1278_failed_reader_start_outcomes() {
     let mut command = Command::new("sh");
     command
         .args(["-c", "exec sleep 300"])
@@ -91,10 +84,10 @@ fn issue_1278_failed_reader_start_kills_and_reaps_the_child() {
         .stderr(Stdio::piped());
     super::process_group::own_group(&mut command);
     let mut child = command.spawn().expect("spawn sleep");
-    let pid = u64::from(child.id());
     let stdin = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
+    let pid = u64::from(child.id());
 
     let (done_sender, done) = std::sync::mpsc::channel::<bool>();
     let start = std::thread::spawn(move || {
@@ -124,10 +117,7 @@ fn issue_1278_failed_reader_start_kills_and_reaps_the_child() {
         !alive,
         "child {pid} survived a failed JsonlProcess start: the child must be killed and reaped"
     );
-}
 
-#[test]
-fn issue_1278_failed_reader_start_in_attach_leaves_the_shim_alive() {
     let mut shim = Command::new("sleep")
         .arg("300")
         .spawn()
@@ -138,7 +128,6 @@ fn issue_1278_failed_reader_start_in_attach_leaves_the_shim_alive() {
 
     FAIL_READER_SPAWN.with(|fail| fail.set(true));
     let result = JsonlProcess::attach(Box::new(reader), Box::new(writer), pid);
-
     let alive = pid_alive(u64::from(pid));
     let _ = shim.kill();
     let _ = shim.wait();

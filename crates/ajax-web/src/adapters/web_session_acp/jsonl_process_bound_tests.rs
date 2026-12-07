@@ -2,6 +2,7 @@ use std::io::Cursor;
 use std::sync::mpsc;
 
 use serde_json::json;
+use serde_json::Value;
 
 use super::jsonl_process::{read_stdout_lines_bounded, JsonlRecord};
 
@@ -14,132 +15,106 @@ fn drain(input: Vec<u8>) -> Vec<JsonlRecord> {
     receiver.iter().collect()
 }
 
-#[test]
-fn short_valid_lines_still_arrive_as_records_then_exited() {
-    let input = b"{\"a\":1}\n{\"b\":2}\n".to_vec();
-    let records = drain(input);
-    assert_eq!(records.len(), 3);
-    match &records[0] {
-        JsonlRecord::Record(value) => assert_eq!(value, &json!({ "a": 1 })),
-        other => panic!("expected Record, got {other:?}"),
-    }
-    match &records[1] {
-        JsonlRecord::Record(value) => assert_eq!(value, &json!({ "b": 2 })),
-        other => panic!("expected Record, got {other:?}"),
-    }
-    assert!(matches!(records[2], JsonlRecord::Exited));
-}
-
-#[test]
-fn oversized_line_between_short_lines_yields_one_error_and_keeps_parsing() {
-    let short = b"{\"a\":1}".to_vec();
-    let mut input = short.clone();
-    input.push(b'\n');
-    input.extend(std::iter::repeat_n(b'x', 40));
-    input.push(b'\n');
-    input.extend(&short);
-    input.push(b'\n');
-
-    let records = drain(input);
-    assert_eq!(records.len(), 4, "got {records:?}");
-    match &records[0] {
-        JsonlRecord::Record(value) => assert_eq!(value, &json!({ "a": 1 })),
-        other => panic!("expected Record, got {other:?}"),
-    }
-    match &records[1] {
-        JsonlRecord::Error(text) => assert!(text.contains("exceeds"), "got {text}"),
-        other => panic!("expected Error, got {other:?}"),
-    }
-    match &records[2] {
-        JsonlRecord::Record(value) => assert_eq!(value, &json!({ "a": 1 })),
-        other => panic!("expected Record, got {other:?}"),
-    }
-    assert!(matches!(records[3], JsonlRecord::Exited));
-}
-
-#[test]
-fn line_of_exactly_cap_bytes_is_a_record() {
-    let input = b"{\"a\":\"12345678\"}\n".to_vec();
-    assert_eq!(input.len() - 1, CAP);
-
-    let records = drain(input);
-    assert_eq!(records.len(), 2);
-    match &records[0] {
-        JsonlRecord::Record(value) => assert_eq!(value, &json!({ "a": "12345678" })),
-        other => panic!("expected Record, got {other:?}"),
-    }
-    assert!(matches!(records[1], JsonlRecord::Exited));
-}
-
-#[test]
-fn line_of_cap_plus_one_bytes_is_an_error() {
-    let input = b"{\"a\":\"123456789\"}\n".to_vec();
-    assert_eq!(input.len() - 1, CAP + 1);
-
-    let records = drain(input);
-    assert_eq!(records.len(), 2);
-    match &records[0] {
-        JsonlRecord::Error(text) => assert!(text.contains("exceeds"), "got {text}"),
-        other => panic!("expected Error, got {other:?}"),
-    }
-    assert!(matches!(records[1], JsonlRecord::Exited));
-}
-
-#[test]
-fn final_oversized_line_without_trailing_lf_yields_one_error_then_exited() {
-    let input = vec![b'y'; 40];
-
-    let records = drain(input);
-    assert_eq!(records.len(), 2, "got {records:?}");
-    match &records[0] {
-        JsonlRecord::Error(text) => assert!(text.contains("exceeds"), "got {text}"),
-        other => panic!("expected Error, got {other:?}"),
-    }
-    assert!(matches!(records[1], JsonlRecord::Exited));
-}
-
-#[test]
-fn two_consecutive_oversized_lines_yield_two_errors() {
-    let mut input = vec![b'z'; 30];
-    input.push(b'\n');
-    input.extend(std::iter::repeat_n(b'w', 30));
-    input.push(b'\n');
-
-    let records = drain(input);
-    assert_eq!(records.len(), 3, "got {records:?}");
-    for record in &records[..2] {
-        match record {
-            JsonlRecord::Error(text) => assert!(text.contains("exceeds"), "got {text}"),
-            other => panic!("expected Error, got {other:?}"),
+fn check(records: &[JsonlRecord], plan: &[(&str, Option<&Value>)]) {
+    assert_eq!(records.len(), plan.len());
+    for (index, (kind, value)) in plan.iter().enumerate() {
+        match (*kind, value) {
+            ("record", Some(expected)) => match &records[index] {
+                JsonlRecord::Record(got) => assert_eq!(got, *expected),
+                other => panic!("expected Record at {index}, got {other:?}"),
+            },
+            ("error", None) => match &records[index] {
+                JsonlRecord::Error(text) => assert!(text.contains("exceeds"), "got {text}"),
+                other => panic!("expected Error at {index}, got {other:?}"),
+            },
+            ("exit", None) => assert!(matches!(records[index], JsonlRecord::Exited)),
+            _ => panic!("bad plan entry"),
         }
     }
-    assert!(matches!(records[2], JsonlRecord::Exited));
 }
 
 #[test]
-fn crlf_terminated_short_line_still_parses() {
-    let input = b"{\"c\":3}\r\n".to_vec();
+fn bounded_stdout_reader_table() {
+    let short = b"{\"a\":1}".to_vec();
+    let mut sandwiched = short.clone();
+    sandwiched.push(b'\n');
+    sandwiched.extend(std::iter::repeat_n(b'x', 40));
+    sandwiched.push(b'\n');
+    sandwiched.extend(&short);
+    sandwiched.push(b'\n');
 
-    let records = drain(input);
-    assert_eq!(records.len(), 2);
-    match &records[0] {
-        JsonlRecord::Record(value) => assert_eq!(value, &json!({ "c": 3 })),
-        other => panic!("expected Record, got {other:?}"),
+    let mut twin_oversized = vec![b'z'; 30];
+    twin_oversized.push(b'\n');
+    twin_oversized.extend(std::iter::repeat_n(b'w', 30));
+    twin_oversized.push(b'\n');
+
+    let mut unicode = b"{\"s\":\"a".to_vec();
+    unicode.extend([0xE2, 0x80, 0xA8]);
+    unicode.extend(b"b\"}\n");
+
+    for (label, input, plan) in [
+        (
+            "short_valid",
+            b"{\"a\":1}\n{\"b\":2}\n".to_vec(),
+            vec![
+                ("record", Some(&json!({ "a": 1 }))),
+                ("record", Some(&json!({ "b": 2 }))),
+                ("exit", None),
+            ],
+        ),
+        (
+            "sandwiched_oversized",
+            sandwiched,
+            vec![
+                ("record", Some(&json!({ "a": 1 }))),
+                ("error", None),
+                ("record", Some(&json!({ "a": 1 }))),
+                ("exit", None),
+            ],
+        ),
+        (
+            "exact_cap",
+            b"{\"a\":\"12345678\"}\n".to_vec(),
+            vec![
+                ("record", Some(&json!({ "a": "12345678" }))),
+                ("exit", None),
+            ],
+        ),
+        (
+            "over_cap",
+            b"{\"a\":\"123456789\"}\n".to_vec(),
+            vec![("error", None), ("exit", None)],
+        ),
+        (
+            "final_oversized_no_lf",
+            vec![b'y'; 40],
+            vec![("error", None), ("exit", None)],
+        ),
+        (
+            "twin_oversized",
+            twin_oversized,
+            vec![("error", None), ("error", None), ("exit", None)],
+        ),
+        (
+            "crlf",
+            b"{\"c\":3}\r\n".to_vec(),
+            vec![("record", Some(&json!({ "c": 3 }))), ("exit", None)],
+        ),
+        (
+            "unicode_line_sep",
+            unicode,
+            vec![
+                ("record", Some(&json!({ "s": "a\u{2028}b" }))),
+                ("exit", None),
+            ],
+        ),
+    ] {
+        if label == "exact_cap" {
+            assert_eq!(input.len() - 1, CAP);
+        }
+        if label == "over_cap" {
+            assert_eq!(input.len() - 1, CAP + 1);
+        }
+        check(&drain(input), &plan);
     }
-    assert!(matches!(records[1], JsonlRecord::Exited));
-}
-
-#[test]
-fn u2028_inside_record_shorter_than_cap_is_one_record() {
-    let mut input = b"{\"s\":\"a".to_vec();
-    input.extend([0xE2, 0x80, 0xA8]);
-    input.extend(b"b\"}\n");
-
-    let records = drain(input);
-    assert_eq!(records.len(), 2, "got {records:?}");
-    match &records[0] {
-        JsonlRecord::Record(value) => assert_eq!(value, &json!({ "s": "a\u{2028}b" })),
-        other => panic!("expected Record, got {other:?}"),
-    }
-    assert!(matches!(records[1], JsonlRecord::Exited));
 }
