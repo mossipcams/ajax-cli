@@ -41,10 +41,6 @@ fn lines(values: &[Value]) -> Vec<u8> {
         .into_bytes()
 }
 
-fn adopt_from(bytes: Vec<u8>, prompt_request_id: u64) -> (AcpAdoptedClient, RecordingWriter) {
-    adopt_with_answers(bytes, prompt_request_id, HashSet::new())
-}
-
 fn adopt_with_answers(
     bytes: Vec<u8>,
     prompt_request_id: u64,
@@ -62,16 +58,12 @@ fn adopt_with_answers(
     (client, writer)
 }
 
-fn permission_request(id: u64) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "method": "session/request_permission",
-        "params": {}
-    })
-}
-
-fn collect_until_exit(client: &AcpAdoptedClient) -> Vec<AcpClientEvent> {
+fn replay(
+    bytes: Vec<u8>,
+    prompt_request_id: u64,
+    answered: HashSet<String>,
+) -> (Vec<AcpClientEvent>, RecordingWriter, AcpAdoptedClient) {
+    let (client, writer) = adopt_with_answers(bytes, prompt_request_id, answered);
     let mut events = Vec::new();
     while let Some(event) = client.wait_event(WAIT) {
         let exited = matches!(event, AcpClientEvent::Exited);
@@ -80,7 +72,16 @@ fn collect_until_exit(client: &AcpAdoptedClient) -> Vec<AcpClientEvent> {
             break;
         }
     }
-    events
+    (events, writer, client)
+}
+
+fn permission_request(id: u64) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "session/request_permission",
+        "params": {}
+    })
 }
 
 fn agent_message_chunk_params() -> Value {
@@ -101,18 +102,14 @@ fn stop_reason_response(id: u64) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": "end_turn" } })
 }
 
-#[test]
-fn replayed_agent_message_chunk_matches_live_mapping() {
+fn verify_adopted_replay_and_turn_end() {
     let params = agent_message_chunk_params();
     let live = session_update_event(
         serde_json::from_value::<SessionNotification>(params.clone())
             .expect("fixture is a valid session notification"),
     )
     .expect("message chunks always map to an event");
-
-    let (client, _writer) = adopt_from(lines(&[session_update_line(&params)]), 7);
-    let events = collect_until_exit(&client);
-
+    let (events, _, _) = replay(lines(&[session_update_line(&params)]), 7, HashSet::new());
     assert_eq!(events.len(), 2);
     assert_eq!(format!("{:?}", events[0]), format!("{live:?}"));
     assert!(matches!(
@@ -123,104 +120,77 @@ fn replayed_agent_message_chunk_matches_live_mapping() {
         )
     ));
     assert!(matches!(events[1], AcpClientEvent::Exited));
-}
 
-#[test]
-fn replayed_session_info_update_trims_title_like_live_mapping() {
-    let params = json!({
+    let info_params = json!({
         "sessionId": "session-1",
         "update": { "sessionUpdate": "session_info_update", "title": "  Hello  " }
     });
-    let live = session_update_event(
-        serde_json::from_value::<SessionNotification>(params.clone())
+    let live_info = session_update_event(
+        serde_json::from_value::<SessionNotification>(info_params.clone())
             .expect("fixture is a valid session notification"),
     )
     .expect("a non-empty title maps to an event");
-
-    let (client, _writer) = adopt_from(lines(&[session_update_line(&params)]), 7);
-    let events = collect_until_exit(&client);
-
-    assert_eq!(format!("{:?}", events[0]), format!("{live:?}"));
+    let (events, _, _) = replay(
+        lines(&[session_update_line(&info_params)]),
+        7,
+        HashSet::new(),
+    );
+    assert_eq!(format!("{:?}", events[0]), format!("{live_info:?}"));
     assert!(matches!(
         &events[0],
         AcpClientEvent::SessionInfoUpdated { title } if title.as_deref() == Some("Hello")
     ));
-}
 
-#[test]
-fn undecodable_session_update_replays_as_unknown_update() {
-    let params = json!({ "sessionId": "session-1", "update": { "sessionUpdate": "no_such_kind" } });
-    let (client, _writer) = adopt_from(lines(&[session_update_line(&params)]), 7);
-    let events = collect_until_exit(&client);
-
+    let unknown_params =
+        json!({ "sessionId": "session-1", "update": { "sessionUpdate": "no_such_kind" } });
+    let (events, _, _) = replay(
+        lines(&[session_update_line(&unknown_params)]),
+        7,
+        HashSet::new(),
+    );
     assert!(matches!(
         &events[0],
-        AcpClientEvent::UnknownSessionUpdate(value) if *value == params
+        AcpClientEvent::UnknownSessionUpdate(value) if *value == unknown_params
     ));
-}
 
-#[test]
-fn stop_reason_response_emits_request_finished_and_clears_in_flight() {
-    let (client, _writer) = adopt_from(lines(&[stop_reason_response(9)]), 9);
-    let events = collect_until_exit(&client);
-
+    let (events, _, client) = replay(lines(&[stop_reason_response(9)]), 9, HashSet::new());
     assert!(matches!(
         &events[0],
         AcpClientEvent::RequestFinished { id: 9, method: "session/prompt", result: Ok(result) }
             if result["stopReason"] == "end_turn"
     ));
     assert!(!client.prompt_in_flight());
-}
 
-#[test]
-fn error_response_ends_the_adopted_turn_with_its_message() {
     let error = json!({
         "jsonrpc": "2.0",
         "id": 9,
         "error": { "code": -32000, "message": "rate limited" }
     });
-    let (client, _writer) = adopt_from(lines(&[error]), 9);
-    let events = collect_until_exit(&client);
-
+    let (events, _, client) = replay(lines(&[error]), 9, HashSet::new());
     assert!(matches!(
         &events[0],
         AcpClientEvent::RequestFinished { id: 9, method: "session/prompt", result: Err(message) }
             if message == "rate limited"
     ));
     assert!(!client.prompt_in_flight());
-}
 
-#[test]
-fn prompt_stays_in_flight_without_a_turn_end_line() {
-    let (client, _writer) = adopt_from(Vec::new(), 9);
-    let events = collect_until_exit(&client);
-
+    let (events, _, client) = replay(Vec::new(), 9, HashSet::new());
     assert!(matches!(events.as_slice(), [AcpClientEvent::Exited]));
     assert!(client.prompt_in_flight());
     assert!(client.host_exited());
-}
 
-#[test]
-fn response_with_a_different_request_id_still_ends_the_adopted_turn() {
-    let (client, _writer) = adopt_from(lines(&[stop_reason_response(3)]), 9);
-    let events = collect_until_exit(&client);
-
+    let (events, _, _) = replay(lines(&[stop_reason_response(3)]), 9, HashSet::new());
     assert!(matches!(
         &events[0],
         AcpClientEvent::RequestFinished { id: 9, .. }
     ));
-}
 
-#[test]
-fn answered_agent_request_is_skipped_and_the_turn_finishes_on_stop_reason() {
     let bytes = lines(&[
         permission_request(3),
         session_update_line(&agent_message_chunk_params()),
         stop_reason_response(9),
     ]);
-    let (client, writer) = adopt_with_answers(bytes, 9, HashSet::from(["3".to_string()]));
-    let events = collect_until_exit(&client);
-
+    let (events, writer, client) = replay(bytes, 9, HashSet::from(["3".to_string()]));
     assert_eq!(events.len(), 3);
     assert!(matches!(
         &events[0],
@@ -237,10 +207,7 @@ fn answered_agent_request_is_skipped_and_the_turn_finishes_on_stop_reason() {
     assert!(matches!(events[2], AcpClientEvent::Exited));
     assert!(writer.written().is_empty());
     assert!(!client.prompt_in_flight());
-}
 
-#[test]
-fn answered_ids_read_from_the_shim_inbound_log_keep_replay_alive() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/acp-adopted-tests/answered-inbound");
     let _ = std::fs::remove_dir_all(&dir);
@@ -254,19 +221,16 @@ fn answered_ids_read_from_the_shim_inbound_log_keep_replay_alive() {
         ),
     )
     .expect("write inbound log");
-
     let answered: HashSet<String> = answered_request_ids(&inbound)
         .expect("read inbound log")
         .iter()
         .map(Value::to_string)
         .collect();
-    let (client, writer) = adopt_with_answers(
+    let (events, writer, _) = replay(
         lines(&[permission_request(3), stop_reason_response(9)]),
         9,
         answered,
     );
-    let events = collect_until_exit(&client);
-
     assert!(matches!(
         &events[0],
         AcpClientEvent::RequestFinished {
@@ -278,12 +242,12 @@ fn answered_ids_read_from_the_shim_inbound_log_keep_replay_alive() {
     assert!(writer.written().is_empty());
 }
 
-#[test]
-fn unanswered_agent_request_still_shuts_down_when_other_ids_were_answered() {
-    let bytes = lines(&[permission_request(3), stop_reason_response(9)]);
-    let (client, writer) = adopt_with_answers(bytes, 9, HashSet::from(["4".to_string()]));
-    let events = collect_until_exit(&client);
-
+fn verify_adopted_shutdown_and_session_client() {
+    let (events, writer, client) = replay(
+        lines(&[permission_request(3)]),
+        9,
+        HashSet::from(["4".to_string()]),
+    );
     assert!(matches!(
         &events[0],
         AcpClientEvent::Error(message) if message.contains("session/request_permission")
@@ -291,15 +255,15 @@ fn unanswered_agent_request_still_shuts_down_when_other_ids_were_answered() {
     assert_eq!(writer.written(), b"SHUTDOWN\n".to_vec());
     assert!(!client.prompt_in_flight());
     assert!(client.host_exited());
-}
 
-#[test]
-fn agent_request_writes_shutdown_interrupts_the_turn_and_stops_reading() {
-    let request = permission_request(3);
-    let trailing = session_update_line(&agent_message_chunk_params());
-    let (client, writer) = adopt_from(lines(&[request, trailing]), 9);
-    let events = collect_until_exit(&client);
-
+    let (events, writer, client) = replay(
+        lines(&[
+            permission_request(3),
+            session_update_line(&agent_message_chunk_params()),
+        ]),
+        9,
+        HashSet::new(),
+    );
     assert_eq!(events.len(), 3);
     assert!(matches!(
         &events[0],
@@ -314,33 +278,28 @@ fn agent_request_writes_shutdown_interrupts_the_turn_and_stops_reading() {
     assert_eq!(writer.written(), b"SHUTDOWN\n".to_vec());
     assert!(!client.prompt_in_flight());
     assert!(client.host_exited());
-}
 
-#[test]
-fn adopted_client_never_writes_anything_but_shutdown() {
     let bytes = lines(&[
         session_update_line(&agent_message_chunk_params()),
         stop_reason_response(9),
     ]);
-    let (mut client, writer) = adopt_from(bytes, 9);
-    collect_until_exit(&client);
+    let (mut client, writer) = adopt_with_answers(bytes, 9, HashSet::new());
+    while let Some(event) = client.wait_event(WAIT) {
+        if matches!(event, AcpClientEvent::Exited) {
+            break;
+        }
+    }
     assert!(writer.written().is_empty());
-
     client.shutdown();
-
     assert_eq!(writer.written(), b"SHUTDOWN\n".to_vec());
     assert!(client.host_exited());
-}
 
-#[test]
-fn shutdown_reaches_the_shim_socket_as_a_single_shutdown_line() {
     let (web_end, shim_end) = UnixStream::pair().expect("socket pair");
     shim_end.set_read_timeout(Some(WAIT)).expect("read timeout");
     let mut shim_writer = shim_end.try_clone().expect("clone shim end");
     shim_writer
         .write_all(&lines(&[stop_reason_response(9)]))
         .expect("shim writes turn end");
-
     let reader = web_end.try_clone().expect("clone web end");
     let mut client = AcpAdoptedClient::adopt(
         Box::new(reader),
@@ -354,18 +313,13 @@ fn shutdown_reaches_the_shim_socket_as_a_single_shutdown_line() {
         client.wait_event(WAIT),
         Some(AcpClientEvent::RequestFinished { id: 9, .. })
     ));
-
     client.shutdown();
-
     let mut received = String::new();
     BufReader::new(shim_end)
         .read_line(&mut received)
         .expect("shim reads shutdown");
     assert_eq!(received, "SHUTDOWN\n");
-}
 
-#[test]
-fn session_client_adopted_arm_refuses_new_prompts_and_shuts_down() {
     let writer = RecordingWriter::default();
     let client = AcpAdoptedClient::adopt(
         Box::new(Cursor::new(Vec::new())),
@@ -376,7 +330,6 @@ fn session_client_adopted_arm_refuses_new_prompts_and_shuts_down() {
         HashSet::new(),
     );
     let mut session = SessionClient::AcpAdopted(client);
-
     assert_eq!(session.session_id(), "session-1");
     assert_eq!(session.child_pid(), Some(4242));
     assert!(session
@@ -386,9 +339,13 @@ fn session_client_adopted_arm_refuses_new_prompts_and_shuts_down() {
     assert!(session
         .respond_client_request(&json!(1), json!({}))
         .is_err());
-
     session.shutdown();
-
     assert_eq!(writer.written(), b"SHUTDOWN\n".to_vec());
     assert!(session.host_exited());
+}
+
+#[test]
+fn adopted_client_replay_shutdown_and_session_boundary() {
+    verify_adopted_replay_and_turn_end();
+    verify_adopted_shutdown_and_session_client();
 }
