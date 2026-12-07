@@ -65,7 +65,7 @@ scanning (`scripts/health-check` keeps that).
       vitest
 - [x] B2. Header dot + CSS + vitest + `web:build` (dist)
 - [x] C. Docs: web-cockpit.md section; budget table cross-ref
-- [ ] Gate: workspace clippy `--all-targets --all-features`, workspace nextest
+- [x] Gate: workspace clippy `--all-targets --all-features`, workspace nextest
       (`env -u RUST_LOG`), web:check, web:lint, web:test, web:build, web:smoke
 
 ## Validation
@@ -86,3 +86,7 @@ scanning (`scripts/health-check` keeps that).
   testing-library/no-node-access lint errors and bumped the styleSources BASELINE
   ledger for the +2 selectors): full web:test 2215 pass, web:check/lint/sg clean,
   App.tsx 971 lines.
+- Gate 2026-12-07: workspace clippy --all-targets --all-features -D warnings
+  clean; workspace nextest (env -u RUST_LOG) 3722/3722; web:test 2215 pass;
+  web:check/lint/sg clean; web:smoke 175 pass + 2 attachment-transport load
+  flakes (2/2 on rerun). Screenshots of the dot and the Health section look right.
