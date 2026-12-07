@@ -52,29 +52,34 @@ async function goToModelStep() {
   return screen.findByTestId("new-task-model-page");
 }
 
+function fillTitle(title = "Fix login") {
+  fireEvent.input(screen.getByLabelText("Title"), { target: { value: title } });
+}
+
+async function submitFromModelStep() {
+  fireEvent.submit(taskForm());
+  await waitFor(() => expect(api.startTask).toHaveBeenCalled());
+}
+
 beforeEach(() => {
-   localStorage.clear();
-   resetNewTaskDraftTitle();
+  localStorage.clear();
+  resetNewTaskDraftTitle();
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe("NewTaskSheet", () => {
-  it("exposes data-testid new-task-sheet", () => {
+  it("opens with expected shell affordances and dialog semantics", () => {
     render(<NewTaskSheet repos={repos} />);
     expect(screen.getByTestId("new-task-sheet")).toHaveAttribute("id", "new-task-sheet");
-  });
-
-  it("moves focus onto the dialog when opened", () => {
-    render(<NewTaskSheet repos={repos} />);
     expect(screen.getByTestId("new-task-sheet")).toHaveFocus();
-  });
-
-  it("hints the go key on the title input", () => {
-    render(<NewTaskSheet repos={repos} />);
     expect(screen.getByLabelText("Title")).toHaveAttribute("enterkeyhint", "go");
+    expect(screen.getByRole("dialog", { name: "New task" })).toHaveAttribute("aria-modal", "true");
   });
 
-  it("scrolls the sheet card internally when content exceeds the band", () => {
+  it("uses fullscreen layer scrolling and keeps model extras outside the list (#1004)", () => {
     expect(newTaskSheetSource).toMatch(/FullscreenLayer/);
     expect(newTaskSheetSource).not.toMatch(/--app-height|--app-top/);
     expect(stylesSource).toMatch(/\.sheet-card\s*\{[^}]*overflow-y:\s*auto/);
@@ -86,9 +91,6 @@ describe("NewTaskSheet", () => {
       /height:\s*var\(--app-height,\s*var\(--app-band-height,\s*100dvh\)\)/,
     );
     expect(layerCss).not.toMatch(/bottom:\s*max/);
-  });
-
-  it("keeps Effort and Fast outside the scrolling model list on the model step (#1004)", () => {
     expect(newTaskSheetSource).toMatch(/is-model-step/);
     const modelStep = stylesSource.match(/\.sheet-card\.is-model-step\s*\{([^}]*)\}/)?.[1] ?? "";
     const modelList =
@@ -120,55 +122,45 @@ describe("NewTaskSheet", () => {
     expect(newTaskSheetSource).not.toMatch(/<select id="new-task-agent"/);
   });
 
-  it("submits the selected pi agent", async () => {
-    stubCatalog();
-    const spy = vi.spyOn(api, "startTask").mockResolvedValue({ ok: true, response: {} });
-    render(<NewTaskSheet repos={repos} orchestrationChat />);
-    fireEvent.input(screen.getByLabelText("Title"), {
-      target: { value: "Fix login" },
-    });
-    fireEvent.click(screen.getByRole("radio", { name: "Pi" }));
-    await goToModelStep();
-    fireEvent.submit(taskForm());
-    await waitFor(() => expect(spy).toHaveBeenCalled());
-    expect(spy.mock.calls[0][0].agent).toBe("pi");
-    expect(spy.mock.calls[0][0].orchestration_chat).toBe(true);
-    vi.unstubAllGlobals();
-  });
-
-  it("omits orchestration_chat when the preference is explicitly off", async () => {
-    stubCatalog();
-    const spy = vi.spyOn(api, "startTask").mockResolvedValue({ ok: true, response: {} });
-    render(<NewTaskSheet repos={repos} orchestrationChat={false} />);
-    fireEvent.input(screen.getByLabelText("Title"), {
-      target: { value: "Fix login" },
-    });
-    await goToModelStep();
-    fireEvent.submit(taskForm());
-    await waitFor(() => expect(spy).toHaveBeenCalled());
-    expect(spy.mock.calls[0][0].orchestration_chat).toBeUndefined();
-    vi.unstubAllGlobals();
-  });
+  it.each([
+    ["pi agent", "Pi", true, { agent: "pi", orchestration_chat: true }],
+    ["orchestration off", undefined, false, { orchestration_chat: undefined }],
+  ] as const)(
+    "submits with %s",
+    async (_label, agentLabel, orchestrationChat, expectedFields) => {
+      stubCatalog();
+      const spy = vi.spyOn(api, "startTask").mockResolvedValue({ ok: true, response: {} });
+      render(<NewTaskSheet repos={repos} orchestrationChat={orchestrationChat} />);
+      fillTitle();
+      if (agentLabel) {
+        fireEvent.click(screen.getByRole("radio", { name: agentLabel }));
+      }
+      await goToModelStep();
+      fireEvent.submit(taskForm());
+      await waitFor(() => expect(spy).toHaveBeenCalled());
+      for (const [key, value] of Object.entries(expectedFields)) {
+        expect(spy.mock.calls[0][0][key as keyof typeof expectedFields]).toBe(value);
+      }
+    },
+  );
 
   it("moves to a model page listing what the chosen harness advertises", async () => {
     stubCatalog();
     render(<NewTaskSheet repos={repos} />);
-    fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Fix login" } });
+    fillTitle();
     fireEvent.click(screen.getByRole("radio", { name: "Codex" }));
 
     expect(screen.queryByTestId("new-task-model-page")).not.toBeInTheDocument();
     await goToModelStep();
 
     expect(await screen.findByRole("radio", { name: /GPT-5.6-Sol \(high\)/ })).toBeInTheDocument();
-    const fetchMock = vi.mocked(globalThis.fetch);
-    expect(fetchMock.mock.calls[0]?.[0]).toContain("agent=codex");
-    vi.unstubAllGlobals();
+    expect(String(vi.mocked(globalThis.fetch).mock.calls[0]?.[0])).toContain("agent=codex");
   });
 
   it("#1612 keeps the sheet at least as tall as the task step on the model step", async () => {
     stubCatalog();
     render(<NewTaskSheet repos={repos} />);
-    fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Fix login" } });
+    fillTitle();
     Object.defineProperty(taskForm(), "offsetHeight", { configurable: true, value: 412 });
 
     await goToModelStep();
@@ -176,118 +168,102 @@ describe("NewTaskSheet", () => {
     expect(taskForm().style.minHeight).toBe("412px");
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(taskForm().style.minHeight).toBe("");
-    vi.unstubAllGlobals();
   });
 
-  it("starts on the harness default and submits the picked model", async () => {
-    stubCatalog();
-    const spy = vi.spyOn(api, "startTask").mockResolvedValue({ ok: true, response: {} });
-    render(<NewTaskSheet repos={repos} />);
-    fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Fix login" } });
-    fireEvent.click(screen.getByRole("radio", { name: "Codex" }));
-    await goToModelStep();
-
-    const preselected = await screen.findByRole("radio", { name: /GPT-5.6-Sol \(low\)/ });
-    expect(preselected).toHaveAttribute("aria-checked", "true");
-
-    fireEvent.click(screen.getByRole("radio", { name: /GPT-5.6-Sol \(high\)/ }));
-    fireEvent.submit(taskForm());
-    await waitFor(() => expect(spy).toHaveBeenCalled());
-    expect(spy.mock.calls[0][0].model).toBe("gpt-5.6-sol[high]");
-    vi.unstubAllGlobals();
-  });
-
-  it("shows the harness reasoning level and sends it with the model", async () => {
-    stubCatalog(CATALOG_WITH_REASONING);
-    const spy = vi.spyOn(api, "startTask").mockResolvedValue({ ok: true, response: {} });
-    render(<NewTaskSheet repos={repos} />);
-    fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Fix login" } });
-    fireEvent.click(screen.getByRole("radio", { name: "Claude" }));
-    await goToModelStep();
-
-    const level = await screen.findByRole("radio", { name: "High" });
-    expect(level).toHaveAttribute("aria-checked", "true");
-
-    fireEvent.click(screen.getByRole("radio", { name: "Low" }));
-    fireEvent.submit(taskForm());
-    await waitFor(() => expect(spy).toHaveBeenCalled());
-    expect(spy.mock.calls[0][0].model).toBe("opus|effort=low");
-    vi.unstubAllGlobals();
-  });
-
-  it("keeps the reasoning level when the model changes", async () => {
-    stubCatalog(CATALOG_WITH_REASONING);
-    const spy = vi.spyOn(api, "startTask").mockResolvedValue({ ok: true, response: {} });
-    render(<NewTaskSheet repos={repos} />);
-    fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Fix login" } });
-    fireEvent.click(screen.getByRole("radio", { name: "Claude" }));
-    await goToModelStep();
-
-    fireEvent.click(await screen.findByRole("radio", { name: "Low" }));
-    fireEvent.click(screen.getByRole("radio", { name: "Haiku" }));
-    fireEvent.submit(taskForm());
-    await waitFor(() => expect(spy).toHaveBeenCalled());
-    expect(spy.mock.calls[0][0].model).toBe("haiku|effort=low");
-    vi.unstubAllGlobals();
-  });
+  it.each([
+    [
+      "harness default and submits the picked model",
+      CATALOG,
+      "Codex",
+      async () => {
+        const preselected = await screen.findByRole("radio", { name: /GPT-5.6-Sol \(low\)/ });
+        expect(preselected).toHaveAttribute("aria-checked", "true");
+        fireEvent.click(screen.getByRole("radio", { name: /GPT-5.6-Sol \(high\)/ }));
+      },
+      "gpt-5.6-sol[high]",
+    ],
+    [
+      "harness reasoning level and sends it with the model",
+      CATALOG_WITH_REASONING,
+      "Claude",
+      async () => {
+        expect(await screen.findByRole("radio", { name: "High" })).toHaveAttribute(
+          "aria-checked",
+          "true",
+        );
+        fireEvent.click(screen.getByRole("radio", { name: "Low" }));
+      },
+      "opus|effort=low",
+    ],
+    [
+      "reasoning level when the model changes",
+      CATALOG_WITH_REASONING,
+      "Claude",
+      async () => {
+        fireEvent.click(await screen.findByRole("radio", { name: "Low" }));
+        fireEvent.click(screen.getByRole("radio", { name: "Haiku" }));
+      },
+      "haiku|effort=low",
+    ],
+    [
+      "pipe-form Cursor session_model with Fast off by default (#979)",
+      {
+        models: [
+          { id: "auto", label: "Auto" },
+          { id: "composer-2.5", label: "Composer 2.5", hasFast: true },
+          { id: "grok-4.6", label: "Grok 4.6", efforts: ["high"], hasFast: true },
+        ],
+        default: "cursor-grok-4.6-high",
+      },
+      "Cursor",
+      async () => {
+        fireEvent.click(await screen.findByRole("radio", { name: "On" }));
+      },
+      "grok-4.6|effort=high|fast=true",
+    ],
+    [
+      "lets Cursor Grok effort be chosen before Start (#1004)",
+      {
+        models: [
+          { id: "auto", label: "Auto" },
+          {
+            id: "grok-4.6",
+            label: "Grok 4.6",
+            efforts: ["low", "medium", "high", "xhigh"],
+            hasFast: true,
+          },
+        ],
+        default: "cursor-grok-4.6-high",
+      },
+      "Cursor",
+      async () => {
+        expect(await screen.findByTestId("model-effort")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("radio", { name: "Low" }));
+      },
+      "grok-4.6|effort=low|fast=false",
+    ],
+  ] as const)(
+    "%s",
+    async (_label, catalog, agent, beforeSubmit, expectedModel) => {
+      stubCatalog(catalog);
+      const spy = vi.spyOn(api, "startTask").mockResolvedValue({ ok: true, response: {} });
+      render(<NewTaskSheet repos={repos} />);
+      fillTitle();
+      fireEvent.click(screen.getByRole("radio", { name: agent }));
+      await goToModelStep();
+      await beforeSubmit();
+      await submitFromModelStep();
+      expect(spy.mock.calls[0][0].model).toBe(expectedModel);
+    },
+  );
 
   it("offers no reasoning row for a harness that has none", async () => {
     stubCatalog();
     render(<NewTaskSheet repos={repos} />);
-    fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Fix login" } });
+    fillTitle();
     await goToModelStep();
     await screen.findByRole("radio", { name: /GPT-5.6-Sol \(low\)/ });
     expect(screen.queryByTestId("model-reasoning")).not.toBeInTheDocument();
-    vi.unstubAllGlobals();
-  });
-
-  it("submits pipe-form Cursor session_model with Fast off by default (#979)", async () => {
-    stubCatalog({
-      models: [
-        { id: "auto", label: "Auto" },
-        { id: "composer-2.5", label: "Composer 2.5", hasFast: true },
-        { id: "grok-4.6", label: "Grok 4.6", efforts: ["high"], hasFast: true },
-      ],
-      default: "cursor-grok-4.6-high",
-    });
-    const spy = vi.spyOn(api, "startTask").mockResolvedValue({ ok: true, response: {} });
-    render(<NewTaskSheet repos={repos} />);
-    fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Fix login" } });
-    fireEvent.click(screen.getByRole("radio", { name: "Cursor" }));
-    await goToModelStep();
-
-    fireEvent.click(await screen.findByRole("radio", { name: "On" }));
-    fireEvent.submit(taskForm());
-    await waitFor(() => expect(spy).toHaveBeenCalled());
-    expect(spy.mock.calls[0][0].model).toBe("grok-4.6|effort=high|fast=true");
-    vi.unstubAllGlobals();
-  });
-
-  it("lets Cursor Grok effort be chosen before Start (#1004)", async () => {
-    stubCatalog({
-      models: [
-        { id: "auto", label: "Auto" },
-        {
-          id: "grok-4.6",
-          label: "Grok 4.6",
-          efforts: ["low", "medium", "high", "xhigh"],
-          hasFast: true,
-        },
-      ],
-      default: "cursor-grok-4.6-high",
-    });
-    const spy = vi.spyOn(api, "startTask").mockResolvedValue({ ok: true, response: {} });
-    render(<NewTaskSheet repos={repos} />);
-    fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Fix login" } });
-    fireEvent.click(screen.getByRole("radio", { name: "Cursor" }));
-    await goToModelStep();
-
-    expect(await screen.findByTestId("model-effort")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("radio", { name: "Low" }));
-    fireEvent.submit(taskForm());
-    await waitFor(() => expect(spy).toHaveBeenCalled());
-    expect(spy.mock.calls[0][0].model).toBe("grok-4.6|effort=low|fast=false");
-    vi.unstubAllGlobals();
   });
 
   it("shows why a harness could not be read instead of an empty list", async () => {
@@ -297,41 +273,37 @@ describe("NewTaskSheet", () => {
       error: "codex-acp is not installed — npm install -g @agentclientprotocol/codex-acp",
     });
     render(<NewTaskSheet repos={repos} />);
-    fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Fix login" } });
+    fillTitle();
     fireEvent.click(screen.getByRole("radio", { name: "Codex" }));
     await goToModelStep();
 
     expect(await screen.findByTestId("model-catalog-error")).toHaveTextContent(
       "codex-acp is not installed",
     );
-    vi.unstubAllGlobals();
   });
 
   it("Back returns to the task page without starting anything", async () => {
     stubCatalog();
     const spy = vi.spyOn(api, "startTask");
     render(<NewTaskSheet repos={repos} />);
-    fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Fix login" } });
+    fillTitle();
     await goToModelStep();
 
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(screen.getByLabelText("Title")).toHaveValue("Fix login");
     expect(screen.queryByTestId("new-task-model-page")).not.toBeInTheDocument();
     expect(spy).not.toHaveBeenCalled();
-    vi.unstubAllGlobals();
   });
 
   it("sends no model when the harness advertises none", async () => {
     stubCatalog({ models: [], default: "" });
     const spy = vi.spyOn(api, "startTask").mockResolvedValue({ ok: true, response: {} });
     render(<NewTaskSheet repos={repos} />);
-    fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Fix login" } });
+    fillTitle();
     fireEvent.click(screen.getByRole("radio", { name: "Claude" }));
     await goToModelStep();
-    fireEvent.submit(taskForm());
-    await waitFor(() => expect(spy).toHaveBeenCalled());
+    await submitFromModelStep();
     expect(spy.mock.calls[0][0].model).toBeUndefined();
-    vi.unstubAllGlobals();
   });
 
   it("preselects the matching repo for the selected project", () => {
@@ -384,23 +356,14 @@ describe("NewTaskSheet", () => {
     expect(card.style.transform).toBe("");
     act(() => queued.forEach((cb) => cb(0)));
     expect(card.style.transform).toBe("translateY(30px)");
-    vi.unstubAllGlobals();
   });
 
-  it("rejects an empty title locally without calling the API", () => {
-    const spy = vi.spyOn(api, "startTask");
-    render(<NewTaskSheet repos={repos} />);
-    fireEvent.submit(screen.getByRole("form", { name: "New task" }));
-    expect(screen.getByText("Add a title")).toBeInTheDocument();
-    expect(spy).not.toHaveBeenCalled();
-  });
-
-  it("clears the empty-title error once a title is typed", () => {
+  it("rejects an empty title locally without calling the API and clears the error once typed", () => {
     const spy = vi.spyOn(api, "startTask");
     render(<NewTaskSheet repos={repos} />);
     fireEvent.submit(taskForm());
     expect(screen.getByText("Add a title")).toBeInTheDocument();
-    fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Fix login" } });
+    fillTitle();
     expect(screen.queryByText("Add a title")).not.toBeInTheDocument();
     expect(spy).not.toHaveBeenCalled();
   });
@@ -411,13 +374,10 @@ describe("NewTaskSheet", () => {
     const { rerender } = render(<NewTaskSheet repos={[]} />);
 
     rerender(<NewTaskSheet repos={repos} />);
-    fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Late repos" } });
+    fillTitle("Late repos");
     await goToModelStep();
-    fireEvent.submit(taskForm());
-
-    await waitFor(() => expect(spy).toHaveBeenCalled());
+    await submitFromModelStep();
     expect(spy.mock.calls[0][0].repo).toBe("web");
-    vi.unstubAllGlobals();
   });
 
   it("#855 does not navigate when Start succeeds after the sheet unmounts", async () => {
@@ -444,7 +404,7 @@ describe("NewTaskSheet", () => {
         onClose={onClose}
       />,
     );
-    fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Fix login" } });
+    fillTitle();
     await goToModelStep();
     fireEvent.submit(taskForm());
     unmount();
@@ -452,33 +412,18 @@ describe("NewTaskSheet", () => {
     await waitFor(() => expect(onCockpit).toHaveBeenCalledWith(cockpit));
     expect(onOpenTask).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
-    vi.unstubAllGlobals();
   });
 
-  it("#855 still opens the task after StrictMode remounts the sheet", async () => {
+  it.each([
+    ["after StrictMode remount", true],
+    ["on successful start", false],
+  ] as const)("#855 opens the new task route %s", async (_label, strict) => {
     vi.spyOn(api, "startTask").mockResolvedValue({ ok: true, response: {} });
     const onOpenTask = vi.fn();
     const onClose = vi.fn();
-    render(
-      <StrictMode>
-        <NewTaskSheet repos={repos} onOpenTask={onOpenTask} onClose={onClose} />
-      </StrictMode>,
-    );
-    fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Fix Login" } });
-    await goToModelStep();
-    fireEvent.submit(taskForm());
-    await waitFor(() => expect(onOpenTask).toHaveBeenCalledWith("web/fix-login"));
-    expect(onClose).toHaveBeenCalledOnce();
-  });
-
-  it("opens the new task route on successful start", async () => {
-    vi.spyOn(api, "startTask").mockResolvedValue({ ok: true, response: {} });
-    const onOpenTask = vi.fn();
-    const onClose = vi.fn();
-    render(<NewTaskSheet repos={repos} onOpenTask={onOpenTask} onClose={onClose} />);
-    fireEvent.input(screen.getByLabelText("Title"), {
-      target: { value: "Fix Login" },
-    });
+    const sheet = <NewTaskSheet repos={repos} onOpenTask={onOpenTask} onClose={onClose} />;
+    render(strict ? <StrictMode>{sheet}</StrictMode> : sheet);
+    fillTitle("Fix Login");
     await goToModelStep();
     fireEvent.submit(taskForm());
     await waitFor(() => expect(onOpenTask).toHaveBeenCalledWith("web/fix-login"));
@@ -496,12 +441,9 @@ describe("NewTaskSheet", () => {
     const onCockpit = vi.fn();
     const onClose = vi.fn();
     render(<NewTaskSheet repos={repos} onCockpit={onCockpit} onClose={onClose} />);
-    fireEvent.input(screen.getByLabelText("Title"), {
-      target: { value: "Fix login" },
-    });
+    fillTitle();
     await goToModelStep();
-    fireEvent.submit(taskForm());
-    await waitFor(() => expect(spy).toHaveBeenCalledOnce());
+    await submitFromModelStep();
     const arg = spy.mock.calls[0][0];
     expect(arg.title).toBe("Fix login");
     expect(arg.request_id).toEqual(expect.any(String));
@@ -510,33 +452,23 @@ describe("NewTaskSheet", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
-  it("renders a server error and keeps the sheet open", async () => {
-    vi.spyOn(api, "startTask").mockResolvedValue({
+  it.each([
+    ["Repo busy", vi.fn().mockResolvedValue({
       ok: false,
       response: { error: "Repo busy" },
       error: new api.ApiError("http", "Repo busy", 500),
-    });
+    })],
+    ["network", vi.fn().mockRejectedValue(new Error("network"))],
+  ] as const)("renders a %s error and keeps the sheet open", async (message, mock) => {
+    vi.spyOn(api, "startTask").mockImplementation(mock);
     const onClose = vi.fn();
     render(<NewTaskSheet repos={repos} onClose={onClose} />);
-    fireEvent.input(screen.getByLabelText("Title"), {
-      target: { value: "x" },
-    });
+    fillTitle("x");
     await goToModelStep();
     fireEvent.submit(taskForm());
-    expect(await screen.findByText("Repo busy")).toBeInTheDocument();
-    expect(onClose).not.toHaveBeenCalled();
-  });
-
-  it("renders a network error and keeps the sheet open", async () => {
-    vi.spyOn(api, "startTask").mockRejectedValue(new Error("network"));
-    const onClose = vi.fn();
-    render(<NewTaskSheet repos={repos} onClose={onClose} />);
-    fireEvent.input(screen.getByLabelText("Title"), {
-      target: { value: "x" },
-    });
-    await goToModelStep();
-    fireEvent.submit(taskForm());
-    expect(await screen.findByText("Action failed — network error")).toBeInTheDocument();
+    const expected =
+      message === "network" ? "Action failed — network error" : "Repo busy";
+    expect(await screen.findByText(expected)).toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
   });
 
@@ -556,23 +488,12 @@ describe("NewTaskSheet", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("labels the dialog with a title that actually exists", () => {
-    render(<NewTaskSheet repos={repos} />);
-    expect(screen.getByRole("dialog", { name: "New task" })).toHaveAttribute("aria-modal", "true");
-  });
-
-  it("keeps the agent picker a single tab stop", () => {
-    localStorage.clear();
+  it("keeps the agent picker a single tab stop and moves selection with arrow keys", () => {
     render(<NewTaskSheet repos={repos} />);
     expect(screen.getByRole("radio", { name: "Codex" })).toHaveAttribute("tabindex", "0");
     expect(screen.getByRole("radio", { name: "Claude" })).toHaveAttribute("tabindex", "-1");
     expect(screen.getByRole("radio", { name: "Cursor" })).toHaveAttribute("tabindex", "-1");
     expect(screen.getByRole("radio", { name: "Pi" })).toHaveAttribute("tabindex", "-1");
-  });
-
-  it("moves selection and focus with arrow keys", () => {
-    localStorage.clear();
-    render(<NewTaskSheet repos={repos} />);
     fireEvent.keyDown(screen.getByRole("radio", { name: "Codex" }), { key: "ArrowRight" });
     expect(screen.getByRole("radio", { name: "Claude" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("radio", { name: "Claude" })).toHaveFocus();
@@ -598,15 +519,14 @@ describe("NewTaskSheet", () => {
   it("#1630 keeps a typed title when the sheet is dismissed, and clears it after a successful start", async () => {
     vi.spyOn(api, "startTask").mockResolvedValue({ ok: true, response: {} });
     const { unmount } = render(<NewTaskSheet repos={repos} />);
-    fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Draft me" } });
+    fillTitle("Draft me");
     unmount();
 
     const view = render(<NewTaskSheet repos={repos} />);
     expect(screen.getByLabelText("Title")).toHaveValue("Draft me");
 
     await goToModelStep();
-    fireEvent.submit(taskForm());
-    await waitFor(() => expect(api.startTask).toHaveBeenCalled());
+    await submitFromModelStep();
     view.unmount();
 
     render(<NewTaskSheet repos={repos} />);
@@ -620,7 +540,7 @@ describe("NewTaskSheet", () => {
     });
     vi.spyOn(api, "startTask").mockReturnValue(pending as never);
     render(<NewTaskSheet repos={repos} />);
-    fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Draft me" } });
+    fillTitle("Draft me");
     await goToModelStep();
     fireEvent.submit(taskForm());
 
@@ -637,25 +557,42 @@ describe("NewTaskSheet", () => {
 describe("NewTaskSheet remembered defaults", () => {
   afterEach(() => localStorage.clear());
 
-  it("restores the last-used agent and repo", () => {
-    localStorage.setItem("ajax.newTask.agent", "cursor");
-    localStorage.setItem("ajax.newTask.repo", "api");
-    render(<NewTaskSheet repos={repos} />);
-    expect(screen.getByRole("radio", { name: "Cursor" })).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByLabelText("Repository")).toHaveValue("api");
-  });
-
-  it("prefers the selected project over the remembered repo", () => {
-    localStorage.setItem("ajax.newTask.repo", "web");
-    render(<NewTaskSheet repos={repos} selectedProject="api" />);
-    expect(screen.getByLabelText("Repository")).toHaveValue("api");
+  it.each([
+    [
+      "restores the last-used agent and repo",
+      { agent: "cursor", repo: "api" },
+      undefined,
+      { agent: "Cursor", repo: "api" },
+    ],
+    [
+      "prefers the selected project over the remembered repo",
+      { repo: "web" },
+      "api",
+      { agent: "Codex", repo: "api" },
+    ],
+    [
+      "ignores a remembered repo that is no longer configured",
+      { repo: "gone", agent: "not-an-agent" },
+      undefined,
+      { agent: "Codex", repo: "web" },
+    ],
+  ] as const)("%s", (_label, storage, selectedProject, expected) => {
+    for (const [key, value] of Object.entries(storage)) {
+      localStorage.setItem(`ajax.newTask.${key}`, value);
+    }
+    render(<NewTaskSheet repos={repos} selectedProject={selectedProject} />);
+    expect(screen.getByRole("radio", { name: expected.agent })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(screen.getByLabelText("Repository")).toHaveValue(expected.repo);
   });
 
   it("does not preselect a model remembered from another harness's chat", async () => {
     localStorage.setItem("ajax.web.session.model", "claude-opus-5-5");
     stubCatalog();
     render(<NewTaskSheet repos={repos} />);
-    fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Fix login" } });
+    fillTitle();
     fireEvent.click(screen.getByRole("radio", { name: "Codex" }));
     await goToModelStep();
 
@@ -666,23 +603,12 @@ describe("NewTaskSheet remembered defaults", () => {
     expect(
       screen.queryByRole("radio", { name: /claude-opus-5-5/, checked: true }),
     ).toBeNull();
-    vi.unstubAllGlobals();
-  });
-
-  it("ignores a remembered repo that is no longer configured", () => {
-    localStorage.setItem("ajax.newTask.repo", "gone");
-    localStorage.setItem("ajax.newTask.agent", "not-an-agent");
-    render(<NewTaskSheet repos={repos} />);
-    expect(screen.getByLabelText("Repository")).toHaveValue("web");
-    expect(screen.getByRole("radio", { name: "Codex" })).toHaveAttribute("aria-checked", "true");
   });
 
   it("remembers the agent and repo after a successful start", async () => {
     vi.spyOn(api, "startTask").mockResolvedValue({ ok: true, response: {} });
     render(<NewTaskSheet repos={repos} />);
-    fireEvent.input(screen.getByLabelText("Title"), {
-      target: { value: "Fix login" },
-    });
+    fillTitle();
     fireEvent.click(screen.getByRole("radio", { name: "Pi" }));
     await goToModelStep();
     fireEvent.submit(taskForm());
@@ -698,9 +624,7 @@ describe("NewTaskSheet remembered defaults", () => {
     });
     const spy = vi.spyOn(api, "startTask").mockReturnValue(pending as never);
     render(<NewTaskSheet repos={repos} />);
-    fireEvent.input(screen.getByLabelText("Title"), {
-      target: { value: "Chaos duplicate" },
-    });
+    fillTitle("Chaos duplicate");
     await goToModelStep();
     const form = taskForm();
     fireEvent.submit(form);
