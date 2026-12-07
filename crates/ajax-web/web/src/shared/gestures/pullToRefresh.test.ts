@@ -13,23 +13,18 @@ describe("pull-to-refresh gesture", () => {
     expect(pullStart(12).active).toBe(false);
   });
 
-  it("applies rubber-band resistance and caps the distance", () => {
-    const state = pullMove(pullStart(0), 100);
-    expect(state.distance).toBeGreaterThan(0);
-    expect(state.distance).toBeLessThan(100);
+  it("applies rubber-band resistance, caps distance, arms past threshold, and ignores upward drag", () => {
+    const resisted = pullMove(pullStart(0), 100);
+    expect(resisted.distance).toBeGreaterThan(0);
+    expect(resisted.distance).toBeLessThan(100);
     expect(pullMove(pullStart(0), 1000).distance).toBe(PULL_MAX);
-  });
-
-  it("arms once the resisted distance passes the threshold", () => {
     expect(pullMove(pullStart(0), 40).armed).toBe(false);
-    expect(pullMove(pullStart(0), 1000).armed).toBe(true);
-    expect(pullMove(pullStart(0), 1000).distance).toBeGreaterThanOrEqual(PULL_THRESHOLD);
-  });
-
-  it("ignores upward movement and never arms", () => {
-    const state = pullMove(pullStart(0), -50);
-    expect(state.distance).toBe(0);
-    expect(state.armed).toBe(false);
+    const armed = pullMove(pullStart(0), 1000);
+    expect(armed.armed).toBe(true);
+    expect(armed.distance).toBeGreaterThanOrEqual(PULL_THRESHOLD);
+    const upward = pullMove(pullStart(0), -50);
+    expect(upward.distance).toBe(0);
+    expect(upward.armed).toBe(false);
   });
 
   it("triggers on release only when armed", () => {
