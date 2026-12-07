@@ -40,6 +40,7 @@ use crate::adapters::http::{
 mod bridge;
 mod headless;
 mod operation_outcomes;
+mod operator_input;
 mod shutdown;
 mod state;
 mod state_query;
@@ -51,8 +52,9 @@ use task_routes::{
 };
 
 pub use bridge::{ActionFailure, RuntimeBridge};
+pub use operator_input::operator_input_sink;
+pub use state::WebAppState;
 use state::TLS_HANDSHAKE_TIMEOUT;
-pub use state::{operator_input_sink, WebAppState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApiAccess {

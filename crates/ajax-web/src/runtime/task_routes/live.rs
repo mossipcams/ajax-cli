@@ -2,7 +2,8 @@ use crate::runtime::bridge::{
     handle_action_request, operation_error_response, operation_success_response, ActionFailure,
     MobileActionRequest, RuntimeBridge,
 };
-use crate::runtime::state::{operator_input_sink, GateRejection, WebAppState};
+use crate::runtime::operator_input_sink;
+use crate::runtime::state::{GateRejection, WebAppState};
 use crate::slices::operate::{format_operate_error, operate_error_code};
 use crate::slices::web_session::{deliver_remediation, PersistSessionModel, TaskSessionDirectory};
 use crate::{
@@ -531,9 +532,11 @@ where
     tokio::task::spawn_blocking(move || {
         let _flight = state.refresh_flight.blocking_lock();
         let _lane = state.control_lane.blocking_lock();
-        let mut guard = state.shared();
-        let shared = &mut *guard;
-        let Some(task) = shared.context.registry.get_task_mut(&TaskId::new(handle)) else {
+        let (mut context, mut bridge, base_revision) = {
+            let guard = state.shared();
+            (guard.context.clone(), guard.bridge.clone(), guard.revision)
+        };
+        let Some(task) = context.registry.get_task_mut(&TaskId::new(handle)) else {
             return Ok(());
         };
         if task.selected_agent != target {
@@ -541,9 +544,13 @@ where
         }
         task.selected_agent = previous.0;
         task.set_session_model(previous.1.as_deref());
-        let persisted = shared.bridge.persist_registry_snapshot(&mut shared.context);
-        guard.revision = guard.revision.saturating_add(1);
-        guard.cockpit_cache = None;
+        let persisted = bridge.persist_registry_snapshot(&mut context);
+        state
+            .adopt_after_durable_persist(base_revision, "harness rollback conflicted", |guard| {
+                guard.context = context;
+                guard.bridge = bridge;
+            })
+            .map_err(WebError::CommandFailed)?;
         persisted
     })
     .await

@@ -120,6 +120,122 @@ fn issue_1232_terminal_input_acknowledgment_runs_without_the_shared_state_lock()
     assert_eq!(state.shared().revision, revision + 1);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn issue_1773_commit_durable_persists_without_the_shared_state_lock() {
+    use crate::slices::web_session::SessionActivity;
+
+    let mut task = crate::test_support::fix_login_task();
+    task.set_skip_interactive_agent(true);
+    let context = crate::test_support::context_with_tasks(&["web"], vec![task]);
+    let bridge = TestBridge {
+        record_activity_failures: 1,
+        ..TestBridge::default()
+    };
+    let probe = Arc::clone(&bridge.persist_probe);
+    let state = WebAppState::new(
+        context,
+        OkRunner,
+        bridge,
+        scratch_dir("commit-durable-1773"),
+    );
+    let shared = Arc::clone(&state.shared);
+    let lock_was_free = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = Arc::clone(&lock_was_free);
+    *probe.lock().unwrap() = Some(Box::new(move || {
+        seen.store(shared.try_lock().is_ok(), Ordering::SeqCst);
+    }));
+    let revision = state.shared().revision;
+
+    state
+        .report_task_session_activity("web/fix-login", SessionActivity::TurnStarted)
+        .expect("activity report");
+
+    assert!(
+        lock_was_free.load(Ordering::SeqCst),
+        "the shared state lock must be free while the registry snapshot persists"
+    );
+    assert_eq!(state.shared().revision, revision + 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn issue_1773_record_task_activity_persists_without_the_shared_state_lock() {
+    use crate::slices::web_session::SessionActivity;
+
+    let mut task = crate::test_support::fix_login_task();
+    task.set_skip_interactive_agent(true);
+    let context = crate::test_support::context_with_tasks(&["web"], vec![task]);
+    let bridge = TestBridge::default();
+    let probe = Arc::clone(&bridge.persist_probe);
+    let state = WebAppState::new(
+        context,
+        OkRunner,
+        bridge,
+        scratch_dir("record-activity-1773"),
+    );
+    let shared = Arc::clone(&state.shared);
+    let lock_was_free = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = Arc::clone(&lock_was_free);
+    *probe.lock().unwrap() = Some(Box::new(move || {
+        seen.store(shared.try_lock().is_ok(), Ordering::SeqCst);
+    }));
+    let revision = state.shared().revision;
+
+    state
+        .report_task_session_activity("web/fix-login", SessionActivity::TurnStarted)
+        .expect("activity report");
+
+    assert!(
+        lock_was_free.load(Ordering::SeqCst),
+        "the shared state lock must be free while task activity persists"
+    );
+    assert_eq!(state.shared().revision, revision + 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn issue_1773_activity_persist_conflict_reloads_from_disk() {
+    use crate::slices::web_session::SessionActivity;
+
+    let mut task = crate::test_support::fix_login_task();
+    task.set_skip_interactive_agent(true);
+    let context = crate::test_support::context_with_tasks(&["web"], vec![task]);
+    let bridge = TestBridge {
+        disk_context: Arc::new(Mutex::new(Some(context.clone()))),
+        ..TestBridge::default()
+    };
+    let reload_calls = Arc::clone(&bridge.reload_calls);
+    let probe = Arc::clone(&bridge.persist_probe);
+    let state = super::WebAppState::new(
+        context,
+        OkRunner,
+        bridge,
+        scratch_dir("conflicting-activity-1773"),
+    );
+    let bumped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let lock_acquired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let acquired = Arc::clone(&lock_acquired);
+    let shared = Arc::clone(&state.shared);
+    *probe.lock().unwrap() = Some(Box::new(move || {
+        if bumped.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Ok(mut guard) = shared.try_lock() else {
+            return;
+        };
+        acquired.store(true, Ordering::SeqCst);
+        guard.revision = guard.revision.saturating_add(1);
+    }));
+
+    state
+        .report_task_session_activity("web/fix-login", SessionActivity::TurnStarted)
+        .expect("conflicting persist must reload from disk and succeed");
+
+    assert!(
+        lock_acquired.load(Ordering::SeqCst),
+        "the shared state lock must be free while the registry snapshot persists"
+    );
+    assert_eq!(reload_calls.load(Ordering::SeqCst), 1);
+}
+
 struct SwapRun {
     status: StatusCode,
     body: serde_json::Value,
