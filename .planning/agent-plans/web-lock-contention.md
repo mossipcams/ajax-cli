@@ -65,7 +65,7 @@ Issues: #1771 (actions wait on `refresh_flight`), #1772 (chat WS connect/livenes
 
 - Fix 1 also retargeted tests outside the listed set: `axum_operation_invalidates_cockpit_refresh_cache` (suite_2), the `start_blocked_refresh` helper in `refresh_lane_tests.rs`, and the new #1771 resume test. They now start their refresh through `refresh_cockpit_and_cache` (the tick path) and keep their assertions. The CLI tests now call `CliRuntimeBridge::refresh_cockpit` before rendering.
 - Fix 1 gate (2026-12-07): workspace clippy `-D warnings` clean; workspace nextest 3704/3711 at load ~45. All 7 failures passed on an isolated rerun (cursor login: 3/3 at load 16) and none touch the cockpit path. Run gates with `env -u AJAX_TIMING` while the stable plist sets it: the inherited env puts `ajax-timing:` on stderr and fails the live_cli/smoke tests.
-- Fix 1 leaves a 30s window after a server restart: the tick skips its first immediate run, so the cockpit shows the persisted SQLite state until the first tick lands.
+- The push tick now refreshes the cockpit immediately at startup instead of waiting one 30s period (test `push_tick_refreshes_at_startup_without_waiting_a_period`).
 
 - The original RCA said the cockpit cache is skipped "whenever any chat is live". Corrected: only while an activity report is pending or failed.
 - Fix 2 was added after confirming that web resume (`NoAttach`) runs no external commands, so it needs neither the probe result nor the #555 guarantee. It touches no pinned test contract.
