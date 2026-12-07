@@ -102,7 +102,8 @@ fn stop_reason_response(id: u64) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": "end_turn" } })
 }
 
-fn verify_adopted_replay_and_turn_end() {
+#[test]
+fn adopted_replay_maps_agent_message_chunk_to_session_update() {
     let params = agent_message_chunk_params();
     let live = session_update_event(
         serde_json::from_value::<SessionNotification>(params.clone())
@@ -120,7 +121,10 @@ fn verify_adopted_replay_and_turn_end() {
         )
     ));
     assert!(matches!(events[1], AcpClientEvent::Exited));
+}
 
+#[test]
+fn adopted_replay_maps_session_info_update_title() {
     let info_params = json!({
         "sessionId": "session-1",
         "update": { "sessionUpdate": "session_info_update", "title": "  Hello  " }
@@ -140,7 +144,10 @@ fn verify_adopted_replay_and_turn_end() {
         &events[0],
         AcpClientEvent::SessionInfoUpdated { title } if title.as_deref() == Some("Hello")
     ));
+}
 
+#[test]
+fn adopted_replay_maps_unknown_session_update() {
     let unknown_params =
         json!({ "sessionId": "session-1", "update": { "sessionUpdate": "no_such_kind" } });
     let (events, _, _) = replay(
@@ -152,7 +159,10 @@ fn verify_adopted_replay_and_turn_end() {
         &events[0],
         AcpClientEvent::UnknownSessionUpdate(value) if *value == unknown_params
     ));
+}
 
+#[test]
+fn adopted_replay_finishes_prompt_on_stop_reason() {
     let (events, _, client) = replay(lines(&[stop_reason_response(9)]), 9, HashSet::new());
     assert!(matches!(
         &events[0],
@@ -160,7 +170,10 @@ fn verify_adopted_replay_and_turn_end() {
             if result["stopReason"] == "end_turn"
     ));
     assert!(!client.prompt_in_flight());
+}
 
+#[test]
+fn adopted_replay_finishes_prompt_on_error() {
     let error = json!({
         "jsonrpc": "2.0",
         "id": 9,
@@ -173,18 +186,27 @@ fn verify_adopted_replay_and_turn_end() {
             if message == "rate limited"
     ));
     assert!(!client.prompt_in_flight());
+}
 
+#[test]
+fn adopted_empty_replay_exits_with_prompt_in_flight() {
     let (events, _, client) = replay(Vec::new(), 9, HashSet::new());
     assert!(matches!(events.as_slice(), [AcpClientEvent::Exited]));
     assert!(client.prompt_in_flight());
     assert!(client.host_exited());
+}
 
+#[test]
+fn adopted_replay_uses_prompt_request_id_on_unmatched_response() {
     let (events, _, _) = replay(lines(&[stop_reason_response(3)]), 9, HashSet::new());
     assert!(matches!(
         &events[0],
         AcpClientEvent::RequestFinished { id: 9, .. }
     ));
+}
 
+#[test]
+fn adopted_replay_skips_answered_permission_and_completes_turn() {
     let bytes = lines(&[
         permission_request(3),
         session_update_line(&agent_message_chunk_params()),
@@ -207,7 +229,10 @@ fn verify_adopted_replay_and_turn_end() {
     assert!(matches!(events[2], AcpClientEvent::Exited));
     assert!(writer.written().is_empty());
     assert!(!client.prompt_in_flight());
+}
 
+#[test]
+fn adopted_replay_reads_answered_ids_from_inbound_log() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/acp-adopted-tests/answered-inbound");
     let _ = std::fs::remove_dir_all(&dir);
@@ -345,7 +370,6 @@ fn verify_adopted_shutdown_and_session_client() {
 }
 
 #[test]
-fn adopted_client_replay_shutdown_and_session_boundary() {
-    verify_adopted_replay_and_turn_end();
+fn adopted_client_shutdown_and_session_boundary() {
     verify_adopted_shutdown_and_session_client();
 }

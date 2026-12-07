@@ -146,13 +146,16 @@ fn jsonl_transcripts_replay_prompt_toolcall_and_interrupt() {
 }
 
 #[test]
-fn sub_agent_and_main_loop_mapping_1342() {
+fn sub_agent_assistant_text_produces_no_events_1342() {
     let empty = map(&serde_json::json!({
         "type": "assistant", "parent_tool_use_id": "toolu_123",
         "message": {"role": "assistant", "content": [{"type": "text", "text": "hi"}]}
     }));
     assert!(empty.events.is_empty() && !empty.finished && !empty.ended_aborted);
+}
 
+#[test]
+fn sub_agent_tool_open_maps_to_tool_call_1342() {
     let open = map(&parent_tool(
         Some("toolu_task"),
         "t-sub-read",
@@ -175,7 +178,10 @@ fn sub_agent_and_main_loop_mapping_1342() {
         o => panic!("{o:?}"),
     }
     assert!(!open.finished && !open.ended_aborted);
+}
 
+#[test]
+fn sub_agent_tool_result_maps_to_tool_call_update_1342() {
     let done = map(&parent_result("toolu_task", "t-sub-read", "fn main() {}"));
     match native(&done.events[0]) {
         NativeEvent::ToolCallUpdate {
@@ -191,7 +197,10 @@ fn sub_agent_and_main_loop_mapping_1342() {
         o => panic!("{o:?}"),
     }
     assert!(!done.finished && !done.ended_aborted);
+}
 
+#[test]
+fn sub_agent_stream_and_error_result_produce_no_events_1342() {
     for message in [
         serde_json::json!({
             "type": "stream_event", "parent_tool_use_id": "toolu_task",
@@ -205,7 +214,10 @@ fn sub_agent_and_main_loop_mapping_1342() {
         let m = map(&message);
         assert!(m.events.is_empty() && !m.finished && !m.ended_aborted);
     }
+}
 
+#[test]
+fn sub_agent_tools_preserve_call_and_update_order_1342() {
     let mappings: Vec<_> = [
         parent_tool(
             Some("toolu_task"),
@@ -244,7 +256,10 @@ fn sub_agent_and_main_loop_mapping_1342() {
         ]
     );
     assert!(mappings.iter().all(|m| !m.finished));
+}
 
+#[test]
+fn sub_agent_todo_write_emits_tool_call_not_plan_1342() {
     let sub_todo = map(&parent_tool(
         Some("toolu_task"),
         "t-sub-todo",
@@ -265,7 +280,10 @@ fn sub_agent_and_main_loop_mapping_1342() {
         }
         o => panic!("{o:?}"),
     }
+}
 
+#[test]
+fn main_loop_todo_write_emits_plan_1342() {
     let main_todo = map(&serde_json::json!({
         "type": "assistant", "parent_tool_use_id": null,
         "message": {"role": "assistant", "content": [
@@ -279,7 +297,10 @@ fn sub_agent_and_main_loop_mapping_1342() {
         native(e),
         NativeEvent::Plan(p) if p == &vec![("main step".to_string(), "pending".to_string())]
     )));
+}
 
+#[test]
+fn main_loop_tool_call_maps_bash_title_1342() {
     match native(
         &map(&parent_tool(
             None,
@@ -295,7 +316,10 @@ fn sub_agent_and_main_loop_mapping_1342() {
         }
         o => panic!("{o:?}"),
     }
+}
 
+#[test]
+fn main_loop_stream_event_maps_agent_text_1342() {
     assert!(matches!(
         map(&serde_json::json!({
             "type": "stream_event", "parent_tool_use_id": null,
@@ -305,7 +329,10 @@ fn sub_agent_and_main_loop_mapping_1342() {
         .as_slice(),
         [AgentEvent::Native(NativeEvent::AgentText(t))] if t == "main prose"
     ));
+}
 
+#[test]
+fn main_loop_success_result_finishes_without_events_1342() {
     let result = map(&serde_json::json!({
         "type": "result", "parent_tool_use_id": null,
         "subtype": "success", "is_error": false, "stop_reason": "end_turn"

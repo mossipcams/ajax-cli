@@ -107,6 +107,7 @@ fn bridge_spawn_model_selection_and_in_band_apply() {
     }
 }
 
+#[test]
 fn cursor_applies_in_band_when_model_is_advertised_issue_952() {
     with_script_spawn(
         "model-cursor-in-band-952",
@@ -133,6 +134,7 @@ fn cursor_applies_in_band_when_model_is_advertised_issue_952() {
     );
 }
 
+#[test]
 fn cursor_spawn_catalog_id_skips_in_band_when_not_advertised_issue_954() {
     with_script_spawn("model-cursor-catalog-954", &["--cursor-models"], |dir| {
         let (client, report) =
@@ -196,12 +198,13 @@ fn assert_grok_high_pin_report(
 }
 
 #[test]
-fn cursor_grok_high_spawn_and_recovery_issue_979() {
-    cursor_applies_in_band_when_model_is_advertised_issue_952();
-    cursor_spawn_catalog_id_skips_in_band_when_not_advertised_issue_954();
+fn cursor_catalog_token_unmapped_passes_through_issue_979() {
     let mapped = cursor_catalog_to_acp_spawn_token(CATALOG_GROK_HIGH);
     assert_eq!(mapped, CATALOG_GROK_HIGH);
+}
 
+#[test]
+fn cursor_grok_high_cli_default_spawn_satisfies_pin_issue_979() {
     with_script_spawn(
         "model-cursor-cli-default-979",
         &["--cli-default-model", "--cursor-models"],
@@ -217,7 +220,10 @@ fn cursor_grok_high_spawn_and_recovery_issue_979() {
             );
         },
     );
+}
 
+#[test]
+fn cursor_grok_high_resume_recovery_keeps_session_issue_979() {
     with_script_spawn(
         "model-cursor-recover-resume-979",
         &["--cli-default-model", "--cursor-models"],
@@ -257,7 +263,10 @@ fn cursor_grok_high_spawn_and_recovery_issue_979() {
             );
         },
     );
+}
 
+#[test]
+fn cursor_grok_high_refused_in_band_recovery_satisfies_pin_issue_979() {
     for (label, extra_args) in [
         (
             "model-cursor-recover-979",
@@ -289,7 +298,10 @@ fn cursor_grok_high_spawn_and_recovery_issue_979() {
             assert_grok_high_pin_report(&report, true, "composer-2.5", label);
         });
     }
+}
 
+#[test]
+fn cursor_unadvertised_grok_refuses_pin_issue_997() {
     with_script_spawn(
         "model-cursor-unadvertised-grok-997",
         &[
@@ -312,7 +324,10 @@ fn cursor_grok_high_spawn_and_recovery_issue_979() {
             assert_ne!(report.applied_model, "grok-4.6");
         },
     );
+}
 
+#[test]
+fn codex_bridge_errors_when_grok_pin_not_advertised_issue_954() {
     with_script_spawn("model-bridge-not-advertised-954", &[], |dir| {
         let (_client, report) =
             AcpStdioClient::spawn(AgentClient::Codex, dir, Some(CATALOG_GROK_HIGH), None)
