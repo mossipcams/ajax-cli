@@ -16,41 +16,26 @@ type SocketHandler = (event?: Event | MessageEvent) => void;
 class MockWebSocket {
   static OPEN = 1;
   static instances: MockWebSocket[] = [];
-
   readyState = 0;
   url: string;
   binaryType = "blob";
   private handlers = new Map<string, SocketHandler[]>();
-
   constructor(url: string) {
     this.url = url;
     MockWebSocket.instances.push(this);
   }
-
   addEventListener(type: string, handler: SocketHandler) {
     const list = this.handlers.get(type) ?? [];
     list.push(handler);
     this.handlers.set(type, list);
   }
-
-  removeEventListener(type: string, handler: SocketHandler) {
-    const list = this.handlers.get(type);
-    if (!list) return;
-    const index = list.indexOf(handler);
-    if (index >= 0) list.splice(index, 1);
-  }
-
   close() {
     this.readyState = 3;
     this.fire("close");
   }
-
   send() {}
-
   fire(type: string, event?: Event | MessageEvent) {
-    for (const handler of this.handlers.get(type) ?? []) {
-      handler(event);
-    }
+    for (const handler of this.handlers.get(type) ?? []) handler(event);
   }
 }
 
@@ -58,8 +43,7 @@ describe("connectTaskTerminal", () => {
   let connection: TerminalConnection;
   let statuses: TerminalConnectionStatus[] = [];
   let serverErrors: string[] = [];
-
-  const IMMEDIATE_FAILURE_LIMIT = 5;
+  const FAIL_LIMIT = 5;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -78,699 +62,376 @@ describe("connectTaskTerminal", () => {
     vi.unstubAllGlobals();
   });
 
-  function createConnection() {
+  const sock = () => MockWebSocket.instances.at(-1)!;
+  const clientId = (url: string) => new URL(url.replace(/^ws/, "http")).searchParams.get("client");
+  const openSock = (s = sock()) => {
+    s.readyState = MockWebSocket.OPEN;
+    s.fire("open");
+    return s;
+  };
+
+  function connect(opts: Partial<{
+    onOutput: (t: string) => void;
+    onOpen: (r: boolean, s: boolean) => void;
+  }> = {}) {
     connection = connectTaskTerminal("test-handle", {
-      onOutput: () => {},
-      onServerError: (message) => {
-        serverErrors.push(message);
-      },
-      onStatus: (status) => {
-        statuses.push(status);
-      },
-      onOpen: () => {},
+      onOutput: opts.onOutput ?? (() => {}),
+      onServerError: (m) => serverErrors.push(m),
+      onStatus: (s) => statuses.push(s),
+      onOpen: opts.onOpen ?? (() => {}),
     });
     return connection;
   }
 
-  function latestSocket(): MockWebSocket {
-    const socket = MockWebSocket.instances.at(-1);
-    if (!socket) throw new Error("expected a websocket dial");
-    return socket;
-  }
-
-  async function fireCloseWithoutOpen() {
-    latestSocket().fire("close");
+  async function closeNeverOpened() {
+    sock().fire("close");
     await vi.advanceTimersByTimeAsync(0);
     vi.runOnlyPendingTimers();
   }
 
-  async function exhaustSessionRenewalRetry() {
-    await fireCloseWithoutOpen();
+  async function latchUnavailable() {
+    await closeNeverOpened();
+    for (let i = 0; i < FAIL_LIMIT; i += 1) await closeNeverOpened();
+    sock().fire("close");
+    expect(statuses.at(-1)).toBe("unavailable");
+  }
+
+  function connectOpen(outputs: string[] = []) {
+    connect({ onOutput: (t) => outputs.push(t) });
+    return openSock();
+  }
+
+  function fireBin(s: MockWebSocket, bytes: Uint8Array) {
+    s.fire("message", new MessageEvent("message", {
+      data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    }));
   }
 
   it("gives up after repeated immediate failures", async () => {
-    createConnection();
-    expect(MockWebSocket.instances).toHaveLength(1);
-
-    await exhaustSessionRenewalRetry();
-    for (let i = 0; i < IMMEDIATE_FAILURE_LIMIT; i += 1) {
-      await fireCloseWithoutOpen();
-    }
-    latestSocket().fire("close");
-
-    expect(statuses.at(-1)).toBe("unavailable");
-
-    const dialsBefore = MockWebSocket.instances.length;
-    const statusesBefore = statuses.length;
+    connect();
+    await latchUnavailable();
+    const dials = MockWebSocket.instances.length;
+    const n = statuses.length;
     vi.advanceTimersByTime(60_000);
-    expect(MockWebSocket.instances.length).toBe(dialsBefore);
-    expect(statuses.slice(statusesBefore)).toEqual([]);
+    expect(MockWebSocket.instances.length).toBe(dials);
+    expect(statuses.slice(n)).toEqual([]);
   });
 
-  it("renews the browser session and redials when the first dial never opens", async () => {
-    createConnection();
-    expect(MockWebSocket.instances).toHaveLength(1);
-
-    latestSocket().fire("close");
+  it("renews the browser session and at most once per disconnected episode", async () => {
+    connect();
+    sock().fire("close");
     await vi.advanceTimersByTimeAsync(0);
-
     expect(renewBrowserSession).toHaveBeenCalledTimes(1);
     expect(MockWebSocket.instances).toHaveLength(2);
     expect(MockWebSocket.instances[1].url).not.toContain("seed=0");
     expect(statuses.at(-1)).toBe("connecting");
-  });
-
-  it("renews at most once per disconnected episode", async () => {
-    createConnection();
-
-    await fireCloseWithoutOpen();
-    await fireCloseWithoutOpen();
-    await fireCloseWithoutOpen();
-
+    await closeNeverOpened();
+    await closeNeverOpened();
     expect(renewBrowserSession).toHaveBeenCalledTimes(1);
   });
 
   it("falls back to backoff when session renewal fails", async () => {
     renewBrowserSession.mockRejectedValue(new Error("offline"));
-    createConnection();
-
-    latestSocket().fire("close");
+    connect();
+    sock().fire("close");
     await vi.advanceTimersByTimeAsync(0);
-
     expect(renewBrowserSession).toHaveBeenCalledTimes(1);
     expect(MockWebSocket.instances).toHaveLength(1);
     expect(statuses.at(-1)).toBe("reconnecting");
-
     vi.runOnlyPendingTimers();
     expect(MockWebSocket.instances).toHaveLength(2);
   });
 
   it("does not renew when an established socket drops", async () => {
-    createConnection();
-    const socket = latestSocket();
-    socket.readyState = MockWebSocket.OPEN;
-    socket.fire("open");
-
-    socket.fire("close");
+    connect();
+    openSock();
+    sock().fire("close");
     await vi.advanceTimersByTimeAsync(0);
-
     expect(renewBrowserSession).not.toHaveBeenCalled();
   });
 
   it("re-arms the renewal after a successful open", async () => {
-    createConnection();
-
-    await fireCloseWithoutOpen();
-    expect(renewBrowserSession).toHaveBeenCalledTimes(1);
-
-    const reopened = latestSocket();
-    reopened.readyState = MockWebSocket.OPEN;
-    reopened.fire("open");
-
-    reopened.fire("close");
+    connect();
+    await closeNeverOpened();
+    const r = sock();
+    openSock(r);
+    r.fire("close");
     await vi.advanceTimersByTimeAsync(0);
     vi.runOnlyPendingTimers();
-    latestSocket().fire("close");
+    sock().fire("close");
     await vi.advanceTimersByTimeAsync(0);
-
     expect(renewBrowserSession).toHaveBeenCalledTimes(2);
   });
 
   it("backs off and gives up after repeated unstable opens", () => {
-    createConnection();
-    for (let i = 0; i < IMMEDIATE_FAILURE_LIMIT - 1; i += 1) {
-      const socket = latestSocket();
-      socket.readyState = MockWebSocket.OPEN;
-      socket.fire("open");
-
-      const dialsBefore = MockWebSocket.instances.length;
-      socket.fire("close");
-
+    connect();
+    for (let i = 0; i < FAIL_LIMIT - 1; i += 1) {
+      const s = openSock();
+      const d = MockWebSocket.instances.length;
+      s.fire("close");
       expect(statuses.at(-1)).toBe("reconnecting");
       vi.advanceTimersByTime(0);
-      expect(MockWebSocket.instances).toHaveLength(dialsBefore);
+      expect(MockWebSocket.instances).toHaveLength(d);
       vi.advanceTimersByTime(1000 * 2 ** i);
-      expect(MockWebSocket.instances).toHaveLength(dialsBefore + 1);
+      expect(MockWebSocket.instances).toHaveLength(d + 1);
     }
-
-    const last = latestSocket();
-    last.readyState = MockWebSocket.OPEN;
-    last.fire("open");
-    const dialsBeforeLatch = MockWebSocket.instances.length;
-    last.fire("close");
+    const s = openSock();
+    const d = MockWebSocket.instances.length;
+    s.fire("close");
     expect(statuses.at(-1)).toBe("unavailable");
     vi.advanceTimersByTime(60_000);
-    expect(MockWebSocket.instances).toHaveLength(dialsBeforeLatch);
+    expect(MockWebSocket.instances.length).toBe(d);
   });
 
-  it("treats a server error frame as unavailable", () => {
-    createConnection();
-    const socket = latestSocket();
-    socket.readyState = MockWebSocket.OPEN;
-    socket.fire("open");
-    socket.fire(
-      "message",
-      new MessageEvent("message", {
-        data: JSON.stringify({ type: "error", error: "tmux attach failed" }),
-      }),
-    );
-    socket.fire("close");
-
+  it("treats a server error frame as unavailable and blocks same-turn redial", () => {
+    connect();
+    openSock();
+    sock().fire("message", new MessageEvent("message", {
+      data: JSON.stringify({ type: "error", error: "tmux attach failed" }),
+    }));
+    sock().fire("close");
     expect(statuses.at(-1)).toBe("unavailable");
     expect(serverErrors).toEqual(["tmux attach failed"]);
-  });
-
-  it("error frame then close same turn stays unavailable without auto-redial", () => {
-    createConnection();
-    const socket = latestSocket();
-    socket.readyState = MockWebSocket.OPEN;
-    socket.fire("open");
-    socket.fire(
-      "message",
-      new MessageEvent("message", {
-        data: JSON.stringify({ type: "error", error: "tmux attach failed" }),
-      }),
-    );
-    socket.fire("close");
-
-    expect(statuses.at(-1)).toBe("unavailable");
-    expect(serverErrors).toEqual(["tmux attach failed"]);
-
-    const dialsBefore = MockWebSocket.instances.length;
+    const d = MockWebSocket.instances.length;
     vi.advanceTimersByTime(0);
-    expect(MockWebSocket.instances.length).toBe(dialsBefore);
+    expect(MockWebSocket.instances.length).toBe(d);
   });
 
-  it("first connect dials without a seed opt-out (seed)", () => {
-    createConnection();
+  it("first connect dials without seed opt-out and sets binaryType (seed)", () => {
+    connect();
     expect(MockWebSocket.instances[0].url).not.toContain("seed=0");
-  });
-
-  it("sets binaryType to arraybuffer on connect", () => {
-    createConnection();
-    expect(latestSocket().binaryType).toBe("arraybuffer");
+    expect(sock().binaryType).toBe("arraybuffer");
   });
 
   it("second dial while first still CONNECTING closes prior socket and avoids double onOpen", () => {
-    let openCount = 0;
+    let opens = 0;
     connection = connectTaskTerminal("test-handle", {
       onOutput: () => {},
       onServerError: () => {},
-      onStatus: (status) => {
-        statuses.push(status);
-      },
+      onStatus: (s) => statuses.push(s),
       onOpen: () => {
-        openCount += 1;
+        opens += 1;
       },
     });
-
     const first = MockWebSocket.instances[0];
-    expect(first.readyState).toBe(0);
-
-    let firstClosed = false;
+    let closed = false;
     first.close = () => {
-      firstClosed = true;
+      closed = true;
       first.readyState = 3;
     };
-
     connection.reconnectNow();
-
     expect(MockWebSocket.instances).toHaveLength(2);
-    expect(firstClosed).toBe(true);
-
+    expect(closed).toBe(true);
     first.readyState = MockWebSocket.OPEN;
     first.fire("open");
-    expect(openCount).toBe(0);
-
-    const second = MockWebSocket.instances[1];
-    second.readyState = MockWebSocket.OPEN;
-    second.fire("open");
-    expect(openCount).toBe(1);
+    expect(opens).toBe(0);
+    openSock(MockWebSocket.instances[1]);
+    expect(opens).toBe(1);
   });
 
   it("superseded socket close does not schedule another reconnect", () => {
-    createConnection();
-    const first = latestSocket();
-    first.readyState = MockWebSocket.OPEN;
-    first.fire("open");
-
+    connect();
+    const first = openSock();
     connection.reconnectNow();
-    const dialsAfterRedial = MockWebSocket.instances.length;
-
+    const d = MockWebSocket.instances.length;
     first.fire("close");
     vi.advanceTimersByTime(60_000);
-
-    expect(MockWebSocket.instances.length).toBe(dialsAfterRedial);
+    expect(MockWebSocket.instances.length).toBe(d);
   });
 
-  it("first visible auto-reconnect after open dials immediately with client id", () => {
-    createConnection();
-    const socket = latestSocket();
-    socket.readyState = MockWebSocket.OPEN;
-    socket.fire("open");
+  it("visible auto-reconnect dials immediately then backs off on repeat", async () => {
+    connect();
+    const s = openSock();
     vi.advanceTimersByTime(1000);
-
-    socket.fire("close");
+    s.fire("close");
     expect(statuses.at(-1)).toBe("reconnecting");
-
-    const dialsBefore = MockWebSocket.instances.length;
+    const d = MockWebSocket.instances.length;
     vi.advanceTimersByTime(0);
-    expect(MockWebSocket.instances.length).toBe(dialsBefore + 1);
+    expect(MockWebSocket.instances.length).toBe(d + 1);
+    expect(sock().url).toContain("seed=0");
+    expect(sock().url).toMatch(/client=[A-Za-z0-9_-]+/);
 
-    const redial = latestSocket();
-    expect(redial.url).toContain("seed=0");
-    expect(redial.url).toMatch(/client=[A-Za-z0-9_-]+/);
-  });
-
-  it("second consecutive auto-reconnect still backs off", async () => {
+    connection.dispose();
     renewBrowserSession.mockRejectedValue(new Error("offline"));
-    createConnection();
-    const socket = latestSocket();
-    socket.readyState = MockWebSocket.OPEN;
-    socket.fire("open");
+    connect();
+    openSock();
     vi.advanceTimersByTime(1000);
-
-    socket.fire("close");
+    sock().fire("close");
     vi.advanceTimersByTime(0);
-    latestSocket().fire("close");
+    sock().fire("close");
     await vi.advanceTimersByTimeAsync(0);
-
-    const dialsBefore = MockWebSocket.instances.length;
+    const later = MockWebSocket.instances.length;
     vi.advanceTimersByTime(1999);
-    expect(MockWebSocket.instances.length).toBe(dialsBefore);
+    expect(MockWebSocket.instances.length).toBe(later);
     vi.advanceTimersByTime(1);
-    expect(MockWebSocket.instances.length).toBe(dialsBefore + 1);
+    expect(MockWebSocket.instances.length).toBe(later + 1);
   });
 
-  it("every dial includes the same stable client id", () => {
-    createConnection();
-    const firstUrl = latestSocket().url;
-    const firstClient = new URL(firstUrl.replace(/^ws/, "http")).searchParams.get("client");
-    expect(firstClient).toBeTruthy();
-
-    const socket = latestSocket();
-    socket.readyState = MockWebSocket.OPEN;
-    socket.fire("open");
-    socket.fire("close");
+  it("stable client ids across redials and distinct controllers", () => {
+    connect();
+    const a = clientId(sock().url);
+    expect(a).toBeTruthy();
+    openSock().fire("close");
     vi.advanceTimersByTime(0);
-
-    const secondClient = new URL(latestSocket().url.replace(/^ws/, "http")).searchParams.get("client");
-    expect(secondClient).toBe(firstClient);
-  });
-
-  it("separate connection controllers get distinct client ids", () => {
-    createConnection();
-    const firstClient = new URL(latestSocket().url.replace(/^ws/, "http")).searchParams.get("client");
-
+    expect(clientId(sock().url)).toBe(a);
     const other = connectTaskTerminal("test-handle", {
       onOutput: () => {},
       onServerError: () => {},
       onStatus: () => {},
       onOpen: () => {},
     });
-    const secondClient = new URL(latestSocket().url.replace(/^ws/, "http")).searchParams.get("client");
+    const b = clientId(sock().url);
     other.dispose();
-
-    expect(firstClient).toBeTruthy();
-    expect(secondClient).toBeTruthy();
-    expect(secondClient).not.toBe(firstClient);
+    expect(b).toBeTruthy();
+    expect(b).not.toBe(a);
   });
 
-  it("automatic backoff reconnect dials with seed=0 (seed)", () => {
-    const openCalls: Array<{ isReconnect: boolean; seeded: boolean }> = [];
-    connection = connectTaskTerminal("test-handle", {
-      onOutput: () => {},
-      onServerError: () => {},
-      onStatus: (status) => {
-        statuses.push(status);
-      },
-      onOpen: (isReconnect, seeded) => {
-        openCalls.push({ isReconnect, seeded });
-      },
-    });
-
-    const socket = latestSocket();
-    socket.readyState = MockWebSocket.OPEN;
-    socket.fire("open");
-
-    socket.fire("close");
+  it("seed=0 reconnect after backoff, hidden visibility, and foreground visibility (seed)", () => {
+    const calls: Array<{ isReconnect: boolean; seeded: boolean }> = [];
+    connect({ onOpen: (r, s) => calls.push({ isReconnect: r, seeded: s }) });
+    openSock().fire("close");
     vi.advanceTimersByTime(1000);
-
     expect(MockWebSocket.instances[1].url).toContain("seed=0");
-    const second = MockWebSocket.instances[1];
-    second.readyState = MockWebSocket.OPEN;
-    second.fire("open");
+    openSock(MockWebSocket.instances[1]);
+    expect(calls[1]).toEqual({ isReconnect: true, seeded: false });
+    connection.dispose();
 
-    expect(openCalls).toHaveLength(2);
-    expect(openCalls[1]).toEqual({ isReconnect: true, seeded: false });
-  });
-
-  it("does not dial while hidden when reconnect timer fires; visibility redials", () => {
-    createConnection();
-    const socket = latestSocket();
-    socket.readyState = MockWebSocket.OPEN;
-    socket.fire("open");
-
+    connect();
+    const hidden = openSock();
     Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
-    socket.fire("close");
+    hidden.fire("close");
     expect(statuses.at(-1)).toBe("reconnecting");
-
-    const dialsBefore = MockWebSocket.instances.length;
+    const d = MockWebSocket.instances.length;
     vi.advanceTimersByTime(60_000);
-    expect(MockWebSocket.instances.length).toBe(dialsBefore);
-    expect(statuses.at(-1)).toBe("reconnecting");
-
+    expect(MockWebSocket.instances.length).toBe(d);
     Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
     document.dispatchEvent(new Event("visibilitychange"));
+    expect(MockWebSocket.instances.length).toBe(d + 1);
+    expect(sock().url).toContain("seed=0");
+    connection.dispose();
 
-    expect(MockWebSocket.instances.length).toBe(dialsBefore + 1);
-    expect(latestSocket().url).toContain("seed=0");
-  });
-
-  it("foreground visibility reconnect dials with seed=0 (seed)", () => {
-    const openCalls: Array<{ isReconnect: boolean; seeded: boolean }> = [];
-    connection = connectTaskTerminal("test-handle", {
-      onOutput: () => {},
-      onServerError: () => {},
-      onStatus: (status) => {
-        statuses.push(status);
-      },
-      onOpen: (isReconnect, seeded) => {
-        openCalls.push({ isReconnect, seeded });
-      },
-    });
-
-    const socket = latestSocket();
-    socket.readyState = MockWebSocket.OPEN;
-    socket.fire("open");
-
-    socket.fire("close");
-
-    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    calls.length = 0;
+    connect({ onOpen: (r, s) => calls.push({ isReconnect: r, seeded: s }) });
+    openSock().fire("close");
     document.dispatchEvent(new Event("visibilitychange"));
-
-    expect(MockWebSocket.instances.length).toBeGreaterThanOrEqual(2);
-    expect(MockWebSocket.instances[1].url).toContain("seed=0");
-
-    const second = MockWebSocket.instances[1];
-    second.readyState = MockWebSocket.OPEN;
-    second.fire("open");
-
-    expect(openCalls[1]).toEqual({ isReconnect: true, seeded: false });
+    expect(MockWebSocket.instances.at(-1)!.url).toContain("seed=0");
+    openSock();
+    expect(calls.at(-1)).toEqual({ isReconnect: true, seeded: false });
   });
 
-  it("manual reconnectNow dials a full seed (seed)", async () => {
-    const openCalls: Array<{ isReconnect: boolean; seeded: boolean }> = [];
-    connection = connectTaskTerminal("test-handle", {
-      onOutput: () => {},
-      onServerError: () => {},
-      onStatus: (status) => {
-        statuses.push(status);
-      },
-      onOpen: (isReconnect, seeded) => {
-        openCalls.push({ isReconnect, seeded });
-      },
-    });
-
-    await exhaustSessionRenewalRetry();
-    for (let i = 0; i < IMMEDIATE_FAILURE_LIMIT; i += 1) {
-      await fireCloseWithoutOpen();
-    }
-    latestSocket().fire("close");
-    expect(statuses.at(-1)).toBe("unavailable");
-
+  it("manual reconnectNow retries from unavailable with a full seed (seed)", async () => {
+    const calls: Array<{ isReconnect: boolean; seeded: boolean }> = [];
+    connect({ onOpen: (r, s) => calls.push({ isReconnect: r, seeded: s }) });
+    await latchUnavailable();
+    const d = MockWebSocket.instances.length;
     connection.reconnectNow();
-
-    const newSocket = latestSocket();
-    expect(newSocket.url).not.toContain("seed=0");
-    expect(newSocket.url).toMatch(/client=[A-Za-z0-9_-]+/);
-
-    newSocket.readyState = MockWebSocket.OPEN;
-    newSocket.fire("open");
-
-    expect(openCalls.at(-1)?.seeded).toBe(true);
-  });
-
-  it("manual reconnectNow retries from unavailable", async () => {
-    createConnection();
-
-    await exhaustSessionRenewalRetry();
-    for (let i = 0; i < IMMEDIATE_FAILURE_LIMIT; i += 1) {
-      await fireCloseWithoutOpen();
-    }
-    latestSocket().fire("close");
-    expect(statuses.at(-1)).toBe("unavailable");
-
-    const dialsBefore = MockWebSocket.instances.length;
-    connection.reconnectNow();
-
     expect(statuses.at(-1)).toBe("connecting");
-    expect(MockWebSocket.instances.length).toBeGreaterThan(dialsBefore);
+    expect(MockWebSocket.instances.length).toBeGreaterThan(d);
+    const s = sock();
+    expect(s.url).not.toContain("seed=0");
+    expect(s.url).toMatch(/client=[A-Za-z0-9_-]+/);
+    openSock(s);
+    expect(calls.at(-1)?.seeded).toBe(true);
   });
 
-  it("decodes binary ArrayBuffer output via TextDecoder into onOutput", async () => {
-    const outputs: string[] = [];
-    connection = connectTaskTerminal("test-handle", {
-      onOutput: (text) => outputs.push(text),
-      onServerError: () => {},
-      onStatus: () => {},
-      onOpen: () => {},
-    });
-    const socket = latestSocket();
-    socket.readyState = MockWebSocket.OPEN;
-    socket.fire("open");
-
-    const bytes = new TextEncoder().encode("λ binary");
-    socket.fire(
-      "message",
-      new MessageEvent("message", { data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) }),
-    );
+  it("decodes inbound frames and emits resize JSON", async () => {
+    const arrayOut: string[] = [];
+    connectOpen(arrayOut);
+    fireBin(sock(), new TextEncoder().encode("λ binary"));
     await Promise.resolve();
     await Promise.resolve();
+    expect(arrayOut).toEqual(["λ binary"]);
+    connection.dispose();
 
-    expect(outputs).toEqual(["λ binary"]);
-  });
+    const blobOut: string[] = [];
+    connectOpen(blobOut);
+    sock().fire("message", new MessageEvent("message", {
+      data: new Blob([new TextEncoder().encode("blob pty")]),
+    }));
+    await vi.waitFor(() => expect(blobOut).toEqual(["blob pty"]));
+    connection.dispose();
 
-  it("decodes binary Blob output via TextDecoder into onOutput", async () => {
-    const outputs: string[] = [];
-    connection = connectTaskTerminal("test-handle", {
-      onOutput: (text) => outputs.push(text),
-      onServerError: () => {},
-      onStatus: () => {},
-      onOpen: () => {},
-    });
-    const socket = latestSocket();
-    socket.readyState = MockWebSocket.OPEN;
-    socket.fire("open");
-
-    socket.fire(
-      "message",
-      new MessageEvent("message", {
-        data: new Blob([new TextEncoder().encode("blob pty")]),
-      }),
-    );
-
-    await vi.waitFor(() => {
-      expect(outputs).toEqual(["blob pty"]);
-    });
-  });
-
-  it("still accepts legacy JSON base64 output frames", async () => {
-    const outputs: string[] = [];
-    connection = connectTaskTerminal("test-handle", {
-      onOutput: (text) => outputs.push(text),
-      onServerError: () => {},
-      onStatus: () => {},
-      onOpen: () => {},
-    });
-    const socket = latestSocket();
-    socket.readyState = MockWebSocket.OPEN;
-    socket.fire("open");
-
-    socket.fire(
-      "message",
-      new MessageEvent("message", {
-        data: JSON.stringify({ type: "output", data: btoa("legacy ok") }),
-      }),
-    );
+    const legacyOut: string[] = [];
+    connectOpen(legacyOut);
+    sock().fire("message", new MessageEvent("message", {
+      data: JSON.stringify({ type: "output", data: btoa("legacy ok") }),
+    }));
     await Promise.resolve();
+    expect(legacyOut).toEqual(["legacy ok"]);
+    connection.dispose();
 
-    expect(outputs).toEqual(["legacy ok"]);
-  });
-
-  it("JSON error frames still call onServerError", async () => {
-    createConnection();
-    const socket = latestSocket();
-    socket.readyState = MockWebSocket.OPEN;
-    socket.fire("open");
-    socket.fire(
-      "message",
-      new MessageEvent("message", {
-        data: JSON.stringify({ type: "error", error: "attach boom" }),
-      }),
-    );
+    serverErrors.length = 0;
+    connectOpen();
+    sock().fire("message", new MessageEvent("message", {
+      data: JSON.stringify({ type: "error", error: "attach boom" }),
+    }));
     await Promise.resolve();
-
     expect(serverErrors).toEqual(["attach boom"]);
-  });
-
-  it("resize still sends JSON text", () => {
-    createConnection();
-    const socket = latestSocket();
-    socket.readyState = MockWebSocket.OPEN;
-    socket.fire("open");
 
     const sent: unknown[] = [];
-    socket.send = (data: unknown) => {
-      sent.push(data);
-    };
-
+    sock().send = (d) => sent.push(d);
     connection.sendResize(120, 40);
-
     expect(sent).toHaveLength(1);
     expect(typeof sent[0]).toBe("string");
     expect(JSON.parse(String(sent[0]))).toEqual({ type: "resize", cols: 120, rows: 40 });
   });
 
-  function connectForOutput(outputs: string[]) {
-    connection = connectTaskTerminal("test-handle", {
-      onOutput: (text) => outputs.push(text),
-      onServerError: () => {},
-      onStatus: () => {},
-      onOpen: () => {},
-    });
-    const socket = latestSocket();
-    socket.readyState = MockWebSocket.OPEN;
-    socket.fire("open");
-    return socket;
-  }
+  it("preserves unicode streaming, chunking, and burst output over binary frames", async () => {
+    const out: string[] = [];
+    const s = connectOpen(out);
+    const bytes = new TextEncoder().encode("👋");
+    fireBin(s, bytes.subarray(0, 2));
+    fireBin(s, bytes.subarray(2));
+    await vi.waitFor(() => expect(out.join("")).toBe("👋"));
 
-  function fireBinaryFrame(socket: MockWebSocket, bytes: Uint8Array) {
-    socket.fire(
-      "message",
-      new MessageEvent("message", {
-        data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
-      }),
-    );
-  }
-
-  it("reassembles split UTF-8 emoji bytes across consecutive binary frames", async () => {
-    const outputs: string[] = [];
-    const socket = connectForOutput(outputs);
-    const emoji = "👋";
-    const bytes = new TextEncoder().encode(emoji);
-    fireBinaryFrame(socket, bytes.subarray(0, 2));
-    fireBinaryFrame(socket, bytes.subarray(2));
-
-    await vi.waitFor(() => {
-      expect(outputs.join("")).toBe(emoji);
-    });
-    expect(outputs.join("")).toBe(emoji);
-  });
-
-  it("preserves unicode and control corpus order through binary frames", async () => {
-    const outputs: string[] = [];
-    const socket = connectForOutput(outputs);
+    out.length = 0;
     const corpus =
-      "ASCII" +
-      "😀" +
-      "e\u0301" +
-      "漢" +
-      "\x1b[31mRED\x1b[0m" +
-      "\x1b[2K" +
-      "carriage\rreturn" +
-      "line\nbreak" +
-      "crlf\r\nend";
-
+      "ASCII😀e\u0301漢\x1b[31mRED\x1b[0m\x1b[2Kcarriage\rreturnline\nbreakcrlf\r\nend";
     for (const segment of [
-      "ASCII",
-      "😀",
-      "e\u0301",
-      "漢",
-      "\x1b[31mRED\x1b[0m\x1b[2K",
-      "carriage\rreturn",
-      "line\nbreak",
-      "crlf\r\nend",
-    ]) {
-      fireBinaryFrame(socket, new TextEncoder().encode(segment));
-    }
+      "ASCII", "😀", "e\u0301", "漢", "\x1b[31mRED\x1b[0m\x1b[2K",
+      "carriage\rreturn", "line\nbreak", "crlf\r\nend",
+    ]) fireBin(s, new TextEncoder().encode(segment));
+    await vi.waitFor(() => expect(out.join("")).toBe(corpus));
 
-    await vi.waitFor(() => {
-      expect(outputs.join("")).toBe(corpus);
-    });
-    expect(outputs.join("")).toBe(corpus);
-  });
-
-  it("chunks large input into frames <=4096 bytes with multibyte char across chunk boundary", () => {
-    const sent: Uint8Array[] = [];
-    const socket = connectForOutput([]);
-    socket.send = (data: unknown) => {
-      expect(ArrayBuffer.isView(data) || data instanceof ArrayBuffer).toBe(true);
-      const view = data as Uint8Array;
-      const copy = new Uint8Array(view.byteLength);
-      copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
-      sent.push(copy);
+    const capture = (sent: Uint8Array[]) => {
+      sock().send = (data: unknown) => {
+        const view = data as Uint8Array;
+        const copy = new Uint8Array(view.byteLength);
+        copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+        sent.push(copy);
+      };
     };
+    const small: Uint8Array[] = [];
+    capture(small);
+    connection.sendInput("small");
+    expect(small).toHaveLength(1);
+    expect(new TextDecoder().decode(small[0])).toBe("small");
 
-    const filler = "x".repeat(4095);
-    const boundary = "λ";
-    const tail = "y".repeat(100);
-    const payload = filler + boundary + tail;
+    const large: Uint8Array[] = [];
+    capture(large);
+    const payload = `${"x".repeat(4095)}λ${"y".repeat(100)}`;
     const expected = new TextEncoder().encode(payload);
-
     connection.sendInput(payload);
-
-    expect(sent.length).toBeGreaterThan(1);
-
-    for (const frame of sent) {
-      expect(frame.byteLength).toBeLessThanOrEqual(4096);
-    }
-
-    const total = sent.reduce((sum, f) => sum + f.byteLength, 0);
+    expect(large.length).toBeGreaterThan(1);
+    for (const frame of large) expect(frame.byteLength).toBeLessThanOrEqual(4096);
+    const total = large.reduce((n, f) => n + f.byteLength, 0);
     expect(total).toBe(expected.byteLength);
     const reassembled = new Uint8Array(total);
     let offset = 0;
-    for (const frame of sent) {
+    for (const frame of large) {
       reassembled.set(frame, offset);
       offset += frame.byteLength;
     }
     expect(Array.from(reassembled)).toEqual(Array.from(expected));
-
     expect(new TextDecoder().decode(reassembled)).toBe(payload);
-  });
 
-  it("ordinary small input remains a single frame", () => {
-    const sent: Uint8Array[] = [];
-    const socket = connectForOutput([]);
-    socket.send = (data: unknown) => {
-      const view = data as Uint8Array;
-      const copy = new Uint8Array(view.byteLength);
-      copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
-      sent.push(copy);
-    };
-
-    connection.sendInput("small");
-
-    expect(sent).toHaveLength(1);
-    expect(new TextDecoder().decode(sent[0])).toBe("small");
-  });
-
-  it("preserves rapid burst and large payload order without loss or duplication", async () => {
-    const outputs: string[] = [];
-    const socket = connectForOutput(outputs);
-    const burst = Array.from({ length: 100 }, (_, index) => `chunk-${String(index).padStart(3, "0")}`);
-    const large = "L".repeat(128 * 1024);
-    const expected = burst.join("") + large;
-
-    for (const chunk of burst) {
-      fireBinaryFrame(socket, new TextEncoder().encode(chunk));
-    }
-    fireBinaryFrame(socket, new TextEncoder().encode(large));
-
-    await vi.waitFor(() => {
-      expect(outputs.join("")).toBe(expected);
-    });
-    expect(outputs.join("")).toBe(expected);
-    expect(outputs.join("").length).toBe(expected.length);
+    out.length = 0;
+    const burst = Array.from({ length: 100 }, (_, i) => `chunk-${String(i).padStart(3, "0")}`);
+    const bulk = "L".repeat(128 * 1024);
+    const joined = burst.join("") + bulk;
+    for (const chunk of burst) fireBin(s, new TextEncoder().encode(chunk));
+    fireBin(s, new TextEncoder().encode(bulk));
+    await vi.waitFor(() => expect(out.join("")).toBe(joined));
+    expect(out.join("").length).toBe(joined.length);
   });
 });

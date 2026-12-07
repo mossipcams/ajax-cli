@@ -19,8 +19,7 @@ function spyAnchorClick(): AnchorRecorder {
 
   const clickSpy = vi
     .spyOn(HTMLAnchorElement.prototype, "click")
-    .mockImplementation(() => {
-    });
+    .mockImplementation(() => {});
 
   const originalAppend = document.body.appendChild.bind(document.body);
   vi.spyOn(document.body, "appendChild").mockImplementation((node) => {
@@ -32,15 +31,11 @@ function spyAnchorClick(): AnchorRecorder {
   });
 
   const originalRemove = Element.prototype.remove;
-  vi
-    .spyOn(Element.prototype, "remove")
-    .mockImplementation(function (this: Element) {
-      const idx = this instanceof HTMLAnchorElement
-        ? appended.indexOf(this)
-        : -1;
-      if (idx >= 0) appended.splice(idx, 1);
-      originalRemove.call(this);
-    });
+  vi.spyOn(Element.prototype, "remove").mockImplementation(function (this: Element) {
+    const idx = this instanceof HTMLAnchorElement ? appended.indexOf(this) : -1;
+    if (idx >= 0) appended.splice(idx, 1);
+    originalRemove.call(this);
+  });
 
   return {
     clickSpy,
@@ -66,36 +61,17 @@ describe("createTerminalLinkService", () => {
     vi.unstubAllGlobals();
   });
 
-  it("onOpen opens https:// with noopener and noreferrer via blank anchor only", () => {
-    const service = createTerminalLinkService();
-
-    service.onOpen("https://example.com/path");
-
-    const anchor = recorder.lastAnchor();
-    expect(anchor).not.toBeNull();
-    expect(anchor!.target).toBe("_blank");
-    expect(anchor!.rel.split(/\s+/)).toEqual(
+  it.each([
+    ["https://example.com/path"],
+    ["http://example.com/"],
+  ] as const)("onOpen opens %s via blank anchor only", (url) => {
+    createTerminalLinkService().onOpen(url);
+    expect(recorder.lastAnchor()).not.toBeNull();
+    expect(recorder.lastAnchor()!.target).toBe("_blank");
+    expect(recorder.lastAnchor()!.rel.split(/\s+/)).toEqual(
       expect.arrayContaining(["noopener", "noreferrer"]),
     );
-    expect(anchor!.href).toBe("https://example.com/path");
-    expect(recorder.clickSpy).toHaveBeenCalledTimes(1);
-    expect(open).not.toHaveBeenCalled();
-    expect(window.location.href).toBe(initialHref);
-    expect(recorder.anchorCount()).toBe(0);
-  });
-
-  it("onOpen opens http:// with noopener and noreferrer via blank anchor only and never sets window.location", () => {
-    const service = createTerminalLinkService();
-
-    service.onOpen("http://example.com/");
-
-    const anchor = recorder.lastAnchor();
-    expect(anchor).not.toBeNull();
-    expect(anchor!.target).toBe("_blank");
-    expect(anchor!.rel.split(/\s+/)).toEqual(
-      expect.arrayContaining(["noopener", "noreferrer"]),
-    );
-    expect(anchor!.href).toBe("http://example.com/");
+    expect(recorder.lastAnchor()!.href).toBe(url);
     expect(recorder.clickSpy).toHaveBeenCalledTimes(1);
     expect(open).not.toHaveBeenCalled();
     expect(window.location.href).toBe(initialHref);
@@ -110,9 +86,7 @@ describe("createTerminalLinkService", () => {
     ["https://user:pass@example.com/x"],
     ["https://user@example.com/x"],
   ])("onOpen rejects %s and does not open anything", (badUrl) => {
-    const service = createTerminalLinkService();
-
-    service.onOpen(badUrl);
+    createTerminalLinkService().onOpen(badUrl);
 
     expect(recorder.clickSpy).not.toHaveBeenCalled();
     expect(recorder.lastAnchor()).toBeNull();
@@ -121,35 +95,21 @@ describe("createTerminalLinkService", () => {
     expect(recorder.anchorCount()).toBe(0);
   });
 
-  it("onCopy returns true when copyText succeeds", async () => {
-    vi.mocked(copyText).mockResolvedValue(true);
-    const service = createTerminalLinkService();
-
-    const copied = await service.onCopy("https://example.com");
-
+  it.each([
+    [true, true],
+    [false, false],
+  ] as const)("onCopy returns copy result %#", async (resolved, expected) => {
+    vi.mocked(copyText).mockResolvedValue(resolved);
+    const copied = await createTerminalLinkService().onCopy("https://example.com");
     expect(copyText).toHaveBeenCalledWith("https://example.com");
-    expect(copied).toBe(true);
-  });
-
-  it("onCopy returns false when copyText fails", async () => {
-    vi.mocked(copyText).mockResolvedValue(false);
-    const service = createTerminalLinkService();
-
-    const copied = await service.onCopy("https://example.com");
-
-    expect(copyText).toHaveBeenCalledWith("https://example.com");
-    expect(copied).toBe(false);
+    expect(copied).toBe(expected);
   });
 
   it("handleLinkClick notifies subscribers and does not call window.open", () => {
     const service = createTerminalLinkService();
     const listener = vi.fn();
     service.subscribe(listener);
-    const event = {
-      preventDefault: vi.fn(),
-      clientX: 12,
-      clientY: 34,
-    };
+    const event = { preventDefault: vi.fn(), clientX: 12, clientY: 34 };
 
     service.handleLinkClick(event, "https://ajax.dev");
 

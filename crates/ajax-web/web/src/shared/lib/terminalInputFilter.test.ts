@@ -15,18 +15,22 @@ describe("filterTerminalInputReports", () => {
     expect(filterTerminalInputReports(flood)).toBe("");
   });
 
-  it("preserves printable text and common control keys", () => {
-    expect(filterTerminalInputReports("hello")).toBe("hello");
-    expect(filterTerminalInputReports("\r")).toBe("\r");
-    expect(filterTerminalInputReports("\u007f")).toBe("\u007f");
-    expect(filterTerminalInputReports("\u0003")).toBe("\u0003");
-    expect(filterTerminalInputReports(`${ESC}[A`)).toBe(`${ESC}[A`);
-    expect(filterTerminalInputReports(`${ESC}[1;5D`)).toBe(`${ESC}[1;5D`);
+  it.each([
+    ["hello", "hello"],
+    ["\r", "\r"],
+    ["\u007f", "\u007f"],
+    ["\u0003", "\u0003"],
+    [`${ESC}[A`, `${ESC}[A`],
+    [`${ESC}[1;5D`, `${ESC}[1;5D`],
+  ] as const)("preserves %#", (input, expected) => {
+    expect(filterTerminalInputReports(input)).toBe(expected);
   });
 
-  it("strips embedded DA replies while keeping surrounding user text", () => {
-    expect(filterTerminalInputReports(`hello${ESC}[?1;2cworld`)).toBe("helloworld");
-    expect(filterTerminalInputReports(`a${ESC}[>84;0;0cb`)).toBe("ab");
+  it.each([
+    [`hello${ESC}[?1;2cworld`, "helloworld"],
+    [`a${ESC}[>84;0;0cb`, "ab"],
+  ] as const)("strips embedded DA replies %#", (input, expected) => {
+    expect(filterTerminalInputReports(input)).toBe(expected);
   });
 
   it("preserves bracketed paste envelopes and payload", () => {
@@ -34,11 +38,13 @@ describe("filterTerminalInputReports", () => {
     expect(filterTerminalInputReports(bracketed)).toBe(bracketed);
   });
 
-  it("leaves lone ESC, incomplete CSI, and F3/CPR-shaped R sequences untouched", () => {
-    expect(filterTerminalInputReports(ESC)).toBe(ESC);
-    expect(filterTerminalInputReports(`${ESC}[`)).toBe(`${ESC}[`);
-    expect(filterTerminalInputReports(`${ESC}[?`)).toBe(`${ESC}[?`);
-    expect(filterTerminalInputReports(`${ESC}[1;5R`)).toBe(`${ESC}[1;5R`);
-    expect(filterTerminalInputReports(`${ESC}[24;80R`)).toBe(`${ESC}[24;80R`);
+  it.each([
+    [ESC, ESC],
+    [`${ESC}[`, `${ESC}[`],
+    [`${ESC}[?`, `${ESC}[?`],
+    [`${ESC}[1;5R`, `${ESC}[1;5R`],
+    [`${ESC}[24;80R`, `${ESC}[24;80R`],
+  ] as const)("leaves incomplete sequences %#", (input, expected) => {
+    expect(filterTerminalInputReports(input)).toBe(expected);
   });
 });

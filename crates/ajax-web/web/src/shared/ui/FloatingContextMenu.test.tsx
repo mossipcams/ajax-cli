@@ -12,42 +12,45 @@ import {
 
 const webSrcRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const stylesSource = readOrderedStylesSource(webSrcRoot);
-
 const menuSource = readFileSync(
   join(dirname(fileURLToPath(import.meta.url)), "FloatingContextMenu.tsx"),
   "utf8",
 );
 
-describe("FloatingContextMenu", () => {
-  it("uses fixed positioning so clientX/Y anchors track the visual viewport", () => {
-    expect(menuSource).toMatch(/strategy:\s*["']fixed["']/);
-  });
+function renderMenu(
+  overrides: Partial<{
+    onOpen: () => void;
+    onClose: () => void;
+    onCopy: () => void;
+  }> = {},
+) {
+  const onOpen = overrides.onOpen ?? vi.fn();
+  const onClose = overrides.onClose ?? vi.fn();
+  render(
+    <FloatingContextMenu
+      open
+      anchor={{ x: 40, y: 60 }}
+      items={[
+        { id: "open", label: "Open", onSelect: onOpen },
+        { id: "copy", label: "Copy", onSelect: overrides.onCopy ?? vi.fn() },
+      ]}
+      onClose={onClose}
+      ariaLabel="Link actions"
+    />,
+  );
+  return { onOpen, onClose };
+}
 
-  it("stacks above the expanded terminal panel", () => {
-    const rule = stylesSource.match(
-      /\.floating-context-menu\s*\{[^}]*\}/,
-    )?.[0];
+describe("FloatingContextMenu", () => {
+  it("uses fixed positioning and stacks above the expanded terminal panel", () => {
+    expect(menuSource).toMatch(/strategy:\s*["']fixed["']/);
+    const rule = stylesSource.match(/\.floating-context-menu\s*\{[^}]*\}/)?.[0];
     expect(rule).toBeDefined();
     expect(rule).toMatch(/z-index:\s*50/);
   });
 
   it("renders items when open with an anchor point", () => {
-    const onOpen = vi.fn();
-    const onClose = vi.fn();
-
-    render(
-      <FloatingContextMenu
-        open
-        anchor={{ x: 40, y: 60 }}
-        items={[
-          { id: "open", label: "Open", onSelect: onOpen },
-          { id: "copy", label: "Copy", onSelect: vi.fn() },
-        ]}
-        onClose={onClose}
-        ariaLabel="Link actions"
-      />,
-    );
-
+    const { onOpen, onClose } = renderMenu();
     expect(screen.getByRole("menuitem", { name: "Open" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Copy" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("menuitem", { name: "Open" }));
@@ -71,9 +74,11 @@ describe("FloatingContextMenu", () => {
     expect(onOpen).toHaveBeenCalledOnce();
   });
 
-  it("calls onClose on Escape", () => {
+  it.each([
+    ["Escape", () => fireEvent.keyDown(document, { key: "Escape" })],
+    ["outside press", () => fireEvent.pointerDown(document.body)],
+  ] as const)("calls onClose on %s", (_label, trigger) => {
     const onClose = vi.fn();
-
     render(
       <FloatingContextMenu
         open
@@ -82,26 +87,7 @@ describe("FloatingContextMenu", () => {
         onClose={onClose}
       />,
     );
-
-    fireEvent.keyDown(document, { key: "Escape" });
-
-    expect(onClose).toHaveBeenCalled();
-  });
-
-  it("calls onClose on outside press", () => {
-    const onClose = vi.fn();
-
-    render(
-      <FloatingContextMenu
-        open
-        anchor={{ x: 10, y: 10 }}
-        items={[{ id: "open", label: "Open", onSelect: vi.fn() }]}
-        onClose={onClose}
-      />,
-    );
-
-    fireEvent.pointerDown(document.body);
-
+    trigger();
     expect(onClose).toHaveBeenCalled();
   });
 
@@ -118,7 +104,6 @@ describe("FloatingContextMenu", () => {
       const onClose = vi.fn();
       const scroller = document.createElement("div");
       document.body.appendChild(scroller);
-
       render(
         <FloatingContextMenu
           open
@@ -140,7 +125,6 @@ describe("FloatingContextMenu", () => {
       const onClose = vi.fn();
       const scroller = document.createElement("div");
       document.body.appendChild(scroller);
-
       render(
         <FloatingContextMenu
           open

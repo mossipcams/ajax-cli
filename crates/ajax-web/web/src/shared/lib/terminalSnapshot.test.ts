@@ -1,14 +1,15 @@
 import { describe, it, expect, vi } from "vitest";
 import { createTerminalSnapshot } from "./terminalSnapshot";
 
+function mockTerm() {
+  return { reset: vi.fn(), write: vi.fn() };
+}
+
 describe("createTerminalSnapshot", () => {
   it("capture stores serialize output and restore writes it back", () => {
     const serialize = vi.fn().mockReturnValue("line one\nline two");
     const snapshot = createTerminalSnapshot(serialize);
-    const term = {
-      reset: vi.fn(),
-      write: vi.fn(),
-    };
+    const term = mockTerm();
 
     snapshot.capture();
     const restored = snapshot.restore(term);
@@ -21,10 +22,7 @@ describe("createTerminalSnapshot", () => {
 
   it("clear drops the snapshot and restore is a no-op", () => {
     const snapshot = createTerminalSnapshot(() => "buffer");
-    const term = {
-      reset: vi.fn(),
-      write: vi.fn(),
-    };
+    const term = mockTerm();
 
     snapshot.capture();
     snapshot.clear();
@@ -37,14 +35,8 @@ describe("createTerminalSnapshot", () => {
 
   it("restore does not touch connection stubs", () => {
     const snapshot = createTerminalSnapshot(() => "data");
-    const term = {
-      reset: vi.fn(),
-      write: vi.fn(),
-    };
-    const connection = {
-      dispose: vi.fn(),
-      send: vi.fn(),
-    };
+    const term = mockTerm();
+    const connection = { dispose: vi.fn(), send: vi.fn() };
 
     snapshot.capture();
     snapshot.restore(term);
