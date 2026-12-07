@@ -1257,6 +1257,64 @@ Operator flow:
 Restart-script resolution order: the selected worktree's
 `scripts/dev-web-restart.sh`, then `AJAX_WEB_RESTART_SCRIPT`.
 
+### Task latency health
+
+The Cockpit measures task latency in four stages and keeps a small in-memory
+ring of recent samples so the browser can show whether task starts are slow.
+The store and reporting live in `crates/ajax-web/src/adapters/health.rs`.
+
+- **create.** Wall time of handling `POST /api/tasks`, recorded in
+  `runtime/task_routes/live.rs` after the start response is built.
+- **agent_start.** Warm-start task session: session plan prepare plus agent
+  acquire, recorded in `warm_task_session` when the acquire completes.
+- **open.** Chat socket connect through task-session acquire, recorded once
+  per connection in `slices/web_session/ws_bridge.rs`, so every reconnect is
+  measured.
+- **api.** Per-route-group latency middleware (`record_api_latency`) over
+  every `/api` route except `/api/health*`. Groups are keyed as
+  `<METHOD> /api/<first segment>`, with a ` ws` suffix for WebSocket
+  upgrades.
+
+Budgets (constants in `health.rs`):
+
+| Stage | Budget |
+| --- | --- |
+| create | 10 s |
+| agent_start | 15 s |
+| open | 3 s |
+| api (p95) | 2 s |
+
+The store is in-memory only: the last 50 samples per stage and the last 500
+API samples, all lost on restart. Each stage sample also logs one
+`ajax_web::health` line to `ajax.log`; API requests over budget log a warn on
+the same target.
+
+`GET /api/health/status` (browser-session protected) returns the report:
+`healthy`, per-stage stats (count, last/p50/p95 ms, failures, worst sample,
+reason), and per-group API stats (count, p50/p95 ms, 5xx errors). A stage is
+unhealthy when any failed or over-budget sample sits in the last 30 minutes;
+an API group is unhealthy when it has at least 5 samples in the last 5 minutes
+whose p95 is over the 2 s budget, or at least 3 5xx responses in that window.
+`healthy` is false while any stage or group is unhealthy and clears on its own
+as samples age out of the windows.
+
+`GET /api/health` stays the static public reachability probe (`{ ok: true }`)
+used by `ajax self-update`; it is unchanged and excluded from latency
+measurement.
+
+Browser surfaces:
+
+- The Settings **Health** section lists each stage with its last time, p95,
+  budget, and unhealthy reason, plus the browser round trip to
+  `/api/health/status` in milliseconds.
+- The header Settings button shows a red dot while the report is unhealthy.
+- The copied diagnostics report includes a `health_status` check.
+- The browser refetches every 60 s, and the refetch pauses while the tab is
+  hidden.
+
+Non-goals: no persistence beyond the `ajax.log` lines, no push alerts, and no
+configurable budgets.
+
 ### PostHog Cloud telemetry
 
 Web Cockpit may send approved outbound product telemetry to **PostHog Cloud**
