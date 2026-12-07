@@ -33,10 +33,6 @@ impl ShimLog {
         })
     }
 
-    pub(crate) fn len(&self) -> u64 {
-        self.len
-    }
-
     pub(crate) fn append_line(&mut self, line: &[u8]) -> io::Result<u64> {
         if line.contains(&b'\n') {
             return Err(io::Error::new(
@@ -168,7 +164,6 @@ mod tests {
         assert_eq!(first, 6);
         assert_eq!(second, 7);
         assert_eq!(third, 11);
-        assert_eq!(log.len(), 11);
 
         let all = read_lines_from(&path, 0).unwrap();
         assert_eq!(
@@ -193,7 +188,7 @@ mod tests {
         drop(log);
 
         let mut reopened = ShimLog::open(&path).unwrap();
-        assert_eq!(reopened.len(), 4);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 4);
         assert_eq!(reopened.append_line(b"two").unwrap(), 8);
         assert_eq!(
             read_lines_from(&path, 0).unwrap(),
@@ -224,7 +219,7 @@ mod tests {
         std::fs::write(&path, b"done\npartial").unwrap();
 
         let mut reopened = ShimLog::open(&path).unwrap();
-        assert_eq!(reopened.len(), 5);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 5);
         assert_eq!(std::fs::read(&path).unwrap(), b"done\n");
         assert_eq!(reopened.append_line(b"next").unwrap(), 10);
         assert_eq!(
@@ -264,7 +259,7 @@ mod tests {
         let mut log = ShimLog::open(&path).unwrap();
         let error = log.append_line(b"a\nb").unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-        assert_eq!(log.len(), 0);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
     }
 
     #[test]

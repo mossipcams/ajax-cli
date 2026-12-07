@@ -24,14 +24,6 @@ import {
 
 export { ApiError };
 
-interface CursorAuthStatus {
-  present: boolean;
-  valid: boolean | null;
-  email: string | null;
-  expiresAtMs: number | null;
-  error: string | null;
-}
-
 export interface AgentAuthStatus {
   harness: "claude" | "codex" | "cursor" | "pi";
   installed: boolean;
@@ -595,12 +587,6 @@ export async function startUpdate(channel: UpdateChannel): Promise<void> {
       response.status,
     );
   }
-}
-
-
-export async function fetchCursorAuthStatus(): Promise<CursorAuthStatus> {
-  const value = await getJson("/api/cursor/auth");
-  return value as CursorAuthStatus;
 }
 
 export async function fetchAgentAuthStatus(): Promise<AgentAuthReport> {

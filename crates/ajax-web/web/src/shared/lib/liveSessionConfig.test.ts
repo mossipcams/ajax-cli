@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  encodeDesiredPinFromLiveOptions,
   encodeDesiredPinWithLiveSelection,
   modelLiveOption,
   parseLiveConfigOptions,
@@ -68,12 +67,6 @@ describe("liveSessionConfig", () => {
     expect(thoughtLevelLiveOption([PARAMETERIZED[1]!, effort])).toMatchObject({ id: "effort" });
   });
 
-  it("encodes desired pin from live current values without bracket ids (#997)", () => {
-    expect(encodeDesiredPinFromLiveOptions(PARAMETERIZED)).toBe(
-      "grok-4.6|reasoning=high|fast=false",
-    );
-  });
-
   it("encodes operator selection using advertised option ids", () => {
     expect(
       encodeDesiredPinWithLiveSelection(PARAMETERIZED, {
@@ -85,9 +78,6 @@ describe("liveSessionConfig", () => {
   });
 
   it("encodes Fast from true/false select currentValue (#1014)", () => {
-    expect(encodeDesiredPinFromLiveOptions(CURSOR_FAST_SELECT)).toBe(
-      "grok-4.6|reasoning=high|fast=false",
-    );
     expect(
       encodeDesiredPinWithLiveSelection(CURSOR_FAST_SELECT, { fast: true }),
     ).toBe("grok-4.6|reasoning=high|fast=true");

@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   DEFAULT_SESSION_MODEL,
-  SESSION_MODEL_STORAGE_KEY,
   buildCursorDisplayModels,
   composeCursorCatalogId,
   encodeCursorSelection,
@@ -10,8 +9,6 @@ import {
   mergeCursorEffortChoices,
   normalizeSessionAgent,
   parseCursorCatalogId,
-  readSessionModel,
-  writeSessionModel,
 } from "./desiredModel";
 
 describe("desiredModel", () => {
@@ -22,16 +19,6 @@ describe("desiredModel", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     localStorage.clear();
-  });
-
-  it("defaults to auto", () => {
-    expect(readSessionModel()).toBe(DEFAULT_SESSION_MODEL);
-  });
-
-  it("persists the chosen model", () => {
-    writeSessionModel("composer-2.5");
-    expect(localStorage.getItem(SESSION_MODEL_STORAGE_KEY)).toBe("composer-2.5");
-    expect(readSessionModel()).toBe("composer-2.5");
   });
 
   it("fetches models and the launch default from the session API", async () => {

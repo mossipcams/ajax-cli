@@ -24,7 +24,7 @@ use axum::{
 };
 use std::{sync::Arc, time::Instant};
 
-use super::live::{axum_task_session, axum_task_stt, axum_task_terminal, origin_authority};
+use super::live::{axum_task_session, axum_task_stt, axum_task_terminal, origin_host_matches};
 use super::sandbox::axum_task_sandbox_get;
 
 pub(crate) const AJAX_FOREGROUND_HEADER: &str = "x-ajax-foreground";
@@ -471,13 +471,65 @@ fn transcript_origin_allowed(headers: &HeaderMap) -> bool {
     let Some(origin) = origin.to_str().ok() else {
         return false;
     };
-    let Some(host) = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-    else {
-        return false;
+    origin_host_matches(headers, origin)
+}
+
+fn transcript_route_guard<C, B>(
+    state: &WebAppState<C, B>,
+    headers: &HeaderMap,
+    handle: &str,
+) -> Option<AxumResponse>
+where
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
+{
+    if !transcript_origin_allowed(headers) {
+        return Some(json_value_response(
+            403,
+            serde_json::json!({ "ok": false, "error": "origin forbidden" }),
+        ));
+    }
+    let task_found = {
+        let guard = state.shared();
+        guard
+            .context
+            .registry
+            .list_tasks()
+            .into_iter()
+            .any(|task| task.qualified_handle() == handle)
     };
-    origin_authority(origin).is_some_and(|authority| authority.eq_ignore_ascii_case(host))
+    if !task_found {
+        return Some(json_value_response(
+            404,
+            serde_json::json!({ "ok": false, "error": "task not found" }),
+        ));
+    }
+    None
+}
+
+fn diff_review_route_error(
+    error: crate::slices::diff_review::DiffReviewRouteError,
+) -> (Result<Response, WebError>, bool) {
+    match error {
+        crate::slices::diff_review::DiffReviewRouteError::TaskNotFound => (
+            json_response(
+                404,
+                serde_json::json!({ "ok": false, "error": "task not found" }),
+            ),
+            false,
+        ),
+        crate::slices::diff_review::DiffReviewRouteError::Unobservable(reason) => (
+            json_response(502, serde_json::json!({ "ok": false, "error": reason })),
+            false,
+        ),
+        crate::slices::diff_review::DiffReviewRouteError::PrNotFound(number) => (
+            json_response(
+                404,
+                serde_json::json!({ "ok": false, "error": format!("PR #{number} not found") }),
+            ),
+            false,
+        ),
+    }
 }
 
 async fn axum_task_session_transcript<C, B>(
@@ -489,27 +541,8 @@ where
     C: CommandRunner + Clone + Send + Sync + 'static,
     B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
 {
-    if !transcript_origin_allowed(req.headers()) {
-        return json_value_response(
-            403,
-            serde_json::json!({ "ok": false, "error": "origin forbidden" }),
-        );
-    }
-
-    let task_found = {
-        let guard = state.shared();
-        guard
-            .context
-            .registry
-            .list_tasks()
-            .into_iter()
-            .any(|task| task.qualified_handle() == handle)
-    };
-    if !task_found {
-        return json_value_response(
-            404,
-            serde_json::json!({ "ok": false, "error": "task not found" }),
-        );
+    if let Some(response) = transcript_route_guard(&state, req.headers(), &handle) {
+        return response;
     }
 
     let query = req.uri().query().unwrap_or("");
@@ -559,27 +592,8 @@ where
     C: CommandRunner + Clone + Send + Sync + 'static,
     B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
 {
-    if !transcript_origin_allowed(req.headers()) {
-        return json_value_response(
-            403,
-            serde_json::json!({ "ok": false, "error": "origin forbidden" }),
-        );
-    }
-
-    let task_found = {
-        let guard = state.shared();
-        guard
-            .context
-            .registry
-            .list_tasks()
-            .into_iter()
-            .any(|task| task.qualified_handle() == handle)
-    };
-    if !task_found {
-        return json_value_response(
-            404,
-            serde_json::json!({ "ok": false, "error": "task not found" }),
-        );
+    if let Some(response) = transcript_route_guard(&state, req.headers(), &handle) {
+        return response;
     }
 
     let state_dir = (*state.state_dir).clone();
@@ -653,38 +667,19 @@ where
 {
     let response = tokio::task::spawn_blocking(move || {
         state.run_read(|context, runner, _bridge| {
-            let (response, metadata_changed) = match crate::slices::diff_review::list_task_pull_requests(
-                context,
-                runner,
-                &handle,
-            ) {
-                Ok(projection) => {
-                    let metadata_changed = projection.metadata_changed;
-                    let response = json_response(
-                        200,
-                        serde_json::json!({ "pull_requests": projection.pull_requests }),
-                    );
-                    (response, metadata_changed)
-                }
-                Err(crate::slices::diff_review::DiffReviewRouteError::TaskNotFound) => (
-                    json_response(
-                        404,
-                        serde_json::json!({ "ok": false, "error": "task not found" }),
-                    ),
-                    false,
-                ),
-                Err(crate::slices::diff_review::DiffReviewRouteError::Unobservable(reason)) => (
-                    json_response(502, serde_json::json!({ "ok": false, "error": reason })),
-                    false,
-                ),
-                Err(crate::slices::diff_review::DiffReviewRouteError::PrNotFound(number)) => (
-                    json_response(
-                        404,
-                        serde_json::json!({ "ok": false, "error": format!("PR #{number} not found") }),
-                    ),
-                    false,
-                ),
-            };
+            let (response, metadata_changed) =
+                match crate::slices::diff_review::list_task_pull_requests(context, runner, &handle)
+                {
+                    Ok(projection) => {
+                        let metadata_changed = projection.metadata_changed;
+                        let response = json_response(
+                            200,
+                            serde_json::json!({ "pull_requests": projection.pull_requests }),
+                        );
+                        (response, metadata_changed)
+                    }
+                    Err(error) => diff_review_route_error(error),
+                };
             (
                 response.unwrap_or_else(|error| response_from_web_error(error, None)),
                 metadata_changed,
@@ -725,38 +720,24 @@ where
 
     let response = tokio::task::spawn_blocking(move || {
         state.run_read(|context, runner, _bridge| {
-            let (response, metadata_changed) = match crate::slices::diff_review::task_diff_projection(
-                context,
-                runner,
-                &handle,
-                pr_number,
-                force_local,
-            ) {
-                Ok(projection) => {
-                    let metadata_changed = projection.metadata_changed;
-                    let response =
-                        json_response(200, serde_json::to_value(projection.diff).unwrap_or_default());
-                    (response, metadata_changed)
-                }
-                Err(crate::slices::diff_review::DiffReviewRouteError::TaskNotFound) => (
-                    json_response(
-                        404,
-                        serde_json::json!({ "ok": false, "error": "task not found" }),
-                    ),
-                    false,
-                ),
-                Err(crate::slices::diff_review::DiffReviewRouteError::Unobservable(reason)) => (
-                    json_response(502, serde_json::json!({ "ok": false, "error": reason })),
-                    false,
-                ),
-                Err(crate::slices::diff_review::DiffReviewRouteError::PrNotFound(number)) => (
-                    json_response(
-                        404,
-                        serde_json::json!({ "ok": false, "error": format!("PR #{number} not found") }),
-                    ),
-                    false,
-                ),
-            };
+            let (response, metadata_changed) =
+                match crate::slices::diff_review::task_diff_projection(
+                    context,
+                    runner,
+                    &handle,
+                    pr_number,
+                    force_local,
+                ) {
+                    Ok(projection) => {
+                        let metadata_changed = projection.metadata_changed;
+                        let response = json_response(
+                            200,
+                            serde_json::to_value(projection.diff).unwrap_or_default(),
+                        );
+                        (response, metadata_changed)
+                    }
+                    Err(error) => diff_review_route_error(error),
+                };
             (
                 response.unwrap_or_else(|error| response_from_web_error(error, None)),
                 metadata_changed,

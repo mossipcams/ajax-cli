@@ -1,7 +1,6 @@
 use super::{task, InMemoryRegistry};
 use crate::execution::{
-    resolve_recovery, ExecutionState as State, InterruptReason, Operation, RecoveryAction,
-    ReplayPolicy, CHECKPOINT_SCHEMA_VERSION,
+    ExecutionState as State, Operation, ReplayPolicy, CHECKPOINT_SCHEMA_VERSION,
 };
 use crate::registry::{
     CheckpointIntent, CheckpointResult, ExecutionCommit, ExecutionCommitError, NewExecutionTask,
@@ -354,10 +353,6 @@ fn unfinished_tasks_include_latest_checkpoint_prompt_and_recovery_decision() {
     assert_eq!(
         dispatched.external_operation_id.as_deref(),
         Some("external")
-    );
-    assert_eq!(
-        resolve_recovery(&checkpoint, dispatched.cancel_requested),
-        RecoveryAction::Interrupt(InterruptReason::UnsafeAmbiguous)
     );
     assert_eq!(tasks[3].state, State::Pending);
     assert_eq!(tasks[3].checkpoint, None);

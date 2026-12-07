@@ -130,10 +130,6 @@ export function track(event: string, properties?: TelemetryProps): void {
   }
 }
 
-export function captureEvent(event: string, properties?: TelemetryProps): void {
-  track(event, properties);
-}
-
 type PendingInteraction = {
   control: string;
   startedAt: number;

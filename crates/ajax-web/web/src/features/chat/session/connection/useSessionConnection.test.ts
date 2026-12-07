@@ -3,11 +3,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import taskDetail from "@/fixtures/task-detail.json";
 import type { BrowserTaskDetail } from "@/shared/lib/types";
 import * as webSessionTransport from "../transport/public";
-import { writeSessionModel } from "@/features/task/public";
 import type { ChatSessionAction } from "../model";
 import { initialChatSessionReducerState } from "../model";
 import { reduceChatSession } from "../reducer";
-import { initialConnectionState } from "./connectionState";
+import {
+  connectionStateAllowsSend,
+  initialConnectionState,
+  type SessionConnectionState,
+} from "./connectionState";
 import { useSessionConnection } from "./useSessionConnection";
 
 function hookOptions(overrides: Partial<Parameters<typeof useSessionConnection>[0]> = {}) {
@@ -25,6 +28,57 @@ function hookOptions(overrides: Partial<Parameters<typeof useSessionConnection>[
   };
 }
 
+function mockTransport(): webSessionTransport.WebSessionTransport {
+  return {
+    sendPrompt: vi.fn(() => "prompt-1"),
+    sendCancel: vi.fn(),
+    setModel: vi.fn(),
+    setConfigOption: vi.fn(),
+    respondPermission: vi.fn(),
+    dispose: vi.fn(),
+  };
+}
+
+type ConnectHandler = (
+  handle: string,
+  callbacks: webSessionTransport.WebSessionTransportCallbacks,
+  platform: unknown,
+  model: string | undefined,
+  resumeCursor: number | undefined,
+) => webSessionTransport.WebSessionTransport | void;
+
+function installConnect(onConnect?: ConnectHandler) {
+  const callbacks: webSessionTransport.WebSessionTransportCallbacks[] = [];
+  const transport = mockTransport();
+  vi.spyOn(webSessionTransport, "connectWebSessionTransport").mockImplementation(
+    (handle, cb, platform, model, resumeCursor) => {
+      callbacks.push(cb);
+      return onConnect?.(handle, cb, platform, model, resumeCursor) ?? transport;
+    },
+  );
+  return { callbacks, transport };
+}
+
+function mountConnection(overrides: Partial<Parameters<typeof useSessionConnection>[0]> = {}, onConnect?: ConnectHandler) {
+  const dispatched: ChatSessionAction[] = [];
+  const { callbacks, transport } = installConnect(onConnect);
+  const { unmount } = renderHook(() =>
+    useSessionConnection({
+      ...hookOptions({ dispatch: (a) => dispatched.push(a) }),
+      ...overrides,
+    }),
+  );
+  return { callbacks, transport, dispatched, unmount };
+}
+
+function mountVisibleConnection() {
+  vi.useFakeTimers();
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const { callbacks } = installConnect();
+  const { unmount } = renderHook(() => useSessionConnection(hookOptions()));
+  return { callbacks, unmount };
+}
+
 describe("useSessionConnection", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -32,39 +86,34 @@ describe("useSessionConnection", () => {
     localStorage.clear();
   });
 
+  it("moves to starting on an agent-pending snapshot and to connected on the live ready", () => {
+    const { callbacks } = installConnect();
+    const states: SessionConnectionState[] = [];
+    const { unmount } = renderHook(() =>
+      useSessionConnection(hookOptions({ setConnectionState: (s) => states.push(s) })),
+    );
+    act(() => callbacks[0]?.onAgentPending?.());
+    expect(states).toEqual(["connecting", "starting"]);
+    expect(connectionStateAllowsSend("starting")).toBe(false);
+    act(() => callbacks[0]?.onReady("auto"));
+    expect(states).toEqual(["connecting", "starting", "connected"]);
+    expect(connectionStateAllowsSend("connected")).toBe(true);
+    unmount();
+  });
+
   it("does not pass the localStorage model preference on reconnect (#910)", () => {
     vi.useFakeTimers();
-    const callbacks: webSessionTransport.WebSessionTransportCallbacks[] = [];
     const models: (string | undefined)[] = [];
     const hostModels: string[] = [];
-    const transport: webSessionTransport.WebSessionTransport = {
-      sendPrompt: vi.fn(() => "prompt-1"),
-      sendCancel: vi.fn(),
-      setModel: vi.fn(),
-      setConfigOption: vi.fn(),
-      respondPermission: vi.fn(),
-      dispose: vi.fn(),
-    };
-    vi.spyOn(webSessionTransport, "connectWebSessionTransport").mockImplementation(
-      (_handle, nextCallbacks, _platform, model) => {
-        callbacks.push(nextCallbacks);
-        models.push(model);
-        nextCallbacks.onReady(model ?? "auto");
-        return transport;
-      },
-    );
-
+    const { callbacks } = installConnect((_h, cb, _p, model) => {
+      models.push(model);
+      cb.onReady(model ?? "auto");
+    });
     const { unmount } = renderHook(() =>
-      useSessionConnection({
-        ...hookOptions(),
-        onSessionModel: (model) => hostModels.push(model),
-      }),
+      useSessionConnection({ ...hookOptions(), onSessionModel: (m) => hostModels.push(m) }),
     );
-
-    writeSessionModel("composer-2.5");
     act(() => callbacks[0]?.onClosed());
     act(() => vi.advanceTimersByTime(0));
-
     expect(models).toEqual([undefined, undefined]);
     expect(hostModels).toEqual(["auto", "auto"]);
     unmount();
@@ -72,101 +121,39 @@ describe("useSessionConnection", () => {
 
   it("reports host snapshot models through onSessionModel (#931)", () => {
     const hostModels: string[] = [];
-    const transport: webSessionTransport.WebSessionTransport = {
-      sendPrompt: vi.fn(() => "prompt-1"),
-      sendCancel: vi.fn(),
-      setModel: vi.fn(),
-      setConfigOption: vi.fn(),
-      respondPermission: vi.fn(),
-      dispose: vi.fn(),
-    };
-    vi.spyOn(webSessionTransport, "connectWebSessionTransport").mockImplementation(
-      (_handle, nextCallbacks) => {
-        nextCallbacks.onReady("gpt-5.6-sol-medium");
-        return transport;
-      },
-    );
-
+    installConnect((_h, cb) => cb.onReady("gpt-5.6-sol-medium"));
     const { unmount } = renderHook(() =>
-      useSessionConnection({
-        ...hookOptions(),
-        onSessionModel: (model) => hostModels.push(model),
-      }),
+      useSessionConnection({ ...hookOptions(), onSessionModel: (m) => hostModels.push(m) }),
     );
-
-    writeSessionModel("composer-2.5");
     expect(hostModels).toEqual(["gpt-5.6-sol-medium"]);
-    expect(localStorage.getItem("ajax.web.session.model")).toBe("composer-2.5");
     unmount();
   });
 
   it("coalesces streamed message chunks before dispatching", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const frameQueue: FrameRequestCallback[] = [];
-    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-      frameQueue.push(callback);
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      frameQueue.push(cb);
       return frameQueue.length;
     });
     vi.stubGlobal("cancelAnimationFrame", () => {});
-
-    const dispatched: ChatSessionAction[] = [];
-    const transport: webSessionTransport.WebSessionTransport = {
-      sendPrompt: vi.fn(() => "prompt-1"),
-      sendCancel: vi.fn(),
-      setModel: vi.fn(),
-      setConfigOption: vi.fn(),
-      respondPermission: vi.fn(),
-      dispose: vi.fn(),
-    };
-    const callbacks: webSessionTransport.WebSessionTransportCallbacks[] = [];
-    vi.spyOn(webSessionTransport, "connectWebSessionTransport").mockImplementation(
-      (_handle, nextCallbacks, _platform, model) => {
-        callbacks.push(nextCallbacks);
-        nextCallbacks.onReady(model ?? "auto");
-        return transport;
-      },
-    );
-
-    const { unmount } = renderHook(() =>
-      useSessionConnection({
-        ...hookOptions(),
-        dispatch: (action) => dispatched.push(action),
-      }),
-    );
-
+    const { callbacks, dispatched, unmount } = mountConnection({}, (_h, cb, _p, model) => {
+      cb.onReady(model ?? "auto");
+    });
+    const events = () => dispatched.filter((a): a is Extract<ChatSessionAction, { type: "event" }> => a.type === "event");
     const onEvent = callbacks[0]?.onEvent;
-    expect(onEvent).toBeTruthy();
-
     act(() => {
-      onEvent!({ type: "message", role: "agent", text: "The ", itemId: "i1" });
-      onEvent!({ type: "message", role: "agent", text: "The bug ", itemId: "i1" });
-      onEvent!({ type: "message", role: "agent", text: "The bug is ", itemId: "i1" });
-      onEvent!({ type: "message", role: "agent", text: "The bug is here", itemId: "i1" });
+      for (const text of ["The ", "The bug ", "The bug is ", "The bug is here"]) {
+        onEvent!({ type: "message", role: "agent", text, itemId: "i1" });
+      }
     });
-
-    const messageDispatches = dispatched.filter(
-      (a) => a.type === "event" && a.event.type === "agent_message",
-    );
-    expect(messageDispatches).toHaveLength(0);
-
-    act(() => {
-      for (const callback of frameQueue.splice(0)) callback(0);
-    });
-    expect(
-      dispatched.filter((a) => a.type === "event" && a.event.type === "agent_message"),
-    ).toEqual([
-      {
-        type: "event",
-        event: { type: "agent_message", text: "The bug is here", itemId: "i1" },
-      },
+    expect(events().filter((a) => a.event.type === "agent_message")).toHaveLength(0);
+    act(() => frameQueue.splice(0).forEach((callback) => callback(0)));
+    expect(events().filter((a) => a.event.type === "agent_message")).toEqual([
+      { type: "event", event: { type: "agent_message", text: "The bug is here", itemId: "i1" } },
     ]);
-
     act(() => onEvent!({ type: "turn_end", stopReason: "end_turn" }));
-
-    const events = dispatched
-      .filter((a) => a.type === "event")
-      .map((a) => (a as Extract<ChatSessionAction, { type: "event" }>).event);
-    expect(events).toEqual([
+    expect(events().map((a) => a.event)).toEqual([
       { type: "agent_message", text: "The bug is here", itemId: "i1" },
       { type: "turn_end", stopReason: "end_turn" },
     ]);
@@ -174,30 +161,7 @@ describe("useSessionConnection", () => {
   });
 
   it("commits an inline snapshot transcript with one reducer dispatch", () => {
-    const dispatched: ChatSessionAction[] = [];
-    const transport: webSessionTransport.WebSessionTransport = {
-      sendPrompt: vi.fn(() => "prompt-1"),
-      sendCancel: vi.fn(),
-      setModel: vi.fn(),
-      setConfigOption: vi.fn(),
-      respondPermission: vi.fn(),
-      dispose: vi.fn(),
-    };
-    const callbacks: webSessionTransport.WebSessionTransportCallbacks[] = [];
-    vi.spyOn(webSessionTransport, "connectWebSessionTransport").mockImplementation(
-      (_handle, nextCallbacks) => {
-        callbacks.push(nextCallbacks);
-        return transport;
-      },
-    );
-
-    const { unmount } = renderHook(() =>
-      useSessionConnection({
-        ...hookOptions(),
-        dispatch: (action) => dispatched.push(action),
-      }),
-    );
-
+    const { callbacks, dispatched, unmount } = mountConnection();
     act(() => {
       callbacks[0]?.onSnapshot?.({
         type: "snapshot",
@@ -207,19 +171,12 @@ describe("useSessionConnection", () => {
         turnState: "idle",
         reset: true,
         transcript: [
-          {
-            cursor: 0,
-            event: { type: "message", role: "user", text: "Question", itemId: "u1" },
-          },
-          {
-            cursor: 1,
-            event: { type: "message", role: "agent", text: "Answer", itemId: "a1" },
-          },
+          { cursor: 0, event: { type: "message", role: "user", text: "Question", itemId: "u1" } },
+          { cursor: 1, event: { type: "message", role: "agent", text: "Answer", itemId: "a1" } },
           { cursor: 2, event: { type: "turn_end", stopReason: "end_turn" } },
         ],
       });
     });
-
     expect(dispatched).toEqual([
       {
         type: "events",
@@ -235,115 +192,53 @@ describe("useSessionConnection", () => {
     unmount();
   });
 
-  describe("snapshot history bounds", () => {
-    function dispatchSnapshot(overrides: Partial<webSessionTransport.SessionSnapshot>) {
-      const dispatched: ChatSessionAction[] = [];
-      const transport: webSessionTransport.WebSessionTransport = {
-        sendPrompt: vi.fn(() => "prompt-1"),
-        sendCancel: vi.fn(),
-        setModel: vi.fn(),
-        setConfigOption: vi.fn(),
-        respondPermission: vi.fn(),
-        dispose: vi.fn(),
-      };
-      vi.spyOn(webSessionTransport, "connectWebSessionTransport").mockImplementation(
-        (_handle, callbacks) => {
-          callbacks.onSnapshot?.({
-            type: "snapshot",
-            protocolVersion: 2,
-            cursor: 105,
-            model: "auto",
-            turnState: "idle",
-            reset: true,
-            transcript: [
-              {
-                cursor: 100,
-                event: { type: "message", role: "agent", text: "Tail", itemId: "a1" },
-              },
-            ],
-            ...overrides,
-          });
-          return transport;
-        },
-      );
-      const { unmount } = renderHook(() =>
-        useSessionConnection({
-          ...hookOptions(),
-          dispatch: (action) => dispatched.push(action),
-        }),
-      );
+  const tailSnapshotEvents = [
+    { type: "session_ready" as const, busy: false, reset: true },
+    { type: "agent_message" as const, text: "Tail", itemId: "a1", messageId: undefined },
+    { type: "session_ready" as const, busy: false, reset: false },
+  ];
+
+  function dispatchSnapshot(overrides: Partial<webSessionTransport.SessionSnapshot>) {
+      const { callbacks, dispatched, unmount } = mountConnection();
+      act(() => {
+        callbacks[0]?.onSnapshot?.({
+          type: "snapshot",
+          protocolVersion: 2,
+          cursor: 105,
+          model: "auto",
+          turnState: "idle",
+          reset: true,
+          transcript: [{ cursor: 100, event: { type: "message", role: "agent", text: "Tail", itemId: "a1" } }],
+          ...overrides,
+        });
+      });
       unmount();
       return dispatched;
-    }
+  }
 
-    it("appends tail history bounds in one dispatch and retains them after reset ready", () => {
-      const dispatched = dispatchSnapshot({ transcriptFrom: 100, transcriptFloor: 40 });
+  it("appends tail history bounds in one dispatch and retains them after reset ready", () => {
+    const dispatched = dispatchSnapshot({ transcriptFrom: 100, transcriptFloor: 40 });
+    expect(dispatched).toEqual([
+      { type: "events", events: [...tailSnapshotEvents, { type: "history_bounds", from: 100, floor: 40 }] },
+    ]);
+    expect(dispatched.reduce(reduceChatSession, initialChatSessionReducerState).view.serverHistory).toEqual({ from: 100, floor: 40 });
+  });
 
-      expect(dispatched).toEqual([
-        {
-          type: "events",
-          events: [
-            { type: "session_ready", busy: false, reset: true },
-            { type: "agent_message", text: "Tail", itemId: "a1", messageId: undefined },
-            { type: "session_ready", busy: false, reset: false },
-            { type: "history_bounds", from: 100, floor: 40 },
-          ],
-        },
-      ]);
-      const state = dispatched.reduce(reduceChatSession, initialChatSessionReducerState);
-      expect(state.view.serverHistory).toEqual({ from: 100, floor: 40 });
-    });
+  it.each([
+    { name: "both bounds", bounds: {} },
+    { name: "transcriptFrom", bounds: { transcriptFloor: 40 } },
+    { name: "transcriptFloor", bounds: { transcriptFrom: 100 } },
+  ])("preserves the legacy event list when $name is absent", ({ bounds }) => {
+    expect(dispatchSnapshot(bounds)).toEqual([{ type: "events", events: tailSnapshotEvents }]);
+  });
 
-    it.each([
-      { name: "both bounds", bounds: {} },
-      { name: "transcriptFrom", bounds: { transcriptFloor: 40 } },
-      { name: "transcriptFloor", bounds: { transcriptFrom: 100 } },
-    ])("preserves the legacy event list when $name is absent", ({ bounds }) => {
-      expect(dispatchSnapshot(bounds)).toEqual([
-        {
-          type: "events",
-          events: [
-            { type: "session_ready", busy: false, reset: true },
-            { type: "agent_message", text: "Tail", itemId: "a1", messageId: undefined },
-            { type: "session_ready", busy: false, reset: false },
-          ],
-        },
-      ]);
-    });
-
-    it("dispatches nothing for bounds without an inline transcript", () => {
-      expect(
-        dispatchSnapshot({ transcript: undefined, transcriptFrom: 100, transcriptFloor: 40 }),
-      ).toEqual([]);
-    });
+  it("dispatches nothing for bounds without an inline transcript", () => {
+    expect(dispatchSnapshot({ transcript: undefined, transcriptFrom: 100, transcriptFloor: 40 })).toEqual([]);
   });
 
   it("does not reset reducer on reconnect when snapshot reset is false", () => {
     vi.useFakeTimers();
-    const dispatched: ChatSessionAction[] = [];
-    const transport: webSessionTransport.WebSessionTransport = {
-      sendPrompt: vi.fn(() => "prompt-1"),
-      sendCancel: vi.fn(),
-      setModel: vi.fn(),
-      setConfigOption: vi.fn(),
-      respondPermission: vi.fn(),
-      dispose: vi.fn(),
-    };
-    const callbacks: webSessionTransport.WebSessionTransportCallbacks[] = [];
-    vi.spyOn(webSessionTransport, "connectWebSessionTransport").mockImplementation(
-      (_handle, nextCallbacks) => {
-        callbacks.push(nextCallbacks);
-        return transport;
-      },
-    );
-
-    const { unmount } = renderHook(() =>
-      useSessionConnection({
-        ...hookOptions(),
-        dispatch: (action) => dispatched.push(action),
-      }),
-    );
-
+    const { callbacks, dispatched, unmount } = mountConnection();
     const onEvent = callbacks[0]?.onEvent;
     act(() => {
       callbacks[0]?.onReady("auto");
@@ -351,22 +246,18 @@ describe("useSessionConnection", () => {
       onEvent?.({ type: "message", role: "agent", text: "one", itemId: "i1" });
       onEvent?.({ type: "message", role: "agent", text: "two", itemId: "i2" });
       onEvent?.({ type: "turn_end", stopReason: "end_turn" });
+      callbacks[0]?.onClosed();
     });
-
-    act(() => callbacks[0]?.onClosed());
     act(() => vi.advanceTimersByTime(0));
-
     const reconnect = callbacks[1]?.onEvent;
     act(() => {
       reconnect?.({ type: "ready", busy: false, reset: false });
       reconnect?.({ type: "message", role: "agent", text: "three", itemId: "i3" });
       reconnect?.({ type: "turn_end", stopReason: "end_turn" });
     });
-
-    const messages = dispatched
-      .filter((a) => a.type === "event" && a.event.type === "agent_message")
-      .map((a) => (a as Extract<ChatSessionAction, { type: "event" }>).event);
-    expect(messages).toEqual([
+    expect(
+      dispatched.filter((a) => a.type === "event" && a.event.type === "agent_message").map((a) => (a as Extract<ChatSessionAction, { type: "event" }>).event),
+    ).toEqual([
       { type: "agent_message", text: "one", itemId: "i1" },
       { type: "agent_message", text: "two", itemId: "i2" },
       { type: "agent_message", text: "three", itemId: "i3" },
@@ -378,29 +269,10 @@ describe("useSessionConnection", () => {
   it("passes in-memory cursor on in-page reconnect but not on first attach", () => {
     vi.useFakeTimers();
     const resumeCursors: (number | undefined)[] = [];
-    const transport: webSessionTransport.WebSessionTransport = {
-      sendPrompt: vi.fn(() => "prompt-1"),
-      sendCancel: vi.fn(),
-      setModel: vi.fn(),
-      setConfigOption: vi.fn(),
-      respondPermission: vi.fn(),
-      dispose: vi.fn(),
-    };
-    const callbacks: webSessionTransport.WebSessionTransportCallbacks[] = [];
-    vi.spyOn(webSessionTransport, "connectWebSessionTransport").mockImplementation(
-      (_handle, nextCallbacks, _platform, _model, resumeCursor) => {
-        callbacks.push(nextCallbacks);
-        resumeCursors.push(resumeCursor);
-        return transport;
-      },
-    );
-
-    const { unmount } = renderHook(() =>
-      useSessionConnection({
-        ...hookOptions(),
-      }),
-    );
-
+    const { callbacks } = installConnect((_h, _cb, _p, _m, resumeCursor) => {
+      resumeCursors.push(resumeCursor);
+    });
+    const { unmount } = renderHook(() => useSessionConnection(hookOptions()));
     expect(resumeCursors).toEqual([undefined]);
     act(() => {
       callbacks[0]?.onReady("auto");
@@ -416,33 +288,10 @@ describe("useSessionConnection", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.stubGlobal("requestAnimationFrame", () => 1);
     vi.stubGlobal("cancelAnimationFrame", () => {});
-
-    const dispatched: ChatSessionAction[] = [];
-    const transport: webSessionTransport.WebSessionTransport = {
-      sendPrompt: vi.fn(() => "prompt-1"),
-      sendCancel: vi.fn(),
-      setModel: vi.fn(),
-      setConfigOption: vi.fn(),
-      respondPermission: vi.fn(),
-      dispose: vi.fn(),
-    };
-    const callbacks: webSessionTransport.WebSessionTransportCallbacks[] = [];
     const resumeCursors: (number | undefined)[] = [];
-    vi.spyOn(webSessionTransport, "connectWebSessionTransport").mockImplementation(
-      (_handle, nextCallbacks, _platform, _model, resumeCursor) => {
-        callbacks.push(nextCallbacks);
-        resumeCursors.push(resumeCursor);
-        return transport;
-      },
-    );
-
-    const { unmount } = renderHook(() =>
-      useSessionConnection({
-        ...hookOptions(),
-        dispatch: (action) => dispatched.push(action),
-      }),
-    );
-
+    const { callbacks, dispatched, unmount } = mountConnection({}, (_h, _cb, _p, _m, resumeCursor) => {
+      resumeCursors.push(resumeCursor);
+    });
     act(() => {
       callbacks[0]?.onReady("auto");
       callbacks[0]?.onEvent({ type: "message", role: "agent", text: "Final answer", itemId: "i1" });
@@ -450,255 +299,109 @@ describe("useSessionConnection", () => {
       callbacks[0]?.onClosed();
     });
     act(() => vi.advanceTimersByTime(0));
-
     expect(resumeCursors).toEqual([undefined, 9]);
-    expect(
-      dispatched.filter((a) => a.type === "event" && a.event.type === "agent_message"),
-    ).toEqual([
+    expect(dispatched.filter((a) => a.type === "event" && a.event.type === "agent_message")).toEqual([
       { type: "event", event: { type: "agent_message", text: "Final answer", itemId: "i1" } },
     ]);
     unmount();
   });
 
-  describe("snapshot transcriptError", () => {
-    function renderSnapshotHarness() {
-      const dispatched: ChatSessionAction[] = [];
-      const transport: webSessionTransport.WebSessionTransport = {
-        sendPrompt: vi.fn(() => "prompt-1"),
-        sendCancel: vi.fn(),
-        setModel: vi.fn(),
-        setConfigOption: vi.fn(),
-        respondPermission: vi.fn(),
-        dispose: vi.fn(),
-      };
-      const callbacks: webSessionTransport.WebSessionTransportCallbacks[] = [];
-      vi.spyOn(webSessionTransport, "connectWebSessionTransport").mockImplementation(
-        (_handle, nextCallbacks) => {
-          callbacks.push(nextCallbacks);
-          return transport;
-        },
-      );
-      const { unmount } = renderHook(() =>
-        useSessionConnection({
-          ...hookOptions(),
-          dispatch: (action) => dispatched.push(action),
-        }),
-      );
-      const snapshot = (overrides: Partial<webSessionTransport.SessionSnapshot>) =>
-        act(() => {
-          callbacks[0]?.onSnapshot?.({
-            type: "snapshot",
-            protocolVersion: 2,
-            cursor: 0,
-            model: "auto",
-            turnState: "idle",
-            reset: false,
-            ...overrides,
-          });
+  function renderSnapshotHarness() {
+    const { callbacks, dispatched, unmount } = mountConnection();
+    const view = () => dispatched.reduce(reduceChatSession, initialChatSessionReducerState).view;
+    const snapshot = (overrides: Partial<webSessionTransport.SessionSnapshot>) =>
+      act(() => {
+        callbacks[0]?.onSnapshot?.({
+          type: "snapshot",
+          protocolVersion: 2,
+          cursor: 0,
+          model: "auto",
+          turnState: "idle",
+          reset: false,
+          ...overrides,
         });
-      const transcriptErrorInView = () =>
-        dispatched.reduce(reduceChatSession, initialChatSessionReducerState).view.transcriptError;
-      const promptsBlockedInView = () =>
-        dispatched.reduce(reduceChatSession, initialChatSessionReducerState).view.promptsBlocked;
-      return { dispatched, snapshot, transcriptErrorInView, promptsBlockedInView, unmount };
-    }
-
-    it("applies a snapshot without transcript to the session view", () => {
-      const { snapshot, transcriptErrorInView, unmount } = renderSnapshotHarness();
-
-      snapshot({ transcript: undefined, transcriptError: "forced append failure" });
-
-      expect(transcriptErrorInView()).toBe("forced append failure");
-      unmount();
-    });
-
-    it("clears the session view transcriptError on a later snapshot without one", () => {
-      const { snapshot, transcriptErrorInView, unmount } = renderSnapshotHarness();
-
-      snapshot({ transcript: undefined, transcriptError: "forced append failure" });
-      expect(transcriptErrorInView()).toBe("forced append failure");
-
-      snapshot({ transcript: undefined });
-
-      expect(transcriptErrorInView()).toBeUndefined();
-      unmount();
-    });
-
-    it("keeps transcriptError after a reset snapshot that replays a transcript", () => {
-      const { snapshot, transcriptErrorInView, unmount } = renderSnapshotHarness();
-
-      snapshot({
-        reset: true,
-        cursor: 3,
-        transcript: [
-          {
-            cursor: 0,
-            event: { type: "message", role: "agent", text: "Answer", itemId: "a1" },
-          },
-        ],
-        transcriptError: "forced append failure",
       });
+    return { snapshot, transcriptError: () => view().transcriptError, promptsBlocked: () => view().promptsBlocked, unmount };
+  }
 
-      expect(transcriptErrorInView()).toBe("forced append failure");
-      unmount();
-    });
-
-    it("projects promptsBlocked only when the snapshot sets it", () => {
-      const { snapshot, transcriptErrorInView, promptsBlockedInView, unmount } =
-        renderSnapshotHarness();
-
-      snapshot({ transcript: undefined, transcriptError: "activity report failed" });
-      expect(transcriptErrorInView()).toBe("activity report failed");
-      expect(promptsBlockedInView()).toBeUndefined();
-
-      snapshot({
-        transcript: undefined,
-        transcriptError: "forced append failure",
-        promptsBlocked: true,
-      });
-      expect(promptsBlockedInView()).toBe(true);
-
-      snapshot({ transcript: undefined });
-      expect(promptsBlockedInView()).toBeUndefined();
-      unmount();
-    });
-
-    it("keeps promptsBlocked after a reset snapshot that replays a transcript", () => {
-      const { snapshot, promptsBlockedInView, unmount } = renderSnapshotHarness();
-
-      snapshot({
-        reset: true,
-        cursor: 3,
-        transcript: [
-          {
-            cursor: 0,
-            event: { type: "message", role: "agent", text: "Answer", itemId: "a1" },
-          },
-        ],
-        transcriptError: "forced append failure",
-        promptsBlocked: true,
-      });
-
-      expect(promptsBlockedInView()).toBe(true);
-      unmount();
-    });
+  it("projects transcriptError and promptsBlocked across snapshot updates", () => {
+    const h = renderSnapshotHarness();
+    const transcript = [{ cursor: 0, event: { type: "message", role: "agent", text: "Answer", itemId: "a1" } }];
+    h.snapshot({ transcript: undefined, transcriptError: "forced append failure" });
+    expect(h.transcriptError()).toBe("forced append failure");
+    h.snapshot({ transcript: undefined });
+    expect(h.transcriptError()).toBeUndefined();
+    h.snapshot({ reset: true, cursor: 3, transcript, transcriptError: "forced append failure" });
+    expect(h.transcriptError()).toBe("forced append failure");
+    h.snapshot({ transcript: undefined, transcriptError: "activity report failed" });
+    expect(h.transcriptError()).toBe("activity report failed");
+    expect(h.promptsBlocked()).toBeUndefined();
+    h.snapshot({ transcript: undefined, transcriptError: "forced append failure", promptsBlocked: true });
+    expect(h.promptsBlocked()).toBe(true);
+    h.snapshot({ reset: true, cursor: 3, transcript, transcriptError: "forced append failure", promptsBlocked: true });
+    expect(h.promptsBlocked()).toBe(true);
+    h.snapshot({ transcript: undefined });
+    expect(h.promptsBlocked()).toBeUndefined();
+    h.unmount();
   });
 
-  describe("#1633 session that cannot start", () => {
-    function renderUnstartable(detail: BrowserTaskDetail) {
-      const dispatched: ChatSessionAction[] = [];
-      const callbacks: webSessionTransport.WebSessionTransportCallbacks[] = [];
-      const setConnectionState = vi.fn();
-      const onSessionInvalidated = vi.fn();
-      const transport: webSessionTransport.WebSessionTransport = {
-        sendPrompt: vi.fn(() => "prompt-1"),
-        sendCancel: vi.fn(),
-        setModel: vi.fn(),
-        setConfigOption: vi.fn(),
-        respondPermission: vi.fn(),
-        dispose: vi.fn(),
-      };
-      vi.spyOn(webSessionTransport, "connectWebSessionTransport").mockImplementation(
-        (_handle, nextCallbacks) => {
-          callbacks.push(nextCallbacks);
-          return transport;
-        },
-      );
-      const { unmount } = renderHook(() =>
-        useSessionConnection({
-          ...hookOptions({
-            detailRef: { current: detail },
-            setConnectionState,
-            onSessionInvalidated,
-            dispatch: (action) => dispatched.push(action),
-          }),
-        }),
-      );
-      const noteTexts = () =>
+  const unstartableDetail = (status: string) =>
+    ({ ...(taskDetail as BrowserTaskDetail), status, session_capable: true, status_explanation: "Worktree missing" }) as BrowserTaskDetail;
+
+  function renderUnstartable(detail: BrowserTaskDetail) {
+    const setConnectionState = vi.fn();
+    const onSessionInvalidated = vi.fn();
+    const { callbacks, dispatched, unmount } = mountConnection({
+      detailRef: { current: detail },
+      setConnectionState,
+      onSessionInvalidated,
+    });
+    return {
+      callbacks,
+      setConnectionState,
+      onSessionInvalidated,
+      noteTexts: () =>
         dispatched
           .reduce(reduceChatSession, initialChatSessionReducerState)
-          .view.conversation.flatMap((item) => (item.kind === "note" ? [item.text] : []));
-      return { callbacks, setConnectionState, onSessionInvalidated, noteTexts, unmount };
-    }
+          .view.conversation.flatMap((item) => (item.kind === "note" ? [item.text] : [])),
+      unmount,
+    };
+  }
 
-    it("stops retrying and shows one can't-start note when the task is in error", () => {
+  function afterOpenFailure(status: string, advanceMs: number, wakeVisible = false) {
       vi.useFakeTimers();
       vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-      const detail = {
-        ...(taskDetail as BrowserTaskDetail),
-        status: "error",
-        session_capable: true,
-        status_explanation: "Worktree missing",
-      } as BrowserTaskDetail;
-      const { callbacks, setConnectionState, onSessionInvalidated, noteTexts, unmount } =
-        renderUnstartable(detail);
-
+      const h = renderUnstartable(unstartableDetail(status));
       act(() => {
-        callbacks[0]?.onEvent({ type: "error", message: webSessionTransport.OPEN_FAILURE });
-        callbacks[0]?.onClosed();
+        h.callbacks[0]?.onEvent({ type: "error", message: webSessionTransport.OPEN_FAILURE });
+        h.callbacks[0]?.onClosed();
       });
       act(() => {
-        vi.advanceTimersByTime(60_000);
-        document.dispatchEvent(new Event("visibilitychange"));
+        vi.advanceTimersByTime(advanceMs);
+        if (wakeVisible) document.dispatchEvent(new Event("visibilitychange"));
       });
+      return h;
+  }
 
-      expect(callbacks).toHaveLength(1);
-      expect(setConnectionState).toHaveBeenLastCalledWith("failed");
-      expect(onSessionInvalidated).toHaveBeenCalledTimes(1);
-      expect(noteTexts()).toEqual(["Can't start the session: Worktree missing"]);
-      unmount();
-    });
-
-    it("keeps retrying with backoff when the task is still running", () => {
-      vi.useFakeTimers();
-      vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-      const detail = {
-        ...(taskDetail as BrowserTaskDetail),
-        status: "running",
-        session_capable: true,
-        status_explanation: "Worktree missing",
-      } as BrowserTaskDetail;
-      const { callbacks, setConnectionState, onSessionInvalidated, unmount } =
-        renderUnstartable(detail);
-
-      act(() => {
-        callbacks[0]?.onEvent({ type: "error", message: webSessionTransport.OPEN_FAILURE });
-        callbacks[0]?.onClosed();
-      });
-      act(() => vi.advanceTimersByTime(500));
-
-      expect(callbacks).toHaveLength(2);
-      expect(setConnectionState).not.toHaveBeenLastCalledWith("failed");
-      expect(onSessionInvalidated).not.toHaveBeenCalled();
-      unmount();
-    });
+  it("#1633 stops retrying and shows one can't-start note when the task is in error", () => {
+      const h = afterOpenFailure("error", 60_000, true);
+      expect(h.callbacks).toHaveLength(1);
+      expect(h.setConnectionState).toHaveBeenLastCalledWith("failed");
+      expect(h.onSessionInvalidated).toHaveBeenCalledTimes(1);
+      expect(h.noteTexts()).toEqual(["Can't start the session: Worktree missing"]);
+      h.unmount();
   });
 
-  describe("#1629 socket that closes after each ready", () => {
-    function renderSocket() {
-      const callbacks: webSessionTransport.WebSessionTransportCallbacks[] = [];
-      const transport: webSessionTransport.WebSessionTransport = {
-        sendPrompt: vi.fn(() => "prompt-1"),
-        sendCancel: vi.fn(),
-        setModel: vi.fn(),
-        setConfigOption: vi.fn(),
-        respondPermission: vi.fn(),
-        dispose: vi.fn(),
-      };
-      vi.spyOn(webSessionTransport, "connectWebSessionTransport").mockImplementation(
-        (_handle, nextCallbacks) => {
-          callbacks.push(nextCallbacks);
-          return transport;
-        },
-      );
-      const { unmount } = renderHook(() => useSessionConnection(hookOptions()));
-      return { callbacks, unmount };
-    }
+  it("#1633 keeps retrying with backoff when the task is still running", () => {
+      const h = afterOpenFailure("running", 500);
+      expect(h.callbacks).toHaveLength(2);
+      expect(h.setConnectionState).not.toHaveBeenLastCalledWith("failed");
+      expect(h.onSessionInvalidated).not.toHaveBeenCalled();
+      h.unmount();
+  });
 
-    it("backs off instead of reopening every few milliseconds", () => {
-      vi.useFakeTimers();
-      vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-      const { callbacks, unmount } = renderSocket();
+  it("#1629 backs off instead of reopening every few milliseconds", () => {
+      const { callbacks, unmount } = mountVisibleConnection();
       const opened: number[] = [];
       let elapsed = 0;
       const readyAndCloseNewOpens = () => {
@@ -710,61 +413,39 @@ describe("useSessionConnection", () => {
           });
         }
       };
-
       readyAndCloseNewOpens();
       while (elapsed < 6000) {
         elapsed += 1;
         act(() => vi.advanceTimersByTime(1));
         readyAndCloseNewOpens();
       }
-
       expect(opened.length).toBeLessThanOrEqual(5);
-      const gaps = opened.slice(1).map((time, index) => time - opened[index]);
-      expect(gaps.slice(1)).toEqual([1000, 2000]);
+      expect(opened.slice(1).map((time, index) => time - opened[index]).slice(1)).toEqual([1000, 2000]);
       unmount();
-    });
+  });
 
-    it("reconnects immediately after a connection stayed open past the stable window", () => {
-      vi.useFakeTimers();
-      vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-      const { callbacks, unmount } = renderSocket();
-
+  it.each([
+    ["#1629 reconnects immediately after the stable window", 2, (callbacks: webSessionTransport.WebSessionTransportCallbacks[]) => {
       act(() => callbacks[0]?.onReady("auto"));
       act(() => vi.advanceTimersByTime(5000));
       act(() => callbacks[0]?.onClosed());
+    }],
+    ["#1629 reconnects immediately after quick cycles then stable connection", 5, (callbacks: webSessionTransport.WebSessionTransportCallbacks[]) => {
+      act(() => { callbacks[0]?.onReady("auto"); callbacks[0]?.onClosed(); });
       act(() => vi.advanceTimersByTime(0));
-      expect(callbacks).toHaveLength(2);
-      unmount();
-    });
-
-    it("reconnects immediately after a stable connection that follows quick cycles", () => {
-      vi.useFakeTimers();
-      vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-      const { callbacks, unmount } = renderSocket();
-
-      act(() => {
-        callbacks[0]?.onReady("auto");
-        callbacks[0]?.onClosed();
-      });
-      act(() => vi.advanceTimersByTime(0));
-      act(() => {
-        callbacks[1]?.onReady("auto");
-        callbacks[1]?.onClosed();
-      });
+      act(() => { callbacks[1]?.onReady("auto"); callbacks[1]?.onClosed(); });
       act(() => vi.advanceTimersByTime(1000));
-      act(() => {
-        callbacks[2]?.onReady("auto");
-        callbacks[2]?.onClosed();
-      });
+      act(() => { callbacks[2]?.onReady("auto"); callbacks[2]?.onClosed(); });
       act(() => vi.advanceTimersByTime(2000));
-      expect(callbacks).toHaveLength(4);
-
       act(() => callbacks[3]?.onReady("auto"));
       act(() => vi.advanceTimersByTime(5000));
       act(() => callbacks[3]?.onClosed());
+    }],
+  ])("%s", (_label, expectedOpens, setup) => {
+      const { callbacks, unmount } = mountVisibleConnection();
+      setup(callbacks);
       act(() => vi.advanceTimersByTime(0));
-      expect(callbacks).toHaveLength(5);
+      expect(callbacks).toHaveLength(expectedOpens);
       unmount();
-    });
   });
 });

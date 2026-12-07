@@ -19,11 +19,3 @@ export function parseLivePromptCapabilities(raw: unknown): LivePromptCapabilitie
     ...(embeddedContext ? { embeddedContext: true } : {}),
   };
 }
-
-export function allowsImageAttachments(caps: LivePromptCapabilities | undefined): boolean {
-  return caps?.image === true;
-}
-
-export function allowsEmbeddedResources(caps: LivePromptCapabilities | undefined): boolean {
-  return caps?.embeddedContext === true;
-}

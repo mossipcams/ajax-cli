@@ -13,48 +13,35 @@ pub fn check_task_plan<R: Registry>(
     context: &CommandContext<R>,
     qualified_handle: &str,
 ) -> Result<CommandPlan, CommandError> {
-    let task = find_task(context, qualified_handle)?;
-    let mut plan = CommandPlan::new(format!("check task: {qualified_handle}"));
-    if let OperationEligibility::Blocked(reasons) =
-        task_operation_eligibility(task, TaskOperation::Check)
-    {
-        plan.blocked_reasons = reasons;
-        return Ok(plan);
-    }
-
-    let Some(test_command) = context
-        .config
-        .test_commands
-        .iter()
-        .find(|test_command| test_command.repo == task.repo)
-    else {
-        return Err(CommandError::PlanBlocked(vec![format!(
-            "no test command configured for repo {}",
-            task.repo
-        )]));
-    };
-    plan.commands.push(
-        CommandSpec::new("sh", ["-lc", test_command.command.as_str()])
-            .with_cwd(task.worktree_path.display().to_string()),
-    );
-
-    Ok(plan)
+    check_task_plan_inner(context, qualified_handle, false)
 }
 
 pub(crate) fn check_task_plan_after_worktree_recreate<R: Registry>(
     context: &CommandContext<R>,
     qualified_handle: &str,
 ) -> Result<CommandPlan, CommandError> {
+    check_task_plan_inner(context, qualified_handle, true)
+}
+
+fn check_task_plan_inner<R: Registry>(
+    context: &CommandContext<R>,
+    qualified_handle: &str,
+    ignore_worktree_missing: bool,
+) -> Result<CommandPlan, CommandError> {
     let task = find_task(context, qualified_handle)?;
     let mut plan = CommandPlan::new(format!("check task: {qualified_handle}"));
     if let OperationEligibility::Blocked(reasons) =
         task_operation_eligibility(task, TaskOperation::Check)
     {
-        plan.blocked_reasons = reasons
-            .into_iter()
-            .filter(|reason| reason != WORKTREE_MISSING_REASON)
-            .collect();
-        if !plan.blocked_reasons.is_empty() {
+        plan.blocked_reasons = if ignore_worktree_missing {
+            reasons
+                .into_iter()
+                .filter(|reason| reason != WORKTREE_MISSING_REASON)
+                .collect()
+        } else {
+            reasons
+        };
+        if !ignore_worktree_missing || !plan.blocked_reasons.is_empty() {
             return Ok(plan);
         }
     }

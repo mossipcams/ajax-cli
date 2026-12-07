@@ -131,10 +131,6 @@ impl AcpExecutionState {
         self.turn
     }
 
-    pub fn last_activity_at(&self) -> Option<SystemTime> {
-        self.last_activity_at
-    }
-
     pub fn apply(&mut self, event: AcpExecutionEvent, now: SystemTime) {
         use AcpExecutionEvent::*;
         match event {
@@ -317,7 +313,6 @@ mod tests {
         let state = AcpExecutionState::default();
         assert_eq!(state.turn(), RootTurnState::Idle);
         assert!(state.tools.is_empty() && state.requests.is_empty() && state.children.is_empty());
-        assert_eq!(state.last_activity_at(), None);
         assert_eq!(kind(&state), None);
     }
 
@@ -326,7 +321,6 @@ mod tests {
         let state = running();
         assert_eq!(state.turn(), RootTurnState::Running);
         assert_eq!(kind(&state), Some(ActivityKind::Working));
-        assert_eq!(state.last_activity_at(), Some(now()));
     }
 
     #[test]

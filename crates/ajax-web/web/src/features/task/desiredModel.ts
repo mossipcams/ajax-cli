@@ -7,35 +7,12 @@ import {
 
 export { DEFAULT_SESSION_MODEL, decodeModelSelection, encodeModelSelection };
 
-export const SESSION_MODEL_STORAGE_KEY = "ajax.web.session.model";
-
 export function normalizeSessionAgent(agent?: string): string {
   const trimmed = (agent ?? "cursor").trim().toLowerCase();
   return trimmed || "cursor";
 }
 
-const SESSION_MODEL_EVENT = "ajax:session-model";
-
-export function readSessionModel(): string {
-  try {
-    const value = localStorage.getItem(SESSION_MODEL_STORAGE_KEY);
-    if (!value || value.trim() === "") return DEFAULT_SESSION_MODEL;
-    return value.trim();
-  } catch {
-    return DEFAULT_SESSION_MODEL;
-  }
-}
-
-export function writeSessionModel(model: string): void {
-  const next = model.trim() || DEFAULT_SESSION_MODEL;
-  try {
-    localStorage.setItem(SESSION_MODEL_STORAGE_KEY, next);
-    window.dispatchEvent(new CustomEvent(SESSION_MODEL_EVENT));
-  } catch {
-  }
-}
-
-export interface SessionModelOption {
+interface SessionModelOption {
   id: string;
   label: string;
   efforts?: string[];
@@ -188,30 +165,6 @@ export function composeCursorCatalogId(
     if (parsed && intentsMatch(parsed, intent)) return id;
   }
   return null;
-}
-
-export function collapseCursorCatalogModels(models: SessionModelOption[]): SessionModelOption[] {
-  const slim = models.some(
-    (option) =>
-      option.id !== DEFAULT_SESSION_MODEL &&
-      option.id !== "auto" &&
-      (option.efforts !== undefined || option.hasFast !== undefined),
-  );
-  if (slim) return models;
-
-  const auto = models.filter(
-    (option) => option.id === DEFAULT_SESSION_MODEL || option.id === "auto",
-  );
-  const catalogIds = models.map((option) => option.id);
-  const collapsed = buildCursorDisplayModels(models).map((row) => {
-    const effort = row.efforts[0];
-    const id =
-      composeCursorCatalogId({ base: row.base, effort, fast: false }, catalogIds) ??
-      models.find((option) => parseCursorCatalogId(option.id)?.base === row.base)?.id ??
-      row.base;
-    return { id, label: row.label };
-  });
-  return [...auto, ...collapsed];
 }
 
 export function buildCursorDisplayModels(models: SessionModelOption[]): CursorDisplayModel[] {

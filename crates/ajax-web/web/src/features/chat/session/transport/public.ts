@@ -13,12 +13,8 @@ export type {
   WebSessionTransportPlatform,
 } from "./contracts";
 export { connectWebSessionTransport } from "./webSessionTransport";
-export { parseServerEvent, parseServerFrame } from "./parse";
+export { parseServerFrame } from "./parse";
 export { fetchEarlierTranscript } from "./fetchEarlier";
 export type { TranscriptPage } from "./fetchEarlier";
-export {
-  clearSessionTransportState,
-  readSessionCursor,
-  writeSessionCursor,
-} from "./outbox";
+export { clearSessionTransportState } from "./outbox";
 export { MessageBuffer } from "./messageBuffer";

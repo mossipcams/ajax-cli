@@ -51,10 +51,6 @@ impl RuntimeHealth {
                 | Self::WrongTaskWindowPath
         )
     }
-
-    pub const fn is_git_substrate_gap(self) -> bool {
-        matches!(self, Self::MissingWorktree)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -136,10 +132,6 @@ impl RuntimeProjection {
 
         now.duration_since(self.observed_at)
             .is_ok_and(|age| age > max_age)
-    }
-
-    pub fn is_fresh_at(&self, now: SystemTime, max_age: Duration) -> bool {
-        !self.requires_refresh(now, max_age)
     }
 }
 
@@ -394,5 +386,23 @@ const fn is_waiting_evidence(evidence: &Evidence) -> bool {
     matches!(
         evidence,
         Evidence::LiveStatus(LiveStatusKind::WaitingForApproval | LiveStatusKind::WaitingForInput)
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn task_fixture(handle: &str) -> super::Task {
+    use super::intent::AgentClient;
+
+    super::Task::new(
+        TaskId::new(format!("task-{handle}")),
+        "web",
+        handle,
+        format!("Task {handle}"),
+        format!("ajax/{handle}"),
+        "main",
+        format!("/tmp/worktrees/{handle}"),
+        format!("ajax-web-{handle}"),
+        "task",
+        AgentClient::Codex,
     )
 }

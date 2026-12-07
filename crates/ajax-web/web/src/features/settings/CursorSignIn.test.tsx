@@ -64,7 +64,6 @@ describe("CursorSignIn", () => {
   });
 
   it("stops polling after a successful sign-in without re-fetching status", async () => {
-    const statusSpy = vi.spyOn(api, "fetchCursorAuthStatus");
     const phaseSpy = vi
       .spyOn(api, "fetchCursorLoginPhase")
       .mockResolvedValueOnce({ phase: "idle" })
@@ -86,7 +85,6 @@ describe("CursorSignIn", () => {
     await vi.advanceTimersByTimeAsync(2000);
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(statusSpy).not.toHaveBeenCalled();
     const callsAfterSuccess = phaseSpy.mock.calls.length;
     expect(callsAfterSuccess).toBe(4);
 

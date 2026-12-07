@@ -185,7 +185,7 @@ fn task_summary_and_inbox_ignore_stale_cached_annotations() {
 }
 
 #[test]
-fn cockpit_inbox_lists_unacknowledged_reviewable_tasks() {
+fn inbox_lists_unacknowledged_reviewable_tasks() {
     let mut context = context_with_tasks();
     let task = context
         .registry
@@ -195,7 +195,7 @@ fn cockpit_inbox_lists_unacknowledged_reviewable_tasks() {
     task.remove_side_flag(SideFlag::NeedsInput);
 
     assert_eq!(review_queue(&context).tasks.len(), 1);
-    let items = cockpit_inbox(&context).items;
+    let items = inbox(&context).items;
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].reason, "Ready for review");
 }
@@ -221,13 +221,13 @@ fn claude_waiting_context() -> CommandContext<InMemoryRegistry> {
 }
 
 #[test]
-fn cockpit_inbox_excludes_acknowledged_claude_waiting_task() {
+fn inbox_excludes_acknowledged_claude_waiting_task() {
     let mut context = claude_waiting_context();
     let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(900);
 
     mark_task_opened_at(&mut context, "web/fix-login", at).unwrap();
 
-    assert!(cockpit_inbox(&context).items.is_empty());
+    assert!(inbox(&context).items.is_empty());
     let tasks = list_tasks(&context, None);
     let summary = tasks
         .tasks
@@ -238,11 +238,11 @@ fn cockpit_inbox_excludes_acknowledged_claude_waiting_task() {
 }
 
 #[test]
-fn cockpit_inbox_reincludes_task_after_new_waiting_evidence() {
+fn inbox_reincludes_task_after_new_waiting_evidence() {
     let mut context = claude_waiting_context();
     let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(900);
     mark_task_opened_at(&mut context, "web/fix-login", at).unwrap();
-    assert!(cockpit_inbox(&context).items.is_empty());
+    assert!(inbox(&context).items.is_empty());
 
     {
         let task = context
@@ -256,7 +256,7 @@ fn cockpit_inbox_reincludes_task_after_new_waiting_evidence() {
         task.annotations = crate::attention::annotate(task);
     }
 
-    let items = cockpit_inbox(&context).items;
+    let items = inbox(&context).items;
     assert_eq!(
         items
             .iter()
@@ -273,7 +273,7 @@ fn cockpit_inbox_reincludes_task_after_new_waiting_evidence() {
 #[case(LiveStatusKind::Blocked, "blocked")]
 #[case(LiveStatusKind::MergeConflict, "merge_conflict")]
 #[case(LiveStatusKind::CiFailed, "ci_failed")]
-fn cockpit_inbox_lists_waiting_and_blocker_live_statuses(
+fn inbox_lists_waiting_and_blocker_live_statuses(
     #[case] live_status: LiveStatusKind,
     #[case] expected_reason: &str,
 ) {
@@ -286,7 +286,7 @@ fn cockpit_inbox_lists_waiting_and_blocker_live_statuses(
     task.remove_side_flag(SideFlag::NeedsInput);
     task.live_status = Some(LiveObservation::new(live_status, expected_reason));
 
-    let response = cockpit_inbox(&context);
+    let response = inbox(&context);
 
     assert_eq!(response.items.len(), 1);
     assert_eq!(response.items[0].task_handle, "web/fix-login");
@@ -531,17 +531,6 @@ fn cockpit_scans_registry_once() {
 
     assert_eq!(response.summary.tasks, 1);
     assert_eq!(response.inbox.items.len(), 1);
-    assert_eq!(context.registry.list_tasks_calls(), 1);
-}
-
-#[test]
-fn cockpit_projection_scans_registry_once() {
-    let context = counting_context_with_tasks();
-
-    let response = cockpit_projection(&context);
-
-    assert_eq!(response.counts.tasks, 1);
-    assert_eq!(response.cards.len(), 1);
     assert_eq!(context.registry.list_tasks_calls(), 1);
 }
 

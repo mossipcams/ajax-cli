@@ -1,6 +1,8 @@
 use super::super::*;
 use super::*;
 
+use crate::adapters::CiChecksState;
+
 #[test]
 fn native_running_observation_drives_agent_running() {
     let mut context = context_with_active_task();
@@ -355,7 +357,13 @@ fn unavailable_ci_probe_does_not_invent_operator_error() {
             stdout: String::new(),
             stderr: stderr.to_string(),
         });
-        let observation = GithubChecksAdapter::parse_pr_checks(&output);
+        let report = GithubChecksAdapter::parse_pr_checks_report(&output);
+        assert_eq!(report.state, CiChecksState::Unobservable);
+        let observation = CiChecksObservation::Unobservable {
+            reason: report
+                .error
+                .unwrap_or_else(|| "CI checks unobservable".to_string()),
+        };
         let mut task = task_with_live(LiveStatusKind::CiFailed, "ci failed: ci");
         let previous_projection = task.runtime_projection.clone();
 

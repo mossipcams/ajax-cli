@@ -1,8 +1,5 @@
 use super::SqliteRegistryStore;
-use crate::execution::{
-    resolve_reconciled, resolve_recovery, ExecutionState as State, InterruptReason, Operation,
-    ReconcileOutcome, RecoveryAction, ReplayPolicy,
-};
+use crate::execution::{ExecutionState as State, Operation, ReplayPolicy};
 use crate::registry::sqlite::{
     CheckpointIntent, CheckpointResult, ExecutionCommit, ExecutionCommitError, NewExecutionTask,
     NewPrompt, NewRun, TaskTransition,
@@ -301,11 +298,7 @@ fn dispatched_uncertain_never_replays() {
 
     let checkpoint = unfinished[0].checkpoint.expect("checkpoint survives");
     assert!(!checkpoint.has_result);
-
-    assert_eq!(
-        resolve_recovery(&checkpoint, false),
-        RecoveryAction::Interrupt(InterruptReason::UnsafeAmbiguous)
-    );
+    assert_eq!(checkpoint.policy, ReplayPolicy::Unsafe);
 
     transition_to(&store, PARENT_TASK, State::Interrupted);
     let unfinished = store.unfinished_executions().unwrap();
@@ -332,19 +325,7 @@ fn dispatched_reconcilable_adopts_or_interrupts() {
 
     let checkpoint = entry.checkpoint.expect("checkpoint survives");
     assert!(!checkpoint.has_result);
-    assert_eq!(
-        resolve_recovery(&checkpoint, false),
-        RecoveryAction::Reconcile
-    );
-
-    assert_eq!(
-        resolve_reconciled(ReconcileOutcome::Unknown),
-        RecoveryAction::Interrupt(InterruptReason::ReconcileInconclusive)
-    );
-    assert_eq!(
-        resolve_reconciled(ReconcileOutcome::Executed),
-        RecoveryAction::AdoptExternal
-    );
+    assert_eq!(checkpoint.policy, ReplayPolicy::Reconcile);
 
     let _ = std::fs::remove_file(&db);
 }
@@ -364,10 +345,6 @@ fn result_committed_before_crash_resumes() {
 
     let checkpoint = unfinished[0].checkpoint.expect("checkpoint survives");
     assert!(checkpoint.has_result);
-    assert_eq!(
-        resolve_recovery(&checkpoint, false),
-        RecoveryAction::ResumeFromResult
-    );
 
     transition_to(&store, PARENT_TASK, State::Completed);
     let unfinished = store.unfinished_executions().unwrap();
@@ -431,7 +408,7 @@ fn cancel_intent_survives_crash() {
     assert!(unfinished[0].cancel_requested);
 
     let checkpoint = unfinished[0].checkpoint.expect("checkpoint survives");
-    assert_eq!(resolve_recovery(&checkpoint, true), RecoveryAction::Cancel);
+    assert!(!checkpoint.has_result);
 
     let _ = std::fs::remove_file(&db);
 }

@@ -3,7 +3,6 @@ import { render, screen } from "@testing-library/react";
 import App from "./App";
 import cockpit from "@/fixtures/cockpit.json";
 import type { BrowserCockpitView } from "@/shared/lib/types";
-
 function jsonResponse(body: unknown, status = 200) {
   return {
     ok: status >= 200 && status < 300,
@@ -11,7 +10,6 @@ function jsonResponse(body: unknown, status = 200) {
     text: () => Promise.resolve(JSON.stringify(body)),
   };
 }
-
 const twoRepoCockpit: BrowserCockpitView = {
   ...cockpit,
   repos: { repos: [{ name: "web" }, { name: "api" }] },
@@ -21,7 +19,6 @@ const twoRepoCockpit: BrowserCockpitView = {
     { id: "api/c", qualified_handle: "api/c", repo: "api", title: "API C", status: "running", attention: "active", last_activity_unix_secs: 0, actions: [] },
   ],
 };
-
 describe("App project view", () => {
   beforeEach(() => {
     window.location.hash = "";
@@ -52,30 +49,23 @@ describe("App project view", () => {
       }),
     );
   });
-
   afterEach(() => {
     vi.unstubAllGlobals();
     sessionStorage.clear();
   });
-
+  it.each([
+    ["#/p/web", "1 needs you", /^web$/],
+    ["#/", "2 need you · 1 running", /^Ajax$/],
+  ] as const)("$1 header shows $2 and title $3", async (hash, summary, title) => {
+    window.location.hash = hash;
+    render(<App />);
+    expect(await screen.findByText(summary)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(title);
+  });
   it("counts only the selected project's tasks in the header", async () => {
     window.location.hash = "#/p/web";
     render(<App />);
     expect(await screen.findByText("1 needs you")).toBeInTheDocument();
     expect(screen.queryByText("2 need you · 1 running")).not.toBeInTheDocument();
-  });
-
-  it("shows the project name as the header title on a project route", async () => {
-    window.location.hash = "#/p/web";
-    render(<App />);
-    expect(await screen.findByText("1 needs you")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/^web$/);
-  });
-
-  it("keeps the global counts and Ajax title on the dashboard", async () => {
-    window.location.hash = "#/";
-    render(<App />);
-    expect(await screen.findByText("2 need you · 1 running")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/^Ajax$/);
   });
 });

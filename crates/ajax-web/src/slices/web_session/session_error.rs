@@ -26,10 +26,6 @@ impl SessionError {
         Self::Operator(message.into())
     }
 
-    pub fn restore_unavailable(error: RestoreFailure) -> Self {
-        Self::RestoreUnavailable(error)
-    }
-
     pub fn classify_spawn(error: AcpSpawnError) -> Self {
         match error {
             AcpSpawnError::Restore(error) => Self::RestoreUnavailable(error),

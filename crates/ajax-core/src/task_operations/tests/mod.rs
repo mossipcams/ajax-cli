@@ -13,7 +13,7 @@ pub(super) use super::operator_dispatch::{
 };
 pub(super) use super::start::{
     execute_start_task_operation, execute_start_task_operation_with_checkpoint,
-    plan_start_task_operation,
+    plan_start_task_operation_with_observation,
 };
 pub(super) use super::sweep_cleanup::execute_sweep_cleanup_operation;
 pub(super) use crate::commands::DropOp;
@@ -22,7 +22,7 @@ pub(super) use crate::{
     adapters::{CommandOutput, CommandRunner, CommandSpec},
     commands::{
         CommandContext, CommandError, CommandPlan, DropObservation, NewTaskRequest, OpenMode,
-        ResourceState,
+        ResourceState, StartPlanObservation,
     },
     config::{Config, ManagedRepo, TestCommand},
     models::{

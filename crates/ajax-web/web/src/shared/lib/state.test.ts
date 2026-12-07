@@ -4,7 +4,6 @@ import {
   statusRank,
   filterByProject,
   sortCards,
-  isConfirmExpired,
   statusMeta,
   taskRowStatus,
   relativeTime,
@@ -122,13 +121,6 @@ describe("filterByProject", () => {
     expect(filterByProject(cards, "web").map((c) => c.qualified_handle)).toEqual([
       "web/a",
     ]);
-  });
-});
-
-describe("isConfirmExpired", () => {
-  it("expires once now passes the deadline", () => {
-    expect(isConfirmExpired({ expiresAt: 1000 }, 999)).toBe(false);
-    expect(isConfirmExpired({ expiresAt: 1000 }, 1001)).toBe(true);
   });
 });
 

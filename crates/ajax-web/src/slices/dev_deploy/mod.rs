@@ -374,13 +374,6 @@ pub fn resolve_restart_script(worktree: &Path) -> Result<PathBuf, DevDeployError
     restart_script_from_env()
 }
 
-pub fn spawn_test_in_dev(script: &Path, worktree: &Path) -> Result<(), DevDeployError> {
-    restart_command(script, worktree)
-        .spawn()
-        .map_err(|error| DevDeployError::SpawnFailed(error.to_string()))?;
-    Ok(())
-}
-
 fn restart_command(script: &Path, worktree: &Path) -> Command {
     let mut command = Command::new(script);
     command.args(test_in_dev_command_args(worktree));

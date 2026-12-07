@@ -16,88 +16,49 @@ function thread(scrollTop: number, scrollHeight: number, clientHeight: number): 
 }
 
 describe("historyScroll", () => {
-  it("computes scrollHeight delta", () => {
-    expect(scrollHeightDelta(1200, 1300)).toBe(100);
-    expect(scrollHeightDelta(1200, 1200)).toBe(0);
+  it.each([
+    [1200, 1300, 100],
+    [1200, 1200, 0],
+  ])("scrollHeightDelta(%i, %i) -> %i", (before, after, expected) => {
+    expect(scrollHeightDelta(before, after)).toBe(expected);
   });
 
-  it("restores read position after prepend-style top growth (reversed coords)", () => {
-    const el = thread(-300, 1300, 400);
-    restoreScrollAfterTopGrowth(el, -300, 1200);
-    expect(el.scrollTop).toBe(-300);
+  it.each([
+    [-300, 1300, 400, -300, 1200, -300],
+    [0, 500, 400, 0, 300, 0],
+    [-120, 1100, 400, -120, 1200, -120],
+  ])("restoreScrollAfterTopGrowth preserves scrollTop %i", (st, sh, ch, anchor, prevSh, expected) => {
+    const el = thread(st, sh, ch);
+    restoreScrollAfterTopGrowth(el, anchor, prevSh);
+    expect(el.scrollTop).toBe(expected);
   });
 
-  it("keeps pinned non-overflowing windows at the live edge after prepend growth", () => {
-    const el = thread(0, 500, 400);
-    restoreScrollAfterTopGrowth(el, 0, 300);
-    expect(el.scrollTop).toBe(0);
+  it.each([
+    [1200, 1300, 0, true],
+    [1200, 1200, 5, true],
+    [1200, 1300, 3, false],
+  ])("anchorIsStale(%i, %i, %i) -> %s", (anchor, sh, revealed, stale) => {
+    expect(anchorIsStale(anchor, sh, revealed)).toBe(stale);
   });
 
-  it("ignores shrink or zero delta", () => {
-    const el = thread(-120, 1100, 400);
-    restoreScrollAfterTopGrowth(el, -120, 1200);
-    expect(el.scrollTop).toBe(-120);
-  });
-
-  it("marks empty reveals as stale anchors", () => {
-    expect(anchorIsStale(1200, 1300, 0)).toBe(true);
-    expect(anchorIsStale(1200, 1200, 5)).toBe(true);
-    expect(anchorIsStale(1200, 1300, 3)).toBe(false);
-  });
-
-  it("does not auto-load without overflow", () => {
-    const el = thread(0, 300, 400);
-    const result = autoLoadDecision(el, { armed: true, lastLoadAt: 0 }, true, 1000);
-    expect(result.shouldLoad).toBe(false);
-  });
-
-  it("does not auto-load at the live edge until armed", () => {
-    const el = thread(0, 1200, 400);
-    const result = autoLoadDecision(el, { armed: false, lastLoadAt: 0 }, true, 1000);
-    expect(result.shouldLoad).toBe(false);
-    expect(result.nextState.armed).toBe(true);
-  });
-
-  it("auto-loads near the history edge when armed and cooldown elapsed", () => {
-    const el = thread(0, 1200, 400);
-    const armed = autoLoadDecision(el, { armed: false, lastLoadAt: 0 }, true, 1000);
-    expect(armed.shouldLoad).toBe(false);
-    expect(armed.nextState.armed).toBe(true);
-
-    const scrolled = thread(-400, 1200, 400);
-    const afterScroll = autoLoadDecision(scrolled, armed.nextState, true, 1000);
-    expect(afterScroll.shouldLoad).toBe(false);
-    expect(afterScroll.nextState.armed).toBe(true);
-
+  it("autoLoadDecision arms, respects cooldown, and disarms after fire", () => {
+    expect(autoLoadDecision(thread(0, 300, 400), { armed: true, lastLoadAt: 0 }, true, 1000).shouldLoad).toBe(false);
+    let step = autoLoadDecision(thread(0, 1200, 400), { armed: false, lastLoadAt: 0 }, true, 1000);
+    expect(step.shouldLoad).toBe(false);
+    expect(step.nextState.armed).toBe(true);
+    step = autoLoadDecision(thread(-400, 1200, 400), step.nextState, true, 1000);
+    expect(step.shouldLoad).toBe(false);
+    step = autoLoadDecision(thread(-750, 1200, 400), step.nextState, true, AUTO_LOAD_COOLDOWN_MS + 10);
+    expect(step.shouldLoad).toBe(true);
+    expect(autoLoadDecision(thread(-750, 1200, 400), { armed: true, lastLoadAt: 1000 }, true, 1200).shouldLoad).toBe(false);
     const nearEdge = thread(-750, 1200, 400);
-    const load = autoLoadDecision(nearEdge, afterScroll.nextState, true, AUTO_LOAD_COOLDOWN_MS + 10);
-    expect(load.shouldLoad).toBe(true);
-  });
-
-  it("respects auto-load cooldown", () => {
-    const el = thread(-750, 1200, 400);
-    const state = { armed: true, lastLoadAt: 1000 };
-    const blocked = autoLoadDecision(el, state, true, 1200);
-    expect(blocked.shouldLoad).toBe(false);
-  });
-
-  it("disarms after fire and does not reload near the edge until re-armed", () => {
-    const armed = { armed: true, lastLoadAt: 0 };
-    const nearEdge = thread(-750, 1200, 400);
-    const fired = autoLoadDecision(nearEdge, armed, true, AUTO_LOAD_COOLDOWN_MS + 10);
-    expect(fired.shouldLoad).toBe(true);
-    expect(fired.nextState.armed).toBe(false);
-
-    const immediate = autoLoadDecision(nearEdge, fired.nextState, true, AUTO_LOAD_COOLDOWN_MS + 20);
-    expect(immediate.shouldLoad).toBe(false);
-    expect(immediate.nextState.armed).toBe(false);
-
-    const scrolled = thread(0, 1200, 400);
-    const rearmed = autoLoadDecision(scrolled, immediate.nextState, true, AUTO_LOAD_COOLDOWN_MS + 30);
-    expect(rearmed.shouldLoad).toBe(false);
-    expect(rearmed.nextState.armed).toBe(true);
-
-    const reload = autoLoadDecision(nearEdge, rearmed.nextState, true, AUTO_LOAD_COOLDOWN_MS * 2 + 30);
-    expect(reload.shouldLoad).toBe(true);
+    step = autoLoadDecision(nearEdge, { armed: true, lastLoadAt: 0 }, true, AUTO_LOAD_COOLDOWN_MS + 10);
+    expect(step.shouldLoad).toBe(true);
+    expect(step.nextState.armed).toBe(false);
+    step = autoLoadDecision(nearEdge, step.nextState, true, AUTO_LOAD_COOLDOWN_MS + 20);
+    expect(step.shouldLoad).toBe(false);
+    step = autoLoadDecision(thread(0, 1200, 400), step.nextState, true, AUTO_LOAD_COOLDOWN_MS + 30);
+    expect(step.nextState.armed).toBe(true);
+    expect(autoLoadDecision(nearEdge, step.nextState, true, AUTO_LOAD_COOLDOWN_MS * 2 + 30).shouldLoad).toBe(true);
   });
 });

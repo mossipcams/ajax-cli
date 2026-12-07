@@ -48,7 +48,15 @@ fn skip_agent_keeps_existing_agent_receipt_without_duplicating_it() {
     context.registry.record_step_receipt(receipt).unwrap();
 
     let request = skip_agent_request();
-    let (intent, plan) = plan_start_task_operation(&context, request.clone()).unwrap();
+    let (intent, plan) = plan_start_task_operation_with_observation(
+        &context,
+        request.clone(),
+        StartPlanObservation {
+            origin_fetch_age: None,
+            target_branch_exists: false,
+        },
+    )
+    .unwrap();
     let mut runner = RecordingQueuedRunner::default();
 
     execute_start_task_operation(
@@ -68,7 +76,15 @@ fn skip_agent_keeps_existing_agent_receipt_without_duplicating_it() {
 fn skip_agent_records_agent_receipt_when_none_exists() {
     let mut context = context();
     let request = skip_agent_request();
-    let (intent, plan) = plan_start_task_operation(&context, request.clone()).unwrap();
+    let (intent, plan) = plan_start_task_operation_with_observation(
+        &context,
+        request.clone(),
+        StartPlanObservation {
+            origin_fetch_age: None,
+            target_branch_exists: false,
+        },
+    )
+    .unwrap();
     let mut runner = RecordingQueuedRunner::default();
 
     execute_start_task_operation(

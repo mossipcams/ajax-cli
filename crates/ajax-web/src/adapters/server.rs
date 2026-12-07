@@ -136,13 +136,6 @@ pub fn web_profile_from_sources<'a>(
         .or_else(|| ajax_profile.filter(|value| !value.is_empty()))
 }
 
-pub fn web_profile_from_env<'a>(
-    restart_profile: Option<&'a str>,
-    ajax_profile: Option<&'a str>,
-) -> Option<&'a str> {
-    web_profile_from_sources(restart_profile, None, ajax_profile)
-}
-
 pub fn resolved_web_profile_from_env() -> Option<String> {
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
     web_profile_from_sources(
@@ -246,17 +239,20 @@ mod tests {
     }
 
     #[test]
-    fn web_profile_from_env_prefers_restart_profile_over_ajax_profile() {
+    fn web_profile_from_sources_prefers_restart_profile_over_ajax_profile() {
         assert_eq!(
-            super::web_profile_from_env(Some("stable"), Some("dev")),
+            super::web_profile_from_sources(Some("stable"), None, Some("dev")),
             Some("stable")
         );
-        assert_eq!(super::web_profile_from_env(None, Some("dev")), Some("dev"));
         assert_eq!(
-            super::web_profile_from_env(Some(""), Some("dev")),
+            super::web_profile_from_sources(None, None, Some("dev")),
             Some("dev")
         );
-        assert_eq!(super::web_profile_from_env(None, None), None);
+        assert_eq!(
+            super::web_profile_from_sources(Some(""), None, Some("dev")),
+            Some("dev")
+        );
+        assert_eq!(super::web_profile_from_sources(None, None, None), None);
     }
 
     #[test]

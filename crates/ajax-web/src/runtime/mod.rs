@@ -132,23 +132,81 @@ where
         )
         .route("/api/actions", post(axum_action::<C, B>))
         .route("/api/operations", post(axum_action::<C, B>))
-        .route("/api/training/status", get(axum_training_status::<C, B>))
-        .route("/api/training/models", get(axum_training_models::<C, B>))
-        .route("/api/training/start", post(axum_training_start::<C, B>))
-        .route("/api/training/stop", post(axum_training_stop::<C, B>))
-        .route("/api/training/serve", post(axum_training_serve::<C, B>))
+        .route(
+            "/api/training/status",
+            get(|State(state): State<WebAppState<C, B>>| async move {
+                axum_training_verb(&state, Bytes::new(), |runner, _body| {
+                    training::status_response(runner)
+                })
+                .await
+            }),
+        )
+        .route(
+            "/api/training/models",
+            get(|State(state): State<WebAppState<C, B>>| async move {
+                axum_training_verb(&state, Bytes::new(), |runner, _body| {
+                    training::models_response(runner)
+                })
+                .await
+            }),
+        )
+        .route(
+            "/api/training/start",
+            post(
+                |State(state): State<WebAppState<C, B>>, body: Bytes| async move {
+                    axum_training_verb(&state, body, training::start_response).await
+                },
+            ),
+        )
+        .route(
+            "/api/training/stop",
+            post(
+                |State(state): State<WebAppState<C, B>>, body: Bytes| async move {
+                    axum_training_verb(&state, body, training::stop_response).await
+                },
+            ),
+        )
+        .route(
+            "/api/training/serve",
+            post(
+                |State(state): State<WebAppState<C, B>>, body: Bytes| async move {
+                    axum_training_verb(&state, body, training::serve_response).await
+                },
+            ),
+        )
         .route(
             "/api/training/models/switch",
-            post(axum_training_switch::<C, B>),
+            post(
+                |State(state): State<WebAppState<C, B>>, body: Bytes| async move {
+                    axum_training_verb(&state, body, training::switch_response).await
+                },
+            ),
         )
         .route(
             "/api/training/datasets",
-            get(axum_training_datasets::<C, B>),
+            get(|State(state): State<WebAppState<C, B>>| async move {
+                axum_training_verb(&state, Bytes::new(), |runner, _body| {
+                    training::datasets_response(runner)
+                })
+                .await
+            }),
         )
-        .route("/api/training/evals", get(axum_training_evals::<C, B>))
+        .route(
+            "/api/training/evals",
+            get(|State(state): State<WebAppState<C, B>>| async move {
+                axum_training_verb(&state, Bytes::new(), |runner, _body| {
+                    training::evals_response(runner)
+                })
+                .await
+            }),
+        )
         .route(
             "/api/training/datasets/select",
-            post(axum_training_dataset_select::<C, B>),
+            post(
+                |State(state): State<WebAppState<C, B>>, body: Bytes| async move {
+                    axum_training_verb(&state, body, training::select_dataset_response).await
+                },
+            ),
         )
         .fallback(axum_fallback)
         .layer(from_fn_with_state(
@@ -639,105 +697,6 @@ where
         ),
     }
 }
-async fn axum_training_status<C, B>(State(state): State<WebAppState<C, B>>) -> AxumResponse
-where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
-    axum_training_verb(&state, Bytes::new(), |runner, _body| {
-        training::status_response(runner)
-    })
-    .await
-}
-
-async fn axum_training_models<C, B>(State(state): State<WebAppState<C, B>>) -> AxumResponse
-where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
-    axum_training_verb(&state, Bytes::new(), |runner, _body| {
-        training::models_response(runner)
-    })
-    .await
-}
-
-async fn axum_training_start<C, B>(
-    State(state): State<WebAppState<C, B>>,
-    body: Bytes,
-) -> AxumResponse
-where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
-    axum_training_verb(&state, body, training::start_response).await
-}
-
-async fn axum_training_stop<C, B>(
-    State(state): State<WebAppState<C, B>>,
-    body: Bytes,
-) -> AxumResponse
-where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
-    axum_training_verb(&state, body, training::stop_response).await
-}
-
-async fn axum_training_serve<C, B>(
-    State(state): State<WebAppState<C, B>>,
-    body: Bytes,
-) -> AxumResponse
-where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
-    axum_training_verb(&state, body, training::serve_response).await
-}
-
-async fn axum_training_switch<C, B>(
-    State(state): State<WebAppState<C, B>>,
-    body: Bytes,
-) -> AxumResponse
-where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
-    axum_training_verb(&state, body, training::switch_response).await
-}
-
-async fn axum_training_datasets<C, B>(State(state): State<WebAppState<C, B>>) -> AxumResponse
-where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
-    axum_training_verb(&state, Bytes::new(), |runner, _body| {
-        training::datasets_response(runner)
-    })
-    .await
-}
-
-async fn axum_training_evals<C, B>(State(state): State<WebAppState<C, B>>) -> AxumResponse
-where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
-    axum_training_verb(&state, Bytes::new(), |runner, _body| {
-        training::evals_response(runner)
-    })
-    .await
-}
-
-async fn axum_training_dataset_select<C, B>(
-    State(state): State<WebAppState<C, B>>,
-    body: Bytes,
-) -> AxumResponse
-where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
-    axum_training_verb(&state, body, training::select_dataset_response).await
-}
-
 fn handle_server_restart() -> Response {
     server::schedule_process_restart();
     Response {

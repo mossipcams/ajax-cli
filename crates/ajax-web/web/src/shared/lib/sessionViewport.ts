@@ -156,14 +156,6 @@ export function sessionKeyboardPadding(
   return Math.max(0, innerHeight - visualViewportHeight - safeBottomPx);
 }
 
-export function sessionVisibleHeight(
-  innerHeight: number,
-  visualViewportHeight: number,
-): number {
-  if (visualViewportHeight >= MIN_USABLE_VIEWPORT_PX) return visualViewportHeight;
-  return innerHeight;
-}
-
 export function sessionSurfaceStyle(
   innerHeight: number,
   visualViewportHeight: number,

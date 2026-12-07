@@ -4,7 +4,6 @@ import { resetTelemetryContextForTests } from "./telemetryContext";
 import {
   DEFAULT_POSTHOG_PROJECT_KEY,
   beginInteraction,
-  captureEvent,
   capturePwaLaunch,
   capturePwaResume,
   captureRouteVisible,
@@ -256,7 +255,7 @@ describe("track", () => {
 
   it("filters sensitive properties before capture", () => {
     initTelemetry();
-    captureEvent("ajax_tap_to_feedback", {
+    track("ajax_tap_to_feedback", {
       control: "run",
       terminal_output: "should drop",
     });

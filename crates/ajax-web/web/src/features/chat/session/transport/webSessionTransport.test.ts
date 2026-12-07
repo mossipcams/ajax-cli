@@ -12,12 +12,9 @@ import { snapshotJson, eventJson } from "./fixtures";
 import { MAX_QUEUED_PROMPTS } from "./contracts";
 import {
   connectWebSessionTransport,
-  parseServerEvent,
   parseServerFrame,
   PROMPT_TOO_LONG,
   MAX_FRAME_BYTES,
-  readSessionCursor,
-  writeSessionCursor,
   type WebSessionTransportCallbacks,
   type WebSessionTransportPlatform,
   type WebSessionSocket,
@@ -446,12 +443,10 @@ describe("connectWebSessionTransport", () => {
       data: snapshotJson({ cursor: 5 }),
     } as MessageEvent);
     expect(nextToRead).toBeUndefined();
-    expect(readSessionCursor("web/fix-login")).toBeUndefined();
     socket.emit("message", {
       data: eventJson(3, { type: "message", role: "agent", text: "tail", itemId: "i3" }),
     } as MessageEvent);
     expect(nextToRead).toBe(4);
-    expect(readSessionCursor("web/fix-login")).toBeUndefined();
     transport.dispose();
   });
 
@@ -552,14 +547,14 @@ describe("connectWebSessionTransport", () => {
   });
 
   it("cold attach omits cursor even when sessionStorage holds a legacy value", () => {
-    writeSessionCursor("web/fix-login", 2);
+    sessionStorage.setItem("ajax.web.session.cursor.web%2Ffix-login", "2");
     const socket = fakeSocket();
     const openSocket = vi.fn(() => socket);
     connectWebSessionTransport("web/fix-login", callbacks(), { openSocket });
     expect(openSocket).toHaveBeenCalledWith(
       expect.not.stringContaining("cursor="),
     );
-    expect(readSessionCursor("web/fix-login")).toBeUndefined();
+    expect(sessionStorage.getItem("ajax.web.session.cursor.web%2Ffix-login")).toBeNull();
   });
 
   it("#1222 keeps socket-local errors from advancing the replay cursor", () => {
@@ -780,17 +775,6 @@ describe("connectWebSessionTransport", () => {
       content: { target: "staging" },
     });
     transport.dispose();
-  });
-});
-
-describe("parseServerEvent", () => {
-  it("maps snapshot reset onto ready", () => {
-    expect(parseServerEvent(snapshotJson({ reset: true }))).toEqual({
-      type: "ready",
-      model: "auto",
-      busy: false,
-      reset: true,
-    });
   });
 });
 

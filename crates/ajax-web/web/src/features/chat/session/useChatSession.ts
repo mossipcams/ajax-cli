@@ -17,7 +17,7 @@ import {
   modelLiveOption,
   readLiveSelectCurrent,
 } from "@/shared/lib/liveSessionConfig";
-import { DEFAULT_SESSION_MODEL, writeSessionModel } from "@/features/task/public";
+import { DEFAULT_SESSION_MODEL } from "@/features/task/public";
 import { initialChatSessionReducerState, reduceChatSession } from "./reducer";
 import type { ChatModelState, ChatSessionAction, ChatSessionView } from "./model";
 import {
@@ -87,14 +87,12 @@ export function useChatSession({ handle, detail, onMutated, onConfigError }: Opt
   const applyHostSessionModel = useCallback((nextModel: string) => {
     const next = nextModel.trim() || DEFAULT_SESSION_MODEL;
     setModelState((prev) => ({ ...prev, confirmedModel: next }));
-    writeSessionModel(next);
   }, []);
 
   const applyHostConfigOptions = useCallback((options: LiveSessionConfigOption[] | undefined) => {
     setModelState((prev) => {
       const next = modelFromOptions(options);
       const confirmedModel = next ?? prev.confirmedModel;
-      if (next) writeSessionModel(next);
       return { ...prev, confirmedModel, configOptions: options };
     });
   }, []);

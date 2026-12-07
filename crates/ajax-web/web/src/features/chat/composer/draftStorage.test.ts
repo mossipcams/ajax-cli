@@ -3,7 +3,6 @@ import {
   clearComposerDraft,
   clearComposerPresentationState,
   clearComposerQueue,
-  queueHasAttachmentBytes,
   readComposerDraft,
   readComposerQueue,
   writeComposerDraft,
@@ -93,7 +92,6 @@ describe("draftStorage", () => {
 
   it("does not persist attachment-bearing queued rows to localStorage", () => {
     const blocks = [{ type: "image" as const, data: "abc", mimeType: "image/jpeg" }];
-    expect(queueHasAttachmentBytes(blocks)).toBe(true);
     writeComposerQueue("web/x", {
       status: "queued",
       text: "with image",

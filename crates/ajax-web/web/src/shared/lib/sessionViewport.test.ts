@@ -6,7 +6,6 @@ import {
   restoreTranscriptGeometry,
   sessionKeyboardPadding,
   sessionSurfaceStyle,
-  sessionVisibleHeight,
   transcriptAtBottom,
   transcriptAtLiveEdge,
   SESSION_PIN_THRESHOLD_PX,
@@ -45,11 +44,6 @@ describe("sessionViewport", () => {
     expect(sessionSurfaceStyle(800, 800, false)).toBeUndefined();
     expect(sessionSurfaceStyle(800, 500, true)).toEqual({ paddingBottom: 300 });
     expect(sessionSurfaceStyle(500, 480, true)).toBeUndefined();
-  });
-
-  it("uses visualViewport height as the visible band when usable", () => {
-    expect(sessionVisibleHeight(800, 480)).toBe(480);
-    expect(sessionVisibleHeight(800, 0)).toBe(800);
   });
 
   it("treats scrollTop = 0 as the live edge with negative offsets away (AoE slop)", () => {

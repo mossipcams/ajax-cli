@@ -15,7 +15,6 @@ fn session_config() -> ProviderSessionConfig {
 fn missing_provider_command_reports_unavailable_without_panicking() {
     let mut provider = MoonshineProvider::new(None, 2_000, 700);
 
-    assert!(matches!(provider.health(), ProviderHealth::Unavailable(_)));
     assert!(matches!(
         provider.start_session(session_config()),
         Err(ProviderError::Unavailable(_))
@@ -198,16 +197,6 @@ fn sidecar_event_lines_parse_ready_completed_final_and_speech_activity() {
         parse_sidecar_event_line(br#"{"type":"stt.speech_started"}"#).expect("started"),
         ProviderEvent::SpeechStarted
     );
-}
-
-#[test]
-fn provider_events_are_sequence_aware() {
-    let event = ProviderEvent::Final {
-        sequence: 12,
-        text: "Inspect the adapter.".to_string(),
-    };
-
-    assert_eq!(event.sequence(), Some(12));
 }
 
 #[test]

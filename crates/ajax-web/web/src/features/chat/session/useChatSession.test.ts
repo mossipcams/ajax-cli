@@ -1,10 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as webSessionTransport from "./transport/public";
-import {
-  SESSION_MODEL_STORAGE_KEY,
-  writeSessionModel,
-} from "@/features/task/public";
 import { useChatSession } from "./useChatSession";
 
 function mockTransport(
@@ -68,7 +64,6 @@ describe("useChatSession", () => {
   });
 
   it("keeps pessimistic chips until the host snapshot confirms (#931)", () => {
-    writeSessionModel("composer-2.5");
     const callbacks: webSessionTransport.WebSessionTransportCallbacks[] = [];
     const transport = mockTransport(callbacks);
 
@@ -129,7 +124,6 @@ describe("useChatSession", () => {
       }),
     );
     expect(result.current.sessionModel).toBe("claude-opus-5");
-    expect(localStorage.getItem(SESSION_MODEL_STORAGE_KEY)).toBe("claude-opus-5");
     unmount();
   });
 
@@ -185,7 +179,6 @@ describe("useChatSession", () => {
   });
 
   it("does not seed the in-session picker from localStorage (#931)", () => {
-    writeSessionModel("composer-2.5");
     const callbacks: webSessionTransport.WebSessionTransportCallbacks[] = [];
     mockTransport(callbacks);
 

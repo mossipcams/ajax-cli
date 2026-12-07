@@ -47,24 +47,6 @@ export function writeOutbox(handle: string, pending: PendingPrompt[]): void {
   }
 }
 
-export function readSessionCursor(handle: string): number | undefined {
-  try {
-    const raw = sessionStorage.getItem(cursorKey(handle));
-    if (!raw) return undefined;
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export function writeSessionCursor(handle: string, cursor: number): void {
-  try {
-    sessionStorage.setItem(cursorKey(handle), String(cursor));
-  } catch {
-  }
-}
-
 export function clearSessionCursor(handle: string): void {
   try {
     sessionStorage.removeItem(cursorKey(handle));

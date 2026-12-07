@@ -1,5 +1,5 @@
 use super::{CommandContext, CommandError};
-use crate::{adapters::acp_launch_for_agent, models::TaskId, registry::Registry};
+use crate::{adapters::acp_launch_for_agent, models::Task, registry::Registry};
 
 pub fn normalize_persisted_session_model(model: Option<&str>) -> Option<&str> {
     match model.map(str::trim).filter(|model| !model.is_empty()) {
@@ -8,20 +8,31 @@ pub fn normalize_persisted_session_model(model: Option<&str>) -> Option<&str> {
     }
 }
 
+pub(crate) fn provisioned_task_mut<'a, R: Registry>(
+    context: &'a mut CommandContext<R>,
+    handle: &str,
+    blocked_message: &str,
+) -> Result<&'a mut Task, CommandError> {
+    let task_id = crate::models::TaskId::new(handle.to_string());
+    let Some(task) = context.registry.get_task_mut(&task_id) else {
+        return Err(CommandError::TaskNotFound(handle.to_string()));
+    };
+    if !task.skip_interactive_agent() {
+        return Err(CommandError::PlanBlocked(vec![blocked_message.to_string()]));
+    }
+    Ok(task)
+}
+
 pub fn set_task_session_model<R: Registry>(
     context: &mut CommandContext<R>,
     handle: &str,
     model: Option<&str>,
 ) -> Result<(), CommandError> {
-    let task_id = TaskId::new(handle.to_string());
-    let Some(task) = context.registry.get_task_mut(&task_id) else {
-        return Err(CommandError::TaskNotFound(handle.to_string()));
-    };
-    if !task.skip_interactive_agent() {
-        return Err(CommandError::PlanBlocked(vec![
-            "session model change needs a task Ajax started over ACP".to_string(),
-        ]));
-    }
+    let task = provisioned_task_mut(
+        context,
+        handle,
+        "session model change needs a task Ajax started over ACP",
+    )?;
     if acp_launch_for_agent(task.selected_agent).is_none() {
         return Err(CommandError::PlanBlocked(vec![
             "agent has no ACP entry point".to_string(),
@@ -37,7 +48,7 @@ mod tests {
     use super::*;
     use crate::{
         config::{Config, ManagedRepo},
-        models::{AgentClient, LifecycleStatus, Task},
+        models::{AgentClient, LifecycleStatus, Task, TaskId},
         registry::InMemoryRegistry,
     };
     use std::path::PathBuf;

@@ -64,8 +64,8 @@ use lookup::find_task;
 use projection::{
     cockpit_projection as build_cockpit_projection, cockpit_summary, count_active_tasks,
     count_attention_items, count_lifecycle, inbox_from_cards, is_cockpit_menu_task,
-    is_visible_task, task_card, task_summary, CockpitProjection, CockpitResponse, CockpitView,
-    InboxResponse, InspectResponse, NextResponse, RepoSummary, ReposResponse, TasksResponse,
+    is_visible_task, task_card, task_summary, CockpitResponse, CockpitView, InboxResponse,
+    InspectResponse, NextResponse, RepoSummary, ReposResponse, TasksResponse,
 };
 use std::collections::BTreeSet;
 pub fn list_repos<R: Registry>(context: &CommandContext<R>) -> ReposResponse {
@@ -172,16 +172,6 @@ pub fn inbox<R: Registry>(context: &CommandContext<R>) -> InboxResponse {
     inbox_from_tasks(tasks.as_slice())
 }
 
-pub fn cockpit_inbox<R: Registry>(context: &CommandContext<R>) -> InboxResponse {
-    let tasks = context
-        .registry
-        .list_tasks()
-        .into_iter()
-        .filter(|task| is_cockpit_menu_task(task))
-        .collect::<Vec<_>>();
-    inbox_from_tasks(tasks.as_slice())
-}
-
 fn inbox_from_tasks(tasks: &[&Task]) -> InboxResponse {
     let cards = tasks
         .iter()
@@ -221,20 +211,6 @@ pub fn cockpit<R: Registry>(context: &CommandContext<R>) -> CockpitResponse {
         inbox,
         next,
     }
-}
-
-pub fn cockpit_projection<R: Registry>(context: &CommandContext<R>) -> CockpitProjection {
-    let all_tasks = context.registry.list_tasks();
-    let repos = list_repos_from_tasks(&context.config, all_tasks.as_slice());
-    let cockpit_tasks = all_tasks
-        .iter()
-        .copied()
-        .filter(|task| is_cockpit_menu_task(task))
-        .collect::<Vec<_>>();
-    let tasks_list = list_tasks_from_tasks(cockpit_tasks.as_slice(), None);
-    let review = review_queue_from_tasks(cockpit_tasks.as_slice());
-    let summary = cockpit_summary(&repos, &tasks_list, &review);
-    build_cockpit_projection(all_tasks.as_slice(), summary)
 }
 
 pub fn cockpit_view<R: Registry>(context: &CommandContext<R>) -> CockpitView {

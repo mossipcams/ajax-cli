@@ -3,28 +3,6 @@ export type SpeechInsert = {
   bracketed: boolean;
 };
 
-interface PrepareSpeechInsertOptions {
-  hasPriorInserts: boolean;
-  textStartsWithWhitespace?: boolean;
-  bracketed: boolean;
-}
-
-export function prepareSpeechInsert(
-  text: string,
-  {
-    hasPriorInserts,
-    textStartsWithWhitespace = /^\s/.test(text),
-    bracketed,
-  }: PrepareSpeechInsertOptions,
-): { textToPaste: string; record: SpeechInsert } {
-  const needsLeadingSpace = hasPriorInserts && !textStartsWithWhitespace;
-  const textToPaste = needsLeadingSpace ? ` ${text}` : text;
-  return {
-    textToPaste,
-    record: { text: textToPaste, bracketed },
-  };
-}
-
 export function undoPayload(records: readonly SpeechInsert[]): string {
   const charCount = records.reduce((sum, record) => sum + record.text.length, 0);
   return "\x7f".repeat(charCount);

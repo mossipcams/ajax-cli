@@ -108,21 +108,7 @@ pub(crate) fn evidence_label(evidence: &Evidence) -> &'static str {
             SideFlag::Conflicted => "conflicted",
             SideFlag::Unpushed => "unpushed",
         },
-        Evidence::Lifecycle(status) => match status {
-            LifecycleStatus::Created => "created",
-            LifecycleStatus::Provisioning => "provisioning",
-            LifecycleStatus::Active => "active",
-            LifecycleStatus::Waiting => "waiting",
-            LifecycleStatus::Reviewable => "reviewable",
-            LifecycleStatus::Mergeable => "mergeable",
-            LifecycleStatus::Merged => "merged",
-            LifecycleStatus::Cleanable => "cleanable",
-            LifecycleStatus::Removing => "removing",
-            LifecycleStatus::TeardownIncomplete => "teardown incomplete",
-            LifecycleStatus::Removed => "removed",
-            LifecycleStatus::Orphaned => "orphaned",
-            LifecycleStatus::Error => "error",
-        },
+        Evidence::Lifecycle(status) => Evidence::Lifecycle(*status).label(),
         Evidence::Substrate(gap) => match gap {
             crate::models::SubstrateGap::WorktreeMissing => "worktree_missing",
             crate::models::SubstrateGap::TmuxMissing => "tmux_missing",
@@ -386,29 +372,14 @@ mod tests {
     use crate::{
         lifecycle::{mark_active, mark_reviewable},
         models::{
-            AgentClient, GitStatus, LifecycleStatus, OperatorAction, RuntimeHealth,
-            RuntimeObservationSource, SideFlag, Task, TaskId, TaskWindowStatus, TmuxStatus,
+            task_fixture, GitStatus, LifecycleStatus, OperatorAction, RuntimeHealth,
+            RuntimeObservationSource, SideFlag, Task, TaskWindowStatus, TmuxStatus,
         },
         operation::{task_operation_eligibility, TaskOperation},
     };
 
-    fn task(handle: &str) -> Task {
-        Task::new(
-            TaskId::new(format!("task-{handle}")),
-            "web",
-            handle,
-            format!("Task {handle}"),
-            format!("ajax/{handle}"),
-            "main",
-            format!("/tmp/worktrees/{handle}"),
-            format!("ajax-web-{handle}"),
-            "task",
-            AgentClient::Codex,
-        )
-    }
-
     fn clean_reviewable_task(handle: &str) -> Task {
-        let mut t = task(handle);
+        let mut t = task_fixture(handle);
         mark_active(&mut t).unwrap();
         mark_reviewable(&mut t).unwrap();
         t.git_status = Some(GitStatus {
@@ -612,7 +583,7 @@ mod tests {
 
     #[test]
     fn runtime_probe_failure_recommends_repair_instead_of_drop() {
-        let mut t = task("probe-failed");
+        let mut t = task_fixture("probe-failed");
         mark_active(&mut t).unwrap();
         t.record_runtime_probe_failure(
             RuntimeObservationSource::TmuxProbe,
@@ -726,7 +697,7 @@ mod tests {
 
     #[test]
     fn operator_action_uses_lowest_severity_annotation() {
-        let mut t = task("annotated");
+        let mut t = task_fixture("annotated");
         t.lifecycle_status = LifecycleStatus::Reviewable;
         t.add_side_flag(SideFlag::NeedsInput);
 
