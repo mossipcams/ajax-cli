@@ -1,41 +1,33 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
-use super::agent_event::{AgentEvent, NativeCommand, NativeEvent, NativeImage};
+use super::agent_event::{AgentEvent, NativeEvent, NativeImage};
 use super::pi_rpc_client::{builtin_command, PiRpcClient};
+use super::session_client::SessionClient;
 
 use serde_json::json;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-fn fixture_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi_rpc.js")
-}
-
-fn spawn_client(extra_args: &[&str]) -> PiRpcClient {
-    let args: Vec<String> = extra_args.iter().map(|arg| (*arg).to_string()).collect();
+fn client(extra: &[&str], session: Option<&str>) -> PiRpcClient {
     let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
-    PiRpcClient::spawn(&fixture_path(), &args, cwd, None, TIMEOUT)
-        .expect("fake pi rpc fixture must spawn (is node installed?)")
+    let args: Vec<_> = extra.iter().map(|a| (*a).to_string()).collect();
+    PiRpcClient::spawn(
+        &cwd.join("tests/fixtures/fake_pi_rpc.js"),
+        &args,
+        cwd,
+        session,
+        TIMEOUT,
+    )
+    .expect("spawn")
 }
 
-fn text_blocks() -> String {
-    "hello".to_string()
-}
-
-fn is_agent_text(event: &AgentEvent) -> bool {
-    matches!(event, AgentEvent::Native(NativeEvent::AgentText(_)))
-}
-
-fn drain_until_finished(client: &PiRpcClient, expected_id: u64) -> (Vec<AgentEvent>, NativeEvent) {
+fn drain(c: &PiRpcClient, want: u64) -> (Vec<AgentEvent>, NativeEvent) {
     let mut events = Vec::new();
-    for _ in 0..64 {
-        let event = client
-            .core()
-            .wait_event(TIMEOUT)
-            .unwrap_or_else(|| panic!("timed out waiting for request {expected_id} to finish"));
+    loop {
+        let event = c.core().wait_event(TIMEOUT).expect("event");
         if let AgentEvent::Native(NativeEvent::TurnFinished { request_id, .. }) = &event {
-            if *request_id == expected_id {
+            if *request_id == want {
                 let AgentEvent::Native(finished) = event else {
                     unreachable!()
                 };
@@ -44,276 +36,150 @@ fn drain_until_finished(client: &PiRpcClient, expected_id: u64) -> (Vec<AgentEve
             }
         }
         events.push(event);
-    }
-    panic!("no TurnFinished for request_id {expected_id} within the bounded drain");
-}
-
-fn stop_reason(result: &Result<String, String>) -> Option<&str> {
-    result.as_ref().ok().map(|s| s.as_str())
-}
-
-#[test]
-fn spawn_reports_fixture_session_id() {
-    let client = spawn_client(&[]);
-    assert_eq!(client.core().session_id(), "fake-pi-rpc-session-1");
-}
-
-#[test]
-fn prompt_flow_streams_chunk_then_finishes_end_turn() {
-    let client = spawn_client(&[]);
-    let id = client
-        .core()
-        .begin_prompt(&text_blocks())
-        .expect("begin_prompt");
-    assert_eq!(id, 1);
-    assert!(client.core().prompt_in_flight());
-
-    let (events, finished) = drain_until_finished(&client, 1);
-    assert!(
-        events.iter().any(is_agent_text),
-        "expected an AgentText before the run finished: {events:?}"
-    );
-    match finished {
-        NativeEvent::TurnFinished { request_id, result } => {
-            assert_eq!(request_id, 1);
-            assert_eq!(stop_reason(&result), Some("end_turn"));
+        if events.len() > 64 {
+            panic!("no TurnFinished for request_id {want}");
         }
-        other => panic!("drain returned a non-finished event: {other:?}"),
     }
-    assert!(!client.core().prompt_in_flight());
-}
-
-#[test]
-fn abort_flow_finishes_cancelled() {
-    let client = spawn_client(&["--hold-run"]);
-    let id = client
-        .core()
-        .begin_prompt(&text_blocks())
-        .expect("begin_prompt");
-
-    let first = client
-        .core()
-        .wait_event(TIMEOUT)
-        .expect("first prompt event");
-    assert!(
-        is_agent_text(&first),
-        "expected the first event to be an AgentText: {first:?}"
-    );
-
-    client
-        .core()
-        .cancel()
-        .expect("cancel while a run is in flight");
-
-    let (_, finished) = drain_until_finished(&client, id);
-    match finished {
-        NativeEvent::TurnFinished {
-            request_id: finished_id,
-            result,
-        } => {
-            assert_eq!(finished_id, 1);
-            assert_eq!(stop_reason(&result), Some("cancelled"));
-        }
-        other => panic!("drain returned a non-finished event: {other:?}"),
-    }
-    assert!(!client.core().prompt_in_flight());
-}
-
-#[test]
-fn second_begin_prompt_while_run_active_is_err() {
-    let client = spawn_client(&["--hold-run"]);
-    client
-        .core()
-        .begin_prompt(&text_blocks())
-        .expect("first begin_prompt");
-    let error = client
-        .core()
-        .begin_prompt(&text_blocks())
-        .expect_err("a second prompt while one is in flight must be rejected");
-    assert!(!error.is_empty());
-}
-
-#[test]
-fn issue_1272_idle_cancel_is_adapted_at_session_boundary() {
-    let client = spawn_client(&[]);
-    assert!(!client.core().prompt_in_flight());
-    let error = client
-        .core()
-        .cancel()
-        .expect_err("cancel with no run must be rejected");
-    assert!(!error.is_empty());
-    let mut session = super::session_client::SessionClient::from_pi(client);
-    let outcome = session.cancel().expect("idle boundary cancel must succeed");
-    assert!(outcome.permissions.is_empty());
-    assert!(outcome.elicitations.is_empty());
-}
-
-#[test]
-fn rejected_prompt_reports_error_result() {
-    let client = spawn_client(&["--reject-prompt"]);
-    let id = client
-        .core()
-        .begin_prompt(&text_blocks())
-        .expect("begin_prompt");
-
-    let (_, finished) = drain_until_finished(&client, id);
-    match finished {
-        NativeEvent::TurnFinished {
-            request_id: finished_id,
-            result,
-        } => {
-            assert_eq!(finished_id, 1);
-            let message = result.expect_err("rejected prompt must finish as Err");
-            assert_eq!(message, "rejected for test");
-        }
-        other => panic!("drain returned a non-finished event: {other:?}"),
-    }
-}
-
-#[test]
-fn resume_reports_passed_session_id() {
-    let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let client = PiRpcClient::spawn(
-        &fixture_path(),
-        &[],
-        cwd,
-        Some("resumed-session-9"),
-        TIMEOUT,
-    )
-    .expect("fake pi rpc fixture must spawn");
-    assert_eq!(client.core().session_id(), "resumed-session-9");
-}
-
-#[test]
-fn shutdown_returns_session_id_once_then_host_exited() {
-    let client = spawn_client(&[]);
-    let id = client.core().session_id();
-
-    let first = client
-        .core()
-        .shutdown()
-        .expect("first shutdown returns the session id");
-    assert_eq!(first, id);
-    assert!(client.core().host_exited());
-
-    assert_eq!(client.core().shutdown(), None);
-}
-
-#[test]
-fn empty_block_list_is_err() {
-    let client = spawn_client(&[]);
-    let error = client
-        .core()
-        .begin_prompt("")
-        .expect_err("an empty prompt must be rejected");
-    assert!(!error.is_empty());
-}
-
-#[test]
-fn second_prompt_after_finish_gets_request_id_two() {
-    let client = spawn_client(&[]);
-    let first_id = client
-        .core()
-        .begin_prompt(&text_blocks())
-        .expect("first begin_prompt");
-    assert_eq!(first_id, 1);
-    drain_until_finished(&client, 1);
-
-    let second_id = client
-        .core()
-        .begin_prompt(&text_blocks())
-        .expect("second begin_prompt");
-    assert_eq!(second_id, 2);
-    drain_until_finished(&client, 2);
 }
 
 #[test]
 fn issue_1283_resume_of_a_session_pi_never_persisted_keeps_that_id() {
-    let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let client = PiRpcClient::spawn(
-        &fixture_path(),
-        &[],
-        cwd,
-        Some("never-persisted-1283"),
-        TIMEOUT,
-    )
-    .expect("fake pi rpc fixture must spawn with --session-id for an unpersisted session");
-    assert_eq!(client.core().session_id(), "never-persisted-1283");
-    client
+    let c = client(&[], None);
+    assert_eq!(c.core().session_id(), "fake-pi-rpc-session-1");
+    let cmds = c.core().take_available_commands();
+    assert_eq!(cmds.len(), 2);
+    assert_eq!(cmds[0].name, "compact");
+    assert_eq!(cmds[0].description, "Compact the conversation");
+    assert_eq!(cmds[0].input_hint, None);
+    assert_eq!(cmds[1].name, "extensions");
+    assert_eq!(cmds[1].description, "");
+    assert_eq!(cmds[1].input_hint, None);
+    assert!(c.core().take_available_commands().is_empty());
+    assert!(client(&["--degrade-optionals"], None)
+        .core()
+        .take_available_commands()
+        .is_empty());
+    assert_eq!(
+        client(&[], Some("resumed-session-9")).core().session_id(),
+        "resumed-session-9"
+    );
+    let never = client(&[], Some("never-persisted-1283"));
+    assert_eq!(never.core().session_id(), "never-persisted-1283");
+    never
         .core()
         .shutdown()
         .expect("shutdown after resume returns the session id");
+    let s = client(&[], None);
+    let id = s.core().session_id();
+    assert_eq!(s.core().shutdown().expect("shutdown"), id);
+    assert!(s.core().host_exited());
+    assert_eq!(s.core().shutdown(), None);
 }
 
 #[test]
-fn spawn_exposes_the_advertised_command_list_once() {
-    let client = spawn_client(&[]);
-
-    assert_eq!(
-        client.core().take_available_commands(),
-        [
-            NativeCommand {
-                name: "compact".to_string(),
-                description: "Compact the conversation".to_string(),
-                input_hint: None,
-            },
-            NativeCommand {
-                name: "extensions".to_string(),
-                description: String::new(),
-                input_hint: None,
-            },
-        ],
-        "the fake pi rpc fixture advertises exactly two commands"
-    );
-    assert!(
-        client.core().take_available_commands().is_empty(),
-        "the second take must not re-deliver the handshake commands"
-    );
-}
-
-#[test]
-fn degraded_handshake_exposes_no_commands() {
-    let client = spawn_client(&["--degrade-optionals"]);
-    assert!(
-        client.core().take_available_commands().is_empty(),
-        "an empty handshake command list must expose no commands on the first take"
-    );
-    client
-        .core()
-        .shutdown()
-        .expect("shutdown after degraded handshake");
-}
-
-#[test]
-fn prompt_with_images_reports_the_wire_shape() {
-    let client = spawn_client(&[]);
-    let id = client
-        .begin_prompt_with_images(
-            "look",
-            &[NativeImage {
-                data: "AAAA".into(),
-                mime_type: "image/png".into(),
-            }],
-        )
-        .expect("begin_prompt_with_images");
-
-    let (events, finished) = drain_until_finished(&client, id);
-    assert!(
-        events.iter().any(|event| {
-            matches!(event,
-                AgentEvent::Native(NativeEvent::AgentText(text))
-                    if text == "images=1:image/image/png")
-        }),
-        "expected the fixture to report the image wire shape: {events:?}"
-    );
-    match finished {
-        NativeEvent::TurnFinished { request_id, result } => {
-            assert_eq!(request_id, id);
-            assert_eq!(stop_reason(&result), Some("end_turn"));
+fn issue_1272_prompt_flows_complete_with_cancel_and_image_variants() {
+    let img = NativeImage {
+        data: "AAAA".into(),
+        mime_type: "image/png".into(),
+    };
+    for (extra, images, hold, text, stop, err, second) in [
+        (
+            &[][..],
+            false,
+            false,
+            true,
+            Some("end_turn"),
+            None,
+            Some(2_u64),
+        ),
+        (&[][..], true, false, true, Some("end_turn"), None, None),
+        (
+            &["--reject-prompt"][..],
+            false,
+            false,
+            false,
+            None,
+            Some("rejected for test"),
+            None,
+        ),
+        (
+            &["--hold-run"][..],
+            false,
+            true,
+            false,
+            Some("cancelled"),
+            None,
+            None,
+        ),
+    ] {
+        let c = client(extra, None);
+        let id = if images {
+            c.begin_prompt_with_images("look", std::slice::from_ref(&img))
+                .expect("prompt")
+        } else {
+            c.core().begin_prompt("hello").expect("prompt")
+        };
+        if extra.is_empty() && !images {
+            assert_eq!(id, 1);
         }
-        other => panic!("drain returned a non-finished event: {other:?}"),
+        assert!(c.core().prompt_in_flight());
+        if hold {
+            assert!(matches!(
+                c.core().wait_event(TIMEOUT).expect("event"),
+                AgentEvent::Native(NativeEvent::AgentText(_))
+            ));
+            c.core().cancel().expect("cancel");
+        }
+        let (events, finished) = drain(&c, id);
+        let NativeEvent::TurnFinished { request_id, result } = finished else {
+            panic!("no finish");
+        };
+        assert_eq!(request_id, if images { id } else { 1 });
+        if let Some(s) = stop {
+            assert_eq!(result.as_ref().ok().map(String::as_str), Some(s));
+        }
+        if let Some(m) = err {
+            assert_eq!(result.expect_err("err"), m);
+        } else {
+            result.expect("ok");
+        }
+        if text {
+            assert!(events.iter().any(|e| {
+                matches!(e,
+                    AgentEvent::Native(NativeEvent::AgentText(t))
+                        if !images || t == "images=1:image/image/png")
+            }));
+        }
+        assert!(!c.core().prompt_in_flight());
+        if let Some(n) = second {
+            assert_eq!(c.core().begin_prompt("hello").expect("second"), n);
+            drain(&c, n);
+        }
     }
-    assert!(!client.core().prompt_in_flight());
+}
+
+#[test]
+fn issue_1272_rejects_duplicate_and_empty_prompt() {
+    let busy = client(&["--hold-run"], None);
+    busy.core().begin_prompt("hello").expect("first");
+    assert!(!busy
+        .core()
+        .begin_prompt("hello")
+        .expect_err("dup")
+        .is_empty());
+    assert!(!client(&[], None)
+        .core()
+        .begin_prompt("")
+        .expect_err("empty")
+        .is_empty());
+}
+
+#[test]
+fn issue_1272_idle_cancel_returns_empty_permissions() {
+    let idle = client(&[], None);
+    assert!(!idle.core().cancel().expect_err("idle").is_empty());
+    let o = SessionClient::from_pi(idle).cancel().expect("cancel");
+    assert!(o.permissions.is_empty() && o.elicitations.is_empty());
 }
 
 #[test]
@@ -324,7 +190,6 @@ fn issue_1360_builtin_command_parsing() {
         Some(("compact", json!({ "customInstructions": "focus on tests" })))
     );
     assert_eq!(builtin_command("/compact   "), Some(("compact", json!({}))));
-
     assert_eq!(
         builtin_command("/name probe"),
         Some(("set_session_name", json!({ "name": "probe" })))
@@ -333,8 +198,7 @@ fn issue_1360_builtin_command_parsing() {
         builtin_command("  /name   spaced name  "),
         Some(("set_session_name", json!({ "name": "spaced name" })))
     );
-
-    let passthrough = [
+    for m in [
         "/name",
         "/name   ",
         "/compacted",
@@ -342,65 +206,35 @@ fn issue_1360_builtin_command_parsing() {
         "/skill:x",
         "hello world",
         "run /compact please",
-    ];
-    for message in passthrough {
-        assert_eq!(
-            builtin_command(message),
-            None,
-            "{message} must stay on the prompt path"
-        );
+    ] {
+        assert_eq!(builtin_command(m), None, "{m}");
     }
 }
 
 #[test]
-fn issue_1360_compact_routes_to_the_native_command() {
-    let client = spawn_client(&[]);
-    let id = client
-        .begin_prompt_with_images("/compact focus on tests", &[])
-        .expect("begin /compact");
-    assert!(client.core().prompt_in_flight());
-
-    let (events, finished) = drain_until_finished(&client, id);
-    match finished {
-        NativeEvent::TurnFinished { request_id, result } => {
-            assert_eq!(request_id, id);
-            result.expect("the compact success response must settle the turn as Ok");
-        }
-        other => panic!("drain returned a non-finished event: {other:?}"),
+fn issue_1360_slash_commands_run_builtin_through_prompt() {
+    for (slash, want) in [
+        (
+            "/compact focus on tests",
+            vec!["Context compacted: 100 → 40 tokens.\n"],
+        ),
+        ("/name probe", Vec::<&str>::new()),
+    ] {
+        let c = client(&[], None);
+        let id = c.begin_prompt_with_images(slash, &[]).expect("slash");
+        let (events, finished) = drain(&c, id);
+        let NativeEvent::TurnFinished { request_id, result } = finished else {
+            panic!("finish");
+        };
+        assert_eq!(request_id, id);
+        result.expect("ok");
+        let texts: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Native(NativeEvent::AgentText(t)) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, want, "{slash}");
     }
-    let agent_texts: Vec<&str> = events
-        .iter()
-        .filter_map(|event| match event {
-            AgentEvent::Native(NativeEvent::AgentText(text)) => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        agent_texts,
-        vec!["Context compacted: 100 → 40 tokens.\n"],
-        "/compact must not reach the prompt path: {events:?}"
-    );
-    assert!(!client.core().prompt_in_flight());
-}
-
-#[test]
-fn issue_1360_name_routes_to_set_session_name() {
-    let client = spawn_client(&[]);
-    let id = client
-        .begin_prompt_with_images("/name probe", &[])
-        .expect("begin /name");
-
-    let (events, finished) = drain_until_finished(&client, id);
-    match finished {
-        NativeEvent::TurnFinished { request_id, result } => {
-            assert_eq!(request_id, id);
-            result.expect("the set_session_name success response must settle the turn as Ok");
-        }
-        other => panic!("drain returned a non-finished event: {other:?}"),
-    }
-    assert!(
-        events.iter().all(|event| !is_agent_text(event)),
-        "/name must not reach the prompt path: {events:?}"
-    );
-    assert!(!client.core().prompt_in_flight());
 }

@@ -1,162 +1,133 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use super::pi_rpc_client::PiRpcClient;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-fn fixture_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi_rpc.js")
+fn spawn() -> PiRpcClient {
+    spawn_with(&[])
 }
 
-fn spawn_client() -> PiRpcClient {
+fn spawn_with(extra: &[&str]) -> PiRpcClient {
     let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
-    PiRpcClient::spawn(&fixture_path(), &[], cwd, None, TIMEOUT)
-        .expect("fake pi rpc fixture must spawn (is node installed?)")
-}
-
-struct SelectView {
-    current_value: String,
-    values: Vec<String>,
-    names: Vec<String>,
-    category: Option<super::NeutralConfigCategory>,
-}
-
-fn select_view(options: &[super::NeutralConfigOption], id: &str) -> SelectView {
-    let option = options
-        .iter()
-        .find(|option| option.id == id)
-        .unwrap_or_else(|| panic!("config option {id} must be advertised"));
-    let super::NeutralConfigKind::Select {
-        current_value,
-        choices,
-    } = &option.kind
-    else {
-        panic!("config option {id} must be a select");
-    };
-    SelectView {
-        current_value: current_value.clone(),
-        values: choices.iter().map(|choice| choice.value.clone()).collect(),
-        names: choices.iter().map(|choice| choice.name.clone()).collect(),
-        category: option.category.clone(),
-    }
-}
-
-#[test]
-fn config_options_advertise_model_and_thinking_level() {
-    let client = spawn_client();
-    let options = client.config_options();
-
-    assert_eq!(options.len(), 2);
-
-    let model = select_view(&options, "model");
-    assert!(matches!(
-        model.category,
-        Some(super::NeutralConfigCategory::Model)
-    ));
-    assert_eq!(model.current_value, "fake-provider/fake-model");
-    assert_eq!(model.values.len(), 2);
-    assert!(model
-        .values
-        .contains(&"fake-provider/fake-model".to_string()));
-    assert!(model
-        .values
-        .contains(&"fake-provider/fake-nonreasoning".to_string()));
-
-    let thinking = select_view(&options, "thought_level");
-    assert!(matches!(
-        thinking.category,
-        Some(super::NeutralConfigCategory::ThoughtLevel)
-    ));
-    assert_eq!(thinking.current_value, "medium");
-    assert_eq!(thinking.values, ["off", "low", "medium", "high"]);
-    assert_eq!(thinking.names, ["off", "low", "medium", "high"]);
-}
-
-#[test]
-fn applied_model_defaults_to_handshake_model() {
-    let client = spawn_client();
-    assert_eq!(client.applied_model(), "fake-provider/fake-model");
-}
-
-#[test]
-fn set_model_updates_applied_model_and_current_value() {
-    let client = spawn_client();
-    client
-        .set_model("fake-provider/fake-nonreasoning")
-        .expect("set_model must succeed for a catalogued model");
-    assert_eq!(client.applied_model(), "fake-provider/fake-nonreasoning");
-
-    let options = client.config_options();
-    let model = select_view(&options, "model");
-    assert_eq!(model.current_value, "fake-provider/fake-nonreasoning");
-}
-
-#[test]
-fn set_model_failure_passes_error_and_keeps_state() {
-    let client = spawn_client();
-    let err = client
-        .set_model("fake-provider/does-not-exist")
-        .expect_err("set_model must fail for an unknown model");
-    assert!(err.contains("Model not found"), "unexpected error: {err}");
-    assert_eq!(client.applied_model(), "fake-provider/fake-model");
-
-    let options = client.config_options();
-    let model = select_view(&options, "model");
-    assert_eq!(model.current_value, "fake-provider/fake-model");
-}
-
-#[test]
-fn set_model_without_separator_is_rejected() {
-    let client = spawn_client();
-    let err = client
-        .set_model("noslash")
-        .expect_err("set_model must fail without a provider/id value");
-    assert_eq!(err, "model must be provider/id");
-    assert_eq!(client.applied_model(), "fake-provider/fake-model");
-}
-
-#[test]
-fn set_thinking_level_updates_current_value() {
-    let client = spawn_client();
-    client
-        .set_thinking_level("high")
-        .expect("set_thinking_level must succeed for a listed level");
-
-    let options = client.config_options();
-    let thinking = select_view(&options, "thought_level");
-    assert_eq!(thinking.current_value, "high");
-}
-
-#[test]
-fn pi_current_model_keeps_provider_when_providers_share_model_ids_1279() {
-    let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let client = PiRpcClient::spawn(
-        &fixture_path(),
-        &["--shared-model-ids".to_string()],
+    let args: Vec<_> = extra.iter().map(|a| (*a).to_string()).collect();
+    PiRpcClient::spawn(
+        &cwd.join("tests/fixtures/fake_pi_rpc.js"),
+        &args,
         cwd,
         None,
         TIMEOUT,
     )
-    .expect("fake pi rpc fixture must spawn (is node installed?)");
+    .expect("spawn")
+}
 
-    assert_eq!(client.applied_model(), "other-provider/fake-model");
-
-    let options = client.config_options();
-    let model = select_view(&options, "model");
-    assert_eq!(model.current_value, "other-provider/fake-model");
-    assert!(model
-        .values
-        .contains(&"fake-provider/fake-model".to_string()));
-    assert!(model
-        .values
-        .contains(&"other-provider/fake-model".to_string()));
+fn model_value(c: &PiRpcClient) -> String {
+    match &c
+        .config_options()
+        .into_iter()
+        .find(|o| o.id == "model")
+        .expect("model")
+        .kind
+    {
+        super::NeutralConfigKind::Select { current_value, .. } => current_value.clone(),
+        _ => panic!("select"),
+    }
 }
 
 #[test]
-fn set_model_and_thinking_level_fail_after_shutdown() {
-    let client = spawn_client();
+fn config_options_and_model_mutations_and_pi_issue_1279() {
+    let client = spawn();
+    assert_eq!(client.applied_model(), "fake-provider/fake-model");
+    let options = client.config_options();
+    assert_eq!(options.len(), 2);
+
+    let model = options.iter().find(|o| o.id == "model").expect("model");
+    assert!(matches!(
+        model.category,
+        Some(super::NeutralConfigCategory::Model)
+    ));
+    let super::NeutralConfigKind::Select { choices, .. } = &model.kind else {
+        panic!("model must be select");
+    };
+    assert_eq!(choices.len(), 2);
+    let values: Vec<_> = choices.iter().map(|c| c.value.as_str()).collect();
+    assert!(values.contains(&"fake-provider/fake-model"));
+    assert!(values.contains(&"fake-provider/fake-nonreasoning"));
+
+    let thinking = options
+        .iter()
+        .find(|o| o.id == "thought_level")
+        .expect("thought_level");
+    assert!(matches!(
+        thinking.category,
+        Some(super::NeutralConfigCategory::ThoughtLevel)
+    ));
+    let super::NeutralConfigKind::Select {
+        current_value,
+        choices,
+    } = &thinking.kind
+    else {
+        panic!("thought_level must be select");
+    };
+    assert_eq!(current_value, "medium");
+    assert_eq!(
+        choices.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(),
+        vec!["off", "low", "medium", "high"]
+    );
+    assert_eq!(
+        choices.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        vec!["off", "low", "medium", "high"]
+    );
+
+    for value in ["fake-provider/does-not-exist", "noslash"] {
+        let c = spawn();
+        let err = c.set_model(value).expect_err("set_model must fail");
+        match value {
+            "fake-provider/does-not-exist" => {
+                assert!(err.contains("Model not found"), "unexpected error: {err}");
+            }
+            "noslash" => assert_eq!(err, "model must be provider/id"),
+            _ => unreachable!(),
+        }
+        assert_eq!(c.applied_model(), "fake-provider/fake-model");
+        assert_eq!(model_value(&c), "fake-provider/fake-model");
+    }
+
+    client
+        .set_model("fake-provider/fake-nonreasoning")
+        .expect("set_model");
+    assert_eq!(client.applied_model(), "fake-provider/fake-nonreasoning");
+    assert_eq!(model_value(&client), "fake-provider/fake-nonreasoning");
+
+    client.set_thinking_level("high").expect("thinking");
+    let super::NeutralConfigKind::Select { current_value, .. } = &client
+        .config_options()
+        .into_iter()
+        .find(|o| o.id == "thought_level")
+        .expect("thought")
+        .kind
+    else {
+        panic!("select");
+    };
+    assert_eq!(current_value, "high");
+
     client.core().shutdown();
     assert!(client.set_model("fake-provider/fake-model").is_err());
     assert!(client.set_thinking_level("high").is_err());
+
+    let shared = spawn_with(&["--shared-model-ids"]);
+    assert_eq!(shared.applied_model(), "other-provider/fake-model");
+    assert_eq!(model_value(&shared), "other-provider/fake-model");
+    let super::NeutralConfigKind::Select { choices, .. } = &shared
+        .config_options()
+        .into_iter()
+        .find(|o| o.id == "model")
+        .expect("model")
+        .kind
+    else {
+        panic!("select");
+    };
+    let v: Vec<_> = choices.iter().map(|c| c.value.as_str()).collect();
+    assert!(v.contains(&"fake-provider/fake-model") && v.contains(&"other-provider/fake-model"));
 }
