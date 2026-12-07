@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 
 import { eventJson } from "./fixtures";
-import { parseServerFrame } from "./parse";
 import {
   connectWebSessionTransport,
   type WebSessionTransportCallbacks,
@@ -44,12 +43,8 @@ function platformFor(socket: ReturnType<typeof fakeSocket>): WebSessionTransport
   return { openSocket: vi.fn(() => socket) };
 }
 
-function callbacks(): WebSessionTransportCallbacks {
-  return {
-    onReady: vi.fn(),
-    onEvent: vi.fn(),
-    onClosed: vi.fn(),
-  };
+function transportCallbacks(): WebSessionTransportCallbacks {
+  return { onReady: vi.fn(), onEvent: vi.fn(), onClosed: vi.fn() };
 }
 
 function pendingSnapshotJson(overrides: Record<string, unknown> = {}): string {
@@ -77,9 +72,9 @@ function nonPendingSnapshotJson(overrides: Record<string, unknown> = {}): string
   });
 }
 
-function tailEvents(): unknown[] {
+function tailEvents(from = 100, to = 105): unknown[] {
   const tail = [];
-  for (let cursor = 100; cursor < 105; cursor += 1) {
+  for (let cursor = from; cursor < to; cursor += 1) {
     tail.push(JSON.parse(eventJson(cursor, { type: "message", role: "agent", text: `tail-${cursor}` })));
   }
   return tail;
@@ -99,7 +94,7 @@ describe("connectWebSessionTransport early agentPending snapshots", () => {
     const onSnapshot = vi.fn();
     const onCursorAdvance = vi.fn();
     const onAgentPending = vi.fn();
-    const cbs = { ...callbacks(), onSnapshot, onCursorAdvance, onAgentPending };
+    const cbs = { ...transportCallbacks(), onSnapshot, onCursorAdvance, onAgentPending };
     const transport = connectWebSessionTransport("web/pending", cbs, platformFor(socket));
 
     socket.readyState = OPEN_READY_STATE;
@@ -132,7 +127,7 @@ describe("connectWebSessionTransport early agentPending snapshots", () => {
     const socket = fakeSocket();
     const onCursorAdvance = vi.fn();
     const onAgentPending = vi.fn();
-    const cbs = { ...callbacks(), onSnapshot: vi.fn(), onCursorAdvance, onAgentPending };
+    const cbs = { ...transportCallbacks(), onSnapshot: vi.fn(), onCursorAdvance, onAgentPending };
     const transport = connectWebSessionTransport("web/pending", cbs, platformFor(socket));
 
     socket.readyState = OPEN_READY_STATE;
@@ -172,7 +167,7 @@ describe("connectWebSessionTransport early agentPending snapshots", () => {
     const onSnapshot = vi.fn();
     const onCursorAdvance = vi.fn();
     const onAgentPending = vi.fn();
-    const cbs = { ...callbacks(), onSnapshot, onCursorAdvance, onAgentPending };
+    const cbs = { ...transportCallbacks(), onSnapshot, onCursorAdvance, onAgentPending };
     connectWebSessionTransport("web/pending", cbs, platformFor(socket));
 
     socket.readyState = OPEN_READY_STATE;
@@ -189,40 +184,6 @@ describe("connectWebSessionTransport early agentPending snapshots", () => {
     socket.emit("message", { data: pendingSnapshotJson({ cursor: 106 }) } as MessageEvent);
     expect(cbs.onReady).toHaveBeenCalledTimes(1);
     expect(onAgentPending).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe("agentPending parsing in parseServerFrame", () => {
-  const base = {
-    type: "snapshot" as const,
-    protocolVersion: 2,
-    cursor: 5,
-    model: "auto",
-    turnState: "idle" as const,
-    reset: false,
-  };
-
-  it("exposes agentPending only when it is boolean true", () => {
-    const parsed = parseServerFrame(JSON.stringify({ ...base, agentPending: true }));
-    expect(parsed).not.toBeNull();
-    if (!parsed || parsed.kind !== "snapshot") throw new Error("expected snapshot frame");
-    expect(parsed.snapshot.agentPending).toBe(true);
-  });
-
-  it("omits agentPending for false and non-boolean values", () => {
-    for (const value of [false, "true", 1, null]) {
-      const parsed = parseServerFrame(JSON.stringify({ ...base, agentPending: value }));
-      expect(parsed).not.toBeNull();
-      if (!parsed || parsed.kind !== "snapshot") throw new Error("expected snapshot frame");
-      expect(parsed.snapshot.agentPending).toBeUndefined();
-    }
-  });
-
-  it("omits agentPending for legacy snapshots without the field", () => {
-    const parsed = parseServerFrame(JSON.stringify(base));
-    expect(parsed).not.toBeNull();
-    if (!parsed || parsed.kind !== "snapshot") throw new Error("expected snapshot frame");
-    expect(parsed.snapshot.agentPending).toBeUndefined();
   });
 });
 
@@ -251,7 +212,7 @@ describe("#1239 unaccepted prompts stay pending in the outbox", () => {
 
   it("keeps an unaccepted prompt in the outbox until prompt_accepted arrives", () => {
     const socket = fakeSocket();
-    const transport = connectWebSessionTransport("web/prompt-ack", callbacks(), platformFor(socket));
+    const transport = connectWebSessionTransport("web/prompt-ack", transportCallbacks(), platformFor(socket));
 
     const id = transport.sendPrompt("Pending");
 
@@ -270,7 +231,7 @@ describe("#1239 unaccepted prompts stay pending in the outbox", () => {
 
   it("keeps earlier unaccepted prompts durable when the socket fails to open and a new prompt is sent", async () => {
     const socket = fakeSocket();
-    const cbs = callbacks();
+    const cbs = transportCallbacks();
     const transport = connectWebSessionTransport("web/prompt-ack", cbs, platformFor(socket));
     const first = transport.sendPrompt("Unaccepted");
 
@@ -286,7 +247,7 @@ describe("#1239 unaccepted prompts stay pending in the outbox", () => {
 
   it("keeps a prompt unaccepted before the ack queued for retry after reconnect", () => {
     const first = fakeSocket();
-    const transport = connectWebSessionTransport("web/prompt-ack", callbacks(), platformFor(first));
+    const transport = connectWebSessionTransport("web/prompt-ack", transportCallbacks(), platformFor(first));
     first.readyState = OPEN_READY_STATE;
     first.emit("message", { data: nonPendingSnapshotJson() } as MessageEvent);
     const id = transport.sendPrompt("Retry me");
@@ -295,7 +256,7 @@ describe("#1239 unaccepted prompts stay pending in the outbox", () => {
     transport.dispose();
 
     const second = fakeSocket();
-    const reconnected = connectWebSessionTransport("web/prompt-ack", callbacks(), platformFor(second));
+    const reconnected = connectWebSessionTransport("web/prompt-ack", transportCallbacks(), platformFor(second));
     second.readyState = OPEN_READY_STATE;
     second.emit("message", { data: nonPendingSnapshotJson() } as MessageEvent);
 

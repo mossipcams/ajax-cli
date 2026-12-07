@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as webSessionTransport from "./transport/public";
 import { useChatSession } from "./useChatSession";
 
+type Snapshot = NonNullable<Parameters<webSessionTransport.WebSessionTransportCallbacks["onSnapshot"]>[0]>;
+
 function mockTransport(
   callbacks: webSessionTransport.WebSessionTransportCallbacks[],
 ): webSessionTransport.WebSessionTransport {
@@ -23,6 +25,31 @@ function mockTransport(
     },
   );
   return transport;
+}
+
+function modelSnapshot(
+  model: string,
+  cursor: number,
+  choices: Array<{ value: string; name: string }>,
+): Snapshot {
+  return {
+    type: "snapshot",
+    protocolVersion: 2,
+    cursor,
+    model,
+    sessionConfigOptions: [
+      {
+        id: "model",
+        category: "model",
+        name: "Model",
+        type: "select",
+        currentValue: model,
+        choices,
+      },
+    ],
+    turnState: "idle",
+    reset: false,
+  };
 }
 
 describe("useChatSession", () => {
@@ -63,67 +90,45 @@ describe("useChatSession", () => {
     unmount();
   });
 
-  it("keeps pessimistic chips until the host snapshot confirms (#931)", () => {
+  it.each([
+    {
+      label: "#931 keeps pessimistic chips until the host snapshot confirms",
+      initial: "gpt-5.6-sol-medium",
+      choices: [
+        { value: "gpt-5.6-sol-medium", name: "GPT 5.6" },
+        { value: "claude-opus-5", name: "Opus" },
+      ],
+      pending: "claude-opus-5",
+      confirmed: "claude-opus-5",
+      confirmedChoices: [
+        { value: "gpt-5.6-sol-medium", name: "GPT 5.6" },
+        { value: "claude-opus-5", name: "Opus" },
+      ],
+    },
+    {
+      label: "keeps pessimistic Cursor catalog picks until the host snapshot confirms",
+      initial: "cursor-grok-4.6-high",
+      choices: [{ value: "cursor-grok-4.6-high", name: "Grok 4.6 High" }],
+      pending: "cursor-grok-4.6-xhigh",
+      confirmed: "cursor-grok-4.6-xhigh",
+      confirmedChoices: [{ value: "cursor-grok-4.6-xhigh", name: "Grok 4.6 Extra High" }],
+    },
+  ])("$label", ({ initial, choices, pending, confirmed, confirmedChoices }) => {
     const callbacks: webSessionTransport.WebSessionTransportCallbacks[] = [];
     const transport = mockTransport(callbacks);
-
     const { result, unmount } = renderHook(() =>
       useChatSession({ handle: "web/fix-login", detail: null }),
     );
 
-    act(() =>
-      callbacks[0]?.onSnapshot({
-        type: "snapshot",
-        protocolVersion: 2,
-        cursor: 0,
-        model: "gpt-5.6-sol-medium",
-        sessionConfigOptions: [
-          {
-            id: "model",
-            category: "model",
-            name: "Model",
-            type: "select",
-            currentValue: "gpt-5.6-sol-medium",
-            choices: [
-              { value: "gpt-5.6-sol-medium", name: "GPT 5.6" },
-              { value: "claude-opus-5", name: "Opus" },
-            ],
-          },
-        ],
-        turnState: "idle",
-        reset: false,
-      }),
-    );
-    expect(result.current.sessionModel).toBe("gpt-5.6-sol-medium");
+    act(() => callbacks[0]?.onSnapshot(modelSnapshot(initial, 0, choices)));
+    expect(result.current.sessionModel).toBe(initial);
 
-    act(() => result.current.applyConfigOption("model", "claude-opus-5"));
-    expect(result.current.sessionModel).toBe("gpt-5.6-sol-medium");
-    expect(transport.setConfigOption).toHaveBeenCalledWith("model", "claude-opus-5");
+    act(() => result.current.applyConfigOption("model", pending));
+    expect(result.current.sessionModel).toBe(initial);
+    expect(transport.setConfigOption).toHaveBeenCalledWith("model", pending);
 
-    act(() =>
-      callbacks[0]?.onSnapshot({
-        type: "snapshot",
-        protocolVersion: 2,
-        cursor: 1,
-        model: "claude-opus-5",
-        sessionConfigOptions: [
-          {
-            id: "model",
-            category: "model",
-            name: "Model",
-            type: "select",
-            currentValue: "claude-opus-5",
-            choices: [
-              { value: "gpt-5.6-sol-medium", name: "GPT 5.6" },
-              { value: "claude-opus-5", name: "Opus" },
-            ],
-          },
-        ],
-        turnState: "idle",
-        reset: false,
-      }),
-    );
-    expect(result.current.sessionModel).toBe("claude-opus-5");
+    act(() => callbacks[0]?.onSnapshot(modelSnapshot(confirmed, 1, confirmedChoices)));
+    expect(result.current.sessionModel).toBe(confirmed);
     unmount();
   });
 
@@ -192,140 +197,75 @@ describe("useChatSession", () => {
     unmount();
   });
 
-  it("keeps pessimistic Cursor catalog picks until the host snapshot confirms", () => {
-    const callbacks: webSessionTransport.WebSessionTransportCallbacks[] = [];
-    const transport = mockTransport(callbacks);
+  it.each([
+    {
+      kind: "permission" as const,
+      setup: (callbacks: webSessionTransport.WebSessionTransportCallbacks[]) => {
+        callbacks[0]?.onEvent({
+          type: "permission_request",
+          requestId: "7",
+          title: "Run tests?",
+          detail: "cargo test",
+        });
+      },
+      decisionMatch: { requestId: "7", title: "Run tests?", detail: "cargo test" },
+      respond: (
+        result: ReturnType<typeof renderHook<ReturnType<typeof useChatSession>>>["result"],
+        transport: webSessionTransport.WebSessionTransport,
+      ) => {
+        act(() => result.current.respondPermission(true));
+        expect(transport.respondPermission).toHaveBeenCalledWith("7", true);
+      },
+      conversationMatch: { kind: "permission", requestId: "7", resolved: true },
+    },
+    {
+      kind: "elicitation" as const,
+      setup: (callbacks: webSessionTransport.WebSessionTransportCallbacks[]) => {
+        const schema = {
+          type: "object",
+          properties: { target: { type: "string", title: "Target" } },
+          required: ["target"],
+        };
+        callbacks[0]?.onEvent({
+          type: "elicitation_request",
+          requestId: "e7",
+          message: "Pick a target",
+          schema,
+        });
+      },
+      decisionMatch: { requestId: "e7", message: "Pick a target" },
+      respond: (
+        result: ReturnType<typeof renderHook<ReturnType<typeof useChatSession>>>["result"],
+        transport: webSessionTransport.WebSessionTransport,
+      ) => {
+        act(() => result.current.respondElicitation("accept", { target: "staging" }));
+        expect(transport.respondElicitation).toHaveBeenCalledWith("e7", "accept", {
+          target: "staging",
+        });
+      },
+      conversationMatch: { kind: "elicitation", requestId: "e7", resolved: true },
+    },
+  ])(
+    "clears the $kind head immediately when the operator answers",
+    ({ setup, decisionMatch, respond, conversationMatch }) => {
+      const callbacks: webSessionTransport.WebSessionTransportCallbacks[] = [];
+      const transport = mockTransport(callbacks);
 
-    const { result, unmount } = renderHook(() =>
-      useChatSession({ handle: "web/fix-login", detail: null }),
-    );
+      const { result, unmount } = renderHook(() =>
+        useChatSession({ handle: "web/fix-login", detail: null }),
+      );
 
-    act(() =>
-      callbacks[0]?.onSnapshot({
-        type: "snapshot",
-        protocolVersion: 2,
-        cursor: 0,
-        model: "cursor-grok-4.6-high",
-        sessionConfigOptions: [
-          {
-            id: "model",
-            category: "model",
-            name: "Model",
-            type: "select",
-            currentValue: "cursor-grok-4.6-high",
-            choices: [{ value: "cursor-grok-4.6-high", name: "Grok 4.6 High" }],
-          },
-        ],
-        turnState: "idle",
-        reset: false,
-      }),
-    );
-    expect(result.current.sessionModel).toBe("cursor-grok-4.6-high");
+      act(() => callbacks[0]?.onReady("auto"));
+      act(() => setup(callbacks));
+      const decisionKey = conversationMatch.kind === "permission" ? "permission" : "elicitation";
+      expect(result.current.view[decisionKey].decision).toMatchObject(decisionMatch);
 
-    act(() => result.current.applyConfigOption("model", "cursor-grok-4.6-xhigh"));
-    expect(result.current.sessionModel).toBe("cursor-grok-4.6-high");
-    expect(transport.setConfigOption).toHaveBeenCalledWith(
-      "model",
-      "cursor-grok-4.6-xhigh",
-    );
-
-    act(() =>
-      callbacks[0]?.onSnapshot({
-        type: "snapshot",
-        protocolVersion: 2,
-        cursor: 1,
-        model: "cursor-grok-4.6-xhigh",
-        sessionConfigOptions: [
-          {
-            id: "model",
-            category: "model",
-            name: "Model",
-            type: "select",
-            currentValue: "cursor-grok-4.6-xhigh",
-            choices: [{ value: "cursor-grok-4.6-xhigh", name: "Grok 4.6 Extra High" }],
-          },
-        ],
-        turnState: "idle",
-        reset: false,
-      }),
-    );
-    expect(result.current.sessionModel).toBe("cursor-grok-4.6-xhigh");
-    unmount();
-  });
-
-  it("clears the permission head immediately when the operator answers (#1018)", () => {
-    const callbacks: webSessionTransport.WebSessionTransportCallbacks[] = [];
-    const transport = mockTransport(callbacks);
-
-    const { result, unmount } = renderHook(() =>
-      useChatSession({ handle: "web/fix-login", detail: null }),
-    );
-
-    act(() => callbacks[0]?.onReady("auto"));
-    act(() =>
-      callbacks[0]?.onEvent({
-        type: "permission_request",
-        requestId: "7",
-        title: "Run tests?",
-        detail: "cargo test",
-      }),
-    );
-    expect(result.current.view.permission.decision).toEqual({
-      requestId: "7",
-      title: "Run tests?",
-      detail: "cargo test",
-    });
-
-    act(() => result.current.respondPermission(true));
-    expect(transport.respondPermission).toHaveBeenCalledWith("7", true);
-    expect(result.current.view.permission.decision).toBeNull();
-    expect(result.current.view.conversation[0]).toMatchObject({
-      kind: "permission",
-      requestId: "7",
-      resolved: true,
-    });
-    unmount();
-  });
-
-  it("clears the elicitation head immediately when the operator answers", () => {
-    const callbacks: webSessionTransport.WebSessionTransportCallbacks[] = [];
-    const transport = mockTransport(callbacks);
-    const schema = {
-      type: "object",
-      properties: { target: { type: "string", title: "Target" } },
-      required: ["target"],
-    };
-
-    const { result, unmount } = renderHook(() =>
-      useChatSession({ handle: "web/fix-login", detail: null }),
-    );
-
-    act(() => callbacks[0]?.onReady("auto"));
-    act(() =>
-      callbacks[0]?.onEvent({
-        type: "elicitation_request",
-        requestId: "e7",
-        message: "Pick a target",
-        schema,
-      }),
-    );
-    expect(result.current.view.elicitation.decision).toMatchObject({
-      requestId: "e7",
-      message: "Pick a target",
-    });
-
-    act(() => result.current.respondElicitation("accept", { target: "staging" }));
-    expect(transport.respondElicitation).toHaveBeenCalledWith("e7", "accept", {
-      target: "staging",
-    });
-    expect(result.current.view.elicitation.decision).toBeNull();
-    expect(result.current.view.conversation[0]).toMatchObject({
-      kind: "elicitation",
-      requestId: "e7",
-      resolved: true,
-    });
-    unmount();
-  });
+      respond(result, transport);
+      expect(result.current.view[decisionKey].decision).toBeNull();
+      expect(result.current.view.conversation[0]).toMatchObject(conversationMatch);
+      unmount();
+    },
+  );
 
   it("keeps advertised config chips until the host snapshot confirms", () => {
     const callbacks: webSessionTransport.WebSessionTransportCallbacks[] = [];
@@ -401,5 +341,4 @@ describe("useChatSession", () => {
     ]);
     unmount();
   });
-
 });
