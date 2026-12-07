@@ -234,7 +234,7 @@ fn write_agent_status_event(cache_dir: &std::path::Path, task_id: &str, value: &
 }
 
 #[test]
-fn cockpit_api_refreshes_live_task_status_before_rendering() {
+fn web_refresh_cockpit_applies_live_task_status_rendered_by_cockpit_api() {
     let cache_dir = std::env::temp_dir().join(format!(
         "ajax-web-api-cache-{}-{}",
         std::process::id(),
@@ -252,6 +252,10 @@ fn cockpit_api_refreshes_live_task_status_before_rendering() {
         .unwrap();
     task.lifecycle_status = LifecycleStatus::Active;
     let mut runner = LiveRefreshRunner;
+    CliRuntimeBridge::for_context(None, &context)
+        .unwrap()
+        .refresh_cockpit(&mut context, &mut runner, RefreshTier::Live, false)
+        .unwrap();
 
     let response = handle_http_request_with_runner_and_paths(
         "GET",
@@ -279,7 +283,7 @@ fn cockpit_api_refreshes_live_task_status_before_rendering() {
 }
 
 #[test]
-fn cockpit_api_reloads_task_state_from_disk_before_rendering() {
+fn web_refresh_cockpit_reloads_task_state_from_disk_rendered_by_cockpit_api() {
     let root = std::env::temp_dir().join(format!("ajax-web-reload-{}", std::process::id()));
     let mut paths =
         CliContextPaths::new(root.join("config.toml"), root.join("state.db"));
@@ -294,14 +298,17 @@ fn cockpit_api_reloads_task_state_from_disk_before_rendering() {
     SqliteRegistryStore::new(&paths.state_file)
         .save(&saved_context.registry)
         .unwrap();
-    let server_context = CommandContext::new(Config::default(), InMemoryRegistry::default());
+    let mut server_context = CommandContext::new(Config::default(), InMemoryRegistry::default());
     let runner = LiveRefreshRunner;
-    let bridge = CliRuntimeBridge {
+    let mut bridge = CliRuntimeBridge {
         paths: Some(paths.clone()),
         last_loaded_mtime: None,
         save_state: crate::context::tracked_save_state(&paths, &server_context.registry)
             .unwrap(),
     };
+    bridge
+        .refresh_cockpit(&mut server_context, &mut runner.clone(), RefreshTier::Live, false)
+        .unwrap();
     let state =
         runtime::WebAppState::new(server_context.clone(), runner.clone(), bridge, root.clone());
     let app = runtime::axum_app(state);
