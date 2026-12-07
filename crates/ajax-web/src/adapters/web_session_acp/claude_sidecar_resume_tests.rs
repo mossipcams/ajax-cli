@@ -1,15 +1,8 @@
-use std::path::{Path, PathBuf};
-use std::sync::mpsc::TryRecvError;
-use std::thread::sleep;
-use std::time::{Duration, Instant};
-
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 
 use super::claude_sdk_client::ClaudeSdkClient;
-use super::jsonl_process::{JsonlProcess, JsonlRecord};
-
-const STEP_TIMEOUT: Duration = Duration::from_secs(10);
-const POLL_INTERVAL: Duration = Duration::from_millis(20);
+use super::claude_sidecar_tests::sidecar_harness::{events, subtype, Sidecar, STEP_TIMEOUT};
 
 fn manifest_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -23,97 +16,93 @@ fn fixture(name: &str) -> PathBuf {
     manifest_dir().join("tests/fixtures").join(name)
 }
 
-fn spawn_sidecar_with(sdk_fixture: &str) -> JsonlProcess {
-    let args = vec![
+fn legacy_sidecar() -> Sidecar {
+    let manifest = manifest_dir();
+    let args = [
         sidecar_path().to_string_lossy().into_owned(),
         "--sdk-module".to_owned(),
-        fixture(sdk_fixture).to_string_lossy().into_owned(),
+        fixture("fake_claude_sdk_legacy.mjs")
+            .to_string_lossy()
+            .into_owned(),
     ];
-    JsonlProcess::spawn(Path::new("node"), &args, manifest_dir()).unwrap_or_else(|error| {
-        panic!("claude sdk sidecar must spawn against {sdk_fixture}: {error}")
-    })
-}
-
-fn cwd() -> String {
-    manifest_dir().to_string_lossy().into_owned()
-}
-
-fn drain_until(
-    process: &mut JsonlProcess,
-    label: &str,
-    predicate: impl Fn(&[Value]) -> bool,
-) -> Vec<Value> {
-    let deadline = Instant::now() + STEP_TIMEOUT;
-    let mut records = Vec::new();
-    while !predicate(&records) {
-        match process.try_recv() {
-            Ok(JsonlRecord::Record(value)) => records.push(value),
-            Ok(JsonlRecord::Error(text)) => {
-                panic!("sidecar protocol error while waiting for {label}: {text}")
-            }
-            Ok(JsonlRecord::Exited) => panic!(
-                "sidecar exited while waiting for {label}; stderr: {}",
-                process.stderr_tail()
-            ),
-            Err(TryRecvError::Empty) if Instant::now() < deadline => sleep(POLL_INTERVAL),
-            Err(TryRecvError::Empty) => panic!(
-                "timed out waiting for {label}; records so far: {}",
-                records
-                    .iter()
-                    .map(Value::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            ),
-            Err(TryRecvError::Disconnected) => panic!(
-                "sidecar record stream ended while waiting for {label}; stderr: {}",
-                process.stderr_tail()
-            ),
-        }
+    let process = super::jsonl_process::JsonlProcess::spawn(Path::new("node"), &args, manifest)
+        .unwrap_or_else(|error| panic!("legacy sidecar must spawn: {error}"));
+    Sidecar {
+        process,
+        records: Vec::new(),
     }
-    records
-}
-
-fn init(process: &mut JsonlProcess, fields: Value) -> Value {
-    process
-        .send("init", fields)
-        .unwrap_or_else(|error| panic!("send init: {error}"));
-    let records = drain_until(process, "init response", |records| {
-        records
-            .iter()
-            .any(|record| record.get("command").and_then(Value::as_str) == Some("init"))
-    });
-    records
-        .into_iter()
-        .find(|record| record.get("command").and_then(Value::as_str) == Some("init"))
-        .expect("init response was drained")
 }
 
 #[test]
-fn resume_known_session_id_is_echoed() {
-    let mut process = spawn_sidecar_with("fake_claude_sdk.mjs");
-    let response = init(&mut process, json!({ "cwd": cwd(), "resume": "r-1" }));
-    assert_eq!(
-        response.get("success").and_then(Value::as_bool),
-        Some(true),
-        "{response}"
-    );
+fn init_with_resume_preserves_session_id() {
+    let mut sidecar = Sidecar::spawn();
+    let response = sidecar.init_fields(json!({
+        "cwd": env!("CARGO_MANIFEST_DIR"),
+        "resume": "r-1",
+    }));
+    assert_eq!(response.get("success"), Some(&Value::Bool(true)));
     assert_eq!(
         response
             .get("data")
             .and_then(|data| data.get("sessionId"))
             .and_then(Value::as_str),
-        Some("r-1"),
-        "{response}"
+        Some("r-1")
+    );
+    assert_eq!(
+        sidecar
+            .ask("prompt", json!({ "message": "hello" }))
+            .get("success"),
+        Some(&Value::Bool(true))
+    );
+    sidecar.wait("system init", |records| {
+        events(records, "system").any(|record| subtype(record) == "init")
+    });
+    let system = events(&sidecar.records, "system")
+        .find(|record| subtype(record) == "init")
+        .expect("system init");
+    assert_eq!(
+        system.get("session_id").and_then(Value::as_str),
+        Some("r-1")
+    );
+}
+
+#[test]
+fn resume_init_outcomes() {
+    let mut sidecar = Sidecar::spawn();
+    let boom = sidecar.init_fields(json!({
+        "cwd": env!("CARGO_MANIFEST_DIR"),
+        "resume": "boom-1",
+    }));
+    assert_eq!(boom.get("success"), Some(&Value::Bool(true)), "{boom}");
+    assert_eq!(
+        boom.get("data")
+            .and_then(|data| data.get("sessionId"))
+            .and_then(Value::as_str),
+        Some("boom-1")
+    );
+
+    let mut legacy = legacy_sidecar();
+    let legacy_resp = legacy.init_fields(json!({
+        "cwd": env!("CARGO_MANIFEST_DIR"),
+        "resume": "missing-1",
+    }));
+    assert_eq!(
+        legacy_resp.get("success"),
+        Some(&Value::Bool(true)),
+        "{legacy_resp}"
     );
 }
 
 #[test]
 fn resume_missing_session_fails_closed_and_sidecar_stays_usable() {
-    let mut process = spawn_sidecar_with("fake_claude_sdk.mjs");
-    let response = init(&mut process, json!({ "cwd": cwd(), "resume": "missing-1" }));
+    let mut sidecar = Sidecar::spawn();
+    let response = sidecar.init_fields(json!({
+        "cwd": env!("CARGO_MANIFEST_DIR"),
+        "resume": "missing-1",
+    }));
     assert_eq!(
-        response.get("success").and_then(Value::as_bool),
-        Some(false),
+        response.get("success"),
+        Some(&Value::Bool(false)),
         "{response}"
     );
     let error = response
@@ -122,10 +111,10 @@ fn resume_missing_session_fails_closed_and_sidecar_stays_usable() {
         .unwrap_or_default();
     assert!(error.contains("session not found"), "error: {error}");
 
-    let followup = init(&mut process, json!({ "cwd": cwd() }));
+    let followup = sidecar.init();
     assert_eq!(
-        followup.get("success").and_then(Value::as_bool),
-        Some(true),
+        followup.get("success"),
+        Some(&Value::Bool(true)),
         "{followup}"
     );
     assert!(
@@ -139,36 +128,6 @@ fn resume_missing_session_fails_closed_and_sidecar_stays_usable() {
 }
 
 #[test]
-fn resume_lookup_failure_degrades_to_resuming() {
-    let mut process = spawn_sidecar_with("fake_claude_sdk.mjs");
-    let response = init(&mut process, json!({ "cwd": cwd(), "resume": "boom-1" }));
-    assert_eq!(
-        response.get("success").and_then(Value::as_bool),
-        Some(true),
-        "{response}"
-    );
-    assert_eq!(
-        response
-            .get("data")
-            .and_then(|data| data.get("sessionId"))
-            .and_then(Value::as_str),
-        Some("boom-1"),
-        "{response}"
-    );
-}
-
-#[test]
-fn legacy_sdk_without_get_session_info_skips_the_check() {
-    let mut process = spawn_sidecar_with("fake_claude_sdk_legacy.mjs");
-    let response = init(&mut process, json!({ "cwd": cwd(), "resume": "missing-1" }));
-    assert_eq!(
-        response.get("success").and_then(Value::as_bool),
-        Some(true),
-        "{response}"
-    );
-}
-
-#[test]
 fn client_resume_missing_session_fails_and_known_session_succeeds() {
     let args = vec![
         sidecar_path().to_string_lossy().into_owned(),
@@ -177,7 +136,6 @@ fn client_resume_missing_session_fails_and_known_session_succeeds() {
             .to_string_lossy()
             .into_owned(),
     ];
-
     let missing = ClaudeSdkClient::spawn(
         Path::new("node"),
         &args,
@@ -194,17 +152,14 @@ fn client_resume_missing_session_fails_and_known_session_succeeds() {
         error.contains("session not found"),
         "spawn error must mention the missing session"
     );
-
-    let known = match ClaudeSdkClient::spawn(
+    let known = ClaudeSdkClient::spawn(
         Path::new("node"),
         &args,
         manifest_dir(),
         None,
         Some("r-1"),
         STEP_TIMEOUT,
-    ) {
-        Ok(client) => client,
-        Err(_) => panic!("claude sdk client must spawn against the fake fixture"),
-    };
+    )
+    .unwrap_or_else(|_| panic!("claude sdk client must spawn against the fake fixture"));
     assert_eq!(known.core().session_id(), "r-1");
 }
