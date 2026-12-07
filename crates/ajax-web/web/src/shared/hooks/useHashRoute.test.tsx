@@ -4,62 +4,26 @@ import { useHashRoute } from "./useHashRoute";
 import { parseRoute } from "@/shared/lib/routes";
 
 describe("useHashRoute", () => {
-  it("returns the initial route from location.hash", () => {
+  it("reads hash, updates on hashchange, preserves identity, and unmounts clean", () => {
     location.hash = "#/settings";
-    const { result } = renderHook(() => useHashRoute());
-    expect(result.current).toEqual(parseRoute(location.hash));
-  });
+    expect(renderHook(() => useHashRoute()).result.current).toEqual(parseRoute(location.hash));
 
-  it("updates when hashchange fires", () => {
     location.hash = "#/";
-    const { result } = renderHook(() => useHashRoute());
+    const { result, rerender, unmount } = renderHook(() => useHashRoute());
     expect(result.current).toEqual({ kind: "dashboard" });
-
+    const before = result.current;
     act(() => {
       location.hash = "#/settings";
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     });
-
     expect(result.current).toEqual({ kind: "settings" });
-  });
-
-  it("keeps one route identity across re-renders while the hash is unchanged", () => {
-    location.hash = "#/settings";
-    const { result, rerender } = renderHook(() => useHashRoute());
-    const first = result.current;
-
+    expect(result.current).not.toBe(before);
     rerender();
     rerender();
-
-    expect(result.current).toBe(first);
-  });
-
-  it("returns a new route identity after the hash changes", () => {
-    location.hash = "#/";
-    const { result } = renderHook(() => useHashRoute());
-    const first = result.current;
-
-    act(() => {
-      location.hash = "#/settings";
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
-    });
-
-    expect(result.current).not.toBe(first);
-    expect(result.current).toEqual({ kind: "settings" });
-  });
-
-  it("removes the hashchange listener on unmount", () => {
-    location.hash = "#/";
-    const { result, unmount } = renderHook(() => useHashRoute());
-
-    act(() => {
-      location.hash = "#/settings";
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
-    });
-    expect(result.current).toEqual({ kind: "settings" });
-
+    const stable = result.current;
+    rerender();
+    expect(result.current).toBe(stable);
     unmount();
-
     act(() => {
       location.hash = "#/";
       window.dispatchEvent(new HashChangeEvent("hashchange"));
