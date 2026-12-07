@@ -3,6 +3,15 @@ use super::task_session_exit::try_finalize_active_prompt;
 use super::{SessionError, SessionServerEvent};
 use std::time::{Duration, Instant};
 
+pub(super) fn off_worker<T>(blocking: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(blocking)
+        }
+        _ => blocking(),
+    }
+}
+
 const BACKLOG_RETRY_INITIAL_DELAY: Duration = Duration::from_secs(2);
 const BACKLOG_RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
 
