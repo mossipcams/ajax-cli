@@ -26,7 +26,7 @@ fn select_option(
 }
 
 #[test]
-fn select_round_trips_with_descriptions_and_category() {
+fn select_boolean_and_category_round_trips() {
     let acp = select_option(
         "model",
         "opus",
@@ -36,7 +36,6 @@ fn select_round_trips_with_descriptions_and_category() {
             choice("haiku", "Claude Haiku 4.5", Some("Quick drafts.")),
         ],
     );
-
     let neutral: NeutralConfigOption = (&acp).into();
     assert_eq!(neutral.id, "model");
     match &neutral.kind {
@@ -55,9 +54,7 @@ fn select_round_trips_with_descriptions_and_category() {
         }
         other => panic!("expected select kind, got {other:?}"),
     }
-
-    let back: SessionConfigOption = (&neutral).into();
-    assert_eq!(back, acp);
+    assert_eq!(SessionConfigOption::from(&neutral), acp);
 
     let with_meta = SessionConfigOption::new(
         "model".to_string(),
@@ -69,18 +66,38 @@ fn select_round_trips_with_descriptions_and_category() {
     )
     .description(Some("Pick a model".to_string()))
     .category(SessionConfigOptionCategory::Model);
-
     let neutral = NeutralConfigOption::from(&with_meta);
     assert_eq!(neutral.name, "Model");
     assert_eq!(neutral.description.as_deref(), Some("Pick a model"));
     assert_eq!(neutral.category, Some(NeutralConfigCategory::Model));
+    assert_eq!(SessionConfigOption::from(&neutral), with_meta);
 
-    let back: SessionConfigOption = (&neutral).into();
-    assert_eq!(back, with_meta);
-}
+    for acp in [
+        select_option(
+            "thought_level",
+            "high",
+            vec![choice("low", "Low", None), choice("high", "High", None)],
+        ),
+        select_option(
+            "mode",
+            "code",
+            vec![
+                choice("chat", "Chat", None),
+                choice("code", "Code", Some("Writes code.")),
+            ],
+        ),
+        select_option("model", "sonnet", vec![choice("sonnet", "Sonnet", None)]),
+    ] {
+        let neutral: NeutralConfigOption = (&acp).into();
+        if acp.id.0.as_ref() == "thought_level" || acp.id.0.as_ref() == "mode" {
+            assert_eq!(neutral.category, None);
+            assert_eq!(neutral.description, None);
+        }
+        assert_eq!(SessionConfigOption::from(&neutral), acp);
+        let round = super::config_model::neutral_options(std::slice::from_ref(&acp));
+        assert_eq!(super::config_model::acp_options(&round), vec![acp]);
+    }
 
-#[test]
-fn grouped_select_flattens_to_ungrouped_and_round_trips() {
     let groups = vec![
         SessionConfigSelectGroup::new(
             "anthropic".to_string(),
@@ -96,7 +113,7 @@ fn grouped_select_flattens_to_ungrouped_and_round_trips() {
             vec![choice("gpt", "GPT-5.6", None)],
         ),
     ];
-    let acp = SessionConfigOption::new(
+    let grouped = SessionConfigOption::new(
         "model".to_string(),
         "Model".to_string(),
         SessionConfigKind::Select(SessionConfigSelect::new(
@@ -104,71 +121,61 @@ fn grouped_select_flattens_to_ungrouped_and_round_trips() {
             SessionConfigSelectOptions::Grouped(groups),
         )),
     );
-
-    let neutral: NeutralConfigOption = (&acp).into();
-    match &neutral.kind {
+    let grouped_neutral = NeutralConfigOption::from(&grouped);
+    match &grouped_neutral.kind {
         NeutralConfigKind::Select { choices, .. } => assert_eq!(
             choices.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(),
             vec!["opus", "haiku", "gpt"]
         ),
         other => panic!("expected select kind, got {other:?}"),
     }
-
-    let back: SessionConfigOption = (&neutral).into();
-    let expected = SessionConfigOption::new(
-        "model".to_string(),
-        "Model".to_string(),
-        SessionConfigKind::Select(SessionConfigSelect::new(
-            "opus".to_string(),
-            vec![
-                choice("opus", "Claude Opus 4.8", None),
-                choice("haiku", "Claude Haiku 4.5", None),
-                choice("gpt", "GPT-5.6", None),
-            ],
-        )),
+    let flattened = SessionConfigOption::from(&NeutralConfigOption::from(&grouped));
+    assert_eq!(
+        flattened,
+        SessionConfigOption::new(
+            "model".to_string(),
+            "Model".to_string(),
+            SessionConfigKind::Select(SessionConfigSelect::new(
+                "opus".to_string(),
+                vec![
+                    choice("opus", "Claude Opus 4.8", None),
+                    choice("haiku", "Claude Haiku 4.5", None),
+                    choice("gpt", "GPT-5.6", None),
+                ],
+            )),
+        )
     );
-    assert_eq!(back, expected);
-}
 
-#[test]
-fn boolean_round_trips() {
-    let acp = SessionConfigOption::new(
+    let boolean_acp = SessionConfigOption::new(
         "fast".to_string(),
         "Fast mode".to_string(),
         SessionConfigKind::Boolean(SessionConfigBoolean::new(true)),
     )
     .category(SessionConfigOptionCategory::ModelConfig);
-
-    let neutral: NeutralConfigOption = (&acp).into();
-    match &neutral.kind {
-        NeutralConfigKind::Boolean { current_value } => assert!(*current_value),
+    let boolean_neutral = NeutralConfigOption::from(&boolean_acp);
+    match &boolean_neutral.kind {
+        NeutralConfigKind::Boolean { current_value } => assert!(current_value),
         other => panic!("expected boolean kind, got {other:?}"),
     }
+    assert_eq!(
+        SessionConfigOption::from(&NeutralConfigOption {
+            id: "fast".to_string(),
+            name: "Fast mode".to_string(),
+            description: None,
+            category: Some(NeutralConfigCategory::Other("model_config".to_string())),
+            kind: NeutralConfigKind::Boolean {
+                current_value: false,
+            },
+        }),
+        SessionConfigOption::new(
+            "fast".to_string(),
+            "Fast mode".to_string(),
+            SessionConfigKind::Boolean(SessionConfigBoolean::new(false)),
+        )
+        .category(SessionConfigOptionCategory::ModelConfig)
+    );
 
-    let back: SessionConfigOption = (&neutral).into();
-    assert_eq!(back, acp);
-
-    let off = NeutralConfigOption {
-        id: "fast".to_string(),
-        name: "Fast mode".to_string(),
-        description: None,
-        category: Some(NeutralConfigCategory::Other("model_config".to_string())),
-        kind: NeutralConfigKind::Boolean {
-            current_value: false,
-        },
-    };
-    let acp_off = SessionConfigOption::new(
-        "fast".to_string(),
-        "Fast mode".to_string(),
-        SessionConfigKind::Boolean(SessionConfigBoolean::new(false)),
-    )
-    .category(SessionConfigOptionCategory::ModelConfig);
-    assert_eq!(SessionConfigOption::from(&off), acp_off);
-}
-
-#[test]
-fn categories_map_both_directions() {
-    let cases: Vec<(SessionConfigOptionCategory, NeutralConfigCategory)> = vec![
+    for (acp_category, neutral_expected) in [
         (
             SessionConfigOptionCategory::Mode,
             NeutralConfigCategory::Other("mode".to_string()),
@@ -189,68 +196,35 @@ fn categories_map_both_directions() {
             SessionConfigOptionCategory::Other("_custom".to_string()),
             NeutralConfigCategory::Other("_custom".to_string()),
         ),
-    ];
-
-    for (acp_category, neutral_expected) in cases {
+    ] {
         let neutral: NeutralConfigCategory = (&acp_category).into();
         assert_eq!(neutral, neutral_expected);
-        let back: SessionConfigOptionCategory = (&neutral).into();
-        assert_eq!(back, acp_category);
+        assert_eq!(SessionConfigOptionCategory::from(&neutral), acp_category);
     }
-}
 
-#[test]
-fn absent_category_and_description_round_trip() {
-    let acp = select_option(
-        "thought_level",
-        "high",
-        vec![choice("low", "Low", None), choice("high", "High", None)],
-    );
-
-    let neutral: NeutralConfigOption = (&acp).into();
-    assert_eq!(neutral.category, None);
-    assert_eq!(neutral.description, None);
-
-    let back: SessionConfigOption = (&neutral).into();
-    assert_eq!(back, acp);
-}
-
-#[test]
-fn select_current_value_round_trips() {
-    let acp = select_option("model", "sonnet", vec![choice("sonnet", "Sonnet", None)]);
-    let neutral: NeutralConfigOption = (&acp).into();
-    let back: SessionConfigOption = (&neutral).into();
-    assert_eq!(back, acp);
-}
-
-#[test]
-fn unsupported_kind_uses_documented_empty_select_placeholder() {
-    let neutral = NeutralConfigOption {
+    let unsupported = NeutralConfigOption {
         id: "future".to_string(),
         name: "Future kind".to_string(),
         description: Some("Unknown payload".to_string()),
         category: Some(NeutralConfigCategory::Other("_custom".to_string())),
         kind: NeutralConfigKind::Unsupported,
     };
-
-    let acp = SessionConfigOption::from(&neutral);
-    assert_eq!(&*acp.id.0, "future");
-    assert_eq!(acp.name, "Future kind");
-    assert_eq!(acp.description.as_deref(), Some("Unknown payload"));
+    let placeholder = SessionConfigOption::from(&unsupported);
+    assert_eq!(&*placeholder.id.0, "future");
+    assert_eq!(placeholder.name, "Future kind");
+    assert_eq!(placeholder.description.as_deref(), Some("Unknown payload"));
     assert_eq!(
-        acp.category,
+        placeholder.category,
         Some(SessionConfigOptionCategory::Other("_custom".to_string()))
     );
     assert_eq!(
-        acp.kind,
+        placeholder.kind,
         SessionConfigKind::Select(SessionConfigSelect::new(
             String::new(),
             SessionConfigSelectOptions::Ungrouped(Vec::new()),
         ))
     );
-
-    let neutral_back: NeutralConfigOption = (&acp).into();
-    match neutral_back.kind {
+    match NeutralConfigOption::from(&placeholder).kind {
         NeutralConfigKind::Select {
             current_value,
             choices,
@@ -263,7 +237,7 @@ fn unsupported_kind_uses_documented_empty_select_placeholder() {
 }
 
 #[test]
-fn descriptors_from_neutral_match_acp_descriptors() {
+fn descriptor_and_persist_helpers_match_acp_counterparts() {
     let acp = vec![
         select_option(
             "model",
@@ -287,19 +261,23 @@ fn descriptors_from_neutral_match_acp_descriptors() {
         )
         .category(SessionConfigOptionCategory::ModelConfig),
     ];
-
     let neutral = super::config_model::neutral_options(&acp);
     assert_eq!(super::config_model::descriptors_from_neutral(&neutral), {
         super::config_option_descriptors::config_option_descriptors(&acp)
     });
-}
+    assert_eq!(
+        super::config_model::persisted_model_id(&neutral),
+        super::config_options::applied_model_id_for_persist(&acp)
+    );
+    assert_eq!(
+        super::config_model::triggers_model_persist(&neutral, "model"),
+        super::config_options::option_triggers_model_persist(&acp, "model")
+    );
 
-#[test]
-fn descriptors_from_neutral_skip_unsupported() {
     let model = select_option("model", "opus", vec![choice("opus", "Opus", None)])
         .category(SessionConfigOptionCategory::Model);
-    let mut neutral = super::config_model::neutral_options(&[model]);
-    neutral.insert(
+    let mut neutral_only = super::config_model::neutral_options(&[model]);
+    neutral_only.insert(
         0,
         NeutralConfigOption {
             id: "future".to_string(),
@@ -309,54 +287,7 @@ fn descriptors_from_neutral_skip_unsupported() {
             kind: NeutralConfigKind::Unsupported,
         },
     );
-
-    let descriptors = super::config_model::descriptors_from_neutral(&neutral);
+    let descriptors = super::config_model::descriptors_from_neutral(&neutral_only);
     assert_eq!(descriptors.len(), 1);
     assert_eq!(descriptors[0].id, "model");
-}
-
-#[test]
-fn persist_helpers_match_acp_counterparts() {
-    let acp = vec![
-        select_option(
-            "model",
-            "opus",
-            vec![
-                choice("opus", "Opus", None),
-                choice("sonnet", "Sonnet", None),
-            ],
-        )
-        .category(SessionConfigOptionCategory::Model),
-        SessionConfigOption::new(
-            "fast".to_string(),
-            "Fast mode".to_string(),
-            SessionConfigKind::Boolean(SessionConfigBoolean::new(true)),
-        )
-        .category(SessionConfigOptionCategory::ModelConfig),
-    ];
-    let neutral = super::config_model::neutral_options(&acp);
-
-    assert_eq!(
-        super::config_model::persisted_model_id(&neutral),
-        super::config_options::applied_model_id_for_persist(&acp)
-    );
-    assert_eq!(
-        super::config_model::triggers_model_persist(&neutral, "model"),
-        super::config_options::option_triggers_model_persist(&acp, "model")
-    );
-}
-
-#[test]
-fn acp_options_round_trip_ungrouped_select() {
-    let acp = select_option(
-        "mode",
-        "code",
-        vec![
-            choice("chat", "Chat", None),
-            choice("code", "Code", Some("Writes code.")),
-        ],
-    );
-
-    let neutral = super::config_model::neutral_options(std::slice::from_ref(&acp));
-    assert_eq!(super::config_model::acp_options(&neutral), vec![acp]);
 }
