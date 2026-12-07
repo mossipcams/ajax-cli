@@ -271,7 +271,7 @@ pub fn report() -> serde_json::Value {
         .report(now_unix_ms())
 }
 
-pub(crate) fn api_latency_group(method: &str, path: &str, upgrade: bool) -> Option<String> {
+fn api_latency_group(method: &str, path: &str, upgrade: bool) -> Option<String> {
     if !path.starts_with("/api/") || path.starts_with("/api/health") {
         return None;
     }

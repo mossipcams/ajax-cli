@@ -325,7 +325,7 @@ export async function fetchVersion(): Promise<VersionResponse> {
   return value as VersionResponse;
 }
 
-export interface HealthWorst {
+interface HealthWorst {
   handle: string | null;
   ms: number;
   ok: boolean;
@@ -354,7 +354,7 @@ export interface HealthApiGroup {
   unhealthy: boolean;
 }
 
-export interface HealthStatus {
+interface HealthStatus {
   healthy: boolean;
   stages: HealthStage[];
   api: HealthApiGroup[];
