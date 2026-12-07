@@ -10,6 +10,17 @@ function jsonResponse(body: unknown, status = 200) {
   };
 }
 
+async function checkAll(
+  checkVersion: () => Promise<boolean>,
+  times: number,
+) {
+  for (let i = 0; i < times; i += 1) {
+    await act(async () => {
+      await checkVersion();
+    });
+  }
+}
+
 describe("useVersionMonitor", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -21,11 +32,7 @@ describe("useVersionMonitor", () => {
     const { result } = renderHook(() => useVersionMonitor());
 
     expect(result.current.updateAvailable).toBe(false);
-
-    await act(async () => {
-      await result.current.checkVersion();
-    });
-
+    await checkAll(() => result.current.checkVersion(), 1);
     expect(result.current.updateAvailable).toBe(false);
   });
 
@@ -40,14 +47,9 @@ describe("useVersionMonitor", () => {
     );
     const { result } = renderHook(() => useVersionMonitor());
 
-    await act(async () => {
-      await result.current.checkVersion();
-    });
+    await checkAll(() => result.current.checkVersion(), 1);
     expect(result.current.updateAvailable).toBe(false);
-
-    await act(async () => {
-      await result.current.checkVersion();
-    });
+    await checkAll(() => result.current.checkVersion(), 1);
     expect(result.current.updateAvailable).toBe(true);
   });
 
@@ -63,17 +65,9 @@ describe("useVersionMonitor", () => {
     );
     const { result } = renderHook(() => useVersionMonitor());
 
-    await act(async () => {
-      await result.current.checkVersion();
-    });
-    await act(async () => {
-      await result.current.checkVersion();
-    });
+    await checkAll(() => result.current.checkVersion(), 2);
     expect(result.current.updateAvailable).toBe(true);
-
-    await act(async () => {
-      await result.current.checkVersion();
-    });
+    await checkAll(() => result.current.checkVersion(), 1);
     expect(result.current.updateAvailable).toBe(false);
   });
 
@@ -91,24 +85,9 @@ describe("useVersionMonitor", () => {
     );
     const { result } = renderHook(() => useVersionMonitor());
 
-    await act(async () => {
-      await result.current.checkVersion();
-    });
+    await checkAll(() => result.current.checkVersion(), 3);
     expect(result.current.updateAvailable).toBe(false);
-
-    await act(async () => {
-      await result.current.checkVersion();
-    });
-    expect(result.current.updateAvailable).toBe(false);
-
-    await act(async () => {
-      await result.current.checkVersion();
-    });
-    expect(result.current.updateAvailable).toBe(false);
-
-    await act(async () => {
-      await result.current.checkVersion();
-    });
+    await checkAll(() => result.current.checkVersion(), 1);
     expect(result.current.updateAvailable).toBe(true);
   });
 

@@ -20,9 +20,6 @@ describe("nextRepeatInterval", () => {
     expect(seen.has(KEY_REPEAT_MIN_INTERVAL_MS)).toBe(true);
     expect(nextRepeatInterval(0)).toBe(KEY_REPEAT_STAGE_INTERVALS_MS[0]);
     expect(nextRepeatInterval(19)).toBe(KEY_REPEAT_MIN_INTERVAL_MS);
-  });
-
-  it("never repeats faster than a thumb can stop it", () => {
     expect(KEY_REPEAT_MIN_INTERVAL_MS).toBeGreaterThanOrEqual(60);
     expect(nextRepeatInterval(0)).toBeGreaterThanOrEqual(120);
   });
@@ -68,37 +65,21 @@ describe("createHeldKeyRepeater", () => {
     now = target;
   }
 
-  it("emits once immediately on start", () => {
-    const emit = vi.fn();
-    const repeater = createHeldKeyRepeater({
+  function makeRepeater(emit: ReturnType<typeof vi.fn>, isActive?: () => boolean) {
+    return createHeldKeyRepeater({
       emit,
+      isActive,
       setTimeout: fakeSetTimeout,
       clearTimeout: fakeClearTimeout,
     });
-    repeater.start();
-    expect(emit).toHaveBeenCalledTimes(1);
-  });
+  }
 
-  it("does not emit again before the initial delay", () => {
+  it("emits once immediately then at accelerating intervals after the initial delay", () => {
     const emit = vi.fn();
-    const repeater = createHeldKeyRepeater({
-      emit,
-      setTimeout: fakeSetTimeout,
-      clearTimeout: fakeClearTimeout,
-    });
-    repeater.start();
+    makeRepeater(emit).start();
+    expect(emit).toHaveBeenCalledTimes(1);
     advanceTo(KEY_REPEAT_INITIAL_DELAY_MS - 1);
     expect(emit).toHaveBeenCalledTimes(1);
-  });
-
-  it("emits at accelerating intervals after the initial delay", () => {
-    const emit = vi.fn();
-    const repeater = createHeldKeyRepeater({
-      emit,
-      setTimeout: fakeSetTimeout,
-      clearTimeout: fakeClearTimeout,
-    });
-    repeater.start();
     advanceTo(KEY_REPEAT_INITIAL_DELAY_MS);
     expect(emit).toHaveBeenCalledTimes(2);
     advanceTo(KEY_REPEAT_INITIAL_DELAY_MS + nextRepeatInterval(0));
@@ -111,11 +92,7 @@ describe("createHeldKeyRepeater", () => {
 
   it("stop prevents further emits", () => {
     const emit = vi.fn();
-    const repeater = createHeldKeyRepeater({
-      emit,
-      setTimeout: fakeSetTimeout,
-      clearTimeout: fakeClearTimeout,
-    });
+    const repeater = makeRepeater(emit);
     repeater.start();
     repeater.stop();
     advanceTo(KEY_REPEAT_INITIAL_DELAY_MS + 500);
@@ -127,13 +104,7 @@ describe("createHeldKeyRepeater", () => {
     const emit = vi.fn(() => {
       active = false;
     });
-    const repeater = createHeldKeyRepeater({
-      emit,
-      isActive: () => active,
-      setTimeout: fakeSetTimeout,
-      clearTimeout: fakeClearTimeout,
-    });
-    repeater.start();
+    makeRepeater(emit, () => active).start();
     advanceTo(KEY_REPEAT_INITIAL_DELAY_MS + 500);
     expect(emit).toHaveBeenCalledTimes(1);
   });
