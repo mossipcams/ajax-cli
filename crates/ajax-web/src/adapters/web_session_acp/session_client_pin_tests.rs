@@ -1,188 +1,113 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::session_client::{with_test_pi_program, SessionClient};
 use super::{NeutralConfigKind, NeutralConfigOption, SessionConfigValue, SessionSpawnReport};
 use ajax_core::models::AgentClient;
 
-fn fixture_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi_rpc.js")
-}
-
-fn worktree_path() -> &'static Path {
+fn m() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn spawn_pi_with_pin(pin: &str) -> (SessionClient, SessionSpawnReport) {
-    SessionClient::spawn_with_operator_pin(AgentClient::Pi, worktree_path(), pin, None)
+fn spawn(pin: &str) -> (SessionClient, SessionSpawnReport) {
+    SessionClient::spawn_with_operator_pin(AgentClient::Pi, m(), pin, None)
         .expect("fake pi rpc spawn must succeed")
 }
 
-fn thought_level_current(options: Option<&Vec<NeutralConfigOption>>) -> Option<String> {
-    let options = options?;
-    options
+fn thought(options: Option<&Vec<NeutralConfigOption>>) -> Option<String> {
+    options?
         .iter()
-        .find(|option| option.id == "thought_level")
-        .map(|option| match &option.kind {
+        .find(|o| o.id == "thought_level")
+        .map(|o| match &o.kind {
             NeutralConfigKind::Select { current_value, .. } => current_value.clone(),
             _ => "not-a-select".to_string(),
         })
 }
 
-#[test]
-fn spawn_pin_applies_model_and_thought_level() {
-    with_test_pi_program(&fixture_path(), &[], || {
-        let (mut client, report) = spawn_pi_with_pin("fake-provider/fake-model|thought_level=high");
-
-        assert!(report.model_apply_error.is_none());
-        assert_eq!(report.applied_model, "fake-provider/fake-model");
-        assert_eq!(
-            thought_level_current(report.config_options.as_ref()),
-            Some("high".to_string())
-        );
-
-        let _ = client.shutdown();
-    });
+fn expect_model_err(r: &SessionSpawnReport) {
+    let err = r
+        .model_apply_error
+        .as_deref()
+        .expect("the model failure must be reported");
+    assert!(
+        err.contains("Model not found"),
+        "expected a Pi model error, got {err}"
+    );
 }
 
 #[test]
-fn spawn_pin_model_error_never_fails_spawn() {
-    with_test_pi_program(&fixture_path(), &[], || {
-        let (mut client, report) = spawn_pi_with_pin("fake-provider/does-not-exist");
+fn spawn_with_operator_pin_and_apply_config_option_variants() {
+    with_test_pi_program(&m().join("tests/fixtures/fake_pi_rpc.js"), &[], || {
+        let (mut c, r) = spawn("fake-provider/fake-model|thought_level=high");
+        assert!(r.model_apply_error.is_none());
+        assert_eq!(r.applied_model, "fake-provider/fake-model");
+        assert_eq!(thought(r.config_options.as_ref()), Some("high".to_string()));
+        c.shutdown();
 
-        let error = report
-            .model_apply_error
-            .as_deref()
-            .expect("the model failure must be reported");
-        assert!(
-            error.contains("Model not found"),
-            "expected a Pi model error, got {error}"
-        );
+        let (mut c, r) = spawn("fake-provider/does-not-exist");
+        expect_model_err(&r);
         assert_eq!(
-            report.applied_model, "fake-provider/fake-model",
+            r.applied_model, "fake-provider/fake-model",
             "the applied model must stay unchanged after a failed pin"
         );
+        c.shutdown();
 
-        let _ = client.shutdown();
-    });
-}
-
-#[test]
-fn spawn_pin_model_error_keeps_later_options_applying() {
-    with_test_pi_program(&fixture_path(), &[], || {
-        let (mut client, report) =
-            spawn_pi_with_pin("fake-provider/does-not-exist|thought_level=low");
-
-        let error = report
-            .model_apply_error
-            .as_deref()
-            .expect("the model failure must be reported");
-        assert!(
-            error.contains("Model not found"),
-            "expected a Pi model error, got {error}"
-        );
+        let (mut c, r) = spawn("fake-provider/does-not-exist|thought_level=low");
+        expect_model_err(&r);
         assert_eq!(
-            thought_level_current(report.config_options.as_ref()),
+            thought(r.config_options.as_ref()),
             Some("low".to_string()),
             "the later thought_level step must still apply"
         );
+        c.shutdown();
 
-        let _ = client.shutdown();
-    });
-}
-
-#[test]
-fn spawn_unspecified_pin_applies_nothing() {
-    with_test_pi_program(&fixture_path(), &[], || {
         for pin in ["default", ""] {
-            let (mut client, report) = spawn_pi_with_pin(pin);
-
+            let (mut c, r) = spawn(pin);
             assert!(
-                report.model_apply_error.is_none(),
+                r.model_apply_error.is_none(),
                 "unspecified pin {pin:?} must not error"
             );
-            assert_eq!(report.applied_model, "fake-provider/fake-model");
+            assert_eq!(r.applied_model, "fake-provider/fake-model");
             assert_eq!(
-                thought_level_current(report.config_options.as_ref()),
+                thought(r.config_options.as_ref()),
                 Some("medium".to_string()),
                 "unspecified pin {pin:?} must leave thinking untouched"
             );
-
-            let _ = client.shutdown();
+            c.shutdown();
         }
-    });
-}
 
-#[test]
-fn spawn_pin_ignores_unknown_option_ids() {
-    with_test_pi_program(&fixture_path(), &[], || {
-        let (mut client, report) = spawn_pi_with_pin("fake-provider/fake-model|vocabulary=large");
-
-        assert!(report.model_apply_error.is_none());
+        let (mut c, r) = spawn("fake-provider/fake-model|vocabulary=large");
+        assert!(r.model_apply_error.is_none());
         assert_eq!(
-            thought_level_current(report.config_options.as_ref()),
+            thought(r.config_options.as_ref()),
             Some("medium".to_string()),
             "unknown option ids must be ignored without error"
         );
+        c.shutdown();
 
-        let _ = client.shutdown();
-    });
-}
-
-#[test]
-fn apply_config_option_updates_thought_level() {
-    with_test_pi_program(&fixture_path(), &[], || {
-        let (mut client, _) = spawn_pi_with_pin("");
-
-        let outcome = client
+        let (mut c, _) = spawn("");
+        let o = c
             .apply_config_option(
                 "thought_level",
                 SessionConfigValue::Select("low".to_string()),
             )
             .expect("apply_config_option should report rather than fail");
-        assert!(outcome.error.is_none());
-        assert_eq!(
-            thought_level_current(outcome.config_options.as_ref()),
-            Some("low".to_string())
-        );
-
-        let _ = client.shutdown();
-    });
-}
-
-#[test]
-fn apply_config_option_unknown_id_reports_error() {
-    with_test_pi_program(&fixture_path(), &[], || {
-        let (mut client, _) = spawn_pi_with_pin("");
-
-        let outcome = client
+        assert!(o.error.is_none());
+        assert_eq!(thought(o.config_options.as_ref()), Some("low".to_string()));
+        let o = c
             .apply_config_option("nope", SessionConfigValue::Select("x".to_string()))
             .expect("apply_config_option should report rather than fail");
-        let error = outcome
+        let err = o
             .error
             .as_deref()
             .expect("unknown option ids must be reported");
-        assert!(
-            error.contains("unsupported Pi option nope"),
-            "unexpected error: {error}"
-        );
-
-        let _ = client.shutdown();
-    });
-}
-
-#[test]
-fn apply_config_option_model_boolean_reports_error() {
-    with_test_pi_program(&fixture_path(), &[], || {
-        let (mut client, _) = spawn_pi_with_pin("");
-
-        let outcome = client
+        assert!(err.contains("unsupported Pi option nope"), "{err}");
+        let o = c
             .apply_config_option("model", SessionConfigValue::Boolean(true))
             .expect("apply_config_option should report rather than fail");
         assert!(
-            outcome.error.is_some(),
+            o.error.is_some(),
             "a Boolean model value must be reported as unsupported"
         );
-
-        let _ = client.shutdown();
+        c.shutdown();
     });
 }
