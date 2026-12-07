@@ -289,7 +289,7 @@ fn trusted_permission_config_selects_advertised_full_access_values() {
 }
 
 #[test]
-fn fake_acp_spawn_prompt_permission_resume_and_elicitation() {
+fn fake_acp_cursor_mode_sets_agent_via_session_config() {
     with_fake_spawn("mode-cursor-agent", &["--cursor-mode"], |dir| {
         let (client, _) =
             AcpStdioClient::spawn(AgentClient::Cursor, dir, None, None).expect("spawn");
@@ -299,7 +299,10 @@ fn fake_acp_spawn_prompt_permission_resume_and_elicitation() {
             Duration::from_secs(5),
         );
     });
+}
 
+#[test]
+fn fake_acp_spawn_load_session_advertised_reports_restore_and_pings() {
     for (label, extra_args, advertised) in [
         ("spawn-advertised", &[][..], true),
         ("spawn-no-restore", &["--no-load-session"][..], false),
@@ -330,7 +333,10 @@ fn fake_acp_spawn_prompt_permission_resume_and_elicitation() {
             }
         });
     }
+}
 
+#[test]
+fn fake_acp_spawn_fails_for_unsupported_protocol_and_invalid_initialize() {
     for (label, extra_args, err_needle) in [
         (
             "unsupported-protocol",
@@ -351,6 +357,10 @@ fn fake_acp_spawn_prompt_permission_resume_and_elicitation() {
             assert!(error.to_string().contains(err_needle), "{error}");
         });
     }
+}
+
+#[test]
+fn fake_acp_malformed_stdout_surfaces_error() {
     with_fake_spawn("malformed-stdout", &["--malformed"], |dir| {
         let (client, _) =
             AcpStdioClient::spawn(AgentClient::Cursor, dir, None, None).expect("spawn fake ACP");
@@ -365,7 +375,10 @@ fn fake_acp_spawn_prompt_permission_resume_and_elicitation() {
         }
         panic!("malformed ACP stdout was silently ignored");
     });
+}
 
+#[test]
+fn fake_acp_permission_auto_answer_selects_or_cancels() {
     for (extra_args, expected, reject_invent) in [
         (
             &["--permission"][..],
@@ -414,7 +427,10 @@ fn fake_acp_spawn_prompt_permission_resume_and_elicitation() {
             panic!("standard ACP permission response was not observed");
         });
     }
+}
 
+#[test]
+fn fake_acp_permission_cancel_ends_turn_after_auto_approve() {
     with_fake_spawn(
         "permission-cancel-turn",
         &["--permission", "--permission-hold"],
@@ -450,7 +466,10 @@ fn fake_acp_spawn_prompt_permission_resume_and_elicitation() {
             panic!("cancel did not end the in-flight turn after auto-approved permission");
         },
     );
+}
 
+#[test]
+fn fake_acp_rejects_second_prompt_while_first_in_flight() {
     with_fake_spawn("prompt-in-flight", &[], |dir| {
         let (mut client, _report) =
             AcpStdioClient::spawn(AgentClient::Cursor, dir, None, None).expect("spawn fake acp");
@@ -462,7 +481,10 @@ fn fake_acp_spawn_prompt_permission_resume_and_elicitation() {
             .expect_err("second prompt must fail");
         assert!(err.contains("prompt already in flight"));
     });
+}
 
+#[test]
+fn fake_acp_resume_drains_replayed_session_updates() {
     with_fake_spawn("resume-drain", &[], |dir| {
         let (client, first_report) =
             AcpStdioClient::spawn(AgentClient::Cursor, dir, None, None).expect("first spawn");
@@ -479,7 +501,10 @@ fn fake_acp_spawn_prompt_permission_resume_and_elicitation() {
             "replayed session/update must be drained after session/load"
         );
     });
+}
 
+#[test]
+fn fake_acp_drop_detaches_without_session_close() {
     with_fake_spawn("drop-detach-resume", &["--session-close"], |dir| {
         let marker = dir.join(".fake-acp-session-close-called");
         let (client, first_report) =
@@ -497,7 +522,10 @@ fn fake_acp_spawn_prompt_permission_resume_and_elicitation() {
         );
         assert_eq!(client2.session_id(), session_id);
     });
+}
 
+#[test]
+fn fake_acp_resume_falls_back_to_load_after_failed_resume() {
     with_fake_spawn("resume-falls-back-to-load", &[], |dir| {
         let (client, _) =
             AcpStdioClient::spawn(AgentClient::Cursor, dir, None, None).expect("first spawn");
@@ -512,7 +540,10 @@ fn fake_acp_spawn_prompt_permission_resume_and_elicitation() {
             assert!(client.poll_event().is_none(), "load replay must be drained");
         });
     });
+}
 
+#[test]
+fn fake_acp_kill_host_reports_host_exited() {
     with_fake_spawn("host-exited", &[], |dir| {
         let (mut client, _report) =
             AcpStdioClient::spawn(AgentClient::Cursor, dir, None, None).expect("spawn fake acp");
@@ -521,7 +552,10 @@ fn fake_acp_spawn_prompt_permission_resume_and_elicitation() {
         client.kill_host_for_test();
         assert!(client.host_exited());
     });
+}
 
+#[test]
+fn fake_acp_elicitation_form_accept_decline_and_cancel() {
     with_fake_spawn("elicitation-form-accept", &["--elicitation-form"], |dir| {
         let (mut client, _) =
             AcpStdioClient::spawn(AgentClient::Cursor, dir, None, None).expect("spawn fake");
@@ -558,6 +592,10 @@ fn fake_acp_spawn_prompt_permission_resume_and_elicitation() {
             .expect("cancel elicitation");
         pump_elicitation(&client, "elicitation:cancel", Duration::from_secs(5));
     });
+}
+
+#[test]
+fn fake_acp_elicitation_url_refused_returns_error() {
     with_fake_spawn("elicitation-url-refused", &["--elicitation-url"], |dir| {
         let (mut client, _) =
             AcpStdioClient::spawn(AgentClient::Cursor, dir, None, None).expect("spawn fake");

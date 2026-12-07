@@ -182,6 +182,7 @@ fn config_option_read_validate_persist_descriptors_issue_1014() {
     );
 }
 
+#[test]
 fn map_pin_rejects_catalog_id_as_config_value_issue_954() {
     assert!(map_pin_to_apply_steps(
         &[model_select(
@@ -194,6 +195,7 @@ fn map_pin_rejects_catalog_id_as_config_value_issue_954() {
     .is_err());
 }
 
+#[test]
 fn find_option_by_category_prefers_effort_over_reasoning_issue_1010() {
     for options in [
         vec![
@@ -222,9 +224,7 @@ fn find_option_by_category_prefers_effort_over_reasoning_issue_1010() {
 }
 
 #[test]
-fn catalog_grok_high_pin_paths_issue_997() {
-    map_pin_rejects_catalog_id_as_config_value_issue_954();
-    find_option_by_category_prefers_effort_over_reasoning_issue_1010();
+fn catalog_grok_high_pin_maps_model_effort_and_fast_steps_issue_997() {
     let options = parameterized_options();
     let steps = map_pin_to_apply_steps(&options, "cursor-grok-4.6-high", true).expect("mapped");
     assert!(steps.iter().any(|step| {
@@ -238,7 +238,11 @@ fn catalog_grok_high_pin_paths_issue_997() {
     assert!(steps.iter().any(|step| {
         step.config_id == "fast" && step.value == SessionConfigOptionValue::boolean(false)
     }));
+}
 
+#[test]
+fn wire_pin_format_maps_fast_boolean_issue_997() {
+    let options = parameterized_options();
     let wire =
         map_pin_to_apply_steps(&options, "grok-4.6|effort=high|fast=false", true).expect("mapped");
     assert_eq!(
@@ -248,7 +252,10 @@ fn catalog_grok_high_pin_paths_issue_997() {
             .value,
         SessionConfigOptionValue::boolean(false)
     );
+}
 
+#[test]
+fn pin_satisfied_tracks_grok_high_and_rejects_embedded_catalog_id_issue_997() {
     let mut satisfied = parameterized_options();
     set_select_current(&mut satisfied[0], "grok-4.6");
     set_select_current(&mut satisfied[1], "high");
@@ -276,7 +283,10 @@ fn catalog_grok_high_pin_paths_issue_997() {
         "cursor-grok-4.6-high",
         true
     ));
+}
 
+#[test]
+fn pipe_pin_maps_reasoning_and_fast_steps_issue_997() {
     let pipe_steps = map_pin_to_apply_steps(
         &[
             model_select(
@@ -303,7 +313,10 @@ fn catalog_grok_high_pin_paths_issue_997() {
     assert!(pipe_steps.iter().any(|step| {
         step.config_id == "fast" && step.value == SessionConfigOptionValue::boolean(false)
     }));
+}
 
+#[test]
+fn catalog_grok_high_pin_errors_without_thought_level_option_issue_997() {
     assert!(map_pin_to_apply_steps(
         &[
             model_select(
@@ -317,7 +330,10 @@ fn catalog_grok_high_pin_paths_issue_997() {
         true
     )
     .is_err());
+}
 
+#[test]
+fn split_catalog_high_pins_apply_steps_after_model_reset_issue_997() {
     for (catalog_pin, model_value) in [
         ("cursor-grok-4.6-high", "grok-4.6"),
         ("gpt-5.6-sol-high", "gpt-5.6-sol"),
@@ -363,7 +379,7 @@ fn catalog_grok_high_pin_paths_issue_997() {
 }
 
 #[test]
-fn thinking_bracket_and_exploded_pins_issue_1013() {
+fn thinking_bracket_medium_pin_maps_single_model_step_issue_1013() {
     let bracket = vec![model_select(
         "grok-4.6",
         &[
@@ -386,7 +402,10 @@ fn thinking_bracket_and_exploded_pins_issue_1013() {
         "claude-opus-5[thinking=true,effort=medium,fast=false]"
     ));
     assert_eq!(medium.len(), 1);
+}
 
+#[test]
+fn grok_only_low_pins_satisfy_without_steps_issue_1013() {
     let grok_only = vec![
         model_select(
             "grok-4.6",
@@ -421,7 +440,25 @@ fn thinking_bracket_and_exploded_pins_issue_1013() {
         "cursor-grok-4.6-low-fast",
         true
     ));
+}
 
+#[test]
+fn thinking_bracket_applied_persist_id_and_pin_satisfied_issue_1013() {
+    let bracket = vec![model_select(
+        "grok-4.6",
+        &[
+            ("composer-2.5", "Composer"),
+            ("grok-4.6", "Grok 4.6"),
+            (
+                "claude-opus-5[thinking=true,effort=medium,fast=false]",
+                "Claude Opus 5 Thinking Medium",
+            ),
+            (
+                "claude-opus-5[thinking=true,effort=high,fast=false]",
+                "Claude Opus 5 Thinking High",
+            ),
+        ],
+    )];
     let mut bracket_applied = bracket.clone();
     set_select_current(
         &mut bracket_applied[0],
@@ -436,7 +473,10 @@ fn thinking_bracket_and_exploded_pins_issue_1013() {
         "claude-opus-5-thinking-medium",
         true
     ));
+}
 
+#[test]
+fn split_thinking_pin_maps_model_effort_and_fast_issue_1013() {
     let split = vec![
         model_select(
             "composer-2.5",
@@ -463,7 +503,10 @@ fn thinking_bracket_and_exploded_pins_issue_1013() {
     assert!(split_steps.iter().any(|step| {
         step.config_id == "fast" && step.value == SessionConfigOptionValue::boolean(false)
     }));
+}
 
+#[test]
+fn exploded_thinking_pin_maps_single_high_variant_issue_1013() {
     let exploded = vec![model_select(
         "composer-2.5",
         &[
@@ -482,7 +525,28 @@ fn thinking_bracket_and_exploded_pins_issue_1013() {
         "claude-opus-5-thinking-high"
     ));
     assert_eq!(exploded_steps.len(), 1);
+}
 
+#[test]
+fn split_catalog_prefers_bracket_value_over_exploded_high_issue_1013() {
+    let split = vec![
+        model_select(
+            "composer-2.5",
+            &[
+                ("composer-2.5", "Composer"),
+                ("claude-opus-5-thinking", "Claude Opus 5 Thinking"),
+            ],
+        ),
+        SessionConfigOption::select(
+            "effort",
+            "Effort",
+            "medium",
+            vec![opt("high", "High"), opt("medium", "Medium")],
+        )
+        .category(SessionConfigOptionCategory::ThoughtLevel),
+        SessionConfigOption::boolean("fast", "Fast", true)
+            .category(SessionConfigOptionCategory::ModelConfig),
+    ];
     let mut both = split.clone();
     if let SessionConfigKind::Select(select) = &mut both[0].kind {
         select.options = SessionConfigSelectOptions::Ungrouped(vec![
@@ -495,7 +559,40 @@ fn thinking_bracket_and_exploded_pins_issue_1013() {
     assert!(model_step_is(&both_steps, "claude-opus-5-thinking"));
     assert!(!model_step_is(&both_steps, "claude-opus-5-thinking-high"));
     assert!(both_steps.iter().any(|step| step.config_id == "effort"));
+}
 
+#[test]
+fn missing_exploded_and_split_thinking_variants_return_error_issue_1013() {
+    let exploded = vec![model_select(
+        "composer-2.5",
+        &[
+            ("composer-2.5", "Composer"),
+            ("claude-opus-5-thinking-high", "Claude Opus 5 Thinking High"),
+            (
+                "claude-opus-5-thinking-high-fast",
+                "Claude Opus 5 Thinking High Fast",
+            ),
+            ("claude-opus-5-high", "Claude Opus 5 High"),
+        ],
+    )];
+    let split = vec![
+        model_select(
+            "composer-2.5",
+            &[
+                ("composer-2.5", "Composer"),
+                ("claude-opus-5-thinking", "Claude Opus 5 Thinking"),
+            ],
+        ),
+        SessionConfigOption::select(
+            "effort",
+            "Effort",
+            "medium",
+            vec![opt("high", "High"), opt("medium", "Medium")],
+        )
+        .category(SessionConfigOptionCategory::ThoughtLevel),
+        SessionConfigOption::boolean("fast", "Fast", true)
+            .category(SessionConfigOptionCategory::ModelConfig),
+    ];
     let mut missing_exploded = exploded.clone();
     if let SessionConfigKind::Select(select) = &mut missing_exploded[0].kind {
         select.options = SessionConfigSelectOptions::Ungrouped(vec![
@@ -513,7 +610,22 @@ fn thinking_bracket_and_exploded_pins_issue_1013() {
         select.options = SessionConfigSelectOptions::Ungrouped(vec![opt("medium", "Medium")]);
     }
     assert!(map_pin_to_apply_steps(&missing_split, thinking_pin(), true).is_err());
+}
 
+#[test]
+fn exploded_thinking_pins_map_wire_and_catalog_ids_issue_1013() {
+    let exploded = vec![model_select(
+        "composer-2.5",
+        &[
+            ("composer-2.5", "Composer"),
+            ("claude-opus-5-thinking-high", "Claude Opus 5 Thinking High"),
+            (
+                "claude-opus-5-thinking-high-fast",
+                "Claude Opus 5 Thinking High Fast",
+            ),
+            ("claude-opus-5-high", "Claude Opus 5 High"),
+        ],
+    )];
     assert!(model_step_is(
         &map_pin_to_apply_steps(&exploded, thinking_pin(), true).expect("off"),
         "claude-opus-5-thinking-high"
@@ -531,7 +643,22 @@ fn thinking_bracket_and_exploded_pins_issue_1013() {
         &map_pin_to_apply_steps(&exploded, "claude-opus-5-thinking-high", true).expect("catalog"),
         "claude-opus-5-thinking-high"
     ));
+}
 
+#[test]
+fn exploded_thinking_high_persist_id_matches_thinking_pin_issue_1013() {
+    let exploded = vec![model_select(
+        "composer-2.5",
+        &[
+            ("composer-2.5", "Composer"),
+            ("claude-opus-5-thinking-high", "Claude Opus 5 Thinking High"),
+            (
+                "claude-opus-5-thinking-high-fast",
+                "Claude Opus 5 Thinking High Fast",
+            ),
+            ("claude-opus-5-high", "Claude Opus 5 High"),
+        ],
+    )];
     let mut persist = exploded.clone();
     set_select_current(&mut persist[0], "claude-opus-5-thinking-high");
     assert_eq!(

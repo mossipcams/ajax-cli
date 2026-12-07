@@ -26,7 +26,7 @@ fn select_option(
 }
 
 #[test]
-fn select_boolean_and_category_round_trips() {
+fn select_option_round_trips_to_neutral_and_back() {
     let acp = select_option(
         "model",
         "opus",
@@ -55,7 +55,19 @@ fn select_boolean_and_category_round_trips() {
         other => panic!("expected select kind, got {other:?}"),
     }
     assert_eq!(SessionConfigOption::from(&neutral), acp);
+}
 
+#[test]
+fn select_with_description_and_category_round_trips() {
+    let acp = select_option(
+        "model",
+        "opus",
+        vec![
+            choice("opus", "Claude Opus 4.8", Some("Fast and intelligent.")),
+            choice("sonnet", "Claude Sonnet 4.5", None),
+            choice("haiku", "Claude Haiku 4.5", Some("Quick drafts.")),
+        ],
+    );
     let with_meta = SessionConfigOption::new(
         "model".to_string(),
         "Model".to_string(),
@@ -71,7 +83,10 @@ fn select_boolean_and_category_round_trips() {
     assert_eq!(neutral.description.as_deref(), Some("Pick a model"));
     assert_eq!(neutral.category, Some(NeutralConfigCategory::Model));
     assert_eq!(SessionConfigOption::from(&neutral), with_meta);
+}
 
+#[test]
+fn select_without_category_round_trips_through_neutral_options() {
     for acp in [
         select_option(
             "thought_level",
@@ -97,7 +112,10 @@ fn select_boolean_and_category_round_trips() {
         let round = super::config_model::neutral_options(std::slice::from_ref(&acp));
         assert_eq!(super::config_model::acp_options(&round), vec![acp]);
     }
+}
 
+#[test]
+fn grouped_select_flattens_to_ungrouped_on_round_trip() {
     let groups = vec![
         SessionConfigSelectGroup::new(
             "anthropic".to_string(),
@@ -145,7 +163,10 @@ fn select_boolean_and_category_round_trips() {
             )),
         )
     );
+}
 
+#[test]
+fn boolean_config_round_trips_with_model_config_category() {
     let boolean_acp = SessionConfigOption::new(
         "fast".to_string(),
         "Fast mode".to_string(),
@@ -174,7 +195,10 @@ fn select_boolean_and_category_round_trips() {
         )
         .category(SessionConfigOptionCategory::ModelConfig)
     );
+}
 
+#[test]
+fn config_category_round_trips_between_acp_and_neutral() {
     for (acp_category, neutral_expected) in [
         (
             SessionConfigOptionCategory::Mode,
@@ -201,7 +225,10 @@ fn select_boolean_and_category_round_trips() {
         assert_eq!(neutral, neutral_expected);
         assert_eq!(SessionConfigOptionCategory::from(&neutral), acp_category);
     }
+}
 
+#[test]
+fn unsupported_kind_maps_to_empty_select_placeholder() {
     let unsupported = NeutralConfigOption {
         id: "future".to_string(),
         name: "Future kind".to_string(),
