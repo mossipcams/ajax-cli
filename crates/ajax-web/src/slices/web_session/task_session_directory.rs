@@ -297,12 +297,18 @@ impl TaskSessionDirectory {
         Ok(tx)
     }
 
-    async fn ensure_entry_for_acquire(
+    pub(super) async fn ensure_entry_for_acquire(
         self: &Arc<Self>,
         handle: &str,
     ) -> Result<TaskSessionSender, String> {
-        self.ownership.ensure_owner()?;
-        self.report_recovered_turns();
+        let directory = Arc::clone(self);
+        tokio::task::spawn_blocking(move || directory.ownership.ensure_owner())
+            .await
+            .map_err(|error| error.to_string())??;
+        let directory = Arc::clone(self);
+        tokio::task::spawn_blocking(move || directory.report_recovered_turns())
+            .await
+            .map_err(|error| error.to_string())?;
         {
             let mut sessions = self.sessions.lock().unwrap();
             if let Some(entry) = sessions.get_mut(handle) {

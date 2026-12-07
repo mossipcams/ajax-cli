@@ -158,11 +158,7 @@ impl HealthStore {
                 format!("{name} failed")
             }
         });
-        let worst = if unhealthy {
-            violating
-        } else {
-            queue.iter().max_by_key(|sample| sample.ms)
-        };
+        let worst = queue.iter().max_by_key(|sample| sample.ms);
         let mut times: Vec<u64> = queue.iter().map(|sample| sample.ms).collect();
         times.sort_unstable();
         serde_json::json!({
@@ -338,6 +334,17 @@ mod tests {
             assert_eq!(entry["worst"], serde_json::Value::Null);
         }
         assert_eq!(report["api"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn issue_1788_worst_is_slowest_not_latest_over_budget() {
+        let mut store = HealthStore::default();
+        store.record_stage(Stage::Open, Some("slow-task"), 36_875, true, NOW);
+        store.record_stage(Stage::Open, Some("recent-task"), 4_446, true, NOW + 1);
+        let report = store.report(NOW + 1);
+        let open = stage(&report, "open");
+        assert_eq!(open["worst"]["ms"], 36_875);
+        assert!(open["reason"].as_str().unwrap().contains("4.4s"));
     }
 
     #[test]
