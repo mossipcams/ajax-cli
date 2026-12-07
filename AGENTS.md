@@ -191,9 +191,6 @@ reopens the PR, strips Cursor footer / co-author lines from the body, and
 prints the URL; the orchestrator reports that URL after reviewing the delta.
 After an explicit bypass, the active agent follows that same PR path in-process.
 
-Delegates must not merge, rebase, force-push, or switch branches unless the user
-explicitly authorizes that behavior.
-
 Harness-specific workflows are optional. They cannot override repository
 requirements or become dependencies for other harnesses. Detailed routing,
 work-order, and review rules live in `docs/agent/routing.md`.

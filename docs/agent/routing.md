@@ -77,6 +77,4 @@ local verification gate, then always runs `scripts/gh-pr-create` (never raw
 derives a CI-valid title from `type/scope/description` branch names, creates or
 reopens the PR, strips Cursor footer / co-author lines from the body, and
 prints the URL; the orchestrator reports that URL after reviewing the delta.
-Delegates must not merge, rebase, force-push, or switch branches unless the
-user explicitly authorizes that behavior. A commit or pull-request request
-implies running the local gate and `scripts/gh-pr-create`.
+A commit or pull-request request implies running the local gate and `scripts/gh-pr-create`.
