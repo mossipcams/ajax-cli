@@ -357,3 +357,22 @@ async fn axum_issue_1771_cockpit_get_serves_projection_without_probing() {
         "GET /api/cockpit must serve the projection; only the background tick probes (#1771)"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn push_tick_refreshes_at_startup_without_waiting_a_period() {
+    let (state, _cookie, _app) = app_with(
+        context_with_task(),
+        TestBridge::default(),
+        "push-tick-startup",
+    );
+
+    crate::runtime::spawn_push_tick(&state);
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while state.shared().bridge.refresh_count == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the tick is the only prober, so it must refresh at startup (#1771)");
+}

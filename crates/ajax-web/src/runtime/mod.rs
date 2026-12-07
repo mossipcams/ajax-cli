@@ -278,7 +278,6 @@ where
     let tick_state = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(period);
-        interval.tick().await;
         loop {
             interval.tick().await;
             let (tier, deliver_push) = background_refresh_plan(
