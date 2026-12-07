@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use super::claude_sdk_client::ClaudeSdkClient;
@@ -9,20 +9,16 @@ fn manifest_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn sidecar_and_fake_sdk() -> (PathBuf, PathBuf) {
-    let dir = manifest_dir();
-    (
-        dir.join("sidecar/claude_sdk_sidecar.mjs"),
-        dir.join("tests/fixtures/fake_claude_sdk.mjs"),
-    )
-}
-
 fn spawn_client() -> ClaudeSdkClient {
-    let (sidecar, fake_sdk) = sidecar_and_fake_sdk();
+    let dir = manifest_dir();
     let args = vec![
-        sidecar.to_string_lossy().into_owned(),
+        dir.join("sidecar/claude_sdk_sidecar.mjs")
+            .to_string_lossy()
+            .into_owned(),
         "--sdk-module".to_string(),
-        fake_sdk.to_string_lossy().into_owned(),
+        dir.join("tests/fixtures/fake_claude_sdk.mjs")
+            .to_string_lossy()
+            .into_owned(),
     ];
     ClaudeSdkClient::spawn(
         Path::new("node"),
@@ -35,51 +31,42 @@ fn spawn_client() -> ClaudeSdkClient {
     .expect("claude sdk sidecar must spawn against the fake fixture (is node installed?)")
 }
 
-fn model_option_value(options: &[super::NeutralConfigOption]) -> String {
+fn model_select(
+    options: &[super::NeutralConfigOption],
+) -> (String, Vec<super::NeutralConfigChoice>) {
     let option = options
         .iter()
         .find(|option| option.id == "model")
         .expect("the fake SDK advertises a model config option");
     match &option.kind {
-        super::NeutralConfigKind::Select { current_value, .. } => current_value.clone(),
-        other => panic!("model option should be a select, got {other:?}"),
-    }
-}
-
-fn model_option_entries(options: &[super::NeutralConfigOption]) -> Vec<super::NeutralConfigChoice> {
-    let option = options
-        .iter()
-        .find(|option| option.id == "model")
-        .expect("the fake SDK advertises a model config option");
-    match &option.kind {
-        super::NeutralConfigKind::Select { choices, .. } => choices.clone(),
+        super::NeutralConfigKind::Select {
+            current_value,
+            choices,
+            ..
+        } => (current_value.clone(), choices.clone()),
         other => panic!("model option should be a select, got {other:?}"),
     }
 }
 
 #[test]
-fn set_model_rejects_value_the_fake_sdk_did_not_advertise() {
+fn set_model_validates_against_advertised_values() {
     let client = spawn_client();
+    let (before_option, _) = model_select(&client.config_options());
     let before_applied = client.applied_model();
     assert_eq!(before_applied, "default");
-    let before_option = model_option_value(&client.config_options());
 
     let err = client
         .set_model("not-a-model")
         .expect_err("unknown model values must be rejected locally");
-
     assert!(
         err.contains("unknown model"),
         "expected an 'unknown model' error, got: {err}"
     );
     assert_eq!(client.applied_model(), before_applied);
-    assert_eq!(model_option_value(&client.config_options()), before_option);
-}
+    assert_eq!(model_select(&client.config_options()).0, before_option);
 
-#[test]
-fn set_model_accepts_a_value_advertised_by_the_fake_sdk() {
-    let client = spawn_client();
-    let entries: Vec<String> = model_option_entries(&client.config_options())
+    let entries: Vec<String> = model_select(&client.config_options())
+        .1
         .iter()
         .map(|entry| entry.value.clone())
         .collect();
@@ -91,13 +78,8 @@ fn set_model_accepts_a_value_advertised_by_the_fake_sdk() {
     client
         .set_model("haiku")
         .expect("an advertised model value must pass validation and the round trip");
-
     assert_eq!(client.applied_model(), "haiku");
-}
 
-#[test]
-fn set_model_accepts_the_default_value() {
-    let client = spawn_client();
     client
         .set_model("default")
         .expect("the fake SDK's default model value must pass validation");

@@ -10,8 +10,12 @@ use super::jsonl_process::{JsonlProcess, JsonlRecord};
 const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
+fn manifest_dir() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
 fn spawn_with_module(module: &str) -> JsonlProcess {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = manifest_dir();
     let args: Vec<String> = vec![
         manifest
             .join("sidecar/claude_sdk_sidecar.mjs")
@@ -22,6 +26,11 @@ fn spawn_with_module(module: &str) -> JsonlProcess {
     ];
     JsonlProcess::spawn(Path::new("node"), &args, manifest)
         .expect("claude sdk sidecar must spawn (is node installed?)")
+}
+
+fn is_response_for(record: &Value, id: &str) -> bool {
+    record.get("type").and_then(Value::as_str) == Some("response")
+        && record.get("id").and_then(Value::as_str) == Some(id)
 }
 
 struct OverrideSidecar {
@@ -112,9 +121,11 @@ impl OverrideSidecar {
     }
 }
 
-fn is_response_for(record: &Value, id: &str) -> bool {
-    record.get("type").and_then(Value::as_str) == Some("response")
-        && record.get("id").and_then(Value::as_str) == Some(id)
+fn unloadable_module_path() -> String {
+    manifest_dir()
+        .join("tests/fixtures/does-not-exist.mjs")
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[test]
@@ -127,12 +138,7 @@ fn init_with_unloadable_override_fails_instead_of_falling_back() {
 
 #[test]
 fn second_init_on_uninitialised_override_child_fails_again() {
-    let mut sidecar = OverrideSidecar::spawn(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/does-not-exist.mjs")
-            .to_string_lossy()
-            .as_ref(),
-    );
+    let mut sidecar = OverrideSidecar::spawn(&unloadable_module_path());
     let first = sidecar.init();
     sidecar.assert_override_failure(&first);
     let second = sidecar.init();
@@ -141,11 +147,10 @@ fn second_init_on_uninitialised_override_child_fails_again() {
 
 #[test]
 fn init_with_loadable_override_still_succeeds() {
-    let module = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let module = manifest_dir()
         .join("tests/fixtures/fake_claude_sdk.mjs")
         .to_string_lossy()
         .into_owned();
     let mut sidecar = OverrideSidecar::spawn(&module);
-    let response = sidecar.init();
-    assert_eq!(response.get("success"), Some(&Value::Bool(true)));
+    assert_eq!(sidecar.init().get("success"), Some(&Value::Bool(true)));
 }
