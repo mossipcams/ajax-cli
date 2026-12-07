@@ -3,189 +3,105 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import SessionModelControls, { SessionModelPickers, hasSessionModelControls } from "./SessionModelControls";
 
 const BRIDGE_OPTIONS = [
-  {
-    id: "model",
-    category: "model",
-    name: "Model",
-    type: "select",
-    currentValue: "grok-4.6",
-    choices: [
-      { value: "grok-4.6", name: "Grok 4.6" },
-      { value: "composer-2.5", name: "Composer 2.5" },
-    ],
-  },
-  {
-    id: "reasoning",
-    category: "thought_level",
-    name: "Effort",
-    type: "select",
-    currentValue: "high",
-    choices: [
-      { value: "high", name: "High" },
-      { value: "low", name: "Low" },
-    ],
-  },
-  {
-    id: "fast",
-    category: "model_config",
-    name: "Fast",
-    type: "boolean",
-    currentValue: false,
-    choices: [],
-  },
+  { id: "model", category: "model", name: "Model", type: "select", currentValue: "grok-4.6", choices: [
+    { value: "grok-4.6", name: "Grok 4.6" }, { value: "composer-2.5", name: "Composer 2.5" },
+  ] },
+  { id: "reasoning", category: "thought_level", name: "Effort", type: "select", currentValue: "high", choices: [
+    { value: "high", name: "High" }, { value: "low", name: "Low" },
+  ] },
+  { id: "fast", category: "model_config", name: "Fast", type: "boolean", currentValue: false, choices: [] },
 ];
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("SessionModelControls", () => {
-  it("reports when live controls exist", () => {
+  it("reports, renders, and applies bridge and Cursor controls", () => {
     expect(hasSessionModelControls("codex", BRIDGE_OPTIONS)).toBe(true);
     expect(hasSessionModelControls("codex", [])).toBe(false);
     expect(hasSessionModelControls("cursor", BRIDGE_OPTIONS)).toBe(true);
-  });
 
-  it("renders nothing when no options are advertised", () => {
-    const { container } = render(
-      <SessionModelPickers agent="codex" options={[]} onApply={vi.fn()} />,
-    );
-    expect(container).toBeEmptyDOMElement();
-  });
+    let view = render(<SessionModelPickers agent="codex" options={[]} onApply={vi.fn()} />);
+    expect(view.container).toBeEmptyDOMElement();
+    view.unmount();
 
-  it("applies model changes immediately with advertised ids for bridge harnesses", () => {
     const onApply = vi.fn();
-    render(
-      <SessionModelPickers agent="codex" options={BRIDGE_OPTIONS} onApply={onApply} />,
-    );
+    view = render(<SessionModelPickers agent="codex" options={BRIDGE_OPTIONS} onApply={onApply} />);
     const models = within(screen.getByTestId("session-config-model"));
-    expect(models.getByRole("radio", { name: "Grok 4.6" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
+    expect(models.getByRole("radio", { name: "Grok 4.6" })).toHaveAttribute("aria-checked", "true");
     fireEvent.click(models.getByRole("radio", { name: "Composer 2.5" }));
     expect(onApply).toHaveBeenCalledWith("model", "composer-2.5");
-  });
+    view.unmount();
 
-  it("hides effort when only one level is advertised", () => {
-    render(
+    view = render(
       <SessionModelPickers
         agent="codex"
-        options={[
-          BRIDGE_OPTIONS[0]!,
-          {
-            ...BRIDGE_OPTIONS[1]!,
-            choices: [{ value: "high", name: "High" }],
-          },
-        ]}
+        options={[BRIDGE_OPTIONS[0]!, { ...BRIDGE_OPTIONS[1]!, choices: [{ value: "high", name: "High" }] }]}
         onApply={vi.fn()}
       />,
     );
     expect(screen.queryByTestId("session-config-thought")).not.toBeInTheDocument();
-  });
+    view.unmount();
 
-  it("applies thought level and Fast immediately for bridge harnesses", () => {
-    const onApply = vi.fn();
-    render(
-      <SessionModelPickers agent="codex" options={BRIDGE_OPTIONS} onApply={onApply} />,
-    );
+    const bridgeApply = vi.fn();
+    view = render(<SessionModelPickers agent="codex" options={BRIDGE_OPTIONS} onApply={bridgeApply} />);
     fireEvent.pointerDown(screen.getByRole("radio", { name: "Low" }), { pointerType: "touch" });
-    expect(onApply).toHaveBeenCalledWith("reasoning", "low");
-    onApply.mockClear();
+    expect(bridgeApply).toHaveBeenCalledWith("reasoning", "low");
+    bridgeApply.mockClear();
     fireEvent.click(screen.getByRole("radio", { name: "Low" }));
-    expect(onApply).toHaveBeenCalledWith("reasoning", "low");
-    fireEvent.click(within(screen.getByTestId("session-config-fast")).getByRole("radio", {
-      name: "On",
-    }));
-    expect(onApply).toHaveBeenCalledWith("fast", true);
-  });
+    expect(bridgeApply).toHaveBeenCalledWith("reasoning", "low");
+    fireEvent.click(within(screen.getByTestId("session-config-fast")).getByRole("radio", { name: "On" }));
+    expect(bridgeApply).toHaveBeenCalledWith("fast", true);
+    view.unmount();
 
-  it("uses advertised model select for connected Cursor sessions", () => {
-    const onApply = vi.fn();
-    render(
+    const cursorApply = vi.fn();
+    view = render(
       <SessionModelPickers
         agent="cursor"
         confirmedModel="grok-4.6"
-        options={[
-          BRIDGE_OPTIONS[0]!,
-          {
-            ...BRIDGE_OPTIONS[1]!,
-            currentValue: "xhigh",
-            choices: [
-              { value: "xhigh", name: "Extra High" },
-              { value: "high", name: "High" },
-            ],
-          },
-        ]}
-        onApply={onApply}
+        options={[BRIDGE_OPTIONS[0]!, {
+          ...BRIDGE_OPTIONS[1]!, currentValue: "xhigh",
+          choices: [{ value: "xhigh", name: "Extra High" }, { value: "high", name: "High" }],
+        }]}
+        onApply={cursorApply}
       />,
     );
-
-    fireEvent.click(
-      within(screen.getByTestId("session-config-model")).getByRole("radio", {
-        name: "Composer 2.5",
-      }),
-    );
-    expect(onApply).toHaveBeenCalledWith("model", "composer-2.5");
+    fireEvent.click(within(screen.getByTestId("session-config-model")).getByRole("radio", { name: "Composer 2.5" }));
+    expect(cursorApply).toHaveBeenCalledWith("model", "composer-2.5");
     fireEvent.click(screen.getByRole("radio", { name: "High" }));
-    expect(onApply).toHaveBeenCalledWith("reasoning", "high");
-  });
+    expect(cursorApply).toHaveBeenCalledWith("reasoning", "high");
+    view.unmount();
 
-  it("renders Fast as Off/On and applies advertised string values for Cursor", () => {
-    const onApply = vi.fn();
-    const { rerender } = render(
+    const fastApply = vi.fn();
+    view = render(
       <SessionModelPickers
         agent="cursor"
         confirmedModel="composer-2.5"
-        options={[
-          BRIDGE_OPTIONS[0]!,
-          {
-            id: "fast",
-            category: "model_config",
-            name: "Fast",
-            type: "select",
-            currentValue: "false",
-            choices: [
-              { value: "false", name: "Off" },
-              { value: "true", name: "Fast" },
-            ],
-          },
-        ]}
-        onApply={onApply}
+        options={[BRIDGE_OPTIONS[0]!, {
+          id: "fast", category: "model_config", name: "Fast", type: "select", currentValue: "false",
+          choices: [{ value: "false", name: "Off" }, { value: "true", name: "Fast" }],
+        }]}
+        onApply={fastApply}
       />,
     );
-
     const fastOff = within(screen.getByTestId("session-config-fast"));
     expect(fastOff.getByRole("radio", { name: "Off" })).toHaveAttribute("aria-checked", "true");
     fireEvent.click(fastOff.getByRole("radio", { name: "On" }));
-    expect(onApply).toHaveBeenCalledWith("fast", "true");
-
-    rerender(
+    expect(fastApply).toHaveBeenCalledWith("fast", "true");
+    view.rerender(
       <SessionModelPickers
         agent="cursor"
         confirmedModel="composer-2.5"
-        options={[
-          BRIDGE_OPTIONS[0]!,
-          {
-            id: "fast",
-            category: "model_config",
-            name: "Fast",
-            type: "select",
-            currentValue: "true",
-            choices: [
-              { value: "false", name: "Off" },
-              { value: "true", name: "Fast" },
-            ],
-          },
-        ]}
-        onApply={onApply}
+        options={[BRIDGE_OPTIONS[0]!, {
+          id: "fast", category: "model_config", name: "Fast", type: "select", currentValue: "true",
+          choices: [{ value: "false", name: "Off" }, { value: "true", name: "Fast" }],
+        }]}
+        onApply={fastApply}
       />,
     );
     const fastOn = within(screen.getByTestId("session-config-fast"));
     expect(fastOn.getByRole("radio", { name: "On" })).toHaveAttribute("aria-checked", "true");
     fireEvent.click(fastOn.getByRole("radio", { name: "Off" }));
-    expect(onApply).toHaveBeenCalledWith("fast", "false");
+    expect(fastApply).toHaveBeenCalledWith("fast", "false");
   });
 });
 
@@ -197,49 +113,24 @@ describe("SessionModelControls drag dismiss (#1616)", () => {
     return event;
   };
 
-  function header(): HTMLElement {
-    return screen.getByRole("heading", { name: "Model" });
-  }
-
-  it("dismisses when the header is dragged down past the threshold (#1616)", () => {
+  it("dismisses only when dragged past the threshold (#1616)", () => {
     const onOpenChange = vi.fn();
     render(
       <SessionModelControls
-        open
-        onOpenChange={onOpenChange}
-        panelId="model-panel"
-        confirmedModel="grok-4.6"
-        options={BRIDGE_OPTIONS}
-        onApply={vi.fn()}
+        open onOpenChange={onOpenChange} panelId="model-panel"
+        confirmedModel="grok-4.6" options={BRIDGE_OPTIONS} onApply={vi.fn()}
       />,
     );
-    const grab = header();
-
+    const grab = screen.getByRole("heading", { name: "Model" });
     grab.dispatchEvent(touch("touchstart", 0));
     grab.dispatchEvent(touch("touchmove", 300));
     grab.dispatchEvent(touch("touchend", 0));
-
     expect(onOpenChange).toHaveBeenCalledWith(false);
-  });
 
-  it("does not dismiss on a short drag that releases below the threshold (#1616)", () => {
-    const onOpenChange = vi.fn();
-    render(
-      <SessionModelControls
-        open
-        onOpenChange={onOpenChange}
-        panelId="model-panel"
-        confirmedModel="grok-4.6"
-        options={BRIDGE_OPTIONS}
-        onApply={vi.fn()}
-      />,
-    );
-    const grab = header();
-
+    onOpenChange.mockClear();
     grab.dispatchEvent(touch("touchstart", 0, 0));
     grab.dispatchEvent(touch("touchmove", 20, 400));
     grab.dispatchEvent(touch("touchend", 20, 800));
-
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(screen.getByTestId("model-switch-sheet")).toBeInTheDocument();
   });

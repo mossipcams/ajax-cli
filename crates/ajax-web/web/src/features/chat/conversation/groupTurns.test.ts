@@ -2,39 +2,27 @@ import { describe, it, expect } from "vitest";
 import { groupConversationTurns, type TurnRow } from "./groupTurns";
 import type { ConversationItem } from "../session/public";
 
-const userProse = (id: string, text: string): ConversationItem => ({
-  kind: "prose",
-  id,
-  role: "user",
-  text,
+const userProse = (id: string, text = id): ConversationItem => ({ kind: "prose", id, role: "user", text });
+const agentProse = (id: string, text = id): ConversationItem => ({ kind: "prose", id, role: "agent", text });
+const readTool = (id: string, callId: string): ConversationItem => ({
+  kind: "tool", id,
+  call: { callId, title: "Read", kind: "read", status: "completed", locations: [], content: [] },
 });
-
-const agentProse = (id: string, text: string): ConversationItem => ({
-  kind: "prose",
-  id,
-  role: "agent",
-  text,
-});
-
-const rowIds = (turn: { rows: { id: string }[] }) => turn.rows.map((row) => row.id);
-
 const workIds = (turn: { rows: TurnRow[] }) =>
   turn.rows.flatMap((row) => (row.kind === "work" ? row.items.map((item) => item.id) : []));
-
 const looseIds = (turn: { rows: TurnRow[] }) =>
   turn.rows.flatMap((row) => (row.kind === "item" ? [row.item.id] : []));
 
 describe("groupConversationTurns", () => {
-  it("groups items from a user prompt through the next user prompt", () => {
+  it("groups turns, preserves order, and routes prompts", () => {
     const items: ConversationItem[] = [
       userProse("u1", "Fix login"),
       { kind: "thought", id: "t1", text: "Checking auth" },
-      { kind: "tool", id: "x1", call: { callId: "c1", title: "Read", kind: "read", status: "completed", locations: [], content: [] } },
+      readTool("x1", "c1"),
       agentProse("a1", "Updated the handler."),
       userProse("u2", "Run tests"),
       agentProse("a2", "All green."),
     ];
-
     const turns = groupConversationTurns(items);
     expect(turns).toHaveLength(2);
     expect(turns[0].user?.id).toBe("u1");
@@ -42,55 +30,42 @@ describe("groupConversationTurns", () => {
     expect(looseIds(turns[0])).toEqual(["a1"]);
     expect(turns[1].user?.id).toBe("u2");
     expect(looseIds(turns[1])).toEqual(["a2"]);
-  });
 
-  it("keeps prose and work in the order they arrived", () => {
-    const items: ConversationItem[] = [
-      userProse("u1", "Fix login"),
-      agentProse("a1", "Let me look at the handler."),
-      { kind: "thought", id: "t1", text: "Checking auth" },
-      { kind: "tool", id: "x1", call: { callId: "c1", title: "Read", kind: "read", status: "completed", locations: [], content: [] } },
-      agentProse("a2", "Updated the handler."),
-      { kind: "tool", id: "x2", call: { callId: "c2", title: "Test", kind: "execute", status: "completed", locations: [], content: [] } },
+    const ordered: ConversationItem[] = [
+      userProse("u1", "Fix login"), agentProse("a1", "Look"), { kind: "thought", id: "t1", text: "Checking auth" },
+      readTool("x1", "c1"), agentProse("a2", "Updated"), {
+        kind: "tool", id: "x2",
+        call: { callId: "c2", title: "Test", kind: "execute", status: "completed", locations: [], content: [] },
+      },
       agentProse("a3", "Tests pass."),
     ];
-
-    const [turn] = groupConversationTurns(items);
-    expect(rowIds(turn)).toEqual(["a1", "work:t1", "a2", "work:x2", "a3"]);
+    const [turn] = groupConversationTurns(ordered);
+    expect(turn.rows.map((row) => row.id)).toEqual(["a1", "work:t1", "a2", "work:x2", "a3"]);
     expect(turn.rows[1]).toMatchObject({ kind: "work" });
     expect(workIds(turn)).toEqual(["t1", "x1", "x2"]);
-  });
 
-  it("keeps preamble items without a user prompt in one turn", () => {
-    const items: ConversationItem[] = [
+    const preamble = groupConversationTurns([
       { kind: "note", id: "n1", tone: "info", text: "Reconnecting" },
       agentProse("a1", "Hello"),
-    ];
-    const turns = groupConversationTurns(items);
-    expect(turns).toHaveLength(1);
-    expect(turns[0].user).toBeNull();
-    expect(looseIds(turns[0])).toEqual(["n1", "a1"]);
-  });
+    ]);
+    expect(preamble).toHaveLength(1);
+    expect(preamble[0].user).toBeNull();
+    expect(looseIds(preamble[0])).toEqual(["n1", "a1"]);
 
-  it("routes permissions by whether they still need an answer", () => {
-    const items: ConversationItem[] = [
+    const [permTurn] = groupConversationTurns([
       userProse("u1", "Clean up"),
       { kind: "permission", id: "q1", requestId: "r1", title: "Delete?", resolved: false },
       { kind: "permission", id: "q2", requestId: "r2", title: "Run tests?", resolved: true },
-    ];
-    const [turn] = groupConversationTurns(items);
-    expect(looseIds(turn)).toEqual(["q1"]);
-    expect(workIds(turn)).toEqual(["q2"]);
-  });
+    ]);
+    expect(looseIds(permTurn)).toEqual(["q1"]);
+    expect(workIds(permTurn)).toEqual(["q2"]);
 
-  it("routes elicitations by whether they still need an answer", () => {
-    const items: ConversationItem[] = [
+    const [elicTurn] = groupConversationTurns([
       userProse("u1", "Deploy"),
       { kind: "elicitation", id: "e1", requestId: "r1", message: "Pick env", resolved: false },
       { kind: "elicitation", id: "e2", requestId: "r2", message: "Confirmed", resolved: true },
-    ];
-    const [turn] = groupConversationTurns(items);
-    expect(looseIds(turn)).toEqual(["e1"]);
-    expect(workIds(turn)).toEqual(["e2"]);
+    ]);
+    expect(looseIds(elicTurn)).toEqual(["e1"]);
+    expect(workIds(elicTurn)).toEqual(["e2"]);
   });
 });
