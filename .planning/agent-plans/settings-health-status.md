@@ -61,7 +61,7 @@ scanning (`scripts/health-check` keeps that).
       file is 916)
 - [x] A2. Stage hooks in `live.rs` (create, agent_start) and `ws_bridge.rs`
       (open) + focused tests
-- [ ] B1. `useHealthQuery` + api fn + Settings Health section + diagnostics +
+- [x] B1. `useHealthQuery` + api fn + Settings Health section + diagnostics +
       vitest
 - [ ] B2. Header dot + CSS + vitest + `web:build` (dist)
 - [ ] C. Docs: web-cockpit.md section; budget table cross-ref
@@ -78,3 +78,7 @@ scanning (`scripts/health-check` keeps that).
   `nextest -p ajax-web` 1740/1740 (the first run's
   `restart_with_active_and_queued_prompts_keeps_queued_prompt` failure was a load
   flake and passed on rerun).
+- B1 (Qwen, two slices B1a hook / B1b Settings + diagnostics, both accepted
+  first round): settings + hooks vitest 197 pass, web:check, web:lint, web:sg
+  clean. Diagnostics bodies are capped at 600 chars by `diagnosticFetch`, so the
+  copied health_status is truncated; left as is.
