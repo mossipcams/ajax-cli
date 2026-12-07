@@ -47,6 +47,7 @@ import { useRouteFocus } from "@/shared/hooks/useRouteFocus";
 import { usePullToRefresh } from "@/shared/hooks/usePullToRefresh";
 import { useVersionMonitor } from "@/shared/hooks/useVersionMonitor";
 import { useCockpitResource } from "@/shared/hooks/useCockpitResource";
+import { useHealthQuery } from "@/shared/hooks/useHealthQuery";
 import {
   consumeSwipeEnterDirection,
   navigateHash,
@@ -135,6 +136,8 @@ export default function App() {
 function AppContent() {
   const route = useHashRoute();
   const orchestrationChat = useOrchestrationChatEnabled();
+  const { data: healthData } = useHealthQuery();
+  const healthBad = healthData?.report.healthy === false;
   const {
     cockpit,
     connection,
@@ -845,8 +848,21 @@ function AppContent() {
           <p className="status-line" aria-live="polite">
             {statusText}
           </p>
-          <button className="settings-link" type="button" onClick={() => go(settingsHash())}>
+          <button
+            className="settings-link"
+            type="button"
+            data-health={healthBad ? "bad" : undefined}
+            aria-label={healthBad ? "Settings, health issue" : undefined}
+            onClick={() => go(settingsHash())}
+          >
             Settings
+            {healthBad ? (
+              <span
+                className="settings-link-dot"
+                data-testid="settings-health-dot"
+                aria-hidden="true"
+              />
+            ) : null}
           </button>
           <span
             className={`live-dot${connection === "connected" ? " is-live" : ""}`}

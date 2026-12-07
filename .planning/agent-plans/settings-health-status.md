@@ -63,7 +63,7 @@ scanning (`scripts/health-check` keeps that).
       (open) + focused tests
 - [x] B1. `useHealthQuery` + api fn + Settings Health section + diagnostics +
       vitest
-- [ ] B2. Header dot + CSS + vitest + `web:build` (dist)
+- [x] B2. Header dot + CSS + vitest + `web:build` (dist)
 - [ ] C. Docs: web-cockpit.md section; budget table cross-ref
 - [ ] Gate: workspace clippy `--all-targets --all-features`, workspace nextest
       (`env -u RUST_LOG`), web:check, web:lint, web:test, web:build, web:smoke
@@ -82,3 +82,7 @@ scanning (`scripts/health-check` keeps that).
   first round): settings + hooks vitest 197 pass, web:check, web:lint, web:sg
   clean. Diagnostics bodies are capped at 600 chars by `diagnosticFetch`, so the
   copied health_status is truncated; left as is.
+- B2 (Qwen PROVIDER_ERROR twice after making the edits; Cursor revision fixed 4
+  testing-library/no-node-access lint errors and bumped the styleSources BASELINE
+  ledger for the +2 selectors): full web:test 2215 pass, web:check/lint/sg clean,
+  App.tsx 971 lines.

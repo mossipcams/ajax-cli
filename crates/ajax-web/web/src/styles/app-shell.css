@@ -79,6 +79,16 @@ header .bar h1 {
   outline: none;
 }
 
+.settings-link-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
 .live-dot {
   flex: none;
   width: 8px;
