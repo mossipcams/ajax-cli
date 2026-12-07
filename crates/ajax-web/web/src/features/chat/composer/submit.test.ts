@@ -1,14 +1,15 @@
 import { describe, it, expect } from "vitest";
-import {
-  applySubmitResult,
-  flushQueuedFollowUp,
-  submitComposerDraft,
-} from "./submit";
+import { applySubmitResult, flushQueuedFollowUp, submitComposerDraft } from "./submit";
 import { beginStopAndSend, clearQueue, queueFollowUp } from "./composerState";
 
+const IMG = [{ type: "image" as const, data: "aGVsbG8=", mimeType: "image/png" }];
+const RESOURCE = [{ type: "resource" as const, uri: "file:///notes.txt", text: "hello" }];
+const idle = { status: "idle" as const };
+const on = { connected: true };
+
 describe("flushQueuedFollowUp", () => {
-  it("does nothing while busy or disconnected", () => {
-    const queued = queueFollowUp({ status: "idle" }, "Next");
+  it("flushes or ignores queued state depending on busy, connection, and stopping", () => {
+    const queued = queueFollowUp(idle, "Next");
     expect(flushQueuedFollowUp({ composerState: queued, busy: true, connected: true })).toEqual({
       state: queued,
       intents: [],
@@ -17,178 +18,91 @@ describe("flushQueuedFollowUp", () => {
       state: queued,
       intents: [],
     });
-  });
-
-  it("plans mark_stopped and clears queue when stopping after cancel", () => {
-    const blocks = [{ type: "image" as const, data: "aGVsbG8=", mimeType: "image/png" }];
-    const stopping = beginStopAndSend(queueFollowUp({ status: "idle" }, "Next", blocks));
+    const stopping = beginStopAndSend(queueFollowUp(idle, "Next", IMG));
     expect(flushQueuedFollowUp({ composerState: stopping, busy: false, connected: true })).toEqual({
       state: clearQueue(stopping),
       intents: [{ type: "mark_stopped" }],
     });
-  });
-
-  it("clears the queue when a staged follow-up outlives a normal turn end", () => {
-    const blocks = [{ type: "resource" as const, uri: "file:///notes.txt", text: "hello" }];
-    const queued = queueFollowUp({ status: "idle" }, "Next", blocks);
-    expect(flushQueuedFollowUp({ composerState: queued, busy: false, connected: true })).toEqual({
-      state: clearQueue(queued),
+    const staged = queueFollowUp(idle, "Next", RESOURCE);
+    expect(flushQueuedFollowUp({ composerState: staged, busy: false, connected: true })).toEqual({
+      state: clearQueue(staged),
       intents: [],
     });
   });
 });
 
 describe("submitComposerDraft", () => {
-  const blocks = [{ type: "image" as const, data: "aGVsbG8=", mimeType: "image/png" }];
-
-  it("sends image-only drafts when idle", () => {
+  it("sends, queues, rejects, stop-and-sends, and updates queued follow-ups", () => {
     expect(
-      submitComposerDraft({
-        connected: true,
-        busy: false,
-        draft: "",
-        composerState: { status: "idle" },
-        contentBlocks: blocks,
-      }),
+      submitComposerDraft({ ...on, busy: false, draft: "", composerState: idle, contentBlocks: IMG }),
     ).toEqual({ action: "send", text: "", clearDraft: true });
-  });
-
-  it("queues image-only drafts while busy", () => {
     expect(
-      submitComposerDraft({
-        connected: true,
-        busy: true,
-        draft: "",
-        composerState: { status: "idle" },
-        contentBlocks: blocks,
-      }),
+      submitComposerDraft({ ...on, busy: true, draft: "", composerState: idle, contentBlocks: IMG }),
     ).toEqual({ action: "queue", text: "", clearDraft: true });
-  });
-
-  it("rejects truly empty drafts", () => {
     expect(
-      submitComposerDraft({
-        connected: true,
-        busy: false,
-        draft: "   ",
-        composerState: { status: "idle" },
-        contentBlocks: [],
-      }),
+      submitComposerDraft({ ...on, busy: false, draft: "   ", composerState: idle, contentBlocks: [] }),
     ).toEqual({ action: "none" });
-  });
-
-  it("queues while busy and stop-and-sends on a second Enter", () => {
+    expect(submitComposerDraft({ ...on, busy: true, draft: "Next", composerState: idle })).toEqual({
+      action: "queue",
+      text: "Next",
+      clearDraft: true,
+    });
+    const queued = queueFollowUp(idle, "Next");
+    expect(submitComposerDraft({ ...on, busy: true, draft: "", composerState: queued })).toEqual({
+      action: "stop_and_send",
+      sendCancel: true,
+      clearDraft: true,
+    });
     expect(
-      submitComposerDraft({
-        connected: true,
-        busy: true,
-        draft: "Next",
-        composerState: { status: "idle" },
-      }),
-    ).toEqual({ action: "queue", text: "Next", clearDraft: true });
-
-    const queued = queueFollowUp({ status: "idle" }, "Next");
-    expect(
-      submitComposerDraft({
-        connected: true,
-        busy: true,
-        draft: "",
-        composerState: queued,
-      }),
-    ).toEqual({ action: "stop_and_send", sendCancel: true, clearDraft: true });
-  });
-
-  it("updates the queued follow-up when new text is submitted (#1081)", () => {
-    const queued = queueFollowUp({ status: "idle" }, "A");
-    expect(
-      submitComposerDraft({
-        connected: true,
-        busy: true,
-        draft: "B",
-        composerState: queued,
-      }),
+      submitComposerDraft({ ...on, busy: true, draft: "B", composerState: queueFollowUp(idle, "A") }),
     ).toEqual({ action: "update_queue", text: "B", clearDraft: true });
-  });
-
-  it("updates the queued follow-up with attachment-only drafts while busy", () => {
-    const queued = queueFollowUp({ status: "idle" }, "A");
     expect(
       submitComposerDraft({
-        connected: true,
+        ...on,
         busy: true,
         draft: "",
-        composerState: queued,
-        contentBlocks: blocks,
+        composerState: queueFollowUp(idle, "A"),
+        contentBlocks: IMG,
       }),
     ).toEqual({ action: "update_queue", text: "", clearDraft: true });
   });
 });
 
 describe("applySubmitResult", () => {
-  const blocks = [{ type: "image" as const, data: "aGVsbG8=", mimeType: "image/png" }];
-
-  function baseArgs(overrides: Partial<Parameters<typeof applySubmitResult>[2]> = {}) {
-    return {
-      connected: true,
-      busy: true,
-      draft: "",
-      composerState: { status: "idle" } as const,
-      ...overrides,
-    };
+  function args(overrides: Partial<Parameters<typeof applySubmitResult>[2]> = {}) {
+    return { ...on, busy: true, draft: "", composerState: idle, ...overrides };
   }
 
-  it("replaces queued follow-up text without changing stopping state (#1081)", () => {
-    const queued = queueFollowUp({ status: "idle" }, "A");
-    const next = applySubmitResult(
-      { action: "update_queue", text: "B", clearDraft: true },
-      queued,
-      baseArgs({ composerState: queued }),
-    );
-
-    expect(next).toEqual(queueFollowUp({ status: "idle" }, "B"));
-  });
-
-  it("enters stopping on empty submit while queued and busy (#1081)", () => {
-    const queued = queueFollowUp({ status: "idle" }, "A");
-    const next = applySubmitResult(
-      { action: "stop_and_send", sendCancel: true, clearDraft: true },
-      queued,
-      baseArgs({ composerState: queued }),
-    );
-
-    expect(next).toEqual(beginStopAndSend(queued));
-  });
-
-  it("queues draft attachments on first queue while busy", () => {
-    const next = applySubmitResult(
-      { action: "queue", text: "Next", clearDraft: true },
-      { status: "idle" },
-      baseArgs({ contentBlocks: blocks }),
-    );
-
-    expect(next).toEqual(queueFollowUp({ status: "idle" }, "Next", blocks));
-  });
-
-  it("preserves queued attachments when replacing follow-up text (#1081)", () => {
-    const queued = queueFollowUp({ status: "idle" }, "A", blocks);
-    const next = applySubmitResult(
-      { action: "update_queue", text: "B", clearDraft: true },
-      queued,
-      baseArgs({ composerState: queued }),
-    );
-
-    expect(next).toEqual(queueFollowUp({ status: "idle" }, "B", blocks));
-  });
-
-  it("replaces queued follow-up with attachment-only drafts (#1081)", () => {
+  it("applies queue, update, stop, and attachment mutations (#1081)", () => {
+    const aQueued = queueFollowUp(idle, "A");
+    expect(
+      applySubmitResult({ action: "update_queue", text: "B", clearDraft: true }, aQueued, args({ composerState: aQueued })),
+    ).toEqual(queueFollowUp(idle, "B"));
+    expect(
+      applySubmitResult(
+        { action: "stop_and_send", sendCancel: true, clearDraft: true },
+        aQueued,
+        args({ composerState: aQueued }),
+      ),
+    ).toEqual(beginStopAndSend(aQueued));
+    expect(
+      applySubmitResult({ action: "queue", text: "Next", clearDraft: true }, idle, args({ contentBlocks: IMG })),
+    ).toEqual(queueFollowUp(idle, "Next", IMG));
+    const aBlocks = queueFollowUp(idle, "A", IMG);
+    expect(
+      applySubmitResult(
+        { action: "update_queue", text: "B", clearDraft: true },
+        aBlocks,
+        args({ composerState: aBlocks }),
+      ),
+    ).toEqual(queueFollowUp(idle, "B", IMG));
     const newBlocks = [{ type: "image" as const, data: "d29ybGQ=", mimeType: "image/jpeg" }];
-    const queued = queueFollowUp({ status: "idle" }, "A");
-    const next = applySubmitResult(
-      { action: "update_queue", text: "", clearDraft: true },
-      queued,
-      baseArgs({ composerState: queued, contentBlocks: newBlocks }),
-    );
-
-    expect(next).toEqual(queueFollowUp({ status: "idle" }, "", newBlocks));
+    expect(
+      applySubmitResult(
+        { action: "update_queue", text: "", clearDraft: true },
+        aQueued,
+        args({ composerState: aQueued, contentBlocks: newBlocks }),
+      ),
+    ).toEqual(queueFollowUp(idle, "", newBlocks));
   });
 });
