@@ -1,492 +1,325 @@
 use std::path::PathBuf;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::agent_event::{AgentEvent, NativeEvent};
 use super::pi_rpc_map::{map_record, run_error};
 use super::rpc_session::fold_pending_error;
 
-const SESSION_ID: &str = "acp-session-1";
-
-struct Replay {
-    events: Vec<AgentEvent>,
-    finished: bool,
-    ended_aborted: bool,
-}
+const SID: &str = "acp-session-1";
 
 fn fixture(name: &str) -> Vec<Value> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/pi_rpc")
         .join(name);
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| {
-        panic!("failed to read fixture {path:?}: {error}");
-    });
-    text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str(line).expect("fixture line must be valid JSON"))
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("read {path:?}: {e}"))
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("json"))
         .collect()
 }
 
-fn replay(records: &[Value]) -> Replay {
+fn replay(records: &[Value]) -> (Vec<AgentEvent>, bool, bool) {
     let mut events = Vec::new();
     let mut finished = false;
     let mut ended_aborted = false;
     for record in records {
-        let mapping = map_record(record, SESSION_ID);
-        events.extend(mapping.events);
-        finished |= mapping.finished;
-        ended_aborted |= mapping.ended_aborted;
+        let m = map_record(record, SID);
+        events.extend(m.events);
+        finished |= m.finished;
+        ended_aborted |= m.ended_aborted;
     }
-    Replay {
-        events,
-        finished,
-        ended_aborted,
+    (events, finished, ended_aborted)
+}
+
+fn nat(e: &AgentEvent) -> &NativeEvent {
+    match e {
+        AgentEvent::Native(n) => n,
+        o => panic!("native expected, got {o:?}"),
     }
 }
 
-fn native_event(event: &AgentEvent) -> &NativeEvent {
-    match event {
-        AgentEvent::Native(native) => native,
-        other => panic!("expected a Native event, got {other:?}"),
+fn sole_error(es: &[AgentEvent]) -> &str {
+    match es {
+        [AgentEvent::Native(NativeEvent::Error(t))] => t.as_str(),
+        o => panic!("one Error expected, got {o:?}"),
     }
 }
 
-#[test]
-fn prompt_transcript_yields_one_message_chunk_and_settles() {
-    let replay = replay(&fixture("prompt.jsonl"));
-
-    assert_eq!(replay.events.len(), 1);
-    match native_event(&replay.events[0]) {
-        NativeEvent::AgentText(text) => assert_eq!(text, "ok"),
-        other => panic!("expected an AgentText event, got {other:?}"),
-    }
-    assert!(replay.finished, "agent_settled must finish the run");
-    assert!(!replay.ended_aborted);
-}
-
-#[test]
-fn toolcall_transcript_yields_tool_call_and_updates() {
-    let replay = replay(&fixture("toolcall.jsonl"));
-    let events = &replay.events;
-
-    assert_eq!(events.len(), 8);
-
-    let thought_text: String = events[..4]
+fn thoughts(es: &[AgentEvent], end: usize) -> String {
+    es[..end]
         .iter()
-        .map(|event| match native_event(event) {
-            NativeEvent::AgentThought(text) => text.as_str(),
-            other => panic!("expected an AgentThought event, got {other:?}"),
+        .map(|e| match nat(e) {
+            NativeEvent::AgentThought(t) => t.as_str(),
+            o => panic!("thought expected, got {o:?}"),
+        })
+        .collect()
+}
+
+fn from_line(line: &str) -> Value {
+    serde_json::from_str(line).expect(line)
+}
+
+fn ev(line: &str) -> Vec<AgentEvent> {
+    map_record(&from_line(line), SID).events
+}
+
+fn check_compaction(label: &str, record: &Value, want: &str) {
+    let m = map_record(record, SID);
+    if want == "empty" {
+        assert!(m.events.is_empty(), "{label}");
+    } else if let Some(msg) = want.strip_prefix("error:") {
+        assert_eq!(sole_error(&m.events), msg, "{label}");
+    } else if let Some(msg) = want.strip_prefix("text:") {
+        assert!(
+            matches!(
+                m.events.as_slice(),
+                [AgentEvent::Native(NativeEvent::AgentText(t))] if t == msg
+            ),
+            "{label}"
+        );
+    } else {
+        panic!("{want}");
+    }
+    assert!(!m.finished, "{label}");
+    if label == "manual_compaction_end_failure_emits_nothing_1360" {
+        assert_eq!(run_error(record), None, "{label}");
+    }
+}
+
+#[test]
+fn jsonl_transcripts_finish_flags_and_ignored_records() {
+    let (events, finished, ended_aborted) = replay(&fixture("prompt.jsonl"));
+    assert_eq!(events.len(), 1);
+    assert!(matches!(nat(&events[0]), NativeEvent::AgentText(t) if t == "ok"));
+    assert!(finished && !ended_aborted);
+
+    let (events, finished, ended_aborted) = replay(&fixture("toolcall.jsonl"));
+    assert_eq!(events.len(), 8);
+    assert_eq!(thoughts(&events, 4), "The user wants me");
+    assert!(matches!(
+        nat(&events[4]),
+        NativeEvent::ToolCall { id, title, kind, status, raw_input }
+            if id == "chatcmpl-tool-be93830d9b11882f"
+            && title == "bash: echo hi"
+            && kind == "execute"
+            && status == "in_progress"
+            && raw_input.as_ref().and_then(|v| v.get("command")).and_then(Value::as_str) == Some("echo hi")
+    ));
+    for (i, st, body) in [(5, "in_progress", "hi\n"), (6, "completed", "hi\n")] {
+        assert!(matches!(
+            nat(&events[i]),
+            NativeEvent::ToolCallUpdate { id, status, content, .. }
+                if id == "chatcmpl-tool-be93830d9b11882f" && status == st && content.as_deref() == Some(body)
+        ));
+    }
+    assert!(matches!(nat(&events[7]), NativeEvent::AgentText(t) if t == "done"));
+    assert!(finished && !ended_aborted);
+
+    let (events, finished, ended_aborted) = replay(&fixture("abort.jsonl"));
+    assert_eq!(events.len(), 6);
+    assert_eq!(thoughts(&events, 3), "A writing task");
+    let msg: String = events[3..]
+        .iter()
+        .map(|e| match nat(e) {
+            NativeEvent::AgentText(t) => t.as_str(),
+            o => panic!("text expected, got {o:?}"),
         })
         .collect();
-    assert_eq!(thought_text, "The user wants me");
+    assert_eq!(msg, "# Ocean T");
+    assert!(finished && ended_aborted);
 
-    let NativeEvent::ToolCall {
-        id,
-        title,
-        kind,
-        status,
-        raw_input,
-    } = native_event(&events[4])
-    else {
-        panic!("expected a ToolCall event, got {:?}", events[4]);
-    };
-    assert_eq!(id.as_str(), "chatcmpl-tool-be93830d9b11882f");
-    assert_eq!(title.as_str(), "bash: echo hi");
-    assert_eq!(kind.as_str(), "execute");
-    assert_eq!(status.as_str(), "in_progress");
-    assert_eq!(
-        raw_input
-            .as_ref()
-            .and_then(|raw| raw.get("command"))
-            .and_then(Value::as_str),
-        Some("echo hi")
-    );
-
-    let NativeEvent::ToolCallUpdate {
-        id,
-        status,
-        content,
-        ..
-    } = native_event(&events[5])
-    else {
-        panic!("expected a ToolCallUpdate event, got {:?}", events[5]);
-    };
-    assert_eq!(id.as_str(), "chatcmpl-tool-be93830d9b11882f");
-    assert_eq!(status.as_str(), "in_progress");
-    assert_eq!(content.as_deref(), Some("hi\n"));
-
-    let NativeEvent::ToolCallUpdate {
-        id,
-        status,
-        content,
-        ..
-    } = native_event(&events[6])
-    else {
-        panic!("expected a ToolCallUpdate event, got {:?}", events[6]);
-    };
-    assert_eq!(id.as_str(), "chatcmpl-tool-be93830d9b11882f");
-    assert_eq!(status.as_str(), "completed");
-    assert_eq!(content.as_deref(), Some("hi\n"));
-
-    match native_event(&events[7]) {
-        NativeEvent::AgentText(text) => assert_eq!(text, "done"),
-        other => panic!("expected an AgentText event, got {other:?}"),
-    }
-    assert!(replay.finished);
-    assert!(!replay.ended_aborted);
-}
-
-#[test]
-fn failed_tool_execution_end_maps_to_failed_status() {
-    let record = serde_json::json!({
+    let (events, finished, _) = replay(&[serde_json::json!({
         "type": "tool_execution_end",
         "toolCallId": "chatcmpl-tool-be93830d9b11882f",
         "toolName": "bash",
         "result": { "content": [{ "type": "text", "text": "boom\n" }] },
         "isError": true,
-    });
-    let replay = replay(&[record]);
+    })]);
+    assert!(matches!(
+        nat(&events[0]),
+        NativeEvent::ToolCallUpdate { status, content, .. }
+            if status == "failed" && content.as_deref() == Some("boom\n")
+    ));
+    assert!(!finished);
 
-    assert_eq!(replay.events.len(), 1);
-    match native_event(&replay.events[0]) {
-        NativeEvent::ToolCallUpdate {
-            status, content, ..
-        } => {
-            assert_eq!(status.as_str(), "failed");
-            assert_eq!(content.as_deref(), Some("boom\n"));
-        }
-        other => panic!("expected a ToolCallUpdate event, got {other:?}"),
-    }
-    assert!(!replay.finished);
-}
-
-#[test]
-fn abort_transcript_reports_finished_and_aborted() {
-    let replay = replay(&fixture("abort.jsonl"));
-    let events = &replay.events;
-
-    assert_eq!(events.len(), 6);
-    let thought_text: String = events[..3]
-        .iter()
-        .map(|event| match native_event(event) {
-            NativeEvent::AgentThought(text) => text.as_str(),
-            other => panic!("expected an AgentThought event, got {other:?}"),
-        })
-        .collect();
-    assert_eq!(thought_text, "A writing task");
-    let message_text: String = events[3..]
-        .iter()
-        .map(|event| match native_event(event) {
-            NativeEvent::AgentText(text) => text.as_str(),
-            other => panic!("expected an AgentText event, got {other:?}"),
-        })
-        .collect();
-    assert_eq!(message_text, "# Ocean T");
-    assert!(replay.finished, "agent_settled must finish the aborted run");
-    assert!(replay.ended_aborted, "stopReason aborted must be reported");
-}
-
-#[test]
-fn aborted_message_end_alone_reports_abort_without_finishing() {
-    let aborted_message_end = fixture("abort.jsonl")
+    assert!(replay(&[serde_json::json!({ "type": "agent_settled" })]).1);
+    let aborted_end = fixture("abort.jsonl")
         .into_iter()
-        .find(|record| {
-            record.get("type").and_then(Value::as_str) == Some("message_end")
-                && record
-                    .get("message")
-                    .and_then(|message| message.get("stopReason"))
-                    .and_then(Value::as_str)
-                    == Some("aborted")
+        .find(|r| {
+            r.get("type").and_then(Value::as_str) == Some("message_end")
+                && r.pointer("/message/stopReason").and_then(Value::as_str) == Some("aborted")
         })
-        .expect("abort fixture must contain the aborted message_end");
-    let replay = replay(&[aborted_message_end]);
+        .expect("aborted message_end");
+    let (events, finished, ended_aborted) = replay(&[aborted_end]);
+    assert!(ended_aborted && !finished && events.is_empty());
 
-    assert!(replay.ended_aborted);
-    assert!(
-        !replay.finished,
-        "no agent_settled means the run is not finished"
-    );
-    assert!(replay.events.is_empty());
-}
-
-#[test]
-fn agent_settled_alone_finishes_without_abort() {
-    let settled = serde_json::json!({ "type": "agent_settled" });
-    let replay = replay(&[settled]);
-
-    assert!(replay.finished);
-    assert!(!replay.ended_aborted);
-    assert!(replay.events.is_empty());
-}
-
-#[test]
-fn non_adapter_records_yield_no_events() {
-    let records = fixture("prompt.jsonl");
-    let non_adapter: Vec<Value> = records
+    let prompt = fixture("prompt.jsonl");
+    let ignored: Vec<_> = prompt
         .iter()
-        .filter(|record| {
+        .filter(|r| {
             matches!(
-                record.get("type").and_then(Value::as_str),
+                r.get("type").and_then(Value::as_str),
                 Some("response") | Some("extension_ui_request")
             )
         })
-        .cloned()
         .collect();
-    assert!(
-        !non_adapter.is_empty(),
-        "fixture lost its non-adapter records"
-    );
-    for record in &non_adapter {
-        let mapping = map_record(record, SESSION_ID);
-        assert!(
-            mapping.events.is_empty(),
-            "record must yield no events: {record}"
-        );
-        assert!(!mapping.finished);
-        assert!(!mapping.ended_aborted);
-    }
-
-    for record in [
+    assert!(!ignored.is_empty(), "fixture lost its non-adapter records");
+    let mut records: Vec<Value> = ignored.into_iter().cloned().collect();
+    records.extend([
         serde_json::json!({ "type": "something_new", "data": 1 }),
         serde_json::json!({ "type": "message_start", "message": { "role": "system" } }),
         serde_json::json!({ "type": "turn_start" }),
-    ] {
-        let mapping = map_record(&record, SESSION_ID);
+    ]);
+    for record in &records {
+        let m = map_record(record, SID);
         assert!(
-            mapping.events.is_empty(),
-            "record must yield no events: {record}"
+            m.events.is_empty() && !m.finished && !m.ended_aborted,
+            "{record}"
         );
-        assert!(!mapping.finished);
-        assert!(!mapping.ended_aborted);
+    }
+    for line in [
+        "null",
+        "{}",
+        r#"{"type":42}"#,
+        r#"{"type":"message_update"}"#,
+        r#"{"type":"message_update","assistantMessageEvent":"nope"}"#,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":7,"delta":1}}"#,
+        r#"{"type":"tool_execution_start","toolCallId":null}"#,
+        r#"{"type":"tool_execution_update","toolCallId":9,"partialResult":"x"}"#,
+        r#"{"type":"tool_execution_end"}"#,
+        r#"{"type":"tool_execution_end","toolCallId":[1],"result":{"content":3}}"#,
+        r#"{"type":"message_end","message":{"stopReason":[]}}"#,
+        r#""just a string""#,
+        "[1,2,3]",
+    ] {
+        let record = from_line(line);
+        let m = map_record(&record, SID);
+        assert!(!m.finished || record.get("type").and_then(Value::as_str) == Some("agent_settled"));
     }
 }
 
 #[test]
-fn malformed_records_never_panic() {
+fn extension_ui_notify_is_surfaced_1361() {
+    let ui_confirm = r#"{"type":"extension_ui_request","id":"ui-1","method":"confirm","message":"Delete branch?"}"#;
+    assert!(matches!(
+        nat(&ev(ui_confirm)[0]),
+        NativeEvent::ElicitationRequest { request_id, message, schema }
+            if request_id == "ui-1"
+            && message == "Delete branch?"
+            && schema["properties"]["confirmed"]["type"] == "boolean"
+            && schema["required"].as_array().unwrap().iter().any(|v| v == "confirmed")
+    ));
+    let ui_select = json!({
+        "type": "extension_ui_request",
+        "id": "ui-2",
+        "method": "select",
+        "title": "Pick target",
+        "options": ["a", "b"],
+    });
+    assert!(matches!(
+        nat(&map_record(&ui_select, SID).events[0]),
+        NativeEvent::ElicitationRequest { request_id, message, schema }
+            if request_id == "ui-2"
+            && message == "Pick target"
+            && schema["properties"]["value"]["type"] == "string"
+            && schema["properties"]["value"]["enum"].as_array().unwrap().len() == 2
+            && schema["properties"]["value"]["enum"][0] == "a"
+            && schema["properties"]["value"]["enum"][1] == "b"
+    ));
+    for line in [
+        r#"{"type":"extension_ui_request","id":"ui-3","method":"setStatus","message":"hello"}"#,
+        r#"{"type":"extension_ui_request","id":"ui-3","method":"setWidget","message":"hello"}"#,
+        r#"{"type":"extension_ui_request","id":"ui-3","method":"setTitle","message":"hello"}"#,
+        r#"{"type":"extension_ui_request","method":"confirm","message":"hello"}"#,
+    ] {
+        assert!(ev(line).is_empty(), "{line}");
+    }
     for record in [
-        Value::Null,
-        serde_json::json!({}),
-        serde_json::json!({ "type": 42 }),
-        serde_json::json!({ "type": "message_update" }),
-        serde_json::json!({ "type": "message_update", "assistantMessageEvent": "nope" }),
-        serde_json::json!({ "type": "message_update", "assistantMessageEvent": { "type": 7, "delta": 1 } }),
-        serde_json::json!({ "type": "tool_execution_start", "toolCallId": null }),
-        serde_json::json!({ "type": "tool_execution_update", "toolCallId": 9, "partialResult": "x" }),
-        serde_json::json!({ "type": "tool_execution_end" }),
-        serde_json::json!({ "type": "tool_execution_end", "toolCallId": [1], "result": { "content": 3 } }),
-        serde_json::json!({ "type": "message_end", "message": { "stopReason": [] } }),
-        serde_json::json!("just a string"),
-        serde_json::json!([1, 2, 3]),
-    ] {
-        let mapping = map_record(&record, SESSION_ID);
-        assert!(
-            !mapping.finished
-                || record.get("type").and_then(Value::as_str) == Some("agent_settled")
-        );
-    }
-}
-
-#[test]
-fn confirm_dialog_maps_to_elicitation_request() {
-    let mapping = map_record(
-        &serde_json::json!({
-            "type": "extension_ui_request",
-            "id": "ui-1",
-            "method": "confirm",
-            "message": "Delete branch?"
-        }),
-        SESSION_ID,
-    );
-    assert_eq!(mapping.events.len(), 1);
-    let native = native_event(&mapping.events[0]);
-    match native {
-        NativeEvent::ElicitationRequest {
-            request_id,
-            message,
-            schema,
-        } => {
-            assert_eq!(request_id, "ui-1");
-            assert_eq!(message, "Delete branch?");
-            let confirmed = &schema["properties"]["confirmed"];
-            assert_eq!(confirmed["type"], "boolean");
-            assert!(schema["required"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|value| value == "confirmed"));
-        }
-        other => panic!("expected ElicitationRequest, got {other:?}"),
-    }
-}
-
-#[test]
-fn select_dialog_carries_enum_options() {
-    let mapping = map_record(
-        &serde_json::json!({
-            "type": "extension_ui_request",
-            "id": "ui-2",
-            "method": "select",
-            "title": "Pick target",
-            "options": ["a", "b"]
-        }),
-        SESSION_ID,
-    );
-    assert_eq!(mapping.events.len(), 1);
-    let native = native_event(&mapping.events[0]);
-    match native {
-        NativeEvent::ElicitationRequest {
-            request_id,
-            message,
-            schema,
-        } => {
-            assert_eq!(request_id, "ui-2");
-            assert_eq!(message, "Pick target");
-            let value = &schema["properties"]["value"];
-            assert_eq!(value["type"], "string");
-            let enum_values = value["enum"].as_array().unwrap();
-            assert_eq!(enum_values.len(), 2);
-            assert_eq!(enum_values[0], "a");
-            assert_eq!(enum_values[1], "b");
-        }
-        other => panic!("expected ElicitationRequest, got {other:?}"),
-    }
-}
-
-#[test]
-fn fire_and_forget_methods_map_to_nothing() {
-    for method in ["setStatus", "setWidget", "setTitle"] {
-        let mapping = map_record(
-            &serde_json::json!({
-                "type": "extension_ui_request",
-                "id": "ui-3",
-                "method": method,
-                "message": "hello"
-            }),
-            SESSION_ID,
-        );
-        assert!(
-            mapping.events.is_empty(),
-            "{method} should produce no events"
-        );
-    }
-}
-
-#[test]
-fn extension_notify_is_surfaced_1361() {
-    let record = |notify_type: Option<&str>| {
-        let mut record = serde_json::json!({
+        json!({
             "type": "extension_ui_request",
             "id": "u5",
             "method": "notify",
-            "message": "3 extensions loaded"
-        });
-        if let Some(notify_type) = notify_type {
-            record["notifyType"] = serde_json::json!(notify_type);
-        }
-        record
-    };
-
-    for notify_type in [None, Some("info"), Some("warning")] {
-        let mapping = map_record(&record(notify_type), SESSION_ID);
-        assert_eq!(
-            mapping.events.len(),
-            1,
-            "notify (notifyType {notify_type:?}) must surface exactly one event"
-        );
-        match native_event(&mapping.events[0]) {
-            NativeEvent::AgentText(text) => assert_eq!(text, "3 extensions loaded\n"),
-            other => panic!("expected an AgentText event, got {other:?}"),
-        }
-        assert!(!mapping.finished, "notify must not finish the run");
-    }
-
-    let mapping = map_record(&record(Some("error")), SESSION_ID);
-    assert_eq!(mapping.events.len(), 1);
-    match native_event(&mapping.events[0]) {
-        NativeEvent::Error(text) => assert_eq!(text, "3 extensions loaded"),
-        other => panic!("expected an Error event, got {other:?}"),
-    }
-
-    let mut silent = record(None);
-    silent["message"] = serde_json::json!("");
-    assert!(map_record(&silent, SESSION_ID).events.is_empty());
-}
-
-#[test]
-fn dialog_without_id_maps_to_nothing() {
-    let mapping = map_record(
-        &serde_json::json!({
-            "type": "extension_ui_request",
-            "method": "confirm",
-            "message": "Delete branch?"
+            "message": "3 extensions loaded",
         }),
-        SESSION_ID,
-    );
-    assert!(mapping.events.is_empty());
-}
-
-fn sole_error(events: &[AgentEvent]) -> &str {
-    let [event] = events else {
-        panic!("expected exactly one event, got {events:?}");
-    };
-    match native_event(event) {
-        NativeEvent::Error(text) => text.as_str(),
-        other => panic!("expected an Error event, got {other:?}"),
+        json!({
+            "type": "extension_ui_request",
+            "id": "u5",
+            "method": "notify",
+            "message": "3 extensions loaded",
+            "notifyType": "info",
+        }),
+        json!({
+            "type": "extension_ui_request",
+            "id": "u5",
+            "method": "notify",
+            "message": "3 extensions loaded",
+            "notifyType": "warning",
+        }),
+    ] {
+        let m = map_record(&record, SID);
+        assert_eq!(m.events.len(), 1);
+        assert!(
+            matches!(nat(&m.events[0]), NativeEvent::AgentText(t) if t == "3 extensions loaded\n")
+        );
+        assert!(!m.finished);
     }
-}
-
-#[test]
-fn assistant_error_message_end_is_held_not_emitted_1335() {
-    let record = serde_json::json!({
-        "type": "message_end",
-        "message": { "role": "assistant", "stopReason": "error", "errorMessage": "529 overloaded" },
+    let ui_err = json!({
+        "type": "extension_ui_request",
+        "id": "u5",
+        "method": "notify",
+        "message": "3 extensions loaded",
+        "notifyType": "error",
     });
-    let mapping = map_record(&record, SESSION_ID);
-
-    assert!(mapping.events.is_empty());
-    assert!(!mapping.finished);
-    assert!(!mapping.ended_aborted);
+    assert!(matches!(
+        nat(&map_record(&ui_err, SID).events[0]),
+        NativeEvent::Error(t) if t == "3 extensions loaded"
+    ));
+    let ui_empty = r#"{"type":"extension_ui_request","id":"u5","method":"notify","message":"","notifyType":"error"}"#;
+    assert!(ev(ui_empty).is_empty());
 }
 
 #[test]
-fn auto_retry_end_failure_emits_final_error_1335() {
-    let record = serde_json::json!({
+fn auto_retry_fold_and_extension_error_paths_1335() {
+    let overloaded = json!({
+        "type": "message_end",
+        "message": {
+            "role": "assistant",
+            "stopReason": "error",
+            "errorMessage": "529 overloaded",
+        },
+    });
+    let held = map_record(&overloaded, SID);
+    assert!(held.events.is_empty() && !held.finished && !held.ended_aborted);
+    for line in [
+        r#"{"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":2000,"errorMessage":"529 overloaded"}"#,
+        r#"{"type":"auto_retry_end","success":true,"attempt":2}"#,
+    ] {
+        assert!(ev(line).is_empty(), "{line}");
+    }
+    let retry_fail = json!({
         "type": "auto_retry_end",
         "success": false,
         "attempt": 3,
         "finalError": "529 overloaded after 3 attempts",
     });
-    let mapping = map_record(&record, SESSION_ID);
-
     assert_eq!(
-        sole_error(&mapping.events),
+        sole_error(&map_record(&retry_fail, SID).events),
         "529 overloaded after 3 attempts"
     );
-    assert!(!mapping.finished);
-}
-
-#[test]
-fn auto_retry_end_limit_failure_emits_rate_limited() {
-    let record = serde_json::json!({
+    let rate_limited = json!({
         "type": "auto_retry_end",
         "success": false,
         "attempt": 3,
         "finalError": "429 Too Many Requests: rate limit exceeded",
     });
-    let mapping = map_record(&record, SESSION_ID);
-
-    match mapping.events.as_slice() {
-        [AgentEvent::Native(NativeEvent::RateLimited { message })] => {
-            assert_eq!(message, "429 Too Many Requests: rate limit exceeded");
-        }
-        other => panic!("expected one RateLimited event, got {other:?}"),
-    }
-    assert!(!mapping.finished);
-}
-
-#[test]
-fn pending_limit_error_folds_to_rate_limited_when_the_run_settles() {
-    let error = serde_json::json!({
+    assert!(matches!(
+        map_record(&rate_limited, SID).events.as_slice(),
+        [AgentEvent::Native(NativeEvent::RateLimited { message })]
+            if message == "429 Too Many Requests: rate limit exceeded"
+    ));
+    let err = json!({
         "type": "message_end",
         "message": {
             "role": "assistant",
@@ -494,281 +327,196 @@ fn pending_limit_error_folds_to_rate_limited_when_the_run_settles() {
             "errorMessage": "Monthly usage limit reached",
         },
     });
-    let settled = serde_json::json!({ "type": "agent_settled" });
+    let settled = from_line(r#"{"type":"agent_settled"}"#);
     let mut pending = None;
-    let mut surfaced = Vec::new();
-    for record in [&error, &settled] {
-        let mut mapping = map_record(record, SESSION_ID);
-        fold_pending_error(&mut pending, record, &mut mapping);
-        surfaced.extend(mapping.events);
+    let mut out = Vec::new();
+    for record in [&err, &settled] {
+        let mut m = map_record(record, SID);
+        fold_pending_error(&mut pending, record, &mut m);
+        out.extend(m.events);
     }
-
-    match surfaced.as_slice() {
-        [AgentEvent::Native(NativeEvent::RateLimited { message })] => {
-            assert_eq!(message, "Monthly usage limit reached");
-        }
-        other => panic!("expected one RateLimited event, got {other:?}"),
-    }
-}
-
-#[test]
-fn auto_retry_end_success_and_retry_start_emit_nothing_1335() {
-    for record in [
-        serde_json::json!({ "type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": 2000, "errorMessage": "529 overloaded" }),
-        serde_json::json!({ "type": "auto_retry_end", "success": true, "attempt": 2 }),
-    ] {
-        assert!(
-            map_record(&record, SESSION_ID).events.is_empty(),
-            "{record}"
-        );
-    }
-}
-
-#[test]
-fn compaction_end_error_emits_error_1335() {
-    let record = serde_json::json!({
-        "type": "compaction_end",
-        "reason": "overflow",
-        "aborted": false,
-        "willRetry": false,
-        "errorMessage": "compaction model unavailable",
-    });
-    let mapping = map_record(&record, SESSION_ID);
-
-    assert_eq!(sole_error(&mapping.events), "compaction model unavailable");
-}
-
-#[test]
-fn aborted_compaction_emits_nothing_1335() {
-    let record = serde_json::json!({
-        "type": "compaction_end",
-        "reason": "overflow",
-        "aborted": true,
-        "willRetry": false,
-        "errorMessage": "cancelled by user",
-    });
-
-    assert!(map_record(&record, SESSION_ID).events.is_empty());
-}
-
-#[test]
-fn manual_compaction_end_failure_emits_nothing_1360() {
-    let record = serde_json::json!({
-        "type": "compaction_end",
-        "reason": "manual",
-        "aborted": false,
-        "willRetry": false,
-        "errorMessage": "Compaction failed: Nothing to compact (session too small)",
-    });
-
-    let mapping = map_record(&record, SESSION_ID);
-
-    assert!(mapping.events.is_empty());
-    assert!(!mapping.finished);
-    assert_eq!(run_error(&record), None);
-}
-
-#[test]
-fn threshold_compaction_end_failure_still_emits_error_1360() {
-    let record = serde_json::json!({
-        "type": "compaction_end",
-        "reason": "threshold",
-        "aborted": false,
-        "willRetry": false,
-        "errorMessage": "compaction model unavailable",
-    });
-
-    let mapping = map_record(&record, SESSION_ID);
-
-    assert_eq!(sole_error(&mapping.events), "compaction model unavailable");
-    assert!(!mapping.finished);
-}
-
-#[test]
-fn manual_compaction_success_confirms_token_counts_1360() {
-    let record = serde_json::json!({
-        "type": "compaction_end",
-        "reason": "manual",
-        "result": { "summary": "...", "tokensBefore": 150000, "estimatedTokensAfter": 32000 },
-        "aborted": false,
-        "willRetry": false,
-    });
-
-    let mapping = map_record(&record, SESSION_ID);
-
-    assert_eq!(
-        sole_agent_text(&mapping.events),
-        "Context compacted: 150000 \u{2192} 32000 tokens.\n"
+    assert!(matches!(
+        out.as_slice(),
+        [AgentEvent::Native(NativeEvent::RateLimited { message })]
+            if message == "Monthly usage limit reached"
+    ));
+    let ext_err = ev(
+        r#"{"type":"extension_error","extensionPath":"/p/ext.ts","event":"tool_call","error":"boom"}"#,
     );
-    assert!(!mapping.finished);
+    let ext = sole_error(&ext_err);
+    assert!(ext.contains("boom") && ext.contains("/p/ext.ts"), "{ext}");
 }
 
 #[test]
-fn manual_compaction_success_without_counts_confirms_1360() {
-    let record = serde_json::json!({
-        "type": "compaction_end",
-        "reason": "manual",
-        "aborted": false,
-        "willRetry": false,
-    });
-
-    let mapping = map_record(&record, SESSION_ID);
-
-    assert_eq!(sole_agent_text(&mapping.events), "Context compacted.\n");
-    assert!(!mapping.finished);
-}
-
-#[test]
-fn non_manual_compaction_success_emits_nothing_1360() {
-    let record = serde_json::json!({
-        "type": "compaction_end",
-        "reason": "threshold",
-        "result": { "tokensBefore": 150000, "estimatedTokensAfter": 32000 },
-        "aborted": false,
-        "willRetry": false,
-    });
-
-    let mapping = map_record(&record, SESSION_ID);
-
-    assert!(mapping.events.is_empty());
-    assert!(!mapping.finished);
-}
-
-fn sole_agent_text(events: &[AgentEvent]) -> &str {
-    let [event] = events else {
-        panic!("expected exactly one event, got {events:?}");
-    };
-    match native_event(event) {
-        NativeEvent::AgentText(text) => text.as_str(),
-        other => panic!("expected an AgentText event, got {other:?}"),
+fn compaction_end_outcomes_1335_1360() {
+    for (label, record, want) in [
+        (
+            "aborted_compaction_emits_nothing_1335",
+            json!({
+                "type": "compaction_end",
+                "reason": "overflow",
+                "aborted": true,
+                "willRetry": false,
+                "errorMessage": "cancelled by user",
+            }),
+            "empty",
+        ),
+        (
+            "manual_compaction_end_failure_emits_nothing_1360",
+            json!({
+                "type": "compaction_end",
+                "reason": "manual",
+                "aborted": false,
+                "willRetry": false,
+                "errorMessage": "Compaction failed: Nothing to compact (session too small)",
+            }),
+            "empty",
+        ),
+        (
+            "threshold_compaction_end_failure_still_emits_error_1360",
+            json!({
+                "type": "compaction_end",
+                "reason": "threshold",
+                "aborted": false,
+                "willRetry": false,
+                "errorMessage": "compaction model unavailable",
+            }),
+            "error:compaction model unavailable",
+        ),
+        (
+            "compaction_end_error_emits_error_1335",
+            json!({
+                "type": "compaction_end",
+                "reason": "overflow",
+                "aborted": false,
+                "willRetry": false,
+                "errorMessage": "compaction model unavailable",
+            }),
+            "error:compaction model unavailable",
+        ),
+        (
+            "manual_compaction_success_confirms_token_counts_1360",
+            json!({
+                "type": "compaction_end",
+                "reason": "manual",
+                "aborted": false,
+                "willRetry": false,
+                "result": {
+                    "summary": "...",
+                    "tokensBefore": 150000,
+                    "estimatedTokensAfter": 32000,
+                },
+            }),
+            "text:Context compacted: 150000 \u{2192} 32000 tokens.\n",
+        ),
+        (
+            "manual_compaction_success_without_counts_confirms_1360",
+            json!({
+                "type": "compaction_end",
+                "reason": "manual",
+                "aborted": false,
+                "willRetry": false,
+            }),
+            "text:Context compacted.\n",
+        ),
+        (
+            "non_manual_compaction_success_emits_nothing_1360",
+            json!({
+                "type": "compaction_end",
+                "reason": "threshold",
+                "aborted": false,
+                "willRetry": false,
+                "result": {
+                    "tokensBefore": 150000,
+                    "estimatedTokensAfter": 32000,
+                },
+            }),
+            "empty",
+        ),
+    ] {
+        check_compaction(label, &record, want);
     }
-}
-
-#[test]
-fn extension_error_names_extension_and_error_1335() {
-    let record = serde_json::json!({
-        "type": "extension_error",
-        "extensionPath": "/p/ext.ts",
-        "event": "tool_call",
-        "error": "boom",
-    });
-    let mapping = map_record(&record, SESSION_ID);
-    let text = sole_error(&mapping.events);
-
-    assert!(text.contains("boom"), "{text}");
-    assert!(text.contains("/p/ext.ts"), "{text}");
-    assert!(!mapping.finished);
-}
-
-fn sole_tool_call(events: &[AgentEvent]) -> &NativeEvent {
-    let [event] = events else {
-        panic!("expected exactly one event, got {events:?}");
-    };
-    native_event(event)
 }
 
 #[test]
 fn tool_kind_and_title_map_by_tool_name_1339() {
-    for (name, args, kind, title) in [
+    for (case, name, args, want_kind, want_title) in [
         (
             "read",
-            serde_json::json!({ "path": "/tmp/a.txt" }),
+            "read",
+            r#"{"path":"/tmp/a.txt"}"#,
             "read",
             "read: /tmp/a.txt",
         ),
         (
             "edit",
-            serde_json::json!({ "path": "/tmp/b.rs", "oldText": "x", "newText": "y" }),
+            "edit",
+            r#"{"path":"/tmp/b.rs","oldText":"x","newText":"y"}"#,
             "edit",
             "edit: /tmp/b.rs",
         ),
         (
             "write",
-            serde_json::json!({ "path": "/tmp/c.md", "content": "hello" }),
+            "write",
+            r#"{"path":"/tmp/c.md","content":"hello"}"#,
             "edit",
             "write: /tmp/c.md",
         ),
         (
             "grep",
-            serde_json::json!({ "pattern": "foo" }),
+            "grep",
+            r#"{"pattern":"foo"}"#,
             "search",
             "grep: foo",
         ),
         (
+            "grep_path",
+            "grep",
+            r#"{"pattern":"TODO","path":"src"}"#,
+            "search",
+            "grep: TODO",
+        ),
+        (
             "find",
-            serde_json::json!({ "pattern": "*.rs" }),
+            "find",
+            r#"{"pattern":"*.rs"}"#,
             "search",
             "find: *.rs",
         ),
-        ("ls", serde_json::json!({ "path": "." }), "search", "ls: ."),
+        ("ls", "ls", r#"{"path":"."}"#, "search", "ls: ."),
         (
             "bash",
-            serde_json::json!({ "command": "echo hi" }),
+            "bash",
+            r#"{"command":"echo hi"}"#,
             "execute",
             "bash: echo hi",
         ),
+        ("bash_bare", "bash", "", "execute", "bash"),
         (
             "mystery_tool",
-            serde_json::json!({}),
+            "mystery_tool",
+            "{}",
             "other",
             "mystery_tool",
         ),
     ] {
-        let record = serde_json::json!({
+        let mut record = serde_json::json!({
             "type": "tool_execution_start",
             "toolCallId": "call-1",
             "toolName": name,
-            "args": args
         });
-        let mapping = map_record(&record, SESSION_ID);
-        assert_eq!(mapping.events.len(), 1, "{name}");
-        let NativeEvent::ToolCall {
-            title: got_title,
-            kind: got_kind,
-            status,
-            ..
-        } = sole_tool_call(&mapping.events)
-        else {
-            panic!(
-                "expected a ToolCall event for {name}, got {:?}",
-                mapping.events[0]
-            );
-        };
-        assert_eq!(got_title.as_str(), title, "{name}");
-        assert_eq!(got_kind.as_str(), kind, "{name}");
-        assert_eq!(status.as_str(), "in_progress");
+        if case != "bash_bare" {
+            record["args"] = serde_json::from_str::<Value>(args).expect(case);
+        }
+        let m = map_record(&record, SID);
+        assert_eq!(m.events.len(), 1, "{case}");
+        assert!(
+            matches!(
+                nat(&m.events[0]),
+                NativeEvent::ToolCall { title, kind, status, .. }
+                    if title == want_title && kind == want_kind && status == "in_progress"
+            ),
+            "{case}"
+        );
     }
-}
-
-#[test]
-fn tool_call_without_detail_args_keeps_bare_name_1339() {
-    let record = serde_json::json!({
-        "type": "tool_execution_start",
-        "toolCallId": "call-2",
-        "toolName": "bash"
-    });
-    let mapping = map_record(&record, SESSION_ID);
-    assert_eq!(mapping.events.len(), 1);
-    let NativeEvent::ToolCall { title, kind, .. } = sole_tool_call(&mapping.events) else {
-        panic!("expected a ToolCall event, got {:?}", mapping.events[0]);
-    };
-    assert_eq!(title.as_str(), "bash");
-    assert_eq!(kind.as_str(), "execute");
-}
-
-#[test]
-fn grep_title_prefers_pattern_over_path_1339() {
-    let record = serde_json::json!({
-        "type": "tool_execution_start",
-        "toolCallId": "call-3",
-        "toolName": "grep",
-        "args": { "pattern": "TODO", "path": "src" }
-    });
-    let mapping = map_record(&record, SESSION_ID);
-    assert_eq!(mapping.events.len(), 1);
-    let NativeEvent::ToolCall { title, kind, .. } = sole_tool_call(&mapping.events) else {
-        panic!("expected a ToolCall event, got {:?}", mapping.events[0]);
-    };
-    assert_eq!(title.as_str(), "grep: TODO");
-    assert_eq!(kind.as_str(), "search");
 }

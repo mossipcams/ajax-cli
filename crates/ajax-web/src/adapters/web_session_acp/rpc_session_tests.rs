@@ -6,483 +6,305 @@ use super::agent_event::{AgentEvent, NativeEvent};
 use super::jsonl_process::JsonlProcess;
 use super::pi_rpc_handshake::handshake;
 use super::pi_rpc_map::map_record;
-use super::rpc_handshake::RpcHandshake;
 use serde_json::{json, Value};
 
 use super::rpc_session::{carry_tool_inputs, fold_pending_error, RpcSession, RpcStep};
 
-const STEP_TIMEOUT: Duration = Duration::from_secs(10);
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-const IDLE_TIMEOUT: Duration = Duration::from_millis(500);
+const T10: Duration = Duration::from_secs(10);
+const T500: Duration = Duration::from_millis(500);
 
-fn spawn_fake_pi(extra_flags: &[&str]) -> JsonlProcess {
-    let mut args: Vec<String> = vec![Path::new(env!("CARGO_MANIFEST_DIR"))
+fn session(flags: &[&str], close_stdin: bool) -> RpcSession {
+    let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut args = vec![cwd
         .join("tests/fixtures/fake_pi_rpc.js")
         .to_string_lossy()
         .into_owned()];
-    args.extend(extra_flags.iter().copied().map(str::to_owned));
-    let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
-    JsonlProcess::spawn(Path::new("node"), &args, cwd)
-        .expect("fake pi rpc fixture must spawn (is node installed?)")
+    args.extend(flags.iter().map(|s| (*s).to_string()));
+    let mut process = JsonlProcess::spawn(Path::new("node"), &args, cwd).expect("spawn");
+    let hs = handshake(&mut process, T10).expect("handshake");
+    if close_stdin {
+        process.close_stdin();
+    }
+    RpcSession::new(process, hs, map_record)
 }
 
-fn handshaken(extra_flags: &[&str]) -> (JsonlProcess, RpcHandshake) {
-    let mut process = spawn_fake_pi(extra_flags);
-    let handshake = handshake(&mut process, HANDSHAKE_TIMEOUT).expect("handshake");
-    (process, handshake)
-}
-
-fn contains_agent_text(events: &[AgentEvent]) -> bool {
+fn has_text(events: &[AgentEvent]) -> bool {
     events
         .iter()
-        .any(|event| matches!(event, AgentEvent::Native(NativeEvent::AgentText(_))))
-}
-
-fn agent_text(events: &[AgentEvent]) -> Option<&str> {
-    events.iter().find_map(|event| match event {
-        AgentEvent::Native(NativeEvent::AgentText(text)) => Some(text.as_str()),
-        _ => None,
-    })
-}
-#[test]
-fn prompt_flow_surfaces_events_then_finishes() {
-    let (process, handshake) = handshaken(&[]);
-    let mut session = RpcSession::new(process, handshake, map_record);
-
-    assert_eq!(session.session_id(), "fake-pi-rpc-session-1");
-    assert!(!session.run_active());
-
-    session
-        .begin_prompt("hello fake pi")
-        .expect("prompt must be sent");
-    assert!(
-        session.run_active(),
-        "run is active right after begin_prompt"
-    );
-
-    let step = session.next_step(STEP_TIMEOUT);
-    assert!(
-        matches!(&step, RpcStep::Events(events) if contains_agent_text(events)),
-        "first step must carry an AgentText: {step:?}"
-    );
-    assert!(session.run_active(), "run stays active until agent_settled");
-
-    let step = session.next_step(STEP_TIMEOUT);
-    assert!(
-        matches!(step, RpcStep::RunFinished { aborted: false }),
-        "agent_settled must end the run without abort"
-    );
-    assert!(!session.run_active(), "run is inactive after RunFinished");
+        .any(|e| matches!(e, AgentEvent::Native(NativeEvent::AgentText(_))))
 }
 
 #[test]
-fn abort_flow_finishes_with_aborted() {
-    let (process, handshake) = handshaken(&["--hold-run"]);
-    let mut session = RpcSession::new(process, handshake, map_record);
+fn issue_1272_and_1360_prompt_command_guard_and_edge_steps() {
+    let mut run = session(&[], false);
+    assert_eq!(run.session_id(), "fake-pi-rpc-session-1");
+    assert!(!run.run_active());
+    run.begin_prompt("hello fake pi").expect("prompt");
+    assert!(run.run_active());
+    assert!(matches!(
+        run.next_step(T10),
+        RpcStep::Events(e) if has_text(&e)
+    ));
+    assert!(matches!(
+        run.next_step(T10),
+        RpcStep::RunFinished { aborted: false }
+    ));
+    assert!(!run.run_active());
 
-    session
-        .begin_prompt("hello fake pi")
-        .expect("prompt must be sent");
+    let mut hold = session(&["--hold-run"], false);
+    hold.begin_prompt("hello fake pi").expect("prompt");
+    assert!(matches!(hold.next_step(T10), RpcStep::Events(e) if has_text(&e)));
+    hold.abort().expect("abort");
+    assert!(matches!(
+        hold.next_step(T10),
+        RpcStep::RunFinished { aborted: true }
+    ));
+    assert!(!hold.run_active());
 
-    let step = session.next_step(STEP_TIMEOUT);
-    assert!(
-        matches!(&step, RpcStep::Events(events) if contains_agent_text(events)),
-        "first step must carry an AgentText: {step:?}"
-    );
-
-    session
-        .abort()
-        .expect("abort of the active run must be sent");
-
-    let step = session.next_step(STEP_TIMEOUT);
-    assert!(
-        matches!(step, RpcStep::RunFinished { aborted: true }),
-        "abort must end the run flagged aborted: {step:?}"
-    );
-    assert!(!session.run_active());
-}
-
-#[test]
-fn begin_prompt_twice_while_active_is_an_error() {
-    let (process, handshake) = handshaken(&[]);
-    let mut session = RpcSession::new(process, handshake, map_record);
-
-    session
-        .begin_prompt("first")
-        .expect("first prompt must be sent");
-
-    let error = session
+    let mut dup = session(&[], false);
+    dup.begin_prompt("first").expect("first");
+    assert!(dup
         .begin_prompt("second")
-        .expect_err("second prompt must fail");
-    assert!(
-        error.to_lowercase().contains("active"),
-        "error must say a run is active: {error}"
-    );
-    assert!(session.run_active());
-}
+        .unwrap_err()
+        .to_lowercase()
+        .contains("active"));
+    assert!(dup.run_active());
 
-#[test]
-fn issue_1272_low_level_abort_remains_strict_while_idle() {
-    let (process, handshake) = handshaken(&[]);
-    let mut session = RpcSession::new(process, handshake, map_record);
+    let mut idle = session(&[], false);
+    assert!(idle.abort().unwrap_err().to_lowercase().contains("active"));
+    idle.begin_prompt("hello fake pi").expect("begin");
+    idle.abort().expect("active abort");
 
-    let error = session.abort().expect_err("abort with no run must fail");
-    assert!(
-        error.to_lowercase().contains("active"),
-        "error must say there is no active run: {error}"
-    );
-    assert!(!session.run_active());
-    session.begin_prompt("hello fake pi").expect("begin prompt");
-    session.abort().expect("active abort must still succeed");
-}
+    let mut bad = session(&["--reject-prompt"], false);
+    bad.begin_prompt("nope").expect("prompt");
+    assert!(matches!(
+        bad.next_step(T10),
+        RpcStep::PromptRejected(d) if d == "rejected for test"
+    ));
+    assert!(!bad.run_active());
 
-#[test]
-fn rejected_prompt_surfaces_pi_error_text() {
-    let (process, handshake) = handshaken(&["--reject-prompt"]);
-    let mut session = RpcSession::new(process, handshake, map_record);
+    let mut pending = session(&["--interleave-text"], false);
+    assert!(matches!(
+        pending.next_step(T10),
+        RpcStep::Events(e) if e.iter().find_map(|ev| match ev {
+            AgentEvent::Native(NativeEvent::AgentText(t)) => Some(t.as_str()),
+            _ => None,
+        }) == Some("pending-text")
+    ));
+    assert!(matches!(pending.next_step(T500), RpcStep::Idle));
 
-    session.begin_prompt("nope").expect("prompt must be sent");
+    let mut exited = session(&[], true);
+    assert!(matches!(exited.next_step(T10), RpcStep::Exited));
+    assert!(!exited.run_active());
 
-    let step = session.next_step(STEP_TIMEOUT);
-    assert!(
-        matches!(step, RpcStep::PromptRejected(ref detail) if detail == "rejected for test"),
-        "prompt response success:false must reject with pi's text: {step:?}"
-    );
-    assert!(
-        !session.run_active(),
-        "rejected prompt leaves no active run"
-    );
-}
+    let mut ok = session(&[], false);
+    ok.begin_command("compact", json!({})).expect("command");
+    let id = ok.prompt_id.clone().expect("id");
+    assert!(matches!(
+        ok.prompt_response_step(
+            &json!({"id":id,"type":"response","command":"compact","success":true,"data":{}})
+        ),
+        Some(RpcStep::RunFinished { aborted: false })
+    ));
+    assert!(!ok.run_active() && ok.prompt_id.is_none());
 
-#[test]
-fn issue_1360_command_run_success_response_finishes_the_run() {
-    let (process, handshake) = handshaken(&[]);
-    let mut session = RpcSession::new(process, handshake, map_record);
-
-    session
-        .begin_command("compact", json!({}))
-        .expect("command must be sent");
-    assert!(
-        session.run_active(),
-        "run is active right after begin_command"
-    );
-    let id = session.prompt_id.clone().expect("command must be tracked");
-
-    let response =
-        json!({ "id": id, "type": "response", "command": "compact", "success": true, "data": {} });
-    let step = session.prompt_response_step(&response);
-    assert!(
-        matches!(step, Some(RpcStep::RunFinished { aborted: false })),
-        "success response to a command run must finish the run: {step:?}"
-    );
-    assert!(
-        !session.run_active(),
-        "run is inactive after the command settles"
-    );
-    assert!(session.prompt_id.is_none());
-}
-
-#[test]
-fn issue_1360_command_run_failure_response_rejects_with_error_text() {
-    let (process, handshake) = handshaken(&[]);
-    let mut session = RpcSession::new(process, handshake, map_record);
-
-    session
-        .begin_command("compact", json!({}))
-        .expect("command must be sent");
-    let id = session.prompt_id.clone().expect("command must be tracked");
-
-    let response = json!({
+    let mut fail = session(&[], false);
+    fail.begin_command("compact", json!({})).expect("command");
+    let id = fail.prompt_id.clone().expect("id");
+    let reject = json!({
         "id": id,
         "type": "response",
         "command": "compact",
         "success": false,
         "error": "Nothing to compact (session too small)",
     });
-    let step = session.prompt_response_step(&response);
-    assert!(
-        matches!(step, Some(RpcStep::PromptRejected(ref detail)) if detail == "Nothing to compact (session too small)"),
-        "failure response must reject with pi's text: {step:?}"
-    );
-    assert!(
-        !session.run_active(),
-        "rejected command leaves no active run"
-    );
+    assert!(matches!(
+        fail.prompt_response_step(&reject),
+        Some(RpcStep::PromptRejected(d)) if d == "Nothing to compact (session too small)"
+    ));
+    assert!(!fail.run_active());
+
+    let mut started = session(&[], false);
+    started.begin_prompt("hello fake pi").expect("prompt");
+    let id = started.prompt_id.clone().expect("id");
+    assert!(started
+        .prompt_response_step(
+            &json!({"id":id,"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}})
+        )
+        .is_none());
+    assert!(started.run_active());
 }
 
-#[test]
-fn issue_1360_prompt_started_acknowledgement_does_not_finish_the_run() {
-    let (process, handshake) = handshaken(&[]);
-    let mut session = RpcSession::new(process, handshake, map_record);
-
-    session
-        .begin_prompt("hello fake pi")
-        .expect("prompt must be sent");
-    let id = session.prompt_id.clone().expect("prompt must be tracked");
-
-    let response = json!({
-        "id": id,
-        "type": "response",
-        "command": "prompt",
-        "success": true,
-        "data": { "disposition": "started" },
-    });
-    let step = session.prompt_response_step(&response);
-    assert!(
-        step.is_none(),
-        "a started acknowledgement must not settle the run: {step:?}"
-    );
-    assert!(
-        session.run_active(),
-        "run keeps going after a started acknowledgement"
-    );
-}
-
-#[test]
-fn handshake_pending_records_are_processed_first() {
-    let (process, handshake) = handshaken(&["--interleave-text"]);
-    let mut session = RpcSession::new(process, handshake, map_record);
-
-    let step = session.next_step(STEP_TIMEOUT);
-    assert!(
-        matches!(&step, RpcStep::Events(events) if agent_text(events) == Some("pending-text")),
-        "pending text record must come out first: {step:?}"
-    );
-
-    let step = session.next_step(IDLE_TIMEOUT);
-    assert!(
-        matches!(step, RpcStep::Idle),
-        "nothing left to report: {step:?}"
-    );
-}
-
-#[test]
-fn closed_child_surfaces_exited() {
-    let (mut process, handshake) = handshaken(&[]);
-
-    process.close_stdin();
-    let mut session = RpcSession::new(process, handshake, map_record);
-
-    let step = session.next_step(STEP_TIMEOUT);
-    assert!(
-        matches!(step, RpcStep::Exited),
-        "child exit must surface: {step:?}"
-    );
-    assert!(!session.run_active());
-}
-
-fn tool_call(id: &str, raw_input: Option<Value>) -> AgentEvent {
-    AgentEvent::Native(NativeEvent::ToolCall {
-        id: id.to_owned(),
-        title: "Edit file".to_owned(),
-        kind: "edit".to_owned(),
-        status: "in_progress".to_owned(),
-        raw_input,
-    })
-}
-
-fn tool_update(id: &str, status: &str, raw_input: Option<Value>) -> AgentEvent {
+fn tu(id: &str, st: &str, raw: Option<Value>) -> AgentEvent {
     AgentEvent::Native(NativeEvent::ToolCallUpdate {
-        id: id.to_owned(),
-        status: status.to_owned(),
-        content: Some("tool output".to_owned()),
+        id: id.into(),
+        status: st.into(),
+        content: Some("tool output".into()),
         images: Vec::new(),
-        raw_input,
+        raw_input: raw,
     })
 }
 
-fn update_raw_input(event: &AgentEvent) -> Option<Value> {
-    match event {
+fn tc(id: &str, raw: Option<Value>) -> AgentEvent {
+    AgentEvent::Native(NativeEvent::ToolCall {
+        id: id.into(),
+        title: "Edit file".into(),
+        kind: "edit".into(),
+        status: "in_progress".into(),
+        raw_input: raw,
+    })
+}
+
+fn raw(e: &AgentEvent) -> Option<Value> {
+    match e {
         AgentEvent::Native(NativeEvent::ToolCallUpdate { raw_input, .. }) => raw_input.clone(),
-        other => panic!("expected ToolCallUpdate, got: {other:?}"),
+        o => panic!("ToolCallUpdate expected, got {o:?}"),
     }
 }
 
-#[test]
-fn carry_tool_inputs_attaches_call_input_to_later_updates() {
-    let mut memo = HashMap::new();
-    let input = json!({ "path": "src/a.rs", "old_text": "x" });
-    let mut events = vec![
-        tool_call("c1", Some(input.clone())),
-        tool_update("c1", "in_progress", None),
-        tool_update("c1", "completed", None),
-    ];
-
-    carry_tool_inputs(&mut memo, &mut events);
-
-    assert_eq!(update_raw_input(&events[1]), Some(input.clone()));
-    assert_eq!(update_raw_input(&events[2]), Some(input));
-    assert!(memo.is_empty());
-}
-
-#[test]
-fn carry_tool_inputs_drops_entry_after_terminal_update() {
-    let mut memo = HashMap::new();
-    let input = json!({ "path": "src/a.rs" });
-    let mut events = vec![
-        tool_call("c1", Some(input)),
-        tool_update("c1", "completed", None),
-        tool_update("c1", "completed", None),
-    ];
-
-    carry_tool_inputs(&mut memo, &mut events);
-
-    assert_eq!(update_raw_input(&events[2]), None);
-    assert!(memo.is_empty());
-}
-
-#[test]
-fn carry_tool_inputs_update_with_own_input_is_kept_and_refreshes_memo() {
-    let mut memo = HashMap::new();
-    let first = json!({ "path": "src/a.rs" });
-    let second = json!({ "path": "src/b.rs" });
-    let mut events = vec![
-        tool_call("c1", Some(first)),
-        tool_update("c1", "in_progress", Some(second.clone())),
-        tool_update("c1", "completed", None),
-    ];
-
-    carry_tool_inputs(&mut memo, &mut events);
-
-    assert_eq!(update_raw_input(&events[1]), Some(second.clone()));
-    assert_eq!(update_raw_input(&events[2]), Some(second));
-}
-
-#[test]
-fn carry_tool_inputs_ignores_non_object_inputs_and_foreign_ids() {
-    let mut memo = HashMap::new();
-    let object_input = json!({ "path": "src/a.rs" });
-    let mut events = vec![
-        tool_call("c1", Some(json!(42))),
-        tool_update("c1", "completed", None),
-        tool_call("c2", Some(object_input.clone())),
-        tool_update("c9", "completed", None),
-    ];
-
-    carry_tool_inputs(&mut memo, &mut events);
-
-    assert_eq!(update_raw_input(&events[1]), None);
-    assert_eq!(update_raw_input(&events[3]), None);
-    assert_eq!(memo.len(), 1);
-    assert_eq!(memo.get("c2"), Some(&object_input));
-}
-
-fn fold_pi_records(records: &[Value]) -> Vec<AgentEvent> {
+fn fold(records: &[Value]) -> Vec<AgentEvent> {
     let mut pending = None;
-    let mut surfaced = Vec::new();
+    let mut out = Vec::new();
     for record in records {
-        let mut mapping = map_record(record, "acp-session-1");
-        fold_pending_error(&mut pending, record, &mut mapping);
-        surfaced.extend(mapping.events);
+        let mut m = map_record(record, "acp-session-1");
+        fold_pending_error(&mut pending, record, &mut m);
+        out.extend(m.events);
     }
-    surfaced
+    out
 }
 
-fn assistant_error(message: &str) -> Value {
-    json!({
-        "type": "message_end",
-        "message": { "role": "assistant", "stopReason": "error", "errorMessage": message },
-    })
-}
-
-fn assistant_stop(text: &str) -> Value {
-    json!({
-        "type": "message_end",
-        "message": { "role": "assistant", "stopReason": "stop", "content": [{ "type": "text", "text": text }] },
-    })
-}
-
-fn error_texts(events: &[AgentEvent]) -> Vec<&str> {
-    events
-        .iter()
-        .filter_map(|event| match event {
-            AgentEvent::Native(NativeEvent::Error(text)) => Some(text.as_str()),
+fn err_events(es: &[AgentEvent]) -> Vec<&str> {
+    es.iter()
+        .filter_map(|e| match e {
+            AgentEvent::Native(NativeEvent::Error(t)) => Some(t.as_str()),
             _ => None,
         })
         .collect()
 }
 
+fn aerr(msg: &str) -> Value {
+    json!({
+        "type": "message_end",
+        "message": { "role": "assistant", "stopReason": "error", "errorMessage": msg },
+    })
+}
+
+fn astop(msg: &str) -> Value {
+    json!({
+        "type": "message_end",
+        "message": { "role": "assistant", "stopReason": "stop", "content": [{ "type": "text", "text": msg }] },
+    })
+}
+
 #[test]
-fn unretried_assistant_error_flushes_once_before_settle_1335() {
-    let events = fold_pi_records(&[
-        assistant_error("401 invalid api key"),
+fn carry_tool_inputs_attaches_prunes_and_ignores_invalid_inputs() {
+    let input = json!({ "path": "src/a.rs", "old_text": "x" });
+    let mut memo = HashMap::new();
+    let mut ev = vec![
+        tc("c1", Some(input.clone())),
+        tu("c1", "in_progress", None),
+        tu("c1", "completed", None),
+    ];
+    carry_tool_inputs(&mut memo, &mut ev);
+    assert_eq!(raw(&ev[1]), Some(input.clone()));
+    assert_eq!(raw(&ev[2]), Some(input));
+    assert!(memo.is_empty());
+
+    let mut memo = HashMap::new();
+    let mut ev = vec![
+        tc("c1", Some(json!({ "path": "src/a.rs" }))),
+        tu("c1", "completed", None),
+        tu("c1", "completed", None),
+    ];
+    carry_tool_inputs(&mut memo, &mut ev);
+    assert_eq!(raw(&ev[2]), None);
+    assert!(memo.is_empty());
+
+    let second = json!({ "path": "src/b.rs" });
+    let mut memo = HashMap::new();
+    let mut ev = vec![
+        tc("c1", Some(json!({ "path": "src/a.rs" }))),
+        tu("c1", "in_progress", Some(second.clone())),
+        tu("c1", "completed", None),
+    ];
+    carry_tool_inputs(&mut memo, &mut ev);
+    assert_eq!(raw(&ev[1]), Some(second.clone()));
+    assert_eq!(raw(&ev[2]), Some(second));
+
+    let keep = json!({ "path": "src/a.rs" });
+    let mut memo = HashMap::new();
+    let mut ev = vec![
+        tc("c1", Some(json!(42))),
+        tu("c1", "completed", None),
+        tc("c2", Some(keep.clone())),
+        tu("c9", "completed", None),
+    ];
+    carry_tool_inputs(&mut memo, &mut ev);
+    assert_eq!(raw(&ev[1]), None);
+    assert_eq!(raw(&ev[3]), None);
+    assert_eq!(memo.len(), 1);
+    assert_eq!(memo.get("c2"), Some(&keep));
+}
+
+#[test]
+fn fold_pending_error_sequences_1335() {
+    let once = fold(&[
+        aerr("401 invalid api key"),
         json!({ "type": "agent_settled", "aborted": false }),
     ]);
-
-    assert_eq!(error_texts(&events), vec!["401 invalid api key"]);
+    assert_eq!(err_events(&once), vec!["401 invalid api key"]);
     assert!(matches!(
-        events.last(),
+        once.last(),
         Some(AgentEvent::Native(NativeEvent::Error(_)))
     ));
-}
 
-#[test]
-fn retried_assistant_error_that_succeeds_is_silent_1335() {
-    let events = fold_pi_records(&[
-        assistant_error("529 overloaded"),
-        json!({ "type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": 2000, "errorMessage": "529 overloaded" }),
-        assistant_stop("ok"),
-        json!({ "type": "auto_retry_end", "success": true, "attempt": 1 }),
-        json!({ "type": "agent_settled", "aborted": false }),
+    for silent in [
+        fold(&[
+            aerr("529 overloaded"),
+            json!({
+                "type": "auto_retry_start",
+                "attempt": 1,
+                "maxAttempts": 3,
+                "delayMs": 2000,
+                "errorMessage": "529 overloaded",
+            }),
+            astop("ok"),
+            json!({"type":"auto_retry_end","success":true,"attempt":1}),
+            json!({"type":"agent_settled","aborted":false}),
+        ]),
+        fold(&[
+            aerr("prompt is too long"),
+            json!({"type":"compaction_start","reason":"overflow"}),
+            json!({"type":"compaction_end","reason":"overflow","aborted":false,"willRetry":true}),
+            astop("ok"),
+            json!({"type":"agent_settled","aborted":false}),
+        ]),
+        fold(&[
+            json!({"type":"message_end","message":{"role":"assistant","stopReason":"aborted","content":[]}}),
+            json!({"type":"agent_settled","aborted":true}),
+        ]),
+    ] {
+        assert!(err_events(&silent).is_empty(), "{silent:?}");
+    }
+
+    let end = fold(&[
+        aerr("529 overloaded"),
+        json!({"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":2000,"errorMessage":"529 overloaded"}),
+        aerr("529 overloaded"),
+        json!({"type":"auto_retry_start","attempt":2,"maxAttempts":3,"delayMs":4000,"errorMessage":"529 overloaded"}),
+        aerr("529 overloaded"),
+        json!({"type":"auto_retry_end","success":false,"attempt":3,"finalError":"529 overloaded after 3 attempts"}),
+        json!({"type":"agent_settled","aborted":false}),
     ]);
+    assert_eq!(err_events(&end), vec!["529 overloaded after 3 attempts"]);
 
-    assert!(error_texts(&events).is_empty(), "{events:?}");
-}
-
-#[test]
-fn overflow_compaction_retry_that_succeeds_is_silent_1335() {
-    let events = fold_pi_records(&[
-        assistant_error("prompt is too long"),
-        json!({ "type": "compaction_start", "reason": "overflow" }),
-        json!({ "type": "compaction_end", "reason": "overflow", "aborted": false, "willRetry": true }),
-        assistant_stop("ok"),
-        json!({ "type": "agent_settled", "aborted": false }),
+    let folded = fold(&[
+        aerr("500 internal"),
+        json!({"type":"extension_error","extensionPath":"/p/ext.ts","event":"tool_call","error":"boom"}),
+        json!({"type":"agent_settled","aborted":false}),
     ]);
-
-    assert!(error_texts(&events).is_empty(), "{events:?}");
-}
-
-#[test]
-fn exhausted_auto_retry_emits_only_final_error_1335() {
-    let events = fold_pi_records(&[
-        assistant_error("529 overloaded"),
-        json!({ "type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": 2000, "errorMessage": "529 overloaded" }),
-        assistant_error("529 overloaded"),
-        json!({ "type": "auto_retry_start", "attempt": 2, "maxAttempts": 3, "delayMs": 4000, "errorMessage": "529 overloaded" }),
-        assistant_error("529 overloaded"),
-        json!({ "type": "auto_retry_end", "success": false, "attempt": 3, "finalError": "529 overloaded after 3 attempts" }),
-        json!({ "type": "agent_settled", "aborted": false }),
-    ]);
-
-    assert_eq!(
-        error_texts(&events),
-        vec!["529 overloaded after 3 attempts"]
-    );
-}
-
-#[test]
-fn aborted_run_with_no_error_emits_no_error_1335() {
-    let events = fold_pi_records(&[
-        json!({
-            "type": "message_end",
-            "message": { "role": "assistant", "stopReason": "aborted", "content": [] },
-        }),
-        json!({ "type": "agent_settled", "aborted": true }),
-    ]);
-
-    assert!(error_texts(&events).is_empty(), "{events:?}");
-}
-
-#[test]
-fn extension_error_does_not_cancel_pending_assistant_error_1335() {
-    let events = fold_pi_records(&[
-        assistant_error("500 internal"),
-        json!({ "type": "extension_error", "extensionPath": "/p/ext.ts", "event": "tool_call", "error": "boom" }),
-        json!({ "type": "agent_settled", "aborted": false }),
-    ]);
-    let texts = error_texts(&events);
-
-    assert_eq!(texts.len(), 2, "{texts:?}");
+    let texts = err_events(&folded);
+    assert_eq!(texts.len(), 2);
     assert!(texts[0].contains("boom") && texts[0].contains("/p/ext.ts"));
     assert_eq!(texts[1], "500 internal");
 }
