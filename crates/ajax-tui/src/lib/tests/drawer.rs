@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn project_drawer_expand_collapse_and_selectable_actions() {
+fn project_drill_view_selectables_and_rendering() {
     let mut project = App::new(sample_repos(), sample_tasks(), sample_inbox());
     drill_project(&mut project);
     let kinds: Vec<_> = project
@@ -32,6 +32,10 @@ fn project_drawer_expand_collapse_and_selectable_actions() {
         vec!["web/fix-login".to_string()]
     );
     assert_eq!(breadcrumb_words(&buffer), vec!["Ajax", ">", "web"]);
+}
+
+#[test]
+fn project_inbox_activation_and_empty_cards_actions() {
     let mut inbox_proj = App::new(sample_repos(), sample_tasks(), empty_inbox());
     inbox_proj.activate_selected();
     assert_eq!(
@@ -56,6 +60,10 @@ fn project_drawer_expand_collapse_and_selectable_actions() {
     assert!(App::new(sample_repos(), sample_tasks(), sample_inbox())
         .expanded_task
         .is_none());
+}
+
+#[test]
+fn project_drawer_expand_collapse_dual_actions() {
     let mut dual = sample_tasks();
     dual[0].available_actions = vec![OperatorAction::Resume, OperatorAction::Review];
     let mut app = App::new(sample_repos(), dual, empty_inbox());
@@ -70,6 +78,10 @@ fn project_drawer_expand_collapse_and_selectable_actions() {
     );
     assert!(app.go_back());
     assert!(app.expanded_task.is_none());
+}
+
+#[test]
+fn project_switching_task_collapses_expanded_drawer() {
     let mut two = sample_tasks_with_count(2);
     for card in &mut two {
         card.available_actions = vec![OperatorAction::Resume];
@@ -90,11 +102,19 @@ fn project_drawer_expand_collapse_and_selectable_actions() {
         }
     }
     assert!(multi.expanded_task.is_none());
+}
+
+#[test]
+fn project_activate_selected_dispatches_resume() {
     let mut dispatch = app_in_project_view();
     expand_first_task(&mut dispatch);
     let item = dispatch.activate_selected().unwrap();
     assert_eq!(item.task_handle, "web/fix-login");
     assert_eq!(item.action, "resume");
+}
+
+#[test]
+fn project_task_row_parsed_from_buffer_at_varied_widths() {
     let parsed = task_rows_from_buffer(&render_buffer(
         80,
         30,
@@ -123,12 +143,20 @@ fn project_drawer_expand_collapse_and_selectable_actions() {
         .handle,
         "web/fix-login"
     );
+}
+
+#[test]
+fn project_expand_task_from_projects_view() {
     let mut expand = App::new(sample_repos(), sample_tasks(), empty_inbox());
     select_task_in_projects(&mut expand);
     let task_id = expand.selected_task_id().cloned().unwrap();
     assert!(expand.activate_selected().is_none());
     assert_eq!(expand.expanded_task.as_ref(), Some(&task_id));
     assert_eq!(expand.selected_action().unwrap().action, "resume");
+}
+
+#[test]
+fn project_enter_defers_resume_action() {
     let mut defer_app = App::new(sample_repos(), sample_tasks(), empty_inbox());
     defer_app.select_next();
     assert!(defer_app.activate_selected().is_none());

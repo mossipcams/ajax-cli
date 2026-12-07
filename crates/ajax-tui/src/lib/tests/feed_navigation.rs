@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn feed_starts_with_inbox_then_projects() {
+fn feed_inbox_appears_before_projects_in_render() {
     let mk = |name: &str, review: u32| RepoSummary {
         name: name.into(),
         path: format!("/p/{name}"),
@@ -22,6 +22,10 @@ fn feed_starts_with_inbox_then_projects() {
     assert!(inbox_pos < content.find("autodoctor").unwrap());
     assert!(inbox_pos < content.find("autosnooze").unwrap());
     assert_eq!(app.selected_action().unwrap().action, "resume");
+}
+
+#[test]
+fn feed_inbox_selectables_ordered_by_severity() {
     let ordered = App::new(
         sample_repos(),
         vec![
@@ -65,6 +69,10 @@ fn feed_starts_with_inbox_then_projects() {
     assert!(
         matches!(ordered.selectables.get(1), Some(SelectableKind::Inbox(i)) if i.task_handle == "web/review")
     );
+}
+
+#[test]
+fn feed_buffer_section_headers_use_distinct_styling() {
     let top_buf = render_buffer(
         80,
         30,
@@ -84,6 +92,15 @@ fn feed_starts_with_inbox_then_projects() {
     assert!(
         (0..top_buf.area.width).any(|x| top_buf[(x, projects_y)].fg == subtle_text()
             && !top_buf[(x, projects_y)].modifier.contains(Modifier::BOLD))
+    );
+}
+
+#[test]
+fn feed_buffer_inbox_row_parsing_and_section_labels() {
+    let top_buf = render_buffer(
+        80,
+        30,
+        &App::new(sample_repos(), sample_tasks(), sample_inbox()),
     );
     let inbox_row = find_buffer_row(&top_buf, |row| {
         row.contains('!') && row.contains("fix-login")
@@ -108,6 +125,10 @@ fn feed_starts_with_inbox_then_projects() {
     assert!(!buffer_rows(&top_buf)
         .iter()
         .any(|row| row.trim() == "! fix-login: needs_input"));
+}
+
+#[test]
+fn feed_top_level_deduplicates_inbox_from_tasks() {
     let dup = AnnotationItem {
         task_id: TaskId::new("task-1"),
         task_handle: "web/fix-login".into(),
@@ -136,6 +157,10 @@ fn feed_starts_with_inbox_then_projects() {
             .count(),
         0
     );
+}
+
+#[test]
+fn feed_annotated_task_shows_as_task_when_inbox_empty() {
     let mut tasks = sample_tasks();
     tasks[0].annotations = vec![Annotation::new(
         AnnotationKind::NeedsMe,
@@ -149,6 +174,17 @@ fn feed_starts_with_inbox_then_projects() {
             .count(),
         1
     );
+}
+
+#[test]
+fn feed_drilled_project_deduplicates_inbox_into_task() {
+    let dup = AnnotationItem {
+        task_id: TaskId::new("task-1"),
+        task_handle: "web/fix-login".into(),
+        reason: "waiting for input".into(),
+        severity: 6,
+        action: OperatorAction::Resume,
+    };
     let mut drilled = App::new(
         sample_repos(),
         sample_tasks(),

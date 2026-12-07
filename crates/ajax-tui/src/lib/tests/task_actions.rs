@@ -352,138 +352,137 @@ fn current_notice_selection_precedence(#[case] mode: u8) {
     }
 }
 
-#[rstest]
-#[case(0)]
-#[case(1)]
-#[case(2)]
-#[case(3)]
-#[case(4)]
-fn reload_refresh_notice_behavior(#[case] mode: u8) {
-    match mode {
-        0 => {
-            let mut app = App::new(sample_repos(), sample_tasks(), sample_inbox());
-            let task_id = TaskId::new("task-1");
-            app.notify_task(
-                task_id.clone(),
-                "saved".into(),
-                super::Severity::Success,
-                super::cockpit_state::Origin::UserAction,
-            );
-            app.apply_refresh(snap(vec![], empty_inbox()));
-            assert!(!app.notices.contains_key(&task_id));
-        }
-        1 => {
-            let cards = vec![
-                sample_card(
-                    "task-1",
-                    "web/fix-login",
-                    "Fix login",
-                    TaskStatus::Waiting,
-                    LifecycleStatus::Active,
-                ),
-                sample_card(
-                    "task-2",
-                    "web/add-search",
-                    "Add search",
-                    TaskStatus::Idle,
-                    LifecycleStatus::Active,
-                ),
-            ];
-            let mut app = App::new(sample_repos(), cards.clone(), empty_inbox());
-            let (bg, user) = (TaskId::new("task-1"), TaskId::new("task-2"));
-            app.notify_task(
-                bg.clone(),
-                "poll failed".into(),
-                super::Severity::Error,
-                super::cockpit_state::Origin::BackgroundEvent,
-            );
-            app.notify_task(
-                user.clone(),
-                "merge failed".into(),
-                super::Severity::Error,
-                super::cockpit_state::Origin::UserAction,
-            );
-            app.apply_refresh(snap(cards, empty_inbox()));
-            assert!(!app.notices.contains_key(&bg));
-            assert!(app.notices.contains_key(&user));
-        }
-        2 => {
-            let labels = ["a", "b", "c", "d"];
-            let mk = |lc: LifecycleStatus| {
-                labels
-                    .iter()
-                    .enumerate()
-                    .map(|(i, n)| {
-                        sample_card(
-                            &format!("task-{}", i + 1),
-                            &format!("web/{n}"),
-                            &n.to_uppercase(),
-                            TaskStatus::Idle,
-                            lc,
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let mut app = App::new(sample_repos(), mk(LifecycleStatus::Active), empty_inbox());
-            for (i, (msg, sev)) in [
-                ("success", super::Severity::Success),
-                ("hint", super::Severity::Hint),
-                ("error", super::Severity::Error),
-                ("confirm", super::Severity::Confirm),
-            ]
-            .into_iter()
+#[test]
+fn reload_refresh_clears_task_notice_when_task_removed() {
+    let mut app = App::new(sample_repos(), sample_tasks(), sample_inbox());
+    let task_id = TaskId::new("task-1");
+    app.notify_task(
+        task_id.clone(),
+        "saved".into(),
+        super::Severity::Success,
+        super::cockpit_state::Origin::UserAction,
+    );
+    app.apply_refresh(snap(vec![], empty_inbox()));
+    assert!(!app.notices.contains_key(&task_id));
+}
+
+#[test]
+fn reload_refresh_clears_background_task_notices_keeps_user() {
+    let cards = vec![
+        sample_card(
+            "task-1",
+            "web/fix-login",
+            "Fix login",
+            TaskStatus::Waiting,
+            LifecycleStatus::Active,
+        ),
+        sample_card(
+            "task-2",
+            "web/add-search",
+            "Add search",
+            TaskStatus::Idle,
+            LifecycleStatus::Active,
+        ),
+    ];
+    let mut app = App::new(sample_repos(), cards.clone(), empty_inbox());
+    let (bg, user) = (TaskId::new("task-1"), TaskId::new("task-2"));
+    app.notify_task(
+        bg.clone(),
+        "poll failed".into(),
+        super::Severity::Error,
+        super::cockpit_state::Origin::BackgroundEvent,
+    );
+    app.notify_task(
+        user.clone(),
+        "merge failed".into(),
+        super::Severity::Error,
+        super::cockpit_state::Origin::UserAction,
+    );
+    app.apply_refresh(snap(cards, empty_inbox()));
+    assert!(!app.notices.contains_key(&bg));
+    assert!(app.notices.contains_key(&user));
+}
+
+#[test]
+fn reload_refresh_clears_notices_for_lifecycle_changed_tasks() {
+    let labels = ["a", "b", "c", "d"];
+    let mk = |lc: LifecycleStatus| {
+        labels
+            .iter()
             .enumerate()
-            {
-                app.notify_task(
-                    TaskId::new(format!("task-{}", i + 1).as_str()),
-                    msg.into(),
-                    sev,
-                    super::cockpit_state::Origin::UserAction,
-                );
-            }
-            app.apply_refresh(CockpitSnapshot {
-                repos: sample_repos(),
-                cards: mk(LifecycleStatus::Reviewable),
-                inbox: empty_inbox(),
-            });
-            assert!(
-                !app.notices.contains_key(&TaskId::new("task-1"))
-                    && !app.notices.contains_key(&TaskId::new("task-2"))
-            );
-            assert!(
-                app.notices.contains_key(&TaskId::new("task-3"))
-                    && app.notices.contains_key(&TaskId::new("task-4"))
-            );
-        }
-        3 => {
-            let mut app = App::new(sample_repos(), sample_tasks(), sample_inbox());
-            app.notify_system(
-                "poll failed".into(),
-                super::Severity::Error,
-                super::cockpit_state::Origin::BackgroundEvent,
-            );
-            app.apply_refresh(CockpitSnapshot {
-                repos: sample_repos(),
-                cards: sample_tasks(),
-                inbox: sample_inbox(),
-            });
-            assert!(app.system_notice.is_none());
-        }
-        _ => {
-            let mut app = App::new(sample_repos(), sample_tasks(), sample_inbox());
-            app.notify_system(
-                "task name required".into(),
-                super::Severity::Hint,
-                super::cockpit_state::Origin::UserAction,
-            );
-            app.apply_refresh(CockpitSnapshot {
-                repos: sample_repos(),
-                cards: sample_tasks(),
-                inbox: sample_inbox(),
-            });
-            assert!(app.system_notice.is_some());
-        }
+            .map(|(i, n)| {
+                sample_card(
+                    &format!("task-{}", i + 1),
+                    &format!("web/{n}"),
+                    &n.to_uppercase(),
+                    TaskStatus::Idle,
+                    lc,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut app = App::new(sample_repos(), mk(LifecycleStatus::Active), empty_inbox());
+    for (i, (msg, sev)) in [
+        ("success", super::Severity::Success),
+        ("hint", super::Severity::Hint),
+        ("error", super::Severity::Error),
+        ("confirm", super::Severity::Confirm),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        app.notify_task(
+            TaskId::new(format!("task-{}", i + 1).as_str()),
+            msg.into(),
+            sev,
+            super::cockpit_state::Origin::UserAction,
+        );
     }
+    app.apply_refresh(CockpitSnapshot {
+        repos: sample_repos(),
+        cards: mk(LifecycleStatus::Reviewable),
+        inbox: empty_inbox(),
+    });
+    assert!(
+        !app.notices.contains_key(&TaskId::new("task-1"))
+            && !app.notices.contains_key(&TaskId::new("task-2"))
+    );
+    assert!(
+        app.notices.contains_key(&TaskId::new("task-3"))
+            && app.notices.contains_key(&TaskId::new("task-4"))
+    );
+}
+
+#[test]
+fn reload_refresh_clears_background_system_notice() {
+    let mut app = App::new(sample_repos(), sample_tasks(), sample_inbox());
+    app.notify_system(
+        "poll failed".into(),
+        super::Severity::Error,
+        super::cockpit_state::Origin::BackgroundEvent,
+    );
+    app.apply_refresh(CockpitSnapshot {
+        repos: sample_repos(),
+        cards: sample_tasks(),
+        inbox: sample_inbox(),
+    });
+    assert!(app.system_notice.is_none());
+}
+
+#[test]
+fn reload_refresh_keeps_user_system_notice() {
+    let mut app = App::new(sample_repos(), sample_tasks(), sample_inbox());
+    app.notify_system(
+        "task name required".into(),
+        super::Severity::Hint,
+        super::cockpit_state::Origin::UserAction,
+    );
+    app.apply_refresh(CockpitSnapshot {
+        repos: sample_repos(),
+        cards: sample_tasks(),
+        inbox: sample_inbox(),
+    });
+    assert!(app.system_notice.is_some());
 }
 
 #[rstest]
