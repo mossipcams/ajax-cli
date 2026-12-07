@@ -1,6 +1,7 @@
 pub mod assets;
 pub mod browser_session;
 pub(crate) mod cloudflare_access;
+pub mod health;
 pub mod http;
 pub mod program;
 pub mod sandbox_image;

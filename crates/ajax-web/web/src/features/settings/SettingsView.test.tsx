@@ -21,9 +21,38 @@ function diagnosticsReport(
   };
 }
 
+function healthStage(
+  name: api.HealthStage["name"],
+  overrides: Partial<api.HealthStage> = {},
+): api.HealthStage {
+  return {
+    name,
+    budget_ms: 5000,
+    count: 3,
+    last_ms: 1200,
+    p50_ms: 1100,
+    p95_ms: 1500,
+    failures: 0,
+    unhealthy: false,
+    reason: null,
+    worst: null,
+    ...overrides,
+  };
+}
+
+const healthyHealthStatus = {
+  report: {
+    healthy: true,
+    stages: [healthStage("create"), healthStage("agent_start"), healthStage("open")],
+    api: [] as api.HealthApiGroup[],
+  },
+  rttMs: 12,
+};
+
 beforeEach(() => {
   vi.spyOn(api, "fetchAgentAuthStatus").mockResolvedValue({ harnesses: [] });
   vi.spyOn(api, "fetchUpdateOverview").mockRejectedValue(new Error("not under test"));
+  vi.spyOn(api, "fetchHealthStatus").mockResolvedValue(healthyHealthStatus);
 });
 
 afterEach(() => {
@@ -332,5 +361,56 @@ describe("SettingsView", () => {
         screen.getByText("Declarative push is not supported in this browser."),
       ).toBeInTheDocument(),
     );
+  });
+
+  it("shows an over-budget health stage with its reason", async () => {
+    vi.spyOn(api, "fetchVersion").mockResolvedValue({
+      version: "1.0.0",
+    });
+    vi.spyOn(api, "fetchHealthStatus").mockResolvedValue({
+      report: {
+        healthy: false,
+        stages: [
+          healthStage("create", {
+            unhealthy: true,
+            last_ms: 12000,
+            reason: "web/foo took 12.0s",
+          }),
+        ],
+        api: [],
+      },
+      rttMs: 84,
+    });
+    render(<SettingsView />);
+    const row = await vi.waitFor(() => screen.getByTestId("health-stage-create"));
+    expect(row).toHaveAttribute("data-over-budget", "true");
+    expect(row).toHaveTextContent("Create task");
+    expect(row).toHaveTextContent("12.0s");
+    expect(row).toHaveTextContent("web/foo took 12.0s");
+  });
+
+  it("shows healthy health stages without an over-budget flag", async () => {
+    vi.spyOn(api, "fetchVersion").mockResolvedValue({
+      version: "1.0.0",
+    });
+    render(<SettingsView />);
+    const row = await vi.waitFor(() => screen.getByTestId("health-stage-open"));
+    expect(row).not.toHaveAttribute("data-over-budget");
+    expect(row).toHaveTextContent("Open chat");
+    expect(row).toHaveTextContent("1.2s");
+    expect(row).toHaveTextContent("5.0s");
+  });
+
+  it("shows the server round trip line", async () => {
+    vi.spyOn(api, "fetchVersion").mockResolvedValue({
+      version: "1.0.0",
+    });
+    vi.spyOn(api, "fetchHealthStatus").mockResolvedValue({
+      report: { healthy: true, stages: [], api: [] },
+      rttMs: 84,
+    });
+    render(<SettingsView />);
+    const rtt = await vi.waitFor(() => screen.getByTestId("health-rtt"));
+    expect(rtt).toHaveTextContent("Server round trip 84 ms");
   });
 });

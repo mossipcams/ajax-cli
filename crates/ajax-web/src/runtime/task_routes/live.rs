@@ -599,6 +599,7 @@ where
     let state_for_finish = state.clone();
     let error_request_id = request_id.clone();
     let task_key_for_finish = task_key.clone();
+    let started = std::time::Instant::now();
     let response = tokio::task::spawn_blocking(move || {
         let response = state.run_task_start(request, &request_id);
         state.finish_operation(Some(&request_id), &task_key, &response);
@@ -613,6 +614,12 @@ where
         state_for_finish.finish_operation(Some(&error_request_id), &task_key_for_finish, &response);
         response
     });
+    crate::adapters::health::record_stage(
+        crate::adapters::health::Stage::Create,
+        Some(&task_key_for_finish),
+        started.elapsed(),
+        response.status_code == 200,
+    );
     if warm_chat && response.status_code == 200 {
         warm_task_session(state_for_finish, task_key_for_finish);
     }
@@ -626,6 +633,7 @@ where
 {
     let directory = Arc::clone(&state.task_session_directory);
     tokio::spawn(async move {
+        let started = std::time::Instant::now();
         let prepare_handle = handle.clone();
         let plan = tokio::task::spawn_blocking(move || {
             state.prepare_task_session_attach(&prepare_handle, "auto")
@@ -635,15 +643,21 @@ where
             tracing::debug!(target: "ajax_web", %handle, "warm start: no session plan");
             return;
         };
-        match directory
+        let result = directory
             .acquire(
                 &plan.qualified_handle,
                 &plan.worktree_path,
                 &plan.model,
                 plan.agent,
             )
-            .await
-        {
+            .await;
+        crate::adapters::health::record_stage(
+            crate::adapters::health::Stage::AgentStart,
+            Some(&handle),
+            started.elapsed(),
+            result.is_ok(),
+        );
+        match result {
             Ok(()) => directory.release(&plan.qualified_handle).await,
             Err(error) => {
                 tracing::warn!(target: "ajax_web", %handle, %error, "warm start failed")

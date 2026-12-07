@@ -9,6 +9,7 @@ export const queryKeys = {
     ["task-diff", handle, source] as const,
   sessionModels: (agent: string) => ["session-models", agent] as const,
   version: () => ["version"] as const,
+  health: () => ["health"] as const,
   devDeploy: () => ["dev-deploy"] as const,
 };
 

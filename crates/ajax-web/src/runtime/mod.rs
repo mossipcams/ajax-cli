@@ -85,6 +85,7 @@ where
         .route("/v/{version}/{file}", get(axum_versioned_asset))
         .route("/icons/apple-touch-icon.png", get(axum_apple_touch_icon))
         .route("/api/health", get(axum_health))
+        .route("/api/health/status", get(axum_health_status))
         .route("/api/session", post(axum_browser_session::<C, B>))
         .route("/api/session/models", get(axum_session_models))
         .route(
@@ -154,6 +155,9 @@ where
         .layer(from_fn_with_state(
             session_state,
             require_browser_session::<C, B>,
+        ))
+        .layer(axum::middleware::from_fn(
+            crate::adapters::health::record_api_latency,
         ))
         .layer(CompressionLayer::new())
         .with_state(state)
@@ -444,6 +448,10 @@ async fn axum_apple_touch_icon(headers: HeaderMap) -> AxumResponse {
 
 async fn axum_health() -> AxumResponse {
     json_value_response(200, serde_json::json!({ "ok": true }))
+}
+
+async fn axum_health_status() -> AxumResponse {
+    json_value_response(200, crate::adapters::health::report())
 }
 
 async fn axum_session_models(uri: axum::http::Uri) -> AxumResponse {

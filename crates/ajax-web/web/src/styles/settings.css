@@ -87,6 +87,10 @@
   color: var(--ink-soft);
 }
 
+.settings-note[data-over-budget="true"] {
+  color: var(--danger);
+}
+
 .settings-note code {
   font-family: var(--mono);
   font-size: var(--text-label);

@@ -120,6 +120,16 @@ describe("buildDiagnosticsReport", () => {
     expect(report).not.toHaveProperty("terminal_surface_v2");
     expect(report).not.toHaveProperty("surface_v2_last_error");
   });
+
+  it("includes the health status check through the protected path", async () => {
+    const report = await buildDiagnosticsReport();
+    expect(report.checks.health_status).toBeDefined();
+    expect(report.checks.health_status.ok).toBe(true);
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith(
+      "/api/health/status",
+      expect.objectContaining({ headers: { "X-Requested-With": "XMLHttpRequest" } }),
+    );
+  });
 });
 
 describe("diagnostic network failures", () => {
