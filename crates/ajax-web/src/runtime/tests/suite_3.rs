@@ -597,7 +597,7 @@ async fn runtime_routes_to_vertical_slices() {
 }
 
 #[tokio::test]
-async fn cockpit_api_refreshes_before_rendering() {
+async fn cockpit_api_renders_without_refreshing() {
     let context = CommandContext::new(Config::default(), InMemoryRegistry::default());
     let (state, cookie, app) = app_with(context, TestBridge::default(), "refresh");
 
@@ -605,8 +605,8 @@ async fn cockpit_api_refreshes_before_rendering() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let bridge = &state.shared().bridge;
-    assert!(bridge.refreshed);
-    assert_eq!(bridge.refresh_tier, Some(RefreshTier::Live));
+    assert!(!bridge.refreshed);
+    assert_eq!(bridge.refresh_tier, None);
 }
 
 #[tokio::test]

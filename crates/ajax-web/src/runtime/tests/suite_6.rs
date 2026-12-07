@@ -272,3 +272,88 @@ async fn issue_1546_rollback_keeps_unrelated_task_changes() {
     assert_eq!(task.session_model(), None);
     assert_eq!(task.lifecycle_status, LifecycleStatus::Reviewable);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn axum_issue_1771_resume_skips_refresh_flight_during_slow_cockpit_refresh() {
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let (state, cookie, app) = app_with(
+        context_with_task(),
+        TestBridge {
+            refresh_entered: Some(Arc::clone(&entered)),
+            refresh_release: Some(Arc::clone(&release)),
+            ..TestBridge::default()
+        },
+        "axum-issue-1771-resume",
+    );
+
+    let refresh_state = state.clone();
+    let cockpit = tokio::spawn(async move {
+        refresh_cockpit_and_cache(&refresh_state, RefreshTier::Full, false).await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("cockpit refresh never entered the bridge");
+
+    let mutate_app = app.clone();
+    let mutate_cookie = cookie.clone();
+    let resume = tokio::spawn(async move {
+        post_json(
+            &mutate_app,
+            &mutate_cookie,
+            "/api/operations",
+            r#"{"request_id":"op-resume-1771","task_handle":"web/fix-login","action":"resume"}"#,
+        )
+        .await
+    });
+
+    let resume_outcome = tokio::time::timeout(Duration::from_secs(5), resume).await;
+    let operate_calls_before_release = state.shared().bridge.operate_calls.load(Ordering::SeqCst);
+
+    release_gate(&release);
+
+    let resume = resume_outcome
+        .expect("resume must finish while cockpit refresh is still blocked (#1771)")
+        .unwrap();
+
+    assert_eq!(
+        operate_calls_before_release, 1,
+        "resume must reach the bridge without waiting for refresh_flight (#1771)"
+    );
+    assert_eq!(resume.status(), StatusCode::OK);
+
+    let cockpit = tokio::time::timeout(Duration::from_secs(5), cockpit)
+        .await
+        .expect("cockpit refresh response timed out")
+        .unwrap();
+    assert_eq!(cockpit.status(), StatusCode::OK);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn axum_issue_1771_cockpit_get_serves_projection_without_probing() {
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let (state, cookie, app) = app_with(
+        context_with_task(),
+        blocking_refresh_bridge(Arc::clone(&entered), Arc::clone(&release)),
+        "axum-issue-1771-cockpit-get",
+    );
+
+    let cockpit =
+        tokio::time::timeout(Duration::from_secs(5), get(&app, &cookie, "/api/cockpit")).await;
+    let refresh_calls = state.shared().bridge.refresh_calls.load(Ordering::SeqCst);
+
+    release_gate(&release);
+
+    let cockpit = cockpit.expect("GET /api/cockpit must not wait on a refresh probe (#1771)");
+    assert_eq!(cockpit.status(), StatusCode::OK);
+    assert_eq!(
+        json_of(cockpit).await["cards"][0]["qualified_handle"],
+        "web/fix-login"
+    );
+    assert_eq!(
+        refresh_calls, 0,
+        "GET /api/cockpit must serve the projection; only the background tick probes (#1771)"
+    );
+}

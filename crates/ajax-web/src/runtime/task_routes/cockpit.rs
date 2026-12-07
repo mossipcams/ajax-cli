@@ -80,20 +80,7 @@ where
     if request_marks_foreground_presence(&headers) {
         state.mark_browser_cockpit_seen();
     }
-    if let Some(response) = state.cached_cockpit_response() {
-        return response.into_axum_response();
-    }
-
-    tokio::task::spawn_blocking(move || match state.refresh_flight.try_lock() {
-        Ok(_flight) => refresh_cockpit_and_cache_locked(&state, RefreshTier::Live, false),
-        Err(_) => current_projection_response(&state),
-    })
-    .await
-    .unwrap_or_else(|error| {
-        web_error_response(WebError::CommandFailed(format!(
-            "cockpit refresh worker failed: {error}"
-        )))
-    })
+    current_projection_response(&state)
 }
 
 /// The current shared projection, served without running or applying a refresh.
@@ -136,7 +123,7 @@ where
 /// Operations hold `refresh_flight` before the lane, so no operation can hold
 /// the lane while this refresh is in flight; only brief session writes can, and
 /// a probe whose base revision moved because of one is discarded and redone by
-/// the next poll.
+/// the next tick.
 fn refresh_cockpit_and_cache_locked<C, B>(
     state: &WebAppState<C, B>,
     tier: RefreshTier,

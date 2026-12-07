@@ -819,8 +819,9 @@ where
             response
         })
     } else {
+        let skip_refresh_flight = action == "resume";
         tokio::task::spawn_blocking(move || {
-            let _flight = state.refresh_flight.blocking_lock();
+            let _flight = (!skip_refresh_flight).then(|| state.refresh_flight.blocking_lock());
             let _lane = state.control_lane.blocking_lock();
             let response = state.run_optimistic(
                 request_id.as_deref(),

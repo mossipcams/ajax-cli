@@ -1116,9 +1116,9 @@ current build when that happens. The bare `/app.js`, `/app.css`,
 same-origin client for the host-native backend.
 
 Web Cockpit syncs server-authoritative Cockpit projections, not browser-owned
-task records. `GET /api/cockpit` returns the latest backend projection, but it
-may reuse a short-lived in-memory projection cache and single-flight concurrent
-refreshes before re-rendering. Mutable operations return typed operation
+task records. `GET /api/cockpit` serves the current in-memory backend
+projection (with the live chat overlay applied) and never runs a refresh probe;
+only the background tick probes (#1771). Mutable operations return typed operation
 outcomes, invalidate the cached projection, and either include or cause a
 refresh of the latest Cockpit projection. The browser may keep transient UI
 state such as "sending" or "failed," but it must not persist pending task
@@ -1493,19 +1493,19 @@ the crate:
   asset embedding, filesystem persistence, network clients, and browser
   serialization formats.
 - `ajax-web::runtime` composes slices and adapters into the Web Cockpit server.
-  When at least one push subscription is stored and the operator is not in the
-  foreground Cockpit, it also runs a background tick that reuses the
-  `/api/cockpit` refresh path (same single-flight lock, cache TTL, and
-  revision-checked commit) so attention push fires without a browser poll; the
-  interval is 30 seconds. The tick skips while foreground presence is warm
-  (45s `BROWSER_CONNECTED_TTL`). Cockpit data polls always run at the same speed; only a poll that
-  carries `X-Ajax-Foreground: 1` (SPA sets this when
+  It runs a background tick every 30 seconds, regardless of foreground
+  presence (#1048), that is the only refresh prober: it runs
+  `RefreshTier::Full` under the single-flight `refresh_flight` lock with a
+  revision-checked commit and fills the projection cache. Browser
+  `/api/cockpit` polls only read the projection the tick (or an operation)
+  last committed, so git, CI, and agent status reach the browser within one
+  tick (#1771). The tick delivers attention push only when at least one push
+  subscription is stored and foreground presence is cold (45s
+  `BROWSER_CONNECTED_TTL`). Cockpit data polls always run at the same speed;
+  only a poll that carries `X-Ajax-Foreground: 1` (SPA sets this when
   `document.visibilityState === "visible"`) refreshes that TTL. Background /
-  Simulator / hidden-tab polls refresh projection only and do not suppress
-  push. Terminal WebSocket attach, operate/action, and terminal keystrokes
-  still count as active use. Browser `/api/cockpit` refreshes pass
-  `deliver_notifications=false` (UI update only). When the tick runs it
-  refreshes at `RefreshTier::Full` and delivers attention push.
+  Simulator / hidden-tab polls do not suppress push. Terminal WebSocket
+  attach, operate/action, and terminal keystrokes still count as active use.
 - `ajax-web::slices::actions` owns the shared browser action capability
   vocabulary used by both `cockpit` and `operate` without cross-slice imports.
 
@@ -1767,11 +1767,14 @@ Runtime coordination contract (implemented):
 - Lock order is `refresh_flight` then `control_lane`, everywhere. Non-chat
   actions, task start, and harness swap take `refresh_flight` before the lane, so
   they still wait for an in-flight refresh (#555 action contract: the refresh
-  result is committed, not discarded). Chat-task remediation (Fix CI, Resolve
-  conflicts) takes neither: it copies the registry under a brief shared-state
-  lock and delivers the brief outside the control lane on a spawned task, so the
-  operation finishes even if the client disconnects. Session-path writers (activity reports, session
-  model persist, attach) take only the lane and never wait on refresh probes.
+  result is committed, not discarded). Web resume (`OpenMode::NoAttach`, runs no
+  external commands, only `mark_task_opened`) takes only `control_lane` and does
+  not wait for an in-flight refresh (#1771). Chat-task remediation (Fix CI,
+  Resolve conflicts) takes neither: it copies the registry under a brief
+  shared-state lock and delivers the brief outside the control lane on a spawned
+  task, so the operation finishes even if the client disconnects. Session-path
+  writers (activity reports, session model persist, attach) take only the lane
+  and never wait on refresh probes.
 - Shared `std::sync::Mutex` guards are held only to clone or replace
   in-memory state, never across commands, persistence, probes, or `.await`.
 - The CLI bridge and SQLite optimistic revision/merge remain the cross-process
@@ -1782,13 +1785,12 @@ Runtime coordination contract (implemented):
   measurement justifies it.
 - Lightweight health/static/detail reads and PTY work remain outside the
   control lane after short snapshot reads.
-- Cockpit reads serve the current server-owned projection from shared state
-  while a refresh is in flight (`refresh_flight` is held); they do not cache that
-  fallback response. Later polls use the normal refresh path when the flight is
-  free or the cache TTL expires.
+- Cockpit reads serve the current server-owned projection from shared state and
+  take neither `refresh_flight` nor `control_lane`, so they never wait on a
+  probe (#1771).
 - The apply step holds `control_lane` briefly with a blocking lock. A refresh
   whose base revision moved before apply (a brief session write) is discarded
-  and redone by the next poll. Its probe result is never persisted, delivered,
+  and redone by the next tick. Its probe result is never persisted, delivered,
   or swapped in.
 - Session activity reports from chat session actors try the control lane
   without waiting. When the lane is busy the report is deferred to a FIFO
