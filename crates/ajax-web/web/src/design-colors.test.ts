@@ -5,8 +5,7 @@ import { fileURLToPath } from "node:url";
 import { readOrderedStylesSource } from "@/shared/lib/styleSources";
 
 const webSrcRoot = dirname(fileURLToPath(import.meta.url));
-const repoRoot = join(webSrcRoot, "../../../..");
-const designMd = readFileSync(join(repoRoot, "DESIGN.md"), "utf8");
+const designMd = readFileSync(join(webSrcRoot, "../../../..", "DESIGN.md"), "utf8");
 const stylesCss = readOrderedStylesSource(webSrcRoot);
 
 function designColors(): Record<string, string> {
@@ -44,7 +43,6 @@ describe("DESIGN.md color lock", () => {
   it("exposes every DESIGN.md color as a :root custom property with the same hex", () => {
     const design = designColors();
     const css = rootCustomProps(stylesCss);
-
     expect(Object.keys(design).length).toBeGreaterThanOrEqual(18);
     for (const [name, hex] of Object.entries(design)) {
       expect(css[name], `--${name} missing or drifted`).toBe(hex);
@@ -69,8 +67,7 @@ describe("DESIGN.md color lock", () => {
     );
     const tinted = [...charcoal.map((name) => css[name]), ...backgrounds].filter((hex) => {
       const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-      const spread = Math.max(r, g, b) - Math.min(r, g, b);
-      return spread > 0 && spread <= 6;
+      return Math.max(r, g, b) - Math.min(r, g, b) > 0 && Math.max(r, g, b) - Math.min(r, g, b) <= 6;
     });
     expect(tinted, "tinted grays").toEqual([]);
   });
@@ -78,9 +75,7 @@ describe("DESIGN.md color lock", () => {
 
 describe("Tailwind contract", () => {
   it("imports only Tailwind utilities (preflight and theme off)", () => {
-    expect(stylesCss).toMatch(
-      /@import\s+"tailwindcss\/utilities"(?:\s+layer\([^)]*\))?\s*;/,
-    );
+    expect(stylesCss).toMatch(/@import\s+"tailwindcss\/utilities"(?:\s+layer\([^)]*\))?\s*;/);
     expect(stylesCss).not.toMatch(/@import\s+"tailwindcss"\s*;/);
     expect(stylesCss).not.toMatch(/tailwindcss\/preflight/);
     expect(stylesCss).not.toMatch(/tailwindcss\/theme/);
@@ -94,25 +89,21 @@ describe("Tailwind contract", () => {
     const decls = inner.match(/--color-[a-z0-9-]+\s*:\s*[^;\n]+;/g) ?? [];
     expect(decls.length).toBeGreaterThanOrEqual(6);
     for (const decl of decls) {
-      expect(decl.trim()).toMatch(
-        /^--color-[a-z0-9-]+\s*:\s*var\(--[a-z0-9-]+\)\s*;$/,
-      );
+      expect(decl.trim()).toMatch(/^--color-[a-z0-9-]+\s*:\s*var\(--[a-z0-9-]+\)\s*;$/);
     }
   });
 
-  it("maps the locked role tokens onto existing custom properties", () => {
+  it.each([
+    ["color-paper", "paper"],
+    ["color-ink", "ink"],
+    ["color-accent", "accent"],
+    ["color-warn", "warn"],
+    ["color-danger", "danger"],
+    ["color-ok", "ok"],
+  ] as const)("maps --%s onto var(--%s)", (name, ref) => {
     const block = stylesCss.match(/@theme\s+inline\s*\{([\s\S]*?)\n\}/)![1];
-    const required: Array<[string, string]> = [
-      ["color-paper", "paper"],
-      ["color-ink", "ink"],
-      ["color-accent", "accent"],
-      ["color-warn", "warn"],
-      ["color-danger", "danger"],
-      ["color-ok", "ok"],
-    ];
-    for (const [name, ref] of required) {
-      const re = new RegExp(`--${name}\\s*:\\s*var\\(--${ref}\\)\\s*;`);
-      expect(block, `--color-${name} → var(--${ref}) missing`).toMatch(re);
-    }
+    expect(block, `--color-${name} → var(--${ref}) missing`).toMatch(
+      new RegExp(`--${name}\\s*:\\s*var\\(--${ref}\\)\\s*;`),
+    );
   });
 });
