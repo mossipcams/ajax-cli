@@ -525,3 +525,59 @@ fn healthy_heartbeat_retries_an_incomplete_startup_sweep_issue_1326() {
     child.wait().expect("wait on sleep helper");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn ensure_entry_for_acquire_keeps_worker_free_while_owner_claim_blocks_issue_1787() {
+    use super::TaskSessionDirectory;
+    use ajax_core::registry::SqliteRegistryStore;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = test_support::scratch_dir("issue-1787");
+    let db_path = dir.join("ajax.db");
+    let store = SqliteRegistryStore::new(&db_path);
+    store.load_tasks_only().expect("initialize registry schema");
+
+    let (lock_ready_tx, lock_ready_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let db_for_lock = db_path.clone();
+    let lock_holder = std::thread::spawn(move || {
+        let connection = rusqlite::Connection::open(&db_for_lock).expect("open db for lock");
+        connection
+            .execute_batch("BEGIN IMMEDIATE")
+            .expect("begin immediate");
+        let _ = lock_ready_tx.send(());
+        let _ = release_rx.recv_timeout(Duration::from_millis(1_500));
+    });
+
+    lock_ready_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("lock holder ready");
+
+    let directory = TaskSessionDirectory::new(SessionStorage::under(dir.clone()));
+    let handle = "web/issue-1787".to_string();
+    let acquire = tokio::spawn(async move { directory.ensure_entry_for_acquire(&handle).await });
+
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        !acquire.is_finished(),
+        "ensure_entry_for_acquire must still be waiting on the write lock"
+    );
+
+    let (progress_tx, progress_rx) = mpsc::channel();
+    tokio::spawn(async move {
+        let _ = progress_tx.send(());
+    });
+    let progressed = progress_rx.recv_timeout(Duration::from_millis(300)).is_ok();
+
+    drop(release_tx);
+    let _ = lock_holder.join();
+    let _ = acquire.await;
+
+    let _ = std::fs::remove_dir_all(dir);
+
+    assert!(
+        progressed,
+        "ensure_entry_for_acquire must not block the tokio worker while owner claim waits on SQLite"
+    );
+}
