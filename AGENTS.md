@@ -56,10 +56,6 @@ When RTK and its guidance are available through the repository, active harness,
 or local environment, read that guidance and use RTK for the shell commands it
 covers. Do not assume a Codex-only location or invent missing RTK behavior.
 
-RTK must not be required for CI, remote agents, or environments where it is
-unavailable. No local-machine-only file may be required for repository
-correctness or remote execution.
-
 ## Ajax ownership boundaries
 
 - Core owns task truth.
@@ -94,7 +90,7 @@ If a change blurs these boundaries, treat it as an architecture change.
   task requires them.
 - Update the owning documentation when behavior, commands, architecture, or
   workflows change.
-- Never leave comments, notes, or todos.
+- Never leave comments or notes.
 
 A confirmed Ajax product defect must have an existing or newly opened
 GitHub issue on `mossipcams/ajax-cli` and a focused regression test that would have
@@ -190,9 +186,6 @@ derives a CI-valid title from `type/scope/description` branch names, creates or
 reopens the PR, strips Cursor footer / co-author lines from the body, and
 prints the URL; the orchestrator reports that URL after reviewing the delta.
 After an explicit bypass, the active agent follows that same PR path in-process.
-
-Delegates must not merge, rebase, force-push, or switch branches unless the user
-explicitly authorizes that behavior.
 
 Harness-specific workflows are optional. They cannot override repository
 requirements or become dependencies for other harnesses. Detailed routing,

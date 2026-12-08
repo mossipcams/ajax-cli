@@ -1,11 +1,11 @@
 use super::tests::{
     app_with, blocking_notification_bridge, blocking_refresh_bridge, browser_session_cookie,
-    context_with_task, get, json_of, post_json, release_gate, scratch_dir,
-    unsaved_notification_bridge, OkRunner, TestBridge,
+    context_with_task, json_of, post_json, release_gate, scratch_dir, unsaved_notification_bridge,
+    OkRunner, TestBridge,
 };
 use crate::adapters::web_session_acp::{set_test_acp_command, with_test_handshake_timeout};
 use crate::runtime::ActionFailure;
-use crate::runtime::RuntimeBridge;
+use crate::runtime::{RuntimeBridge, WebAppState};
 use crate::slices::operate::{OperateOutcome, OperateRequest, StartTaskRequest};
 use crate::WebError;
 use ajax_core::{
@@ -13,6 +13,7 @@ use ajax_core::{
     commands::{CommandContext, CommandError},
     models::{LifecycleStatus, TaskId},
     registry::{InMemoryRegistry, Registry as _, RegistryEventKind},
+    runtime_refresh::RefreshTier,
 };
 use axum::http::StatusCode;
 use std::{
@@ -31,18 +32,21 @@ fn probe_gate() -> ProbeGate {
     )
 }
 
-/// Starts a GET /api/cockpit whose refresh probe blocks in the bridge, and waits
+/// Starts a background-tick refresh whose probe blocks in the bridge, and waits
 /// until it has entered. The probe holds `refresh_flight` but must not hold the
 /// control lane.
-async fn start_blocked_refresh(
-    app: &axum::Router,
-    cookie: &str,
+async fn start_blocked_refresh<C, B>(
+    state: &WebAppState<C, B>,
     entered: &Notify,
-) -> tokio::task::JoinHandle<axum::response::Response> {
-    let refresh_app = app.clone();
-    let refresh_cookie = cookie.to_string();
-    let refresh =
-        tokio::spawn(async move { get(&refresh_app, &refresh_cookie, "/api/cockpit").await });
+) -> tokio::task::JoinHandle<axum::response::Response>
+where
+    C: CommandRunner + Clone + Send + 'static,
+    B: RuntimeBridge<C> + Clone + Send + 'static,
+{
+    let refresh_state = state.clone();
+    let refresh = tokio::spawn(async move {
+        super::refresh_cockpit_and_cache(&refresh_state, RefreshTier::Full, false).await
+    });
     tokio::time::timeout(Duration::from_secs(5), entered.notified())
         .await
         .expect("cockpit refresh never entered the bridge");
@@ -52,12 +56,12 @@ async fn start_blocked_refresh(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cockpit_probe_runs_without_holding_control_lane() {
     let (entered, release) = probe_gate();
-    let (state, cookie, app) = app_with(
+    let (state, _cookie, _app) = app_with(
         context_with_task(),
         blocking_refresh_bridge(Arc::clone(&entered), Arc::clone(&release)),
         "refresh-lane-a",
     );
-    let refresh = start_blocked_refresh(&app, &cookie, &entered).await;
+    let refresh = start_blocked_refresh(&state, &entered).await;
 
     let lane_free = state.control_lane.try_lock().is_ok();
     release_gate(&release);
@@ -92,12 +96,12 @@ async fn session_activity_report_succeeds_while_probe_runs() {
     task.set_skip_interactive_agent(true);
     let context = crate::test_support::context_with_tasks(&["web"], vec![task]);
     let (entered, release) = probe_gate();
-    let (state, cookie, app) = app_with(
+    let (state, _cookie, _app) = app_with(
         context,
         blocking_refresh_bridge(Arc::clone(&entered), Arc::clone(&release)),
         "refresh-lane-b",
     );
-    let refresh = start_blocked_refresh(&app, &cookie, &entered).await;
+    let refresh = start_blocked_refresh(&state, &entered).await;
 
     let report_state = state.clone();
     let report = tokio::time::timeout(
@@ -129,12 +133,12 @@ async fn session_model_persist_completes_while_probe_runs() {
     task.set_skip_interactive_agent(true);
     let context = crate::test_support::context_with_tasks(&["web"], vec![task]);
     let (entered, release) = probe_gate();
-    let (state, cookie, app) = app_with(
+    let (state, _cookie, _app) = app_with(
         context,
         blocking_refresh_bridge(Arc::clone(&entered), Arc::clone(&release)),
         "refresh-lane-c",
     );
-    let refresh = start_blocked_refresh(&app, &cookie, &entered).await;
+    let refresh = start_blocked_refresh(&state, &entered).await;
 
     let persist_state = state.clone();
     let persist = tokio::time::timeout(
@@ -180,15 +184,15 @@ async fn agent_notification_delivery_runs_without_control_lane() {
     let (entered, release) = probe_gate();
     let context =
         crate::test_support::context_with_tasks(&["web"], vec![task_with_pending_ci_failure()]);
-    let (state, cookie, app) = app_with(
+    let (state, _cookie, _app) = app_with(
         context,
         blocking_notification_bridge(Arc::clone(&entered), Arc::clone(&release)),
         "notification-lane-a",
     );
-    let refresh_app = app.clone();
-    let refresh_cookie = cookie.clone();
-    let refresh =
-        tokio::spawn(async move { get(&refresh_app, &refresh_cookie, "/api/cockpit").await });
+    let refresh_state = state.clone();
+    let refresh = tokio::spawn(async move {
+        super::refresh_cockpit_and_cache(&refresh_state, RefreshTier::Full, false).await
+    });
     tokio::time::timeout(Duration::from_secs(5), entered.notified())
         .await
         .expect("agent notification delivery never started");
@@ -227,16 +231,16 @@ async fn delivered_agent_notification_is_not_redelivered_after_cache_expiry() {
     release_gate(&release);
     let context =
         crate::test_support::context_with_tasks(&["web"], vec![task_with_pending_ci_failure()]);
-    let (state, cookie, app) = app_with(
+    let (state, _cookie, _app) = app_with(
         context,
         blocking_notification_bridge(entered, release),
         "notification-lane-b",
     );
 
-    let first = get(&app, &cookie, "/api/cockpit").await;
+    let first = super::refresh_cockpit_and_cache(&state, RefreshTier::Full, false).await;
     assert_eq!(first.status(), StatusCode::OK);
     state.shared().cockpit_cache = None;
-    let second = get(&app, &cookie, "/api/cockpit").await;
+    let second = super::refresh_cockpit_and_cache(&state, RefreshTier::Full, false).await;
 
     assert_eq!(second.status(), StatusCode::OK);
     assert_eq!(
@@ -258,16 +262,16 @@ async fn unsaved_notification_delivery_is_not_redelivered_on_next_refresh() {
     release_gate(&release);
     let context =
         crate::test_support::context_with_tasks(&["web"], vec![task_with_pending_ci_failure()]);
-    let (state, cookie, app) = app_with(
+    let (state, _cookie, _app) = app_with(
         context,
         unsaved_notification_bridge(entered, release),
         "notification-lane-unsaved",
     );
 
-    let first = get(&app, &cookie, "/api/cockpit").await;
+    let first = super::refresh_cockpit_and_cache(&state, RefreshTier::Full, false).await;
     assert_eq!(first.status(), StatusCode::OK);
     state.shared().cockpit_cache = None;
-    let second = get(&app, &cookie, "/api/cockpit").await;
+    let second = super::refresh_cockpit_and_cache(&state, RefreshTier::Full, false).await;
 
     assert_eq!(second.status(), StatusCode::OK);
     let guard = state.shared();

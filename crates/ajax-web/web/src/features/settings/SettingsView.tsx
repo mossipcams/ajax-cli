@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useHealthQuery } from "@/shared/hooks/useHealthQuery";
 import { useVersionQuery } from "@/shared/hooks/useVersionQuery";
 import {
   buildDiagnosticsReport,
@@ -31,6 +32,16 @@ interface Props {
   onBack?: () => void;
 }
 
+const HEALTH_STAGE_LABELS = {
+  create: "Create task",
+  agent_start: "Agent start",
+  open: "Open chat",
+} as const;
+
+function formatSeconds(ms: number | null): string {
+  return ms == null ? "—" : `${(ms / 1000).toFixed(1)}s`;
+}
+
 export default function SettingsView({
   detailHandle = null,
   onResult,
@@ -49,6 +60,7 @@ export default function SettingsView({
   const diagnosticsLatchRef = useRef(false);
   const restartConfirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { data: versionInfo } = useVersionQuery();
+  const { data: healthData, isError: healthFailed } = useHealthQuery();
 
   async function refreshPushSubscriptionStatus() {
     setPushSubscriptionStatus(await getPushSubscriptionStatus());
@@ -161,6 +173,33 @@ export default function SettingsView({
           Back
         </Button>
         <h2 id="settings-heading">Settings</h2>
+      </div>
+
+      <div className="settings-section" data-testid="health-settings">
+        <h3>Health</h3>
+        {healthData ? (
+          <>
+            {healthData.report.stages.map((stage) => (
+              <p
+                key={stage.name}
+                className="settings-note"
+                data-testid={`health-stage-${stage.name}`}
+                data-over-budget={stage.unhealthy ? "true" : undefined}
+              >
+                {HEALTH_STAGE_LABELS[stage.name]} — last {formatSeconds(stage.last_ms)}, p95{" "}
+                {formatSeconds(stage.p95_ms)}, budget {formatSeconds(stage.budget_ms)}
+                {stage.reason ? ` — ${stage.reason}` : ""}
+              </p>
+            ))}
+            <p className="settings-note" data-testid="health-rtt">
+              Server round trip {healthData.rttMs} ms
+            </p>
+          </>
+        ) : healthFailed ? (
+          <p className="settings-note">Health unavailable</p>
+        ) : (
+          <p className="settings-note">Checking…</p>
+        )}
       </div>
 
       <AgentSignIn />

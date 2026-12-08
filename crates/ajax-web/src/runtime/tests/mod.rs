@@ -64,6 +64,7 @@ pub(super) struct TestBridge {
     persist_result: Result<(), crate::WebError>,
     persisted_snapshot: Arc<Mutex<Option<CommandContext<InMemoryRegistry>>>>,
     acknowledge_probe: AcknowledgeProbe,
+    persist_probe: AcknowledgeProbe,
     drop_task_on_refresh: Option<String>,
     pub(super) notification_calls: Arc<AtomicUsize>,
     notification_entered: Option<Arc<Notify>>,
@@ -114,6 +115,7 @@ impl Default for TestBridge {
             persist_result: Ok(()),
             persisted_snapshot: Arc::new(Mutex::new(None)),
             acknowledge_probe: Arc::new(Mutex::new(None)),
+            persist_probe: Arc::new(Mutex::new(None)),
             drop_task_on_refresh: None,
             notification_calls: Arc::new(AtomicUsize::new(0)),
             notification_entered: None,
@@ -341,6 +343,9 @@ impl<R: CommandRunner> RuntimeBridge<R> for TestBridge {
         &mut self,
         context: &mut CommandContext<InMemoryRegistry>,
     ) -> Result<(), crate::WebError> {
+        if let Some(probe) = self.persist_probe.lock().unwrap().as_ref() {
+            probe();
+        }
         self.persist_result.clone()?;
         *self
             .persisted_snapshot

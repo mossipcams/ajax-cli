@@ -354,14 +354,17 @@ impl TaskSessionState {
             .iter()
             .filter_map(|&c| self.log.marker_for(c).map(|m| (c, m)))
             .collect();
-        if let Err(error) = web_session_store::try_append_events_with_rewrites(
-            &self.storage.registry_store(),
-            &self.storage.state_dir,
-            &self.qualified_handle,
-            agent_client_name(self.agent),
-            &filtered,
-            &rewrites,
-        ) {
+        let appended = super::task_session_commit::off_worker(|| {
+            web_session_store::try_append_events_with_rewrites(
+                &self.storage.registry_store(),
+                &self.storage.state_dir,
+                &self.qualified_handle,
+                agent_client_name(self.agent),
+                &filtered,
+                &rewrites,
+            )
+        });
+        if let Err(error) = appended {
             self.unpersisted = filtered;
             self.backlog_retry
                 .record_failure_if_unscheduled(Instant::now());

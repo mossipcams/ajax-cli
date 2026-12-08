@@ -1116,9 +1116,9 @@ current build when that happens. The bare `/app.js`, `/app.css`,
 same-origin client for the host-native backend.
 
 Web Cockpit syncs server-authoritative Cockpit projections, not browser-owned
-task records. `GET /api/cockpit` returns the latest backend projection, but it
-may reuse a short-lived in-memory projection cache and single-flight concurrent
-refreshes before re-rendering. Mutable operations return typed operation
+task records. `GET /api/cockpit` serves the current in-memory backend
+projection (with the live chat overlay applied) and never runs a refresh probe;
+only the background tick probes (#1771). Mutable operations return typed operation
 outcomes, invalidate the cached projection, and either include or cause a
 refresh of the latest Cockpit projection. The browser may keep transient UI
 state such as "sending" or "failed," but it must not persist pending task
@@ -1256,6 +1256,64 @@ Operator flow:
 
 Restart-script resolution order: the selected worktree's
 `scripts/dev-web-restart.sh`, then `AJAX_WEB_RESTART_SCRIPT`.
+
+### Task latency health
+
+The Cockpit measures task latency in four stages and keeps a small in-memory
+ring of recent samples so the browser can show whether task starts are slow.
+The store and reporting live in `crates/ajax-web/src/adapters/health.rs`.
+
+- **create.** Wall time of handling `POST /api/tasks`, recorded in
+  `runtime/task_routes/live.rs` after the start response is built.
+- **agent_start.** Warm-start task session: session plan prepare plus agent
+  acquire, recorded in `warm_task_session` when the acquire completes.
+- **open.** Chat socket connect through task-session acquire, recorded once
+  per connection in `slices/web_session/ws_bridge.rs`, so every reconnect is
+  measured.
+- **api.** Per-route-group latency middleware (`record_api_latency`) over
+  every `/api` route except `/api/health*`. Groups are keyed as
+  `<METHOD> /api/<first segment>`, with a ` ws` suffix for WebSocket
+  upgrades.
+
+Budgets (constants in `health.rs`):
+
+| Stage | Budget |
+| --- | --- |
+| create | 10 s |
+| agent_start | 15 s |
+| open | 3 s |
+| api (p95) | 2 s |
+
+The store is in-memory only: the last 50 samples per stage and the last 500
+API samples, all lost on restart. Each stage sample also logs one
+`ajax_web::health` line to `ajax.log`; API requests over budget log a warn on
+the same target.
+
+`GET /api/health/status` (browser-session protected) returns the report:
+`healthy`, per-stage stats (count, last/p50/p95 ms, failures, worst sample,
+reason), and per-group API stats (count, p50/p95 ms, 5xx errors). A stage is
+unhealthy when any failed or over-budget sample sits in the last 30 minutes;
+an API group is unhealthy when it has at least 5 samples in the last 5 minutes
+whose p95 is over the 2 s budget, or at least 3 5xx responses in that window.
+`healthy` is false while any stage or group is unhealthy and clears on its own
+as samples age out of the windows.
+
+`GET /api/health` stays the static public reachability probe (`{ ok: true }`)
+used by `ajax self-update`; it is unchanged and excluded from latency
+measurement.
+
+Browser surfaces:
+
+- The Settings **Health** section lists each stage with its last time, p95,
+  budget, and unhealthy reason, plus the browser round trip to
+  `/api/health/status` in milliseconds.
+- The header Settings button shows a red dot while the report is unhealthy.
+- The copied diagnostics report includes a `health_status` check.
+- The browser refetches every 60 s, and the refetch pauses while the tab is
+  hidden.
+
+Non-goals: no persistence beyond the `ajax.log` lines, no push alerts, and no
+configurable budgets.
 
 ### PostHog Cloud telemetry
 
@@ -1493,19 +1551,19 @@ the crate:
   asset embedding, filesystem persistence, network clients, and browser
   serialization formats.
 - `ajax-web::runtime` composes slices and adapters into the Web Cockpit server.
-  When at least one push subscription is stored and the operator is not in the
-  foreground Cockpit, it also runs a background tick that reuses the
-  `/api/cockpit` refresh path (same single-flight lock, cache TTL, and
-  revision-checked commit) so attention push fires without a browser poll; the
-  interval is 30 seconds. The tick skips while foreground presence is warm
-  (45s `BROWSER_CONNECTED_TTL`). Cockpit data polls always run at the same speed; only a poll that
-  carries `X-Ajax-Foreground: 1` (SPA sets this when
+  It runs a background tick every 30 seconds, regardless of foreground
+  presence (#1048), that is the only refresh prober: it runs
+  `RefreshTier::Full` under the single-flight `refresh_flight` lock with a
+  revision-checked commit and fills the projection cache. Browser
+  `/api/cockpit` polls only read the projection the tick (or an operation)
+  last committed, so git, CI, and agent status reach the browser within one
+  tick (#1771). The tick delivers attention push only when at least one push
+  subscription is stored and foreground presence is cold (45s
+  `BROWSER_CONNECTED_TTL`). Cockpit data polls always run at the same speed;
+  only a poll that carries `X-Ajax-Foreground: 1` (SPA sets this when
   `document.visibilityState === "visible"`) refreshes that TTL. Background /
-  Simulator / hidden-tab polls refresh projection only and do not suppress
-  push. Terminal WebSocket attach, operate/action, and terminal keystrokes
-  still count as active use. Browser `/api/cockpit` refreshes pass
-  `deliver_notifications=false` (UI update only). When the tick runs it
-  refreshes at `RefreshTier::Full` and delivers attention push.
+  Simulator / hidden-tab polls do not suppress push. Terminal WebSocket
+  attach, operate/action, and terminal keystrokes still count as active use.
 - `ajax-web::slices::actions` owns the shared browser action capability
   vocabulary used by both `cockpit` and `operate` without cross-slice imports.
 
@@ -1767,11 +1825,14 @@ Runtime coordination contract (implemented):
 - Lock order is `refresh_flight` then `control_lane`, everywhere. Non-chat
   actions, task start, and harness swap take `refresh_flight` before the lane, so
   they still wait for an in-flight refresh (#555 action contract: the refresh
-  result is committed, not discarded). Chat-task remediation (Fix CI, Resolve
-  conflicts) takes neither: it copies the registry under a brief shared-state
-  lock and delivers the brief outside the control lane on a spawned task, so the
-  operation finishes even if the client disconnects. Session-path writers (activity reports, session
-  model persist, attach) take only the lane and never wait on refresh probes.
+  result is committed, not discarded). Web resume (`OpenMode::NoAttach`, runs no
+  external commands, only `mark_task_opened`) takes only `control_lane` and does
+  not wait for an in-flight refresh (#1771). Chat-task remediation (Fix CI,
+  Resolve conflicts) takes neither: it copies the registry under a brief
+  shared-state lock and delivers the brief outside the control lane on a spawned
+  task, so the operation finishes even if the client disconnects. Session-path
+  writers (activity reports, session model persist, attach) take only the lane
+  and never wait on refresh probes.
 - Shared `std::sync::Mutex` guards are held only to clone or replace
   in-memory state, never across commands, persistence, probes, or `.await`.
 - The CLI bridge and SQLite optimistic revision/merge remain the cross-process
@@ -1782,13 +1843,12 @@ Runtime coordination contract (implemented):
   measurement justifies it.
 - Lightweight health/static/detail reads and PTY work remain outside the
   control lane after short snapshot reads.
-- Cockpit reads serve the current server-owned projection from shared state
-  while a refresh is in flight (`refresh_flight` is held); they do not cache that
-  fallback response. Later polls use the normal refresh path when the flight is
-  free or the cache TTL expires.
+- Cockpit reads serve the current server-owned projection from shared state and
+  take neither `refresh_flight` nor `control_lane`, so they never wait on a
+  probe (#1771).
 - The apply step holds `control_lane` briefly with a blocking lock. A refresh
   whose base revision moved before apply (a brief session write) is discarded
-  and redone by the next poll. Its probe result is never persisted, delivered,
+  and redone by the next tick. Its probe result is never persisted, delivered,
   or swapped in.
 - Session activity reports from chat session actors try the control lane
   without waiting. When the lane is busy the report is deferred to a FIFO

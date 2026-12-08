@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { parse } from "yaml";
@@ -36,6 +36,8 @@ const RETIRED_JOB_IDS = [
   "web",
 ];
 
+const RTK_OR_USERS_PATH = /\brtk\b|\/Users\//;
+
 export function verifyWorkflows(root) {
   const problems = [];
   const fail = (message) => problems.push(message);
@@ -68,7 +70,31 @@ export function verifyWorkflows(root) {
     fail("exploratory-testing.yml must exist.");
   }
 
+  verifyNoRtkOrLocalPaths(root, fail);
+
   return problems;
+}
+
+function verifyNoRtkOrLocalPaths(root, fail) {
+  const workflowsDir = join(root, ".github", "workflows");
+  for (const name of readdirSync(workflowsDir)) {
+    if (!/\.ya?ml$/i.test(name)) {
+      continue;
+    }
+    const text = readFileSync(join(workflowsDir, name), "utf8");
+    if (RTK_OR_USERS_PATH.test(text)) {
+      fail(`${name}: CI must not depend on RTK or local /Users/ paths.`);
+    }
+  }
+
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  for (const [scriptName, scriptValue] of Object.entries(pkg.scripts ?? {})) {
+    if (RTK_OR_USERS_PATH.test(String(scriptValue))) {
+      fail(
+        `package.json scripts.${scriptName}: CI must not depend on RTK or local /Users/ paths.`,
+      );
+    }
+  }
 }
 
 function verifyExploratory(workflow, fail) {

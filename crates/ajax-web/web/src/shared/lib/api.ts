@@ -317,6 +317,47 @@ export async function fetchVersion(): Promise<VersionResponse> {
   return value as VersionResponse;
 }
 
+interface HealthWorst {
+  handle: string | null;
+  ms: number;
+  ok: boolean;
+  at_unix_ms: number;
+}
+
+export interface HealthStage {
+  name: "create" | "agent_start" | "open";
+  budget_ms: number;
+  count: number;
+  last_ms: number | null;
+  p50_ms: number | null;
+  p95_ms: number | null;
+  failures: number;
+  unhealthy: boolean;
+  reason: string | null;
+  worst: HealthWorst | null;
+}
+
+export interface HealthApiGroup {
+  group: string;
+  count: number;
+  p50_ms: number;
+  p95_ms: number;
+  errors: number;
+  unhealthy: boolean;
+}
+
+interface HealthStatus {
+  healthy: boolean;
+  stages: HealthStage[];
+  api: HealthApiGroup[];
+}
+
+export async function fetchHealthStatus(): Promise<{ report: HealthStatus; rttMs: number }> {
+  const startedAt = performance.now();
+  const value = await getJson("/api/health/status");
+  return { report: value as HealthStatus, rttMs: Math.round(performance.now() - startedAt) };
+}
+
 export async function fetchPushVapidPublicKey(): Promise<PushVapidResponse> {
   const value = await getJson("/api/push/vapid");
   if (

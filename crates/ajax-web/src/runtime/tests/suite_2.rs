@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn axum_cockpit_serves_cached_projection_within_refresh_ttl() {
+async fn axum_cockpit_polls_serve_projection_without_refreshing() {
     let (state, cookie, app) = app_with(
         context_with_task(),
         TestBridge::default(),
@@ -15,7 +15,7 @@ async fn axum_cockpit_serves_cached_projection_within_refresh_ttl() {
         );
     }
 
-    assert_eq!(state.shared().bridge.refresh_count, 1);
+    assert_eq!(state.shared().bridge.refresh_count, 0);
 }
 
 #[test]
@@ -239,22 +239,26 @@ async fn refresh_cockpit_and_cache_refreshes_once_and_caches() {
 }
 
 #[tokio::test]
-async fn axum_cockpit_refreshes_again_after_ttl_expires() {
-    let (state, cookie, app) = app_with(
+async fn refresh_cockpit_and_cache_refreshes_again_after_ttl_expires() {
+    let (state, _cookie, _app) = app_with(
         context_with_task(),
         TestBridge::default(),
         "axum-cockpit-ttl",
     );
 
     assert_eq!(
-        get(&app, &cookie, "/api/cockpit").await.status(),
+        super::refresh_cockpit_and_cache(&state, RefreshTier::Full, false)
+            .await
+            .status(),
         StatusCode::OK
     );
 
     tokio::time::sleep(super::COCKPIT_REFRESH_CACHE_TTL + Duration::from_millis(50)).await;
 
     assert_eq!(
-        get(&app, &cookie, "/api/cockpit").await.status(),
+        super::refresh_cockpit_and_cache(&state, RefreshTier::Full, false)
+            .await
+            .status(),
         StatusCode::OK
     );
 
@@ -270,7 +274,9 @@ async fn axum_operation_invalidates_cockpit_refresh_cache() {
     );
 
     assert_eq!(
-        get(&app, &cookie, "/api/cockpit").await.status(),
+        super::refresh_cockpit_and_cache(&state, RefreshTier::Full, false)
+            .await
+            .status(),
         StatusCode::OK
     );
 
@@ -284,7 +290,9 @@ async fn axum_operation_invalidates_cockpit_refresh_cache() {
     assert_eq!(operation.status(), StatusCode::OK);
 
     assert_eq!(
-        get(&app, &cookie, "/api/cockpit").await.status(),
+        super::refresh_cockpit_and_cache(&state, RefreshTier::Full, false)
+            .await
+            .status(),
         StatusCode::OK
     );
 
@@ -292,8 +300,8 @@ async fn axum_operation_invalidates_cockpit_refresh_cache() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn concurrent_cockpit_polls_share_one_refresh() {
-    let (state, cookie, app) = app_with(
+async fn concurrent_cockpit_refreshes_share_one_refresh() {
+    let (state, _cookie, _app) = app_with(
         context_with_task(),
         TestBridge {
             refresh_delay: Duration::from_millis(200),
@@ -302,11 +310,12 @@ async fn concurrent_cockpit_polls_share_one_refresh() {
         "axum-cockpit-single-flight",
     );
 
-    let first_app = app.clone();
-    let first_cookie = cookie.clone();
-    let first = tokio::spawn(async move { get(&first_app, &first_cookie, "/api/cockpit").await });
+    let first_state = state.clone();
+    let first = tokio::spawn(async move {
+        super::refresh_cockpit_and_cache(&first_state, RefreshTier::Full, false).await
+    });
     tokio::time::sleep(Duration::from_millis(25)).await;
-    let second = get(&app, &cookie, "/api/cockpit").await;
+    let second = super::refresh_cockpit_and_cache(&state, RefreshTier::Full, false).await;
 
     assert_eq!(first.await.unwrap().status(), StatusCode::OK);
     assert_eq!(second.status(), StatusCode::OK);

@@ -22,6 +22,9 @@ import {
 import { isSessionModelChangeFailure, isSessionConfigChangeFailure } from "../../model/public";
 import type { SessionConnectionState } from "./connectionState";
 
+export const OPEN_TIMEOUT_MS = 10_000;
+export const WAKE_REOPEN_MS = 30_000;
+
 const STABLE_CONNECTION_MS = 5000;
 
 type Dispatch = (action: ChatSessionAction) => void;
@@ -92,6 +95,8 @@ export function useSessionConnection({
     let reconnecting = false;
     let openFailed = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let openTimer: ReturnType<typeof setTimeout> | undefined;
+    let hiddenAt: number | undefined;
     let stableTimer: ReturnType<typeof setTimeout> | undefined;
     let buffer: MessageBuffer | undefined;
     let nextToReadCursor: number | undefined;
@@ -102,6 +107,11 @@ export function useSessionConnection({
     const setState = (state: SessionConnectionState) => {
       connectionStateRef.current = state;
       setConnectionState(state);
+    };
+
+    const clearOpenTimer = () => {
+      if (openTimer) clearTimeout(openTimer);
+      openTimer = undefined;
     };
 
     const clearStableTimer = () => {
@@ -124,6 +134,23 @@ export function useSessionConnection({
         if (document.visibilityState !== "visible") return;
         open();
       }, delay);
+    };
+    const handleClosed = () => {
+      if (disposed) return;
+      clearStableTimer();
+      reconnecting = true;
+      if (!everOpenedRef.current) {
+        if (openFailed && taskCannotStart()) {
+          failHandshake();
+          return;
+        }
+        handshakeAttempts += 1;
+        if (handshakeAttempts > MAX_HANDSHAKE_ATTEMPTS) {
+          failHandshake();
+          return;
+        }
+      }
+      scheduleReconnect();
     };
 
     const taskCannotStart = () =>
@@ -217,14 +244,23 @@ export function useSessionConnection({
       transportRef.current = undefined;
       buffer?.flushAll();
       buffer = new MessageBuffer((event) => dispatchWireEvent(dispatch, event));
+      let openSignal = false;
+      const signalOpen = () => {
+        openSignal = true;
+        clearOpenTimer();
+      };
       const transport = connectWebSessionTransport(
         handle,
         {
           onCursorAdvance: (cursor) => {
             nextToReadCursor = cursor;
           },
-          onSnapshot: applySnapshot,
+          onSnapshot: (snapshot) => {
+            signalOpen();
+            applySnapshot(snapshot);
+          },
           onReady: (nextModel) => {
+            signalOpen();
             buffer?.flushAll();
             handshakeAttempts = 0;
             clearStableTimer();
@@ -239,26 +275,17 @@ export function useSessionConnection({
             onRestoreResolved?.();
             setState("connected");
           },
-          onAgentPending: () => setState("starting"),
+          onAgentPending: () => {
+            signalOpen();
+            setState("starting");
+          },
           onEvent: (event) => {
+            signalOpen();
             buffer?.push(normalizeEvent(event));
           },
           onClosed: () => {
-            if (disposed) return;
-            clearStableTimer();
-            reconnecting = true;
-            if (!everOpenedRef.current) {
-              if (openFailed && taskCannotStart()) {
-                failHandshake();
-                return;
-              }
-              handshakeAttempts += 1;
-              if (handshakeAttempts > MAX_HANDSHAKE_ATTEMPTS) {
-                failHandshake();
-                return;
-              }
-            }
-            scheduleReconnect();
+            signalOpen();
+            handleClosed();
           },
         },
         undefined,
@@ -266,14 +293,36 @@ export function useSessionConnection({
         nextToReadCursor,
       );
       transportRef.current = transport;
+      if (openSignal) return;
+      openTimer = setTimeout(() => {
+        openTimer = undefined;
+        if (disposed || transportRef.current !== transport) return;
+        transportRef.current?.dispose();
+        transportRef.current = undefined;
+        handleClosed();
+      }, OPEN_TIMEOUT_MS);
     };
 
     const onVisibility = () => {
-      if (document.visibilityState === "visible" && reconnecting) {
+      if (document.visibilityState === "hidden") {
+        hiddenAt = Date.now();
+        return;
+      }
+      const hiddenFor = hiddenAt === undefined ? 0 : Date.now() - hiddenAt;
+      hiddenAt = undefined;
+      if (reconnecting) {
         if (retryTimer) {
           clearTimeout(retryTimer);
           retryTimer = undefined;
         }
+        reconnectAttempts = 0;
+        open();
+        return;
+      }
+      if (
+        hiddenFor >= WAKE_REOPEN_MS &&
+        (connectionStateRef.current === "connected" || connectionStateRef.current === "starting")
+      ) {
         reconnectAttempts = 0;
         open();
       }
@@ -286,6 +335,7 @@ export function useSessionConnection({
       reconnecting = false;
       document.removeEventListener("visibilitychange", onVisibility);
       if (retryTimer) clearTimeout(retryTimer);
+      clearOpenTimer();
       clearStableTimer();
       buffer?.dispose();
       buffer = undefined;

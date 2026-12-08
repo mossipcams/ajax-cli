@@ -59,6 +59,7 @@ pub(crate) async fn bridge_task_session_socket(
     tail_snapshot: bool,
     persist_session_model: Option<PersistSessionModel>,
 ) {
+    let started = Instant::now();
     let handle = plan.qualified_handle.clone();
     let model = plan.model.clone();
     let mut early_cursor: Option<usize> = None;
@@ -85,6 +86,13 @@ pub(crate) async fn bridge_task_session_socket(
             acquire.await
         }
     };
+
+    crate::adapters::health::record_stage(
+        crate::adapters::health::Stage::Open,
+        Some(&handle),
+        started.elapsed(),
+        acquire_result.is_ok(),
+    );
 
     if let Err(error) = acquire_result {
         if !error.is_restore_unavailable() {

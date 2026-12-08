@@ -26,6 +26,13 @@ fn plist_runs_profile_web_server_at_login_and_respawns_after_any_exit() {
 }
 
 #[test]
+fn issue_1782_plist_runs_interactive_so_launchd_does_not_throttle_agent_spawns() {
+    let plist = service_config().render_plist();
+
+    assert!(plist.contains("<key>ProcessType</key>\n<string>Interactive</string>"));
+}
+
+#[test]
 fn plist_embeds_path_and_escapes_values() {
     let config = ServiceConfig {
         ajax_executable: PathBuf::from("/opt/a&b/<ajax>"),

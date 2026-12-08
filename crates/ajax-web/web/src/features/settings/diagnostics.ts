@@ -56,6 +56,7 @@ export async function buildDiagnosticsReport(
   const checks: Record<string, DiagnosticCheck> = {
     health: await diagnosticFetch("/api/health"),
     version: await diagnosticFetch("/api/version"),
+    health_status: await diagnosticFetch("/api/health/status"),
     cockpit: await diagnosticFetch("/api/cockpit"),
   };
   if (detailHandle) {

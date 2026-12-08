@@ -217,7 +217,11 @@ where
         }
     }
 
-    pub(crate) fn run_task_start(&self, request: StartTaskRequest, request_id: &str) -> Response {
+    pub(crate) fn run_task_start(&self, request: StartTaskRequest, request_id: &str) -> Response
+    where
+        C: Send + 'static,
+        B: Send + 'static,
+    {
         let task_id = ajax_core::commands::start_task_identity(&request.repo, &request.title);
         let (mut context, mut runner, mut bridge) = {
             let _flight = self.refresh_flight.blocking_lock();
@@ -268,28 +272,34 @@ where
         delta: &mut StartTaskDelta,
         working: &CommandContext<InMemoryRegistry>,
         executed: Option<B>,
-    ) -> Result<(), CommandError> {
+    ) -> Result<(), CommandError>
+    where
+        C: Send + 'static,
+        B: Send + 'static,
+    {
         let _lane = self.control_lane.blocking_lock();
-        let mut guard = self.shared();
-        let mut next = guard.context.clone();
+        let (mut next, mut bridge, base_revision) = {
+            let mut guard = self.shared();
+            if let Some(executed) = executed {
+                guard.bridge.adopt_start_task_bridge(executed);
+            }
+            (guard.context.clone(), guard.bridge.clone(), guard.revision)
+        };
         let mut next_delta = delta.clone();
-        let applied = apply_start_task_delta(&mut next, working, &mut next_delta);
-        if let Some(executed) = executed {
-            guard.bridge.adopt_start_task_bridge(executed);
-        }
-        let changed = applied?;
-        if changed {
-            guard
-                .bridge
+        if apply_start_task_delta(&mut next, working, &mut next_delta)? {
+            let start_error = |error: String| {
+                CommandError::CommandRun(CommandRunError::SpawnFailed(format!(
+                    "persist task start: {error}"
+                )))
+            };
+            bridge
                 .persist_registry_snapshot(&mut next)
-                .map_err(|error| {
-                    CommandError::CommandRun(CommandRunError::SpawnFailed(format!(
-                        "persist task start: {error}"
-                    )))
-                })?;
-            guard.context = next;
-            guard.revision = guard.revision.saturating_add(1);
-            guard.cockpit_cache = None;
+                .map_err(|error| start_error(error.to_string()))?;
+            self.adopt_after_durable_persist(base_revision, "state changed", |guard| {
+                guard.context = next;
+                guard.bridge = bridge;
+            })
+            .map_err(start_error)?;
         }
         *delta = next_delta;
         Ok(())
@@ -524,11 +534,11 @@ where
             .set_deferred_activity_pending(Arc::new(deferred_activity_pending(pending)));
     }
 
-    pub(crate) fn persist_task_session_model(
-        &self,
-        handle: &str,
-        model: &str,
-    ) -> Result<(), String> {
+    pub(crate) fn persist_task_session_model(&self, handle: &str, model: &str) -> Result<(), String>
+    where
+        C: Send + 'static,
+        B: Send + 'static,
+    {
         let handle = handle.to_string();
         let model = model.to_string();
         let state = self.clone();
@@ -546,7 +556,11 @@ where
         &self,
         handle: &str,
         model: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), String>
+    where
+        C: Send + 'static,
+        B: Send + 'static,
+    {
         let _lane = self.control_lane.blocking_lock();
         let (mut context, runner, bridge, base_revision) = {
             let guard = self.shared();
@@ -575,7 +589,11 @@ where
     ) -> Result<
         crate::slices::web_session::SessionAttachPlan,
         crate::slices::web_session::SessionRouteError,
-    > {
+    >
+    where
+        C: Send + 'static,
+        B: Send + 'static,
+    {
         for _ in 0..SESSION_ATTACH_ATTEMPTS {
             if let Some(plan) = self.attach_task_session_from_snapshot(handle, model)? {
                 return Ok(plan);
@@ -591,7 +609,11 @@ where
     ) -> Result<
         Option<crate::slices::web_session::SessionAttachPlan>,
         crate::slices::web_session::SessionRouteError,
-    > {
+    >
+    where
+        C: Send + 'static,
+        B: Send + 'static,
+    {
         let _lane = self.control_lane.blocking_lock();
         let (mut context, mut runner, bridge, base_revision) = {
             let guard = self.shared();
@@ -617,17 +639,27 @@ where
                 .registry
                 .get_task(&ajax_core::models::TaskId::new(handle))
                 .is_some_and(|task| task.skip_interactive_agent());
-        let mut guard = self.shared();
-        if guard.revision != base_revision {
-            return Ok(None);
-        }
-        if promoted
-            && bridge
+        if promoted {
+            if self.shared().revision != base_revision {
+                return Ok(None);
+            }
+            if bridge
                 .clone()
                 .persist_registry_snapshot(&mut context)
                 .is_err()
-        {
-            return Err(crate::slices::web_session::SessionRouteError::PromotionNotSaved);
+            {
+                return Err(crate::slices::web_session::SessionRouteError::PromotionNotSaved);
+            }
+            let adopted = self.adopt_after_durable_persist(base_revision, "", |guard| {
+                guard.context = context;
+                guard.runner = runner;
+                guard.bridge = bridge;
+            });
+            return Ok(adopted.ok().map(|()| plan));
+        }
+        let mut guard = self.shared();
+        if guard.revision != base_revision {
+            return Ok(None);
         }
         guard.context = context;
         guard.runner = runner;
@@ -644,21 +676,26 @@ where
         bridge: B,
         base_revision: u64,
         conflict_message: &str,
-    ) -> Result<(), String> {
-        let mut guard = self.shared();
-        if guard.revision != base_revision {
-            return Err(conflict_message.to_string());
+    ) -> Result<(), String>
+    where
+        C: Send + 'static,
+        B: Send + 'static,
+    {
+        {
+            let guard = self.shared();
+            if guard.revision != base_revision {
+                return Err(conflict_message.to_string());
+            }
         }
         bridge
             .clone()
             .persist_registry_snapshot(&mut context)
             .map_err(|error| format!("registry state was not saved: {error}"))?;
-        guard.context = context;
-        guard.runner = runner;
-        guard.bridge = bridge;
-        guard.revision = guard.revision.saturating_add(1);
-        guard.cockpit_cache = None;
-        Ok(())
+        self.adopt_after_durable_persist(base_revision, conflict_message, |guard| {
+            guard.context = context;
+            guard.runner = runner;
+            guard.bridge = bridge;
+        })
     }
 }
 
@@ -843,53 +880,6 @@ impl<C, B> WebAppState<C, B> {
         }
         Some(cache.response.clone())
     }
-}
-
-pub fn operator_input_sink<C, B>(
-    state: &WebAppState<C, B>,
-    task_handle: String,
-) -> Arc<dyn Fn() + Send + Sync>
-where
-    C: CommandRunner + Clone + Send + Sync + 'static,
-    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
-{
-    let state = state.clone();
-    Arc::new(move || {
-        state.mark_browser_cockpit_seen();
-        if !{
-            let guard = state.shared();
-            guard
-                .bridge
-                .needs_operator_acknowledgment(&guard.context, &task_handle)
-        } {
-            return;
-        }
-        let (mut context, mut bridge, base_revision) = {
-            let guard = state.shared();
-            (guard.context.clone(), guard.bridge.clone(), guard.revision)
-        };
-        if !bridge
-            .acknowledge_operator_input(&mut context, &task_handle)
-            .unwrap_or(false)
-        {
-            return;
-        }
-        let mut guard = state.shared();
-        if guard.revision == base_revision {
-            guard.context = context;
-            guard.bridge = bridge;
-        } else {
-            let WebSharedState {
-                context, bridge, ..
-            } = &mut *guard;
-            if !matches!(bridge.reload_registry_from_disk(context), Ok(true)) {
-                return;
-            }
-            state.cleanup_unowned_sessions();
-        }
-        guard.revision = guard.revision.saturating_add(1);
-        guard.cockpit_cache = None;
-    })
 }
 
 #[derive(Default)]

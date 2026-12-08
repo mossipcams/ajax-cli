@@ -772,10 +772,10 @@ async fn axum_cockpit_returns_current_projection_while_control_lane_is_busy() {
         "axum-cockpit-busy-lane",
     );
 
-    let refresh_app = app.clone();
-    let refresh_cookie = cookie.clone();
-    let first_cockpit =
-        tokio::spawn(async move { get(&refresh_app, &refresh_cookie, "/api/cockpit").await });
+    let refresh_state = state.clone();
+    let first_cockpit = tokio::spawn(async move {
+        refresh_cockpit_and_cache(&refresh_state, RefreshTier::Full, false).await
+    });
 
     tokio::time::timeout(Duration::from_secs(5), entered.notified())
         .await
@@ -819,7 +819,9 @@ async fn axum_cockpit_returns_current_projection_while_control_lane_is_busy() {
     tokio::time::sleep(super::COCKPIT_REFRESH_CACHE_TTL + Duration::from_millis(50)).await;
 
     assert_eq!(
-        get(&app, &cookie, "/api/cockpit").await.status(),
+        refresh_cockpit_and_cache(&state, RefreshTier::Full, false)
+            .await
+            .status(),
         StatusCode::OK
     );
     assert_eq!(
@@ -843,10 +845,10 @@ async fn axum_operation_waits_for_slow_cockpit_refresh_and_preserves_refresh_sta
         "axum-op-waits-refresh",
     );
 
-    let refresh_app = app.clone();
-    let refresh_cookie = cookie.clone();
-    let cockpit =
-        tokio::spawn(async move { get(&refresh_app, &refresh_cookie, "/api/cockpit").await });
+    let refresh_state = state.clone();
+    let cockpit = tokio::spawn(async move {
+        refresh_cockpit_and_cache(&refresh_state, RefreshTier::Full, false).await
+    });
 
     tokio::time::timeout(Duration::from_secs(5), entered.notified())
         .await
@@ -905,10 +907,10 @@ async fn axum_task_start_waits_for_slow_cockpit_refresh_and_preserves_refresh_st
         "axum-start-waits-refresh",
     );
 
-    let refresh_app = app.clone();
-    let refresh_cookie = cookie.clone();
-    let cockpit =
-        tokio::spawn(async move { get(&refresh_app, &refresh_cookie, "/api/cockpit").await });
+    let refresh_state = state.clone();
+    let cockpit = tokio::spawn(async move {
+        refresh_cockpit_and_cache(&refresh_state, RefreshTier::Full, false).await
+    });
 
     tokio::time::timeout(Duration::from_secs(5), entered.notified())
         .await

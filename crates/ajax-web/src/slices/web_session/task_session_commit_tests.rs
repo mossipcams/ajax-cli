@@ -155,3 +155,28 @@ fn offload_tool_images_rewrites_png_and_leaves_others_inline() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn issue_1773_transcript_write_frees_the_worker_while_it_blocks() {
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let blocking = tokio::spawn(async move {
+        super::task_session_commit::off_worker(|| {
+            entered_tx.send(()).unwrap();
+            done_rx.recv_timeout(std::time::Duration::from_secs(5))
+        })
+    });
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    tokio::spawn(async move { done_tx.send(()).unwrap() });
+    assert!(
+        blocking.await.unwrap().is_ok(),
+        "a blocking transcript write must not hold the only tokio worker"
+    );
+}
+
+#[tokio::test]
+async fn issue_1773_transcript_write_runs_inline_on_current_thread_runtime() {
+    assert_eq!(super::task_session_commit::off_worker(|| 7), 7);
+}

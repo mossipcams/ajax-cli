@@ -40,6 +40,7 @@ use crate::adapters::http::{
 mod bridge;
 mod headless;
 mod operation_outcomes;
+mod operator_input;
 mod shutdown;
 mod state;
 mod state_query;
@@ -51,8 +52,9 @@ use task_routes::{
 };
 
 pub use bridge::{ActionFailure, RuntimeBridge};
+pub use operator_input::operator_input_sink;
+pub use state::WebAppState;
 use state::TLS_HANDSHAKE_TIMEOUT;
-pub use state::{operator_input_sink, WebAppState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApiAccess {
@@ -85,6 +87,7 @@ where
         .route("/v/{version}/{file}", get(axum_versioned_asset))
         .route("/icons/apple-touch-icon.png", get(axum_apple_touch_icon))
         .route("/api/health", get(axum_health))
+        .route("/api/health/status", get(axum_health_status))
         .route("/api/session", post(axum_browser_session::<C, B>))
         .route("/api/session/models", get(axum_session_models))
         .route(
@@ -213,6 +216,9 @@ where
             session_state,
             require_browser_session::<C, B>,
         ))
+        .layer(axum::middleware::from_fn(
+            crate::adapters::health::record_api_latency,
+        ))
         .layer(CompressionLayer::new())
         .with_state(state)
 }
@@ -336,7 +342,6 @@ where
     let tick_state = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(period);
-        interval.tick().await;
         loop {
             interval.tick().await;
             let (tier, deliver_push) = background_refresh_plan(
@@ -503,6 +508,10 @@ async fn axum_apple_touch_icon(headers: HeaderMap) -> AxumResponse {
 
 async fn axum_health() -> AxumResponse {
     json_value_response(200, serde_json::json!({ "ok": true }))
+}
+
+async fn axum_health_status() -> AxumResponse {
+    json_value_response(200, crate::adapters::health::report())
 }
 
 async fn axum_session_models(uri: axum::http::Uri) -> AxumResponse {
