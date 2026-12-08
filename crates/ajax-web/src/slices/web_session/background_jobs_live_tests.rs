@@ -1,4 +1,5 @@
 use super::test_support::{fake_acp_fixture, scratch_dir, BlockingSessionDirectory};
+use super::SessionActivity::{BackgroundRunning, TurnEnded};
 use super::{record_session_activity, SessionActivity};
 use crate::adapters::web_session_acp::{with_test_acp_extra_args, with_test_acp_program};
 use ajax_core::commands::CommandContext;
@@ -13,50 +14,9 @@ use std::{
 
 type SharedContext = Arc<Mutex<CommandContext<InMemoryRegistry>>>;
 
-const DEADLINE: Duration = Duration::from_secs(15);
-const AFTER_TURN_DEADLINE: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(50);
-
-fn provisioned_handle_context() -> (String, SharedContext) {
-    let mut task = crate::test_support::fix_login_task();
-    task.set_skip_interactive_agent(true);
-    let handle = task.qualified_handle();
-    let context = Arc::new(Mutex::new(crate::test_support::context_with_tasks(
-        &["web"],
-        vec![task],
-    )));
-    (handle, context)
-}
-
-fn record_reports(
-    directory: &BlockingSessionDirectory,
-    context: &SharedContext,
-) -> Arc<Mutex<Vec<SessionActivity>>> {
-    let reported = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&reported);
-    let ctx = Arc::clone(context);
-    directory
-        .inner()
-        .set_report_session_activity(Arc::new(move |qualified_handle, activity| {
-            let recorded = record_session_activity(
-                &mut ctx.lock().expect("context lock"),
-                qualified_handle,
-                activity,
-                SystemTime::now(),
-            )
-            .is_ok();
-            sink.lock().expect("reported lock").push(activity);
-            recorded
-        }));
-    reported
-}
-
-fn wait_for(
-    reported: &Mutex<Vec<SessionActivity>>,
-    found: impl Fn(&[SessionActivity]) -> bool,
-) -> Vec<SessionActivity> {
-    wait_for_within(reported, DEADLINE, found)
-}
+const AFTER_TURN_ARGS: &[&str] = &["--background-shell-after-turn"];
+type FixtureMode<'a> = (&'a str, &'a [&'a str], &'a str, u64, Option<bool>);
 
 fn wait_for_within(
     reported: &Mutex<Vec<SessionActivity>>,
@@ -69,19 +29,16 @@ fn wait_for_within(
         if found(&snapshot) {
             return snapshot;
         }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting on background-work activity; reported: {snapshot:?}"
-        );
+        assert!(Instant::now() < deadline, "timed out with {snapshot:?}");
         thread::sleep(POLL);
     }
 }
 
 fn turn_ended_after_background(activity: &[SessionActivity]) -> bool {
-    activity
+    let background = activity
         .iter()
-        .position(|reported| *reported == SessionActivity::BackgroundRunning)
-        .is_some_and(|background| activity[background..].contains(&SessionActivity::TurnEnded))
+        .position(|reported| *reported == BackgroundRunning);
+    background.is_some_and(|at| activity[at..].contains(&TurnEnded))
 }
 
 fn task_status(context: &SharedContext, handle: &str) -> TaskStatus {
@@ -96,127 +53,76 @@ fn task_status(context: &SharedContext, handle: &str) -> TaskStatus {
 }
 
 #[test]
-fn background_shell_reports_background_running_then_turn_ended() {
-    let (handle, context) = provisioned_handle_context();
-    let dir = scratch_dir("background-live-held");
-    let directory = BlockingSessionDirectory::new(dir.clone());
-    let reported = record_reports(&directory, &context);
-
-    with_test_acp_program(&fake_acp_fixture(), || {
-        with_test_acp_extra_args(&["--background-shell"], || {
-            directory
-                .acquire(&handle, &dir, "auto", AgentClient::Cursor)
-                .expect("acquire");
-            directory
-                .submit_prompt(&handle, "start background work".to_string())
-                .expect("submit prompt");
+fn background_jobs_live_reports_the_activity_timeline_for_each_fixture_mode() {
+    let cases: [FixtureMode; 3] = [
+        (
+            "held",
+            &["--background-shell"],
+            "start background work",
+            15,
+            Some(false),
+        ),
+        ("plain", &[], "plain turn", 15, None),
+        (
+            "after-turn",
+            AFTER_TURN_ARGS,
+            "start background work after the turn",
+            30,
+            Some(true),
+        ),
+    ];
+    for (label, extra_args, prompt, within_secs, turn_ended_first) in cases {
+        let within = Duration::from_secs(within_secs);
+        let mut task = crate::test_support::fix_login_task();
+        task.set_skip_interactive_agent(true);
+        let handle = task.qualified_handle();
+        let context = crate::test_support::context_with_tasks(&["web"], vec![task]);
+        let context = Arc::new(Mutex::new(context));
+        let dir = scratch_dir(label);
+        let directory = BlockingSessionDirectory::new(dir.clone());
+        let reported = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&reported);
+        let ctx = Arc::clone(&context);
+        directory.inner().set_report_session_activity(Arc::new(
+            move |qualified_handle, activity| {
+                let recorded = record_session_activity(
+                    &mut ctx.lock().expect("context lock"),
+                    qualified_handle,
+                    activity,
+                    SystemTime::now(),
+                )
+                .is_ok();
+                sink.lock().expect("reported lock").push(activity);
+                recorded
+            },
+        ));
+        with_test_acp_program(&fake_acp_fixture(), || {
+            with_test_acp_extra_args(extra_args, || {
+                directory
+                    .acquire(&handle, &dir, "auto", AgentClient::Cursor)
+                    .expect("acquire");
+                directory
+                    .submit_prompt(&handle, prompt.to_string())
+                    .expect("submit prompt");
+            });
+            let Some(turn_ended_first) = turn_ended_first else {
+                let seen = wait_for_within(&reported, within, |seen| seen.contains(&TurnEnded));
+                assert!(!seen.contains(&BackgroundRunning));
+                assert_ne!(task_status(&context, &handle), TaskStatus::Running);
+                return;
+            };
+            let seen = wait_for_within(&reported, within, |seen| seen.contains(&BackgroundRunning));
+            let position = seen
+                .iter()
+                .position(|activity| *activity == BackgroundRunning);
+            let at = position.expect("background position");
+            assert_eq!(seen[..at].contains(&TurnEnded), turn_ended_first);
+            assert_eq!(task_status(&context, &handle), TaskStatus::Running);
+            let seen = wait_for_within(&reported, within, turn_ended_after_background);
+            assert!(turn_ended_after_background(&seen));
+            assert_ne!(task_status(&context, &handle), TaskStatus::Running);
         });
-
-        let seen = wait_for(&reported, |activity| {
-            activity.contains(&SessionActivity::BackgroundRunning)
-        });
-        let background = seen
-            .iter()
-            .position(|activity| *activity == SessionActivity::BackgroundRunning)
-            .expect("background position");
-        assert!(
-            !seen[..background].contains(&SessionActivity::TurnEnded),
-            "TurnEnded must not be reported before BackgroundRunning: {seen:?}"
-        );
-        assert_eq!(
-            task_status(&context, &handle),
-            TaskStatus::Running,
-            "background work must read as the task still running"
-        );
-
-        let seen = wait_for(&reported, turn_ended_after_background);
-        assert!(
-            turn_ended_after_background(&seen),
-            "TurnEnded must follow BackgroundRunning: {seen:?}"
-        );
-        assert_ne!(
-            task_status(&context, &handle),
-            TaskStatus::Running,
-            "turn end after background work must retract the running status"
-        );
-    });
-
-    drop(directory);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn turn_end_without_background_shell_never_reports_background_running() {
-    let (handle, context) = provisioned_handle_context();
-    let dir = scratch_dir("background-live-plain");
-    let directory = BlockingSessionDirectory::new(dir.clone());
-    let reported = record_reports(&directory, &context);
-
-    with_test_acp_program(&fake_acp_fixture(), || {
-        with_test_acp_extra_args(&[], || {
-            directory
-                .acquire(&handle, &dir, "auto", AgentClient::Cursor)
-                .expect("acquire");
-            directory
-                .submit_prompt(&handle, "plain turn".to_string())
-                .expect("submit prompt");
-        });
-
-        let seen = wait_for(&reported, |activity| {
-            activity.contains(&SessionActivity::TurnEnded)
-        });
-        assert!(
-            !seen.contains(&SessionActivity::BackgroundRunning),
-            "a turn with no background shell must never report BackgroundRunning: {seen:?}"
-        );
-        assert_ne!(
-            task_status(&context, &handle),
-            TaskStatus::Running,
-            "plain turn end must clear the running status"
-        );
-    });
-
-    drop(directory);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn background_shell_started_after_the_turn_ended_reports_background_running() {
-    let (handle, context) = provisioned_handle_context();
-    let dir = scratch_dir("background-live-after-turn");
-    let directory = BlockingSessionDirectory::new(dir.clone());
-    let reported = record_reports(&directory, &context);
-
-    with_test_acp_program(&fake_acp_fixture(), || {
-        with_test_acp_extra_args(&["--background-shell-after-turn"], || {
-            directory
-                .acquire(&handle, &dir, "auto", AgentClient::Cursor)
-                .expect("acquire");
-            directory
-                .submit_prompt(&handle, "start background work after the turn".to_string())
-                .expect("submit prompt");
-        });
-
-        let seen = wait_for_within(&reported, AFTER_TURN_DEADLINE, |activity| {
-            activity.contains(&SessionActivity::BackgroundRunning)
-        });
-        assert!(
-            seen.contains(&SessionActivity::TurnEnded),
-            "the turn ends before the shell starts: {seen:?}"
-        );
-        assert_eq!(
-            task_status(&context, &handle),
-            TaskStatus::Running,
-            "background work started after the turn must read as the task still running"
-        );
-
-        let seen = wait_for_within(&reported, AFTER_TURN_DEADLINE, turn_ended_after_background);
-        assert!(
-            turn_ended_after_background(&seen),
-            "TurnEnded must follow BackgroundRunning: {seen:?}"
-        );
-    });
-
-    drop(directory);
-    let _ = std::fs::remove_dir_all(dir);
+        drop(directory);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
