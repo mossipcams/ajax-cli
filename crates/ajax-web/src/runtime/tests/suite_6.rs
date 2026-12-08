@@ -1,5 +1,9 @@
 use super::*;
-use ajax_core::{models::TaskId, registry::Registry as _};
+use crate::slices::web_session::SessionActivity;
+use ajax_core::{
+    models::{AgentClient, LifecycleStatus, Task, TaskId},
+    registry::Registry as _,
+};
 
 fn unsaved_bridge() -> TestBridge {
     TestBridge {
@@ -8,22 +12,31 @@ fn unsaved_bridge() -> TestBridge {
     }
 }
 
-fn fix_login(state: &WebAppState<OkRunner, TestBridge>) -> ajax_core::models::Task {
-    state
-        .shared()
-        .context
+fn unsaved_app(tag: &str) -> (WebAppState<OkRunner, TestBridge>, String, axum::Router) {
+    let mut task = crate::test_support::fix_login_task();
+    task.set_skip_interactive_agent(true);
+    app_with(
+        crate::test_support::context_with_tasks(&["web"], vec![task]),
+        unsaved_bridge(),
+        tag,
+    )
+}
+
+fn fix_login_in(context: &CommandContext<InMemoryRegistry>) -> Task {
+    context
         .registry
         .get_task(&TaskId::new("web/fix-login"))
         .expect("task")
         .clone()
 }
 
+fn fix_login(state: &WebAppState<OkRunner, TestBridge>) -> Task {
+    fix_login_in(&state.shared().context)
+}
+
 #[test]
 fn issue_1224_session_model_change_fails_when_registry_is_not_saved() {
-    let mut task = crate::test_support::fix_login_task();
-    task.set_skip_interactive_agent(true);
-    let context = crate::test_support::context_with_tasks(&["web"], vec![task]);
-    let (state, _cookie, _app) = app_with(context, unsaved_bridge(), "model-unsaved-1224");
+    let (state, ..) = unsaved_app("model-unsaved-1224");
     let revision = state.shared().revision;
 
     let error = state
@@ -41,7 +54,7 @@ fn issue_1225_acp_promotion_fails_when_registry_is_not_saved() {
     task.worktree_path = scratch_dir("promotion-unsaved-1225-worktree");
     std::fs::create_dir_all(&task.worktree_path).expect("worktree");
     let context = crate::test_support::context_with_tasks(&["web"], vec![task]);
-    let (state, _cookie, _app) = app_with(context, unsaved_bridge(), "promotion-unsaved-1225");
+    let (state, ..) = app_with(context, unsaved_bridge(), "promotion-unsaved-1225");
 
     let result = state.prepare_task_session_attach("web/fix-login", "auto");
 
@@ -57,11 +70,8 @@ fn issue_1225_acp_promotion_fails_when_registry_is_not_saved() {
 
 #[tokio::test]
 async fn issue_1226_harness_switch_fails_when_registry_is_not_saved() {
-    let mut task = crate::test_support::fix_login_task();
-    task.set_skip_interactive_agent(true);
-    let before = task.selected_agent;
-    let context = crate::test_support::context_with_tasks(&["web"], vec![task]);
-    let (state, cookie, app) = app_with(context, unsaved_bridge(), "swap-unsaved-1226");
+    let (state, cookie, app) = unsaved_app("swap-unsaved-1226");
+    let before = fix_login(&state).selected_agent;
 
     let response = post_json(
         &app,
@@ -77,12 +87,7 @@ async fn issue_1226_harness_switch_fails_when_registry_is_not_saved() {
 
 #[test]
 fn issue_1227_session_activity_fails_when_registry_is_not_saved() {
-    use crate::slices::web_session::SessionActivity;
-
-    let mut task = crate::test_support::fix_login_task();
-    task.set_skip_interactive_agent(true);
-    let context = crate::test_support::context_with_tasks(&["web"], vec![task]);
-    let (state, _cookie, _app) = app_with(context, unsaved_bridge(), "activity-unsaved-1227");
+    let (state, ..) = unsaved_app("activity-unsaved-1227");
     let before = fix_login(&state);
     let revision = state.shared().revision;
 
@@ -239,14 +244,12 @@ async fn issue_1773_activity_persist_conflict_reloads_from_disk() {
 struct SwapRun {
     status: StatusCode,
     body: serde_json::Value,
-    state: super::WebAppState<super::OkRunner, TestBridge>,
+    state: WebAppState<OkRunner, TestBridge>,
     persisted: Option<CommandContext<InMemoryRegistry>>,
 }
 
 fn run_cursor_to_claude_swap(tag: &str, claude_program: &std::path::Path) -> SwapRun {
     use crate::adapters::web_session_acp::{with_test_acp_program, with_test_claude_sdk_module};
-    use ajax_core::models::AgentClient;
-    use std::sync::Arc;
 
     let worktree = scratch_dir(&format!("{tag}-worktree"));
     std::fs::create_dir_all(&worktree).unwrap();
@@ -310,62 +313,54 @@ fn exit_immediately_program(tag: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn issue_1546_failed_swap_keeps_registry_on_old_harness() {
-    use ajax_core::models::AgentClient;
-
-    let failing = exit_immediately_program("issue-1546-failing-claude");
-    let run = run_cursor_to_claude_swap("issue-1546-failed-swap", &failing);
-
-    assert_eq!(run.status, StatusCode::CONFLICT);
-    assert_eq!(run.body["ok"], false);
-    assert_eq!(run.body["code"], "command_failed");
-    let error = run.body["error"].as_str().unwrap_or_default();
-    assert!(error.contains("claude"), "{error}");
-    assert_eq!(fix_login(&run.state).selected_agent, AgentClient::Cursor);
-    let saved = run.persisted.expect("registry snapshot must be persisted");
-    assert_eq!(
-        saved
-            .registry
-            .get_task(&TaskId::new("web/fix-login"))
-            .expect("task")
-            .selected_agent,
-        AgentClient::Cursor
-    );
-}
-
-#[test]
-fn issue_1546_successful_swap_moves_registry() {
-    use ajax_core::models::AgentClient;
-
+fn issue_1546_swap_moves_the_registry_only_when_the_harness_starts() {
     let healthy = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/fake_claude_sdk.mjs");
-    let run = run_cursor_to_claude_swap("issue-1546-ok-swap", &healthy);
-
-    assert_eq!(run.status, StatusCode::OK);
-    assert_eq!(run.body["ok"], true);
-    assert_eq!(fix_login(&run.state).selected_agent, AgentClient::Claude);
-    let saved = run.persisted.expect("registry snapshot must be persisted");
-    assert_eq!(
-        saved
-            .registry
-            .get_task(&TaskId::new("web/fix-login"))
-            .expect("task")
-            .selected_agent,
-        AgentClient::Claude
-    );
+    let failing = exit_immediately_program("issue-1546-failing-claude");
+    let cases = [
+        (
+            "issue-1546-failed-swap",
+            &failing,
+            StatusCode::CONFLICT,
+            false,
+            Some("command_failed"),
+            AgentClient::Cursor,
+        ),
+        (
+            "issue-1546-ok-swap",
+            &healthy,
+            StatusCode::OK,
+            true,
+            None,
+            AgentClient::Claude,
+        ),
+    ];
+    for (tag, program, status, ok, failure_code, agent) in cases {
+        let run = run_cursor_to_claude_swap(tag, program);
+        assert_eq!(run.status, status, "{tag}");
+        assert_eq!(run.body["ok"], ok, "{tag}");
+        assert_eq!(fix_login(&run.state).selected_agent, agent, "{tag}");
+        let persisted = run
+            .persisted
+            .as_ref()
+            .expect("registry snapshot must be persisted");
+        assert_eq!(fix_login_in(persisted).selected_agent, agent, "{tag}");
+        if let Some(code) = failure_code {
+            assert_eq!(run.body["code"], code, "{tag}");
+            let error = run.body["error"].as_str().unwrap_or_default();
+            assert!(error.contains("claude"), "{error}");
+        }
+    }
 }
 
 #[tokio::test]
 async fn issue_1546_rollback_keeps_unrelated_task_changes() {
-    use ajax_core::models::{AgentClient, LifecycleStatus};
-
     let mut task = crate::test_support::fix_login_task();
     task.set_skip_interactive_agent(true);
     task.selected_agent = AgentClient::Claude;
     task.set_session_model(Some("sonnet"));
     let context = crate::test_support::context_with_tasks(&["web"], vec![task]);
-    let (state, _cookie, _app) =
-        app_with(context, TestBridge::default(), "issue-1546-rollback-keeps");
+    let (state, ..) = app_with(context, TestBridge::default(), "issue-1546-rollback-keeps");
     state
         .shared()
         .context
