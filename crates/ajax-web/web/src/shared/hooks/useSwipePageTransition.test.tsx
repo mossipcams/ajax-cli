@@ -576,6 +576,14 @@ describe("useSwipePageTransition", () => {
         node.dispatchEvent(touch("touchend", 200, 42, node));
         await vi.advanceTimersByTimeAsync(0);
       });
+      expect(back).not.toHaveBeenCalled();
+      expect(node.style.transform).toBe("translate3d(390px, 0px, 0px)");
+      expect(node.style.transition).toContain("transform");
+      expect(gestureBusyGate.isBusy()).toBe(true);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 40);
+      });
       expect(back).toHaveBeenCalledOnce();
       const pane = screen.getByTestId("leaving-pane");
       expect(pane.style.transition).toContain("transform");
@@ -797,19 +805,25 @@ describe("useSwipePageTransition", () => {
       Object.defineProperty(node, "clientWidth", { value: 390, configurable: true });
 
       await act(async () => {
-        node.dispatchEvent(touch("touchstart", 40, 40, node));
-        node.dispatchEvent(touch("touchmove", 160, 42, node));
-        node.dispatchEvent(touch("touchmove", 200, 42, node));
-        node.dispatchEvent(touch("touchend", 200, 42, node));
+        node.dispatchEvent(touch("touchstart", 40, 40, node, 0));
+        node.dispatchEvent(touch("touchmove", 160, 42, node, 100));
+        node.dispatchEvent(touch("touchmove", 200, 42, node, 200));
+        node.dispatchEvent(touch("touchmove", 180, 42, node, 310));
+        node.dispatchEvent(touch("touchmove", 196, 42, node, 370));
+        node.dispatchEvent(touch("touchend", 196, 42, node, 400));
         await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(onRight).not.toHaveBeenCalled();
+      expect(belowMounted()).toBe(true);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 40);
       });
       expect(onRight).toHaveBeenCalledOnce();
       expect(belowMounted()).toBe(true);
 
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(
-          SWIPE_PAGE_COMMIT_MS + 40 + CROSS_SLIDE_ARMED_SLACK_MS,
-        );
+        await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 40 + CROSS_SLIDE_ARMED_SLACK_MS);
       });
       expect(onRight).toHaveBeenCalledOnce();
       expect(belowMounted()).toBe(false);
