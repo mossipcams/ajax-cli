@@ -168,10 +168,16 @@ export function connectWebSessionTransport(
   );
   socket.addEventListener("message", messageListener);
   socket.addEventListener("close", closeListener);
-  void waitForSocketOpen(socket).catch(() => {
-    if (disposed) return;
-    callbacks.onEvent({ type: "error", message: OPEN_FAILURE });
-  });
+  void waitForSocketOpen(socket).then(
+    () => {
+      if (disposed) return;
+      callbacks.onOpen?.();
+    },
+    () => {
+      if (disposed) return;
+      callbacks.onEvent({ type: "error", message: OPEN_FAILURE });
+    }
+  );
 
   return {
     sendPrompt(text, contentBlocks = [], existingClientMessageId) {

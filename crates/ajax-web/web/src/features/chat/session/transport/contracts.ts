@@ -106,6 +106,7 @@ export type ParsedServerFrame =
   | { kind: "event"; cursor: number; event: WebSessionServerEvent };
 
 export interface WebSessionTransportCallbacks {
+  onOpen?: () => void;
   onReady: (model: string) => void;
   onEvent: (event: WebSessionServerEvent) => void;
   onSnapshot?: (snapshot: SessionSnapshot) => void;
