@@ -1,470 +1,127 @@
 use super::{
-    is_git_worktree_add_command, is_router_symlinks_seed_command,
-    mark_new_task_provisioning_step_completed, new_task_plan, new_task_plan_with_observation,
-    record_new_task, router_symlinks_seed_command, start_provisioning_step_for_command,
-    task_from_new_request, NewTaskRequest, StartPlanObservation, StartProvisioningStep,
-    DEFAULT_TASK_WINDOW_NAME,
+    is_agent_send_keys_command, is_git_worktree_add_command, is_router_symlinks_seed_command,
+    is_task_window_new_session_command, mark_new_task_provisioning_step_completed, new_task_plan,
+    new_task_plan_with_observation, record_new_task, router_symlinks_seed_command,
+    start_provisioning_step_for_command, task_from_new_request, NewTaskRequest,
+    StartPlanObservation, StartProvisioningStep, DEFAULT_TASK_WINDOW_NAME,
 };
 use crate::{
-    adapters::GitAdapter,
-    commands::CommandContext,
+    adapters::{CommandSpec, GitAdapter},
+    commands::{CommandContext, CommandError, CommandPlan},
     config::{Config, ManagedRepo, RuntimePathRequest, WorktreePlacement},
-    models::{AgentRuntimeStatus, LifecycleStatus, SideFlag},
+    models::{AgentClient, AgentRuntimeStatus, LifecycleStatus, SideFlag, Task, TaskId},
     registry::{InMemoryRegistry, Registry},
 };
-use std::{path::Path, time::Duration};
+use rstest::rstest;
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+fn context_config(bootstrap: Option<&str>) -> Config {
+    let mut repo = ManagedRepo::new("web", "/repo/web", "main");
+    repo.bootstrap = bootstrap.map(str::to_string);
+    Config {
+        repos: vec![repo],
+        ..Config::default()
+    }
+}
 
 fn context() -> CommandContext<InMemoryRegistry> {
-    CommandContext::new(
-        Config {
-            repos: vec![ManagedRepo::new("web", "/repo/web", "main")],
-            ..Config::default()
-        },
-        InMemoryRegistry::default(),
-    )
+    CommandContext::new(context_config(None), InMemoryRegistry::default())
 }
 
-fn context_with_task_bootstrap() -> CommandContext<InMemoryRegistry> {
-    let mut repo = ManagedRepo::new("web", "/repo/web", "main");
-    repo.bootstrap = Some("./scripts/task-bootstrap.sh".to_string());
-    CommandContext::new(
-        Config {
-            repos: vec![repo],
-            ..Config::default()
-        },
-        InMemoryRegistry::default(),
-    )
+fn context_with_bootstrap(bootstrap: &str) -> CommandContext<InMemoryRegistry> {
+    CommandContext::new(context_config(Some(bootstrap)), InMemoryRegistry::default())
 }
 
-fn router_seed_command(plan: &crate::commands::CommandPlan) -> &crate::adapters::CommandSpec {
-    plan.commands
-        .iter()
-        .find(|command| is_router_symlinks_seed_command(command))
-        .expect("expected router symlink seed command")
+fn request(agent: &str) -> NewTaskRequest {
+    NewTaskRequest {
+        repo: "web".to_string(),
+        title: "Fix login".to_string(),
+        agent: agent.to_string(),
+        skip_interactive_agent: false,
+        model: None,
+    }
 }
 
-fn worktree_add_index(plan: &crate::commands::CommandPlan) -> usize {
+fn provisioned_request(agent: &str) -> NewTaskRequest {
+    NewTaskRequest {
+        skip_interactive_agent: true,
+        ..request(agent)
+    }
+}
+
+fn blocked_messages(error: CommandError) -> Vec<String> {
+    let CommandError::PlanBlocked(messages) = error else {
+        panic!("expected PlanBlocked, got {error:?}");
+    };
+    messages
+}
+
+fn worktree_add_index(plan: &CommandPlan) -> usize {
     plan.commands
         .iter()
         .position(is_git_worktree_add_command)
         .expect("worktree add command")
 }
 
-fn agent_send_keys_line(plan: &crate::commands::CommandPlan) -> &str {
+fn agent_send_keys_line(plan: &CommandPlan) -> &str {
     plan.commands
         .iter()
-        .find(|command| {
-            command.program == "tmux" && command.args.first() == Some(&"send-keys".to_string())
-        })
+        .find(|command| is_agent_send_keys_command(command))
         .map(|command| command.args[3].as_str())
         .expect("expected tmux send-keys command")
 }
 
-#[test]
-fn skip_interactive_agent_plan_skips_tmux_and_send_keys_for_every_acp_harness() {
-    for agent in ["codex", "claude", "cursor", "pi"] {
-        let context = context();
-        let request = NewTaskRequest {
-            repo: "web".to_string(),
-            title: "Fix login".to_string(),
-            agent: agent.to_string(),
-            skip_interactive_agent: true,
-            model: None,
-        };
-        let plan = new_task_plan(&context, request).expect("plan");
-        assert!(
-            plan.commands.iter().all(|command| {
-                !(command.program == "tmux"
-                    && command.args.first() == Some(&"send-keys".to_string()))
-            }),
-            "{agent} should not send keys when provisioned"
-        );
-        assert!(
-            plan.commands.iter().all(|command| {
-                !(command.program == "tmux"
-                    && command.args.first() == Some(&"new-session".to_string()))
-            }),
-            "{agent} should not create tmux session when skip_interactive_agent"
-        );
-    }
+fn expected_worktree_add() -> CommandSpec {
+    GitAdapter::new("git").add_worktree(
+        "/repo/web",
+        "/repo/web__worktrees/ajax-fix-login",
+        "ajax/fix-login",
+        "origin/main",
+    )
+}
+
+#[rstest]
+#[case("codex")]
+#[case("claude")]
+#[case("cursor")]
+#[case("pi")]
+fn skip_interactive_acp_plan_skips_tmux_session_and_send_keys(#[case] agent: &str) {
+    let plan = new_task_plan(&context(), provisioned_request(agent)).unwrap();
+
+    assert!(
+        !plan.commands.iter().any(is_task_window_new_session_command),
+        "{agent} should not create tmux session when skip_interactive_agent"
+    );
+    assert!(
+        !plan.commands.iter().any(is_agent_send_keys_command),
+        "{agent} should not send keys when provisioned"
+    );
 }
 
 #[test]
 fn skip_interactive_agent_plan_still_sends_keys_without_acp() {
-    let context = context();
-    let request = NewTaskRequest {
-        repo: "web".to_string(),
-        title: "Fix login".to_string(),
-        agent: "aider".to_string(),
-        skip_interactive_agent: true,
-        model: None,
-    };
-    let plan = new_task_plan(&context, request).expect("plan");
-    assert!(plan.commands.iter().any(|command| {
-        command.program == "tmux" && command.args.first() == Some(&"send-keys".to_string())
-    }));
+    let plan = new_task_plan(&context(), provisioned_request("aider")).unwrap();
+    assert!(plan.commands.iter().any(is_agent_send_keys_command));
 }
 
-#[test]
-fn task_from_new_request_persists_none_for_auto_model() {
-    let context = context();
-    let task = task_from_new_request(
-        &context,
-        &NewTaskRequest {
-            repo: "web".to_string(),
-            title: "Fix login".to_string(),
-            agent: "cursor".to_string(),
-            skip_interactive_agent: true,
-            model: Some("auto".to_string()),
-        },
-    )
-    .unwrap();
-    assert_eq!(task.session_model(), None);
-}
-
-#[test]
-fn task_from_new_request_sets_skip_interactive_agent_for_cursor() {
-    let context = context();
-    let task = task_from_new_request(
-        &context,
-        &NewTaskRequest {
-            repo: "web".to_string(),
-            title: "Fix login".to_string(),
-            agent: "cursor".to_string(),
-            skip_interactive_agent: true,
-            model: None,
-        },
-    )
-    .unwrap();
-    assert!(task.skip_interactive_agent());
-}
-
-#[test]
-fn task_from_new_request_skips_bit_when_cursor_interactive() {
-    let context = context();
-    let task = task_from_new_request(
-        &context,
-        &NewTaskRequest {
-            repo: "web".to_string(),
-            title: "Fix login".to_string(),
-            agent: "cursor".to_string(),
-            skip_interactive_agent: false,
-            model: None,
-        },
-    )
-    .unwrap();
-    assert!(!task.skip_interactive_agent());
-}
-
-#[test]
-fn task_from_new_request_sets_skip_bit_for_every_acp_harness() {
-    let context = context();
-    for agent in ["codex", "claude", "cursor", "pi"] {
-        let task = task_from_new_request(
-            &context,
-            &NewTaskRequest {
-                repo: "web".to_string(),
-                title: "Fix login".to_string(),
-                agent: agent.to_string(),
-                skip_interactive_agent: true,
-                model: None,
-            },
-        )
-        .unwrap();
-        assert!(task.skip_interactive_agent(), "{agent} should provision");
-    }
-}
-
-#[test]
-fn task_from_new_request_skips_bit_for_agent_without_acp() {
-    let context = context();
-    let task = task_from_new_request(
-        &context,
-        &NewTaskRequest {
-            repo: "web".to_string(),
-            title: "Fix login".to_string(),
-            agent: "aider".to_string(),
-            skip_interactive_agent: true,
-            model: None,
-        },
-    )
-    .unwrap();
-    assert!(!task.skip_interactive_agent());
-}
-
-#[test]
-fn rooted_repo_dir_hash_is_stable_for_known_path() {
-    let path = Path::new("/Users/matt/projects/web");
-    let first = super::rooted_repo_dir("web", path);
-    let second = super::rooted_repo_dir("web", path);
-
-    assert_eq!(first, "web-8ac1d219");
-    assert_eq!(second, first);
-}
-
-#[test]
-fn start_task_identity_uses_core_slug_rules() {
-    let first = super::start_task_identity("web", "Fix login");
-    let second = super::start_task_identity("web", "Fix login!");
-
-    assert_eq!(first, crate::models::TaskId::new("web/fix-login"));
-    assert_eq!(second, first);
-}
-
-#[test]
-fn unknown_agent_is_preserved_for_execution_but_classified_other() {
-    let context = context();
+#[rstest]
+#[case("codex", false, 5)]
+#[case("cursor", true, 3)]
+fn new_task_plan_seeds_router_links_after_worktree(
+    #[case] agent: &str,
+    #[case] provisioned: bool,
+    #[case] expected_commands: usize,
+) {
+    let mut request = request(agent);
+    request.skip_interactive_agent = provisioned;
     let plan = new_task_plan(
-        &context,
-        NewTaskRequest {
-            repo: "web".to_string(),
-            title: "Fix login".to_string(),
-            agent: "custom-agent-cli".to_string(),
-            skip_interactive_agent: false,
-            model: None,
-        },
+        &context_with_bootstrap("./scripts/task-bootstrap.sh"),
+        request,
     )
     .unwrap();
-
-    let launch = agent_send_keys_line(&plan);
-    assert!(launch.ends_with("-- custom-agent-cli"));
-    assert_eq!(
-        task_from_new_request(
-            &context,
-            &NewTaskRequest {
-                repo: "web".to_string(),
-                title: "Fix login".to_string(),
-                agent: "custom-agent-cli".to_string(),
-                skip_interactive_agent: false,
-                model: None,
-            }
-        )
-        .unwrap()
-        .selected_agent,
-        crate::models::AgentClient::Other
-    );
-}
-
-#[test]
-fn punctuation_only_title_uses_deterministic_fallback_id() {
-    let first = super::start_task_identity("web", "!!!");
-    let second = super::start_task_identity("web", "!!!");
-
-    assert_eq!(first, crate::models::TaskId::new("web/task"));
-    assert_eq!(second, first);
-}
-
-#[test]
-fn repo_name_cannot_escape_managed_namespace() {
-    let context = context();
-    for repo in ["../escape", "web/evil", r"web\evil", ".."] {
-        let error = new_task_plan(
-            &context,
-            NewTaskRequest {
-                repo: repo.to_string(),
-                title: "Fix login".to_string(),
-                agent: "codex".to_string(),
-                skip_interactive_agent: false,
-                model: None,
-            },
-        )
-        .unwrap_err();
-        assert_eq!(
-            error,
-            crate::commands::CommandError::PlanBlocked(vec![format!("invalid repo name: {repo}")])
-        );
-    }
-}
-
-#[test]
-fn new_task_plan_claude_agent_command_omits_cd_flag_and_skips_permissions() {
-    let context = context();
-    let plan = new_task_plan(
-        &context,
-        NewTaskRequest {
-            repo: "web".to_string(),
-            title: "Fix login".to_string(),
-            agent: "claude".to_string(),
-            skip_interactive_agent: false,
-            model: None,
-        },
-    )
-    .unwrap();
-
-    let launch = agent_send_keys_line(&plan);
-    assert!(launch.contains("ajax-cli __agent-runtime --task-id web/fix-login"));
-    assert!(launch.ends_with("-- claude --dangerously-skip-permissions"));
-    assert!(!launch.contains("--cd"));
-}
-
-#[test]
-fn new_task_plan_cursor_agent_command_uses_agent_subcommand() {
-    let context = context();
-    let request = NewTaskRequest {
-        repo: "web".to_string(),
-        title: "Fix login".to_string(),
-        agent: "cursor".to_string(),
-        skip_interactive_agent: false,
-        model: None,
-    };
-    let plan = new_task_plan(&context, request.clone()).unwrap();
-
-    let launch = agent_send_keys_line(&plan);
-    assert!(launch.contains("ajax-cli __agent-runtime --task-id web/fix-login"));
-    assert!(
-        launch.ends_with("-- cursor agent --model cursor-grok-4.6-high"),
-        "cursor launch must pin Grok 4.6 high, got: {launch}"
-    );
-    assert_eq!(
-        task_from_new_request(&context, &request)
-            .unwrap()
-            .selected_agent,
-        crate::models::AgentClient::Cursor
-    );
-}
-
-#[test]
-fn new_task_plan_pi_agent_stores_pi_client() {
-    let context = context();
-    let request = NewTaskRequest {
-        repo: "web".to_string(),
-        title: "Fix login".to_string(),
-        agent: "pi".to_string(),
-        skip_interactive_agent: false,
-        model: None,
-    };
-    let plan = new_task_plan(&context, request.clone()).unwrap();
-
-    let launch = agent_send_keys_line(&plan);
-    assert!(launch.contains("ajax-cli __agent-runtime --task-id web/fix-login"));
-    assert!(launch.ends_with("-- pi"));
-    assert_eq!(
-        task_from_new_request(&context, &request)
-            .unwrap()
-            .selected_agent,
-        crate::models::AgentClient::Pi
-    );
-}
-
-#[test]
-fn new_task_plan_launches_agent_through_runtime_wrapper() {
-    let context = CommandContext::with_runtime_paths(
-        Config {
-            repos: vec![ManagedRepo::new("web", "/repo/web", "main")],
-            ..Config::default()
-        },
-        InMemoryRegistry::default(),
-        RuntimePathRequest::new("/home/test").resolve(),
-    );
-
-    let plan = new_task_plan(
-        &context,
-        NewTaskRequest {
-            repo: "web".to_string(),
-            title: "Fix login".to_string(),
-            agent: "codex".to_string(),
-            skip_interactive_agent: false,
-            model: None,
-        },
-    )
-    .unwrap();
-
-    assert_eq!(
-        agent_send_keys_line(&plan),
-        "if [ -f package.json ] && [ -f .husky/pre-commit ]; then npm exec --yes husky; fi; ajax-cli __agent-runtime --task-id web/fix-login --state-root /home/test/.cache/ajax/agent-runtime -- codex --cd /repo/web__worktrees/ajax-fix-login"
-    );
-}
-
-#[test]
-fn new_task_plan_has_no_standalone_setup_command() {
-    let context = context();
-    let plan = new_task_plan(
-        &context,
-        NewTaskRequest {
-            repo: "web".to_string(),
-            title: "Fix login".to_string(),
-            agent: "codex".to_string(),
-            skip_interactive_agent: false,
-            model: None,
-        },
-    )
-    .unwrap();
-
-    assert!(
-        !plan.commands.iter().any(|command| command.program == "sh"),
-        "expected no standalone setup command: {:?}",
-        plan.commands
-    );
-}
-
-#[test]
-fn new_task_plan_folds_husky_into_agent_send_keys() {
-    let context = context();
-    let plan = new_task_plan(
-        &context,
-        NewTaskRequest {
-            repo: "web".to_string(),
-            title: "Fix login".to_string(),
-            agent: "codex".to_string(),
-            skip_interactive_agent: false,
-            model: None,
-        },
-    )
-    .unwrap();
-
-    let launch = agent_send_keys_line(&plan);
-    assert!(launch.contains("npm exec --yes husky"));
-    assert!(launch.contains("ajax-cli __agent-runtime --task-id web/fix-login"));
-    assert!(launch.ends_with(
-        "ajax-cli __agent-runtime --task-id web/fix-login --state-root .cache/ajax/agent-runtime -- codex --cd /repo/web__worktrees/ajax-fix-login"
-    ));
-}
-
-#[test]
-fn new_task_plan_chains_bootstrap_between_husky_and_agent() {
-    let mut repo = ManagedRepo::new("web", "/repo/web", "main");
-    repo.bootstrap = Some("npm install".to_string());
-    let context = CommandContext::new(
-        Config {
-            repos: vec![repo],
-            ..Config::default()
-        },
-        InMemoryRegistry::default(),
-    );
-    let plan = new_task_plan(
-        &context,
-        NewTaskRequest {
-            repo: "web".to_string(),
-            title: "Fix login".to_string(),
-            agent: "codex".to_string(),
-            skip_interactive_agent: false,
-            model: None,
-        },
-    )
-    .unwrap();
-
-    let launch = agent_send_keys_line(&plan);
-    assert!(launch.contains("npm exec --yes husky"));
-    assert!(launch.contains("npm install && ajax-cli __agent-runtime"));
-    assert!(
-        !plan.commands.iter().any(|command| command.program == "sh"),
-        "expected no standalone bootstrap command: {:?}",
-        plan.commands
-    );
-}
-
-#[test]
-fn new_task_plan_seeds_router_links_after_worktree_for_task_bootstrap() {
-    let context = context_with_task_bootstrap();
-    let request = NewTaskRequest {
-        repo: "web".to_string(),
-        title: "Fix login".to_string(),
-        agent: "codex".to_string(),
-        skip_interactive_agent: false,
-        model: None,
-    };
-    let plan = new_task_plan(&context, request).unwrap();
-    let worktree_index = worktree_add_index(&plan);
     let seed_index = plan
         .commands
         .iter()
@@ -472,7 +129,7 @@ fn new_task_plan_seeds_router_links_after_worktree_for_task_bootstrap() {
         .expect("router seed command");
     let seed = &plan.commands[seed_index];
 
-    assert_eq!(worktree_index + 1, seed_index);
+    assert_eq!(worktree_add_index(&plan) + 1, seed_index);
     assert_eq!(
         seed,
         &router_symlinks_seed_command("/repo/web__worktrees/ajax-fix-login")
@@ -481,33 +138,15 @@ fn new_task_plan_seeds_router_links_after_worktree_for_task_bootstrap() {
         seed.cwd.as_ref().unwrap().display().to_string(),
         "/repo/web__worktrees/ajax-fix-login"
     );
-    assert_eq!(plan.commands.len(), 5);
-}
-
-#[test]
-fn new_task_plan_seeds_router_links_when_skip_interactive_agent() {
-    let context = context_with_task_bootstrap();
-    let request = NewTaskRequest {
-        repo: "web".to_string(),
-        title: "Fix login".to_string(),
-        agent: "cursor".to_string(),
-        skip_interactive_agent: true,
-        model: None,
-    };
-    let plan = new_task_plan(&context, request).unwrap();
-
-    let seed = router_seed_command(&plan);
-    assert_eq!(
-        seed.cwd.as_ref().unwrap().display().to_string(),
-        "/repo/web__worktrees/ajax-fix-login"
-    );
-    assert!(
-        plan.commands
-            .iter()
-            .all(|command| command.program != "tmux"),
-        "ACP skip_interactive_agent should have no tmux commands"
-    );
-    assert_eq!(plan.commands.len(), 3);
+    assert_eq!(plan.commands.len(), expected_commands);
+    if provisioned {
+        assert!(
+            plan.commands
+                .iter()
+                .all(|command| command.program != "tmux"),
+            "ACP skip_interactive_agent should have no tmux commands"
+        );
+    }
 }
 
 #[test]
@@ -518,88 +157,40 @@ fn new_task_plan_router_seed_is_not_provisioning_step() {
 
 #[test]
 fn new_task_plan_task_bootstrap_basename_match_accepts_any_path() {
-    let mut repo = ManagedRepo::new("web", "/repo/web", "main");
-    repo.bootstrap = Some("/opt/ajax/scripts/task-bootstrap.sh".to_string());
-    let context = CommandContext::new(
-        Config {
-            repos: vec![repo],
-            ..Config::default()
-        },
-        InMemoryRegistry::default(),
-    );
-    let plan = new_task_plan(
-        &context,
-        NewTaskRequest {
-            repo: "web".to_string(),
-            title: "Fix login".to_string(),
-            agent: "codex".to_string(),
-            skip_interactive_agent: false,
-            model: None,
-        },
-    )
-    .unwrap();
+    let context = context_with_bootstrap("/opt/ajax/scripts/task-bootstrap.sh");
+    let plan = new_task_plan(&context, request("codex")).unwrap();
 
     assert!(plan.commands.iter().any(is_router_symlinks_seed_command));
 }
 
-#[test]
-fn new_task_plan_fetches_origin_and_branches_from_remote_tracking_ref() {
-    let context = context();
-    let request = NewTaskRequest {
-        repo: "web".to_string(),
-        title: "Fix login".to_string(),
-        agent: "codex".to_string(),
-        skip_interactive_agent: false,
-        model: None,
+#[rstest]
+#[case(None)]
+#[case(Some(120))]
+fn new_task_plan_fetches_origin_before_worktree(#[case] origin_fetch_age: Option<u64>) {
+    let observation = StartPlanObservation {
+        origin_fetch_age: origin_fetch_age.map(Duration::from_secs),
+        target_branch_exists: false,
     };
-
-    let plan = new_task_plan(&context, request).unwrap();
-    let git = GitAdapter::new("git");
+    let plan = new_task_plan_with_observation(&context(), request("codex"), &observation).unwrap();
 
     assert_eq!(plan.commands.len(), 4);
     assert_eq!(
         plan.commands[0],
-        git.fetch_origin_branch("/repo/web", "main")
+        GitAdapter::new("git").fetch_origin_branch("/repo/web", "main")
     );
-    assert_eq!(
-        plan.commands[1],
-        git.add_worktree(
-            "/repo/web",
-            "/repo/web__worktrees/ajax-fix-login",
-            "ajax/fix-login",
-            "origin/main"
-        )
-    );
+    assert_eq!(plan.commands[1], expected_worktree_add());
 }
 
 #[test]
 fn new_task_plan_skips_fetch_when_origin_fetch_is_fresh() {
-    let context = context();
-    let request = NewTaskRequest {
-        repo: "web".to_string(),
-        title: "Fix login".to_string(),
-        agent: "codex".to_string(),
-        skip_interactive_agent: false,
-        model: None,
-    };
     let observation = StartPlanObservation {
         origin_fetch_age: Some(Duration::from_secs(30)),
         target_branch_exists: false,
     };
-
-    let plan = new_task_plan_with_observation(&context, request, &observation).unwrap();
-    let git = GitAdapter::new("git");
+    let plan = new_task_plan_with_observation(&context(), request("codex"), &observation).unwrap();
 
     assert_eq!(plan.commands.len(), 3);
-    assert_eq!(
-        plan.commands[0],
-        git.add_worktree(
-            "/repo/web",
-            "/repo/web__worktrees/ajax-fix-login",
-            "ajax/fix-login",
-            "origin/main"
-        )
-    );
+    assert_eq!(plan.commands[0], expected_worktree_add());
     assert!(plan
         .commands
         .iter()
@@ -607,73 +198,10 @@ fn new_task_plan_skips_fetch_when_origin_fetch_is_fresh() {
 }
 
 #[test]
-fn new_task_plan_fetches_when_origin_fetch_is_stale() {
-    let context = context();
-    let request = NewTaskRequest {
-        repo: "web".to_string(),
-        title: "Fix login".to_string(),
-        agent: "codex".to_string(),
-        skip_interactive_agent: false,
-        model: None,
-    };
-    let observation = StartPlanObservation {
-        origin_fetch_age: Some(Duration::from_secs(120)),
-        target_branch_exists: false,
-    };
-
-    let plan = new_task_plan_with_observation(&context, request, &observation).unwrap();
-    let git = GitAdapter::new("git");
-
-    assert_eq!(plan.commands.len(), 4);
-    assert_eq!(
-        plan.commands[0],
-        git.fetch_origin_branch("/repo/web", "main")
-    );
-}
-
-#[test]
-fn new_task_plan_fetches_when_origin_fetch_age_is_unknown() {
-    let context = context();
-    let request = NewTaskRequest {
-        repo: "web".to_string(),
-        title: "Fix login".to_string(),
-        agent: "codex".to_string(),
-        skip_interactive_agent: false,
-        model: None,
-    };
-    let observation = StartPlanObservation {
-        origin_fetch_age: None,
-        target_branch_exists: false,
-    };
-
-    let plan = new_task_plan_with_observation(&context, request, &observation).unwrap();
-    let git = GitAdapter::new("git");
-
-    assert_eq!(plan.commands.len(), 4);
-    assert_eq!(
-        plan.commands[0],
-        git.fetch_origin_branch("/repo/web", "main")
-    );
-}
-
-#[test]
 fn default_new_task_plan_preserves_legacy_sibling_worktree_path() {
-    let context = context();
-    let request = NewTaskRequest {
-        repo: "web".to_string(),
-        title: "Fix login".to_string(),
-        agent: "codex".to_string(),
-        skip_interactive_agent: false,
-        model: None,
-    };
+    let plan = new_task_plan(&context(), request("codex")).unwrap();
 
-    let plan = new_task_plan(&context, request).unwrap();
-
-    let worktree_command = plan
-        .commands
-        .iter()
-        .find(|command| is_git_worktree_add_command(command))
-        .expect("worktree add command");
+    let worktree_command = &plan.commands[worktree_add_index(&plan)];
     assert!(worktree_command
         .args
         .contains(&"/repo/web__worktrees/ajax-fix-login".to_string()));
@@ -689,28 +217,15 @@ fn rooted_new_task_plan_and_recorded_task_use_runtime_worktree_root() {
         WorktreePlacement::LegacySibling => panic!("expected rooted placement"),
     };
     let context = CommandContext::with_runtime_paths(
-        Config {
-            repos: vec![ManagedRepo::new("web", "/repo/web", "main")],
-            ..Config::default()
-        },
+        context_config(None),
         InMemoryRegistry::default(),
         runtime_paths,
     );
-    let request = NewTaskRequest {
-        repo: "web".to_string(),
-        title: "Fix login".to_string(),
-        agent: "codex".to_string(),
-        skip_interactive_agent: false,
-        model: None,
-    };
+    let request = request("codex");
 
     let plan = new_task_plan(&context, request.clone()).unwrap();
     let task = task_from_new_request(&context, &request).unwrap();
-    let worktree_command = plan
-        .commands
-        .iter()
-        .find(|command| is_git_worktree_add_command(command))
-        .expect("worktree add command");
+    let worktree_command = &plan.commands[worktree_add_index(&plan)];
     let planned_worktree = worktree_command
         .args
         .iter()
@@ -726,15 +241,179 @@ fn rooted_new_task_plan_and_recorded_task_use_runtime_worktree_root() {
 }
 
 #[test]
+fn new_task_plan_launches_codex_through_runtime_wrapper() {
+    let context = CommandContext::with_runtime_paths(
+        context_config(None),
+        InMemoryRegistry::default(),
+        RuntimePathRequest::new("/home/test").resolve(),
+    );
+    let plan = new_task_plan(&context, request("codex")).unwrap();
+
+    assert_eq!(
+        agent_send_keys_line(&plan),
+        "if [ -f package.json ] && [ -f .husky/pre-commit ]; then npm exec --yes husky; fi; ajax-cli __agent-runtime --task-id web/fix-login --state-root /home/test/.cache/ajax/agent-runtime -- codex --cd /repo/web__worktrees/ajax-fix-login"
+    );
+}
+
+#[rstest]
+#[case("claude", "-- claude --dangerously-skip-permissions")]
+#[case("cursor", "-- cursor agent --model cursor-grok-4.6-high")]
+#[case("pi", "-- pi")]
+fn new_task_plan_launches_each_agent_through_runtime_wrapper(
+    #[case] agent: &str,
+    #[case] expected_suffix: &str,
+) {
+    let plan = new_task_plan(&context(), request(agent)).unwrap();
+
+    let launch = agent_send_keys_line(&plan);
+    assert!(
+        launch.contains("ajax-cli __agent-runtime --task-id web/fix-login"),
+        "{agent} launch must use the runtime wrapper: {launch}"
+    );
+    assert!(
+        launch.ends_with(expected_suffix),
+        "{agent} launch must end with {expected_suffix}, got: {launch}"
+    );
+    assert!(
+        !launch.contains("--cd"),
+        "{agent} launch must omit the codex cd flag: {launch}"
+    );
+}
+
+#[test]
+fn new_task_plan_has_no_standalone_setup_command() {
+    let plan = new_task_plan(&context(), request("codex")).unwrap();
+
+    assert!(
+        !plan.commands.iter().any(|command| command.program == "sh"),
+        "expected no standalone setup command: {:?}",
+        plan.commands
+    );
+}
+
+#[test]
+fn new_task_plan_folds_husky_into_agent_send_keys() {
+    let plan = new_task_plan(&context(), request("codex")).unwrap();
+
+    let launch = agent_send_keys_line(&plan);
+    assert!(launch.contains("npm exec --yes husky"));
+    assert!(launch.ends_with(
+        "ajax-cli __agent-runtime --task-id web/fix-login --state-root .cache/ajax/agent-runtime -- codex --cd /repo/web__worktrees/ajax-fix-login"
+    ));
+}
+
+#[test]
+fn new_task_plan_chains_bootstrap_between_husky_and_agent() {
+    let context = context_with_bootstrap("npm install");
+    let plan = new_task_plan(&context, request("codex")).unwrap();
+
+    let launch = agent_send_keys_line(&plan);
+    assert!(launch.contains("npm exec --yes husky"));
+    assert!(launch.contains("npm install && ajax-cli __agent-runtime"));
+    assert!(
+        !plan.commands.iter().any(|command| command.program == "sh"),
+        "expected no standalone bootstrap command: {:?}",
+        plan.commands
+    );
+}
+
+#[rstest]
+#[case("codex", true, true)]
+#[case("claude", true, true)]
+#[case("cursor", true, true)]
+#[case("pi", true, true)]
+#[case("cursor", false, false)]
+#[case("aider", true, false)]
+fn task_from_new_request_records_provisioning_flag(
+    #[case] agent: &str,
+    #[case] provisioned: bool,
+    #[case] expected: bool,
+) {
+    let mut request = request(agent);
+    request.skip_interactive_agent = provisioned;
+
+    let task = task_from_new_request(&context(), &request).unwrap();
+    assert_eq!(
+        task.skip_interactive_agent(),
+        expected,
+        "{agent} provisioning"
+    );
+}
+
+#[rstest]
+#[case("codex", AgentClient::Codex)]
+#[case("claude", AgentClient::Claude)]
+#[case("cursor", AgentClient::Cursor)]
+#[case("pi", AgentClient::Pi)]
+#[case("custom-agent-cli", AgentClient::Other)]
+fn task_from_new_request_classifies_selected_agent(
+    #[case] agent: &str,
+    #[case] expected: AgentClient,
+) {
+    let task = task_from_new_request(&context(), &request(agent)).unwrap();
+
+    assert_eq!(task.selected_agent, expected, "{agent} client");
+}
+
+#[test]
+fn unknown_agent_is_preserved_in_launch_command() {
+    let plan = new_task_plan(&context(), request("custom-agent-cli")).unwrap();
+
+    let launch = agent_send_keys_line(&plan);
+    assert!(launch.ends_with("-- custom-agent-cli"));
+}
+
+#[test]
+fn task_from_new_request_persists_none_for_auto_model() {
+    let mut request = provisioned_request("cursor");
+    request.model = Some("auto".to_string());
+
+    let task = task_from_new_request(&context(), &request).unwrap();
+    assert_eq!(task.session_model(), None);
+}
+
+#[test]
+fn rooted_repo_dir_hash_is_stable_for_known_path() {
+    let path = Path::new("/Users/matt/projects/web");
+    let first = super::rooted_repo_dir("web", path);
+
+    assert_eq!(first, "web-8ac1d219");
+    assert_eq!(super::rooted_repo_dir("web", path), first);
+}
+
+#[rstest]
+#[case("Fix login", "web/fix-login")]
+#[case("Fix login!", "web/fix-login")]
+#[case("!!!", "web/task")]
+fn start_task_identity_uses_core_slug_rules(#[case] title: &str, #[case] expected: &str) {
+    let first = super::start_task_identity("web", title);
+
+    assert_eq!(first, crate::models::TaskId::new(expected));
+    assert_eq!(super::start_task_identity("web", title), first);
+}
+
+#[rstest]
+#[case("../escape")]
+#[case("web/evil")]
+#[case(r"web\evil")]
+#[case("..")]
+fn repo_name_cannot_escape_managed_namespace(#[case] repo: &str) {
+    let request = NewTaskRequest {
+        repo: repo.to_string(),
+        ..request("codex")
+    };
+
+    let error = new_task_plan(&context(), request).unwrap_err();
+    assert_eq!(
+        blocked_messages(error),
+        vec![format!("invalid repo name: {repo}")]
+    );
+}
+
+#[test]
 fn start_provisioning_named_steps_update_state_without_numeric_command_indexes() {
     let mut context = context();
-    let request = NewTaskRequest {
-        repo: "web".to_string(),
-        title: "Fix login".to_string(),
-        agent: "codex".to_string(),
-        skip_interactive_agent: false,
-        model: None,
-    };
+    let request = request("codex");
     let task = record_new_task(&mut context, &request).unwrap();
     let task_id = task.id.clone();
 
@@ -783,13 +462,7 @@ fn start_provisioning_named_steps_update_state_without_numeric_command_indexes()
 #[test]
 fn provisioned_acp_agent_command_sent_does_not_claim_agent_working() {
     let mut context = context();
-    let request = NewTaskRequest {
-        repo: "web".to_string(),
-        title: "Fix login".to_string(),
-        agent: "cursor".to_string(),
-        skip_interactive_agent: true,
-        model: None,
-    };
+    let request = provisioned_request("cursor");
     let task = record_new_task(&mut context, &request).unwrap();
     let task_id = task.id.clone();
 
@@ -808,13 +481,7 @@ fn provisioned_acp_agent_command_sent_does_not_claim_agent_working() {
     );
 }
 
-fn start_collision_task(
-    repo: &str,
-    handle: &str,
-    branch: &str,
-    worktree_path: std::path::PathBuf,
-) -> crate::models::Task {
-    use crate::models::{AgentClient, Task, TaskId};
+fn start_collision_task(repo: &str, handle: &str, branch: &str, worktree_path: PathBuf) -> Task {
     let tmux_session = format!("ajax-{repo}-{handle}");
     Task::new(
         TaskId::new(format!("{repo}/{handle}")),
@@ -855,19 +522,9 @@ fn new_task_plan_blocks_when_worktree_path_already_exists() {
         },
         InMemoryRegistry::default(),
     );
-    let request = NewTaskRequest {
-        repo: "web".to_string(),
-        title: "Fix login".to_string(),
-        agent: "codex".to_string(),
-        skip_interactive_agent: false,
-        model: None,
-    };
 
-    let error = new_task_plan(&context, request).unwrap_err();
-    let crate::commands::CommandError::PlanBlocked(messages) = &error else {
-        panic!("expected PlanBlocked, got {error:?}");
-    };
-    let message = messages.join("\n");
+    let error = new_task_plan(&context, request("codex")).unwrap_err();
+    let message = blocked_messages(error).join("\n");
     assert!(
         message.contains(&worktree_path.display().to_string()),
         "expected message to mention worktree path: {message}"
@@ -879,94 +536,46 @@ fn new_task_plan_blocks_when_worktree_path_already_exists() {
 
 #[test]
 fn new_task_plan_blocks_when_target_branch_already_exists() {
-    let context = context();
     let observation = StartPlanObservation {
         origin_fetch_age: None,
         target_branch_exists: true,
     };
-    let request = NewTaskRequest {
-        repo: "web".to_string(),
-        title: "Fix login".to_string(),
-        agent: "codex".to_string(),
-        skip_interactive_agent: false,
-        model: None,
-    };
 
-    let error = new_task_plan_with_observation(&context, request, &observation).unwrap_err();
-    let crate::commands::CommandError::PlanBlocked(messages) = &error else {
-        panic!("expected PlanBlocked, got {error:?}");
-    };
-    let message = messages.join("\n");
+    let error =
+        new_task_plan_with_observation(&context(), request("codex"), &observation).unwrap_err();
+    let message = blocked_messages(error).join("\n");
     assert!(message.contains("ajax/fix-login"), "message: {message}");
     assert!(message.contains("branch"), "message: {message}");
 }
 
-#[test]
-fn new_task_plan_blocks_when_registry_claims_worktree_path_or_branch() {
-    use std::path::PathBuf;
+#[rstest]
+#[case(
+    "ajax/owasp",
+    "/repo/web__worktrees/ajax-fix-login",
+    "/repo/web__worktrees/ajax-fix-login"
+)]
+#[case("ajax/fix-login", "/repo/web__worktrees/ajax-owasp", "ajax/fix-login")]
+fn new_task_plan_blocks_when_registry_claims_worktree_path_or_branch(
+    #[case] branch: &str,
+    #[case] worktree_path: &str,
+    #[case] expected_claim: &str,
+) {
+    let mut context = context();
+    context
+        .registry
+        .create_task(start_collision_task(
+            "web",
+            "owasp",
+            branch,
+            PathBuf::from(worktree_path),
+        ))
+        .unwrap();
 
-    {
-        let mut context = context();
-        context
-            .registry
-            .create_task(start_collision_task(
-                "web",
-                "owasp",
-                "ajax/owasp",
-                PathBuf::from("/repo/web__worktrees/ajax-fix-login"),
-            ))
-            .unwrap();
-        let request = NewTaskRequest {
-            repo: "web".to_string(),
-            title: "Fix login".to_string(),
-            agent: "codex".to_string(),
-            skip_interactive_agent: false,
-            model: None,
-        };
-
-        let error = new_task_plan(&context, request).unwrap_err();
-        let crate::commands::CommandError::PlanBlocked(messages) = &error else {
-            panic!("expected PlanBlocked, got {error:?}");
-        };
-        let message = messages.join("\n");
-        assert!(
-            message.contains("web/owasp"),
-            "expected claiming handle: {message}"
-        );
-        assert!(
-            message.contains("/repo/web__worktrees/ajax-fix-login"),
-            "message: {message}"
-        );
-    }
-
-    {
-        let mut context = context();
-        context
-            .registry
-            .create_task(start_collision_task(
-                "web",
-                "owasp",
-                "ajax/fix-login",
-                PathBuf::from("/repo/web__worktrees/ajax-owasp"),
-            ))
-            .unwrap();
-        let request = NewTaskRequest {
-            repo: "web".to_string(),
-            title: "Fix login".to_string(),
-            agent: "codex".to_string(),
-            skip_interactive_agent: false,
-            model: None,
-        };
-
-        let error = new_task_plan(&context, request).unwrap_err();
-        let crate::commands::CommandError::PlanBlocked(messages) = &error else {
-            panic!("expected PlanBlocked, got {error:?}");
-        };
-        let message = messages.join("\n");
-        assert!(
-            message.contains("web/owasp"),
-            "expected claiming handle: {message}"
-        );
-        assert!(message.contains("ajax/fix-login"), "message: {message}");
-    }
+    let error = new_task_plan(&context, request("codex")).unwrap_err();
+    let message = blocked_messages(error).join("\n");
+    assert!(
+        message.contains("web/owasp"),
+        "expected claiming handle: {message}"
+    );
+    assert!(message.contains(expected_claim), "message: {message}");
 }
