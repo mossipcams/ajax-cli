@@ -1,8 +1,10 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ajax_core::models::AgentClient;
 use ajax_core::registry::SqliteRegistryStore;
+use serde_json::Value;
 
 use crate::adapters::web_session_acp::with_test_claude_sdk_module;
 use crate::adapters::web_session_store::{
@@ -13,12 +15,16 @@ use super::headless_dispatch::{run_all, HeadlessTarget};
 use super::test_support;
 use super::{SessionStorage, TaskSessionDirectory};
 
-fn manifest_dir() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+type Directory = Arc<TaskSessionDirectory>;
+type Phase = prompt_ledger::PromptPhase;
+type Outcome = Vec<(String, Result<(), String>)>;
+
+fn store(dir: &Path) -> SqliteRegistryStore {
+    SqliteRegistryStore::new(dir.join("ajax.db"))
 }
 
 fn seed_queued(dir: &Path, handle: &str, prompt_id: &str, prompt_text: &str) {
-    let store = SqliteRegistryStore::new(dir.join("ajax.db"));
+    let store = store(dir);
     record_child_identity(&store, dir, handle, "claude", None, "foreign-boot")
         .expect("record child identity");
     let mut ledger = prompt_ledger::PromptLedger::default();
@@ -31,230 +37,113 @@ fn seed_queued(dir: &Path, handle: &str, prompt_id: &str, prompt_text: &str) {
     prompt_ledger::try_persist(&store, dir, handle, &ledger).expect("persist ledger");
 }
 
-fn target(dir: &Path, handle: &str, agent: AgentClient) -> HeadlessTarget {
+fn prompt_phase(dir: &Path, handle: &str) -> Option<Phase> {
+    let ledger = prompt_ledger::try_load(&store(dir), dir, handle).expect("load ledger");
+    ledger.entry("p1").map(|entry| entry.phase)
+}
+
+fn target(dir: &Path, handle: &str, worktree: &str) -> HeadlessTarget {
     HeadlessTarget {
         handle: handle.to_owned(),
-        worktree_path: dir.join("wt"),
+        worktree_path: dir.join(worktree),
         model: "auto".to_owned(),
-        agent,
+        agent: AgentClient::Claude,
     }
+}
+
+fn fixture(name: &str) -> (PathBuf, Directory) {
+    let dir = test_support::scratch_dir(name);
+    std::fs::create_dir_all(dir.join("wt")).expect("create worktree dir");
+    let directory = TaskSessionDirectory::new(SessionStorage::under(dir.clone()));
+    (dir, directory)
+}
+
+fn dispatch(directory: &Directory, targets: Vec<HeadlessTarget>, budget: Duration) -> Outcome {
+    let runtime = tokio::runtime::Runtime::new().expect("build runtime");
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_claude_sdk.mjs");
+    with_test_claude_sdk_module(&sdk, || {
+        runtime.block_on(run_all(directory, targets, budget))
+    })
 }
 
 #[test]
 fn startup_scan_lists_and_runner_dispatches_a_queued_prompt() {
-    let dir = test_support::scratch_dir("headless-dispatch-startup");
+    let (dir, directory) = fixture("headless-dispatch-startup");
     seed_queued(&dir, "web/queued", "p1", "hello");
-    std::fs::create_dir_all(dir.join("wt")).expect("create worktree dir");
+    let handles = directory.startup_dispatch_handles().expect("scan runs");
+    assert_eq!(handles, vec!["web/queued".to_owned()]);
+    assert_eq!(directory.startup_dispatch_handles(), Ok(Vec::new()));
 
-    let directory = TaskSessionDirectory::new(SessionStorage::under(dir.clone()));
-    assert_eq!(
-        directory.startup_dispatch_handles(),
-        Ok(vec!["web/queued".to_owned()]),
-        "startup scan must list the foreign-owned handle with a queued prompt"
-    );
-    assert_eq!(
-        directory.startup_dispatch_handles(),
-        Ok(Vec::new()),
-        "the startup scan runs once per process"
-    );
+    let targets = vec![target(&dir, "web/queued", "wt")];
+    let results = dispatch(&directory, targets, Duration::from_secs(20));
+    assert_eq!(results, vec![("web/queued".to_owned(), Ok(()))]);
+    assert_eq!(prompt_phase(&dir, "web/queued"), Some(Phase::Completed));
 
-    with_test_claude_sdk_module(
-        &manifest_dir().join("tests/fixtures/fake_claude_sdk.mjs"),
-        || {
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .expect("build runtime");
-            let results = rt.block_on(async {
-                run_all(
-                    &directory,
-                    vec![target(&dir, "web/queued", AgentClient::Claude)],
-                    Duration::from_secs(20),
-                )
-                .await
-            });
-
-            assert_eq!(results.len(), 1);
-            let (handle, result) = &results[0];
-            assert_eq!(handle, "web/queued");
-            result.as_ref().expect("headless dispatch must succeed");
-        },
-    );
-
-    let store = SqliteRegistryStore::new(dir.join("ajax.db"));
-    let ledger = prompt_ledger::try_load(&store, &dir, "web/queued").expect("load ledger");
-    assert_eq!(
-        ledger.entry("p1").map(|entry| entry.phase),
-        Some(prompt_ledger::PromptPhase::Completed),
-        "the dispatched prompt must be Completed"
-    );
-
-    let session = load_transcript::<serde_json::Value>(&store, &dir, "web/queued", "claude")
+    let session = load_transcript::<Value>(&store(&dir), &dir, "web/queued", "claude")
         .expect("load transcript");
+    let is_agent = |event: &Value| event["type"] == "message" && event["role"] == "agent";
     assert!(
-        session.events.iter().any(|event| {
-            event.get("type").and_then(serde_json::Value::as_str) == Some("message")
-                && event.get("role").and_then(serde_json::Value::as_str) == Some("agent")
-        }),
+        session.events.iter().any(is_agent),
         "the transcript must contain an agent message"
     );
 }
 
 #[test]
 fn a_failing_chat_does_not_block_the_next_one() {
-    let dir = test_support::scratch_dir("headless-dispatch-failure-isolation");
+    let (dir, directory) = fixture("headless-dispatch-failure-isolation");
     seed_queued(&dir, "web/a-fails", "p1", "first fails");
     seed_queued(&dir, "web/b-runs", "p1", "second runs");
-    std::fs::create_dir_all(dir.join("wt")).expect("create worktree dir");
+    let targets = vec![
+        target(&dir, "web/a-fails", "does-not-exist"),
+        target(&dir, "web/b-runs", "wt"),
+    ];
+    let results = dispatch(&directory, targets, Duration::from_secs(20));
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].0, "web/a-fails");
+    assert!(results[0].1.is_err(), "missing worktree must fail");
+    assert_eq!(results[1], ("web/b-runs".to_owned(), Ok(())));
 
-    let directory = TaskSessionDirectory::new(SessionStorage::under(dir.clone()));
-
-    with_test_claude_sdk_module(
-        &manifest_dir().join("tests/fixtures/fake_claude_sdk.mjs"),
-        || {
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .expect("build runtime");
-            let results = rt.block_on(async {
-                run_all(
-                    &directory,
-                    vec![
-                        HeadlessTarget {
-                            handle: "web/a-fails".to_owned(),
-                            worktree_path: dir.join("does-not-exist"),
-                            model: "auto".to_owned(),
-                            agent: AgentClient::Claude,
-                        },
-                        target(&dir, "web/b-runs", AgentClient::Claude),
-                    ],
-                    Duration::from_secs(20),
-                )
-                .await
-            });
-
-            assert_eq!(results.len(), 2);
-            assert_eq!(results[0].0, "web/a-fails");
-            assert!(
-                results[0].1.is_err(),
-                "the missing-worktree Claude target must fail: {:?}",
-                results[0].1
-            );
-            assert_eq!(results[1].0, "web/b-runs");
-            results[1]
-                .1
-                .as_ref()
-                .expect("the Claude target must succeed after a failure");
-        },
-    );
-
-    let store = SqliteRegistryStore::new(dir.join("ajax.db"));
-    let failed = prompt_ledger::try_load(&store, &dir, "web/a-fails").expect("load ledger");
-    assert_eq!(
-        failed.entry("p1").map(|entry| entry.phase),
-        Some(prompt_ledger::PromptPhase::Queued),
-        "a failed acquire must leave the prompt queued"
-    );
-    let ran = prompt_ledger::try_load(&store, &dir, "web/b-runs").expect("load ledger");
-    assert_eq!(
-        ran.entry("p1").map(|entry| entry.phase),
-        Some(prompt_ledger::PromptPhase::Completed),
-        "a later failure must not block the next chat"
-    );
+    assert_eq!(prompt_phase(&dir, "web/a-fails"), Some(Phase::Queued));
+    assert_eq!(prompt_phase(&dir, "web/b-runs"), Some(Phase::Completed));
 }
 
 #[test]
 fn a_turn_that_never_finishes_times_out_and_releases() {
-    let dir = test_support::scratch_dir("headless-dispatch-timeout");
+    let (dir, directory) = fixture("headless-dispatch-timeout");
     seed_queued(&dir, "web/slow", "p1", "SLOW first");
-    std::fs::create_dir_all(dir.join("wt")).expect("create worktree dir");
-
-    let directory = TaskSessionDirectory::new(SessionStorage::under(dir.clone()));
-
-    with_test_claude_sdk_module(
-        &manifest_dir().join("tests/fixtures/fake_claude_sdk.mjs"),
-        || {
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .expect("build runtime");
-            let (results, elapsed) = rt.block_on(async {
-                let started = Instant::now();
-                let results = run_all(
-                    &directory,
-                    vec![target(&dir, "web/slow", AgentClient::Claude)],
-                    Duration::from_secs(1),
-                )
-                .await;
-                (results, started.elapsed())
-            });
-
-            assert_eq!(results.len(), 1);
-            let Err(error) = results[0].1.as_ref() else {
-                panic!("a never-finishing turn must time out");
-            };
-            assert!(
-                error.contains("timed out"),
-                "the timeout reason must say it timed out: {error}"
-            );
-            assert!(
-                elapsed < Duration::from_secs(10),
-                "run_all must return well before the 10 s budget, took {elapsed:?}"
-            );
-        },
-    );
-
-    let store = SqliteRegistryStore::new(dir.join("ajax.db"));
-    let ledger = prompt_ledger::try_load(&store, &dir, "web/slow").expect("load ledger");
-    assert_ne!(
-        ledger.entry("p1").map(|entry| entry.phase),
-        Some(prompt_ledger::PromptPhase::Completed),
-        "a timed-out turn must not complete its prompt"
-    );
+    let started = Instant::now();
+    let targets = vec![target(&dir, "web/slow", "wt")];
+    let results = dispatch(&directory, targets, Duration::from_secs(1));
+    let elapsed = started.elapsed();
+    assert_eq!(results.len(), 1);
+    let Err(error) = results[0].1.as_ref() else {
+        panic!("a never-finishing turn must time out");
+    };
+    assert!(error.contains("timed out"), "{error}");
+    assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
+    assert_ne!(prompt_phase(&dir, "web/slow"), Some(Phase::Completed));
 }
 
 #[test]
 fn an_incomplete_scan_is_rescanned_without_rehanding_out_issue_1326() {
-    let dir = test_support::scratch_dir("headless-dispatch-incomplete-scan");
+    let (dir, directory) = fixture("headless-dispatch-incomplete-scan");
     seed_queued(&dir, "web/a", "p1", "first");
     seed_queued(&dir, "web/b", "p2", "second");
+    let broken = prompt_ledger::ledger_path(&dir, "web/b");
+    std::fs::create_dir_all(broken.parent().unwrap()).expect("create ledger dir");
+    std::fs::write(&broken, "malformed ledger").expect("corrupt ledger");
 
-    let directory = TaskSessionDirectory::new(SessionStorage::under(dir.clone()));
-
-    let broken_ledger = prompt_ledger::ledger_path(&dir, "web/b");
-    std::fs::create_dir_all(broken_ledger.parent().unwrap()).expect("create ledger dir");
-    std::fs::write(&broken_ledger, "malformed ledger").expect("corrupt ledger");
-
-    let first = directory
-        .startup_dispatch_handles()
-        .expect("first scan runs");
+    let first = directory.startup_dispatch_handles().expect("scan runs");
     assert_eq!(first, vec!["web/a".to_owned()]);
-    assert!(
-        !directory.headless_scan_complete(),
-        "a failed scan must leave the directory rescannable"
-    );
+    assert!(!directory.headless_scan_complete());
 
-    std::fs::remove_file(&broken_ledger).expect("clear ledger failure");
-
-    let second = directory
-        .startup_dispatch_handles()
-        .expect("second scan runs");
+    std::fs::remove_file(&broken).expect("clear ledger failure");
+    let second = directory.startup_dispatch_handles().expect("scan runs");
     assert_eq!(second, vec!["web/b".to_owned()]);
     assert!(directory.headless_scan_complete());
 
-    let third = directory
-        .startup_dispatch_handles()
-        .expect("third scan runs");
-    assert!(
-        third.is_empty(),
-        "after a complete scan later calls return empty"
-    );
-
-    let mut handed_out = first.clone();
-    handed_out.extend(second.iter().cloned());
+    assert_eq!(directory.startup_dispatch_handles(), Ok(Vec::new()));
+    let mut handed_out: Vec<String> = first.into_iter().chain(second).collect();
     handed_out.sort();
     handed_out.dedup();
     assert_eq!(handed_out.len(), 2, "no handle is handed out twice");

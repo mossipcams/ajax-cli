@@ -1,6 +1,5 @@
-use std::any::Any;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -24,54 +23,36 @@ const SECRET_NOTES: &str = "the secret word is pineapple\n";
 const TOOL_PROMPT: &str = "Using your tools, briefly: run the shell command `echo probe-ok`, \
     read notes.txt, and create out.txt containing 'written'. Then reply with the secret word \
     from notes.txt.";
+const TASK_PROMPT: &str = "Use the TaskCreate tool to create two tasks: 'read notes.txt' and \
+    'write out.txt'. Then reply with just: tasks-created";
 const LONG_PROMPT: &str = "Write the numbers 1 to 400, one per line, no tools.";
+const CLAUDE_SDK: &str = "@anthropic-ai/claude-agent-sdk/sdk.mjs";
+const CURSOR_SDK: &str = "@cursor/sdk/dist/esm/index.js";
 
-#[derive(Clone, Copy, Debug)]
-enum Harness {
-    Claude,
-    Pi,
-    Cursor,
-    Codex,
-}
+type Harness = (&'static str, AgentClient);
 
-impl Harness {
-    fn parse(name: &str) -> Harness {
-        match name {
-            "claude" => Harness::Claude,
-            "pi" => Harness::Pi,
-            "cursor" => Harness::Cursor,
-            "codex" => Harness::Codex,
-            other => panic!(
-                "unknown AJAX_LIVE_HARNESS entry `{other}`; expected claude, pi, cursor or codex"
-            ),
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Harness::Claude => "claude",
-            Harness::Pi => "pi",
-            Harness::Cursor => "cursor",
-            Harness::Codex => "codex",
-        }
-    }
-
-    fn agent(self) -> AgentClient {
-        match self {
-            Harness::Claude => AgentClient::Claude,
-            Harness::Pi => AgentClient::Pi,
-            Harness::Cursor => AgentClient::Cursor,
-            Harness::Codex => AgentClient::Codex,
-        }
-    }
-}
+const HARNESSES: [Harness; 4] = [
+    ("claude", AgentClient::Claude),
+    ("pi", AgentClient::Pi),
+    ("cursor", AgentClient::Cursor),
+    ("codex", AgentClient::Codex),
+];
 
 fn selected_harnesses() -> Vec<Harness> {
     let spec = std::env::var("AJAX_LIVE_HARNESS").unwrap_or_else(|_| "claude,pi,codex".into());
     spec.split(',')
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .map(Harness::parse)
+        .map(|name| {
+            *HARNESSES
+                .iter()
+                .find(|(label, _)| *label == name)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "unknown AJAX_LIVE_HARNESS entry `{name}`: use claude, pi, cursor or codex"
+                    )
+                })
+        })
         .collect()
 }
 
@@ -79,31 +60,24 @@ fn npm_package(relative: &str) -> PathBuf {
     let root =
         global_npm_root().unwrap_or_else(|| panic!("global npm root not found; is npm installed?"));
     let path = root.join(relative);
-    assert!(
-        path.is_file(),
-        "{} is missing; install the harness package globally",
-        path.display()
-    );
+    assert!(path.is_file(), "{} missing", path.display());
     path
 }
 
 fn with_real_harness<R>(harness: Harness, run: impl FnOnce() -> R) -> R {
-    match harness {
-        Harness::Claude => {
-            with_test_claude_sdk_module(&npm_package("@anthropic-ai/claude-agent-sdk/sdk.mjs"), run)
-        }
-        Harness::Cursor => {
-            with_test_cursor_sdk_module(&npm_package("@cursor/sdk/dist/esm/index.js"), run)
-        }
-        Harness::Pi => {
+    match harness.0 {
+        "claude" => with_test_claude_sdk_module(&npm_package(CLAUDE_SDK), run),
+        "cursor" => with_test_cursor_sdk_module(&npm_package(CURSOR_SDK), run),
+        "pi" => {
             let pi = resolve_program("pi").unwrap_or_else(|| panic!("`pi` is not on PATH"));
             with_test_pi_program(&pi, &[], run)
         }
-        Harness::Codex => run(),
+        _ => run(),
     }
 }
 
 struct Turn {
+    label: &'static str,
     events: Vec<SessionServerEvent>,
     terminals: Vec<PromptTerminal>,
 }
@@ -126,118 +100,119 @@ impl Turn {
         })
     }
 
-    fn has_tool_call(&self) -> bool {
-        self.all_events()
-            .any(|event| matches!(event, SessionServerEvent::ToolCall { .. }))
-    }
-
-    fn has_plan(&self) -> bool {
-        self.all_events()
-            .any(|event| matches!(event, SessionServerEvent::Plan { .. }))
-    }
-
-    fn has_agent_message(&self) -> bool {
-        self.all_events().any(
-            |event| matches!(event, SessionServerEvent::Message { role, .. } if role == "agent"),
-        )
-    }
-}
-
-fn run_turn(
-    label: &str,
-    client: &mut SessionClient,
-    deduper: &mut UsageDeduper,
-    text: &str,
-    cancel_after: Option<Duration>,
-) -> Turn {
-    println!("\n=== {label}: {text}");
-    let request_id = client
-        .begin_prompt(&[ContentBlock::Text(TextContent::new(text))])
-        .unwrap_or_else(|err| panic!("{label}: begin_prompt failed: {err}"));
-    let started = Instant::now();
-    let mut cancel_pending = cancel_after;
-    let mut turn = Turn {
-        events: Vec::new(),
-        terminals: Vec::new(),
-    };
-    while turn.terminals.is_empty() {
-        assert!(
-            started.elapsed() <= TURN_BUDGET,
-            "{label}: no prompt terminal within {TURN_BUDGET:?}"
+    fn assert_success(&self) {
+        assert_eq!(
+            self.outcome(),
+            PromptTerminalOutcome::Success,
+            "{}: no Success terminal",
+            self.label
         );
-        std::thread::sleep(Duration::from_millis(50));
-        if cancel_pending.is_some_and(|after| started.elapsed() >= after) {
-            cancel_pending = None;
-            client
-                .cancel()
-                .unwrap_or_else(|err| panic!("{label}: cancel failed: {err}"));
-        }
-        let out = drain_acp_events(client, deduper);
-        assert!(!out.host_exited, "{label}: host exited mid-turn");
-        turn.events.extend(out.events);
-        turn.terminals.extend(out.prompt_terminals);
     }
-    assert_eq!(
-        turn.terminals.len(),
-        1,
-        "{label}: exactly one prompt terminal expected"
-    );
-    assert_eq!(
-        turn.terminals[0].request_id, request_id,
-        "{label}: the terminal must belong to the submitted prompt"
-    );
-    print_transcript(&turn);
-    println!("  terminal: {:?}", turn.outcome());
-    turn
-}
 
-type MessageChunk = (String, Option<String>, String);
+    fn assert_tool_call(&self) {
+        let found = self
+            .all_events()
+            .any(|e| matches!(e, SessionServerEvent::ToolCall { .. }));
+        assert!(found, "{}: no tool_call event", self.label);
+    }
 
-fn flush_chunk(open: &mut Option<MessageChunk>) {
-    if let Some((role, _, text)) = open.take() {
-        println!("  [{role}] {text}");
+    fn assert_plan(&self) {
+        let found = self
+            .all_events()
+            .any(|e| matches!(e, SessionServerEvent::Plan { .. }));
+        assert!(found, "{}: no plan event", self.label);
+    }
+
+    fn assert_agent_message(&self) {
+        let found = self.all_events().any(
+            |event| matches!(event, SessionServerEvent::Message { role, .. } if role == "agent"),
+        );
+        assert!(found, "{}: no agent message", self.label);
     }
 }
 
 fn print_transcript(turn: &Turn) {
-    let mut open: Option<MessageChunk> = None;
     for event in turn.all_events() {
-        if let SessionServerEvent::Message {
-            role,
-            text,
-            message_id,
-            ..
-        } = event
-        {
-            let same = matches!(&open, Some((r, id, _)) if r == role && id == message_id);
-            if same {
-                if let Some((_, _, merged)) = open.as_mut() {
-                    merged.push_str(text);
-                }
-            } else {
-                flush_chunk(&mut open);
-                open = Some((role.clone(), message_id.clone(), text.clone()));
-            }
-        } else {
-            flush_chunk(&mut open);
-            let json = serde_json::to_string(event).unwrap_or_default();
-            println!("  {}", json.chars().take(240).collect::<String>());
+        match event {
+            SessionServerEvent::Message { role, text, .. } => println!("  [{role}] {text}"),
+            other => println!("  {}", serde_json::to_string(other).unwrap_or_default()),
         }
     }
-    flush_chunk(&mut open);
 }
 
-fn assert_success(label: &str, turn: &Turn) {
-    assert_eq!(
-        turn.outcome(),
-        PromptTerminalOutcome::Success,
-        "{label}: the prompt must end in a Success terminal"
-    );
+struct LiveSession {
+    label: &'static str,
+    client: SessionClient,
+    deduper: UsageDeduper,
+}
+
+impl LiveSession {
+    fn start(label: &'static str, client: SessionClient) -> LiveSession {
+        LiveSession {
+            label,
+            client,
+            deduper: UsageDeduper::default(),
+        }
+    }
+
+    fn turn(&mut self, text: &str, cancel_after: Option<Duration>) -> Turn {
+        let label = self.label;
+        println!("\n=== {label}: {text}");
+        let request_id = self
+            .client
+            .begin_prompt(&[ContentBlock::Text(TextContent::new(text))])
+            .unwrap_or_else(|err| panic!("{label}: begin_prompt failed: {err}"));
+        let started = Instant::now();
+        let mut cancel_pending = cancel_after;
+        let mut turn = Turn {
+            label,
+            events: Vec::new(),
+            terminals: Vec::new(),
+        };
+        while turn.terminals.is_empty() {
+            assert!(started.elapsed() <= TURN_BUDGET);
+            std::thread::sleep(Duration::from_millis(50));
+            if cancel_pending.is_some_and(|after| started.elapsed() >= after) {
+                cancel_pending = None;
+                self.client
+                    .cancel()
+                    .unwrap_or_else(|err| panic!("{label}: cancel failed: {err}"));
+            }
+            let out = drain_acp_events(&self.client, &mut self.deduper);
+            assert!(!out.host_exited, "{label}: host exited mid-turn");
+            turn.events.extend(out.events);
+            turn.terminals.extend(out.prompt_terminals);
+        }
+        assert_eq!(turn.terminals.len(), 1, "{label}: one terminal expected");
+        assert_eq!(
+            turn.terminals[0].request_id, request_id,
+            "{label}: the terminal belongs to another prompt"
+        );
+        print_transcript(&turn);
+        println!("  terminal: {:?}", turn.outcome());
+        turn
+    }
+
+    fn resume(mut self, agent: AgentClient, dir: &Path) -> LiveSession {
+        let label = self.label;
+        let session_id = self.client.session_id().to_string();
+        self.client.shutdown();
+        let restore = RESTORE_HANDSHAKE_TIMEOUT.as_millis() as u64;
+        let spawn =
+            || SessionClient::spawn_with_operator_pin(agent, dir, "default", Some(&session_id));
+        let (client, _) = with_test_restore_timeout(restore, spawn)
+            .unwrap_or_else(|err| panic!("{label}: resume failed: {err}"));
+        assert_eq!(
+            client.session_id(),
+            session_id,
+            "{label}: resume changed the id"
+        );
+        LiveSession::start(label, client)
+    }
 }
 
 fn check_harness(harness: Harness) {
-    let label = harness.label();
-    let agent = harness.agent();
+    let (label, agent) = harness;
     let dir = test_support::scratch_dir(&format!("live-harness-{label}"));
     std::fs::write(dir.join("notes.txt"), SECRET_NOTES).expect("write notes.txt");
     let git = Command::new("git")
@@ -246,128 +221,65 @@ fn check_harness(harness: Harness) {
         .status()
         .expect("run git init");
     assert!(git.success(), "{label}: git init failed");
-
-    let (mut client, report) = SessionClient::spawn_with_operator_pin(agent, &dir, "default", None)
+    let (client, report) = SessionClient::spawn_with_operator_pin(agent, &dir, "default", None)
         .unwrap_or_else(|err| panic!("{label}: spawn failed: {err}"));
-    assert!(
-        !client.session_id().is_empty(),
-        "{label}: session id must be non-empty after spawn"
-    );
-    let mut deduper = UsageDeduper::default();
+    assert!(!client.session_id().is_empty(), "{label}: empty session id");
+    let mut session = LiveSession::start(label, client);
 
-    let tools = run_turn(label, &mut client, &mut deduper, TOOL_PROMPT, None);
-    assert_success(label, &tools);
-    assert!(
-        tools.has_tool_call(),
-        "{label}: tool turn must emit a tool_call event"
-    );
-
-    if matches!(harness, Harness::Claude) {
-        let plan = run_turn(
-            label,
-            &mut client,
-            &mut deduper,
-            "Use the TaskCreate tool to create two tasks: 'read notes.txt' and 'write out.txt'. Then reply with just: tasks-created",
-            None,
-        );
-        assert_success(label, &plan);
-        assert!(
-            plan.has_plan(),
-            "{label}: TaskCreate turn must emit a plan event"
-        );
-
-        let context = run_turn(label, &mut client, &mut deduper, "/context", None);
-        assert!(
-            context.has_agent_message(),
-            "{label}: /context must yield at least one agent message"
-        );
+    let tools = session.turn(TOOL_PROMPT, None);
+    tools.assert_success();
+    tools.assert_tool_call();
+    if label == "claude" {
+        let plan = session.turn(TASK_PROMPT, None);
+        plan.assert_success();
+        plan.assert_plan();
+        session.turn("/context", None).assert_agent_message();
     }
-
-    let cancelled = run_turn(
-        label,
-        &mut client,
-        &mut deduper,
-        LONG_PROMPT,
-        Some(CANCEL_AFTER),
-    );
-    let stopped_as_cancelled = cancelled.outcome() == PromptTerminalOutcome::Cancelled
+    let cancelled = session.turn(LONG_PROMPT, Some(CANCEL_AFTER));
+    let stopped = cancelled.outcome() == PromptTerminalOutcome::Cancelled
         && cancelled.stop_reason() == Some("cancelled");
     assert!(
-        stopped_as_cancelled || cancelled.outcome() == PromptTerminalOutcome::Success,
-        "{label}: cancelled turn must end Cancelled with stopReason \"cancelled\" (or Success if the model finished first); got {:?} stopReason {:?}",
+        stopped || cancelled.outcome() == PromptTerminalOutcome::Success,
+        "{label}: cancelled turn must end Cancelled with stopReason \"cancelled\" \
+         (or Success if the model finished first); got {:?} {:?}",
         cancelled.outcome(),
         cancelled.stop_reason()
     );
-    let after_cancel = run_turn(
-        label,
-        &mut client,
-        &mut deduper,
-        "Reply with just: still-alive",
-        None,
-    );
-    assert_success(label, &after_cancel);
+    session
+        .turn("Reply with just: still-alive", None)
+        .assert_success();
 
-    for option in report.config_options.unwrap_or_default() {
-        if matches!(option.category, Some(NeutralConfigCategory::Model)) {
-            continue;
-        }
-        let NeutralConfigKind::Select {
-            current_value,
-            choices,
-        } = &option.kind
-        else {
-            continue;
-        };
-        let Some(other) = choices
-            .iter()
-            .map(|choice| choice.value.as_str())
-            .find(|value| *value != current_value.as_str())
-        else {
-            continue;
-        };
-        let outcome = client
-            .apply_config_option(&option.id, SessionConfigValue::Select(other.to_string()))
-            .unwrap_or_else(|err| panic!("{label}: set {} failed: {err}", option.id));
-        assert!(
-            outcome.error.is_none(),
-            "{label}: switching {} to {other} must not error: {:?}",
-            option.id,
-            outcome.error
-        );
+    let switches = report
+        .config_options
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|option| !matches!(option.category, Some(NeutralConfigCategory::Model)))
+        .filter_map(|option| {
+            let NeutralConfigKind::Select {
+                current_value,
+                choices,
+            } = option.kind
+            else {
+                return None;
+            };
+            let other = choices
+                .into_iter()
+                .find(|choice| choice.value != current_value)?;
+            Some((option.id, other.value))
+        });
+    for (id, value) in switches {
+        let select = SessionConfigValue::Select(value);
+        let applied = session.client.apply_config_option(&id, select);
+        let outcome = applied.unwrap_or_else(|err| panic!("{label}: set {id} failed: {err}"));
+        assert!(outcome.error.is_none(), "{label}: {id} switch failed");
     }
 
-    let session_id = client.session_id().to_string();
-    client.shutdown();
-    let (mut resumed, _) =
-        with_test_restore_timeout(RESTORE_HANDSHAKE_TIMEOUT.as_millis() as u64, || {
-            SessionClient::spawn_with_operator_pin(agent, &dir, "default", Some(&session_id))
-        })
-        .unwrap_or_else(|err| panic!("{label}: resume spawn failed: {err}"));
-    assert_eq!(
-        resumed.session_id(),
-        session_id,
-        "{label}: resume must keep the same session id"
-    );
-    let mut resumed_deduper = UsageDeduper::default();
-    let resumed_turn = run_turn(
-        label,
-        &mut resumed,
-        &mut resumed_deduper,
-        "Reply with just: resumed",
-        None,
-    );
-    assert_success(label, &resumed_turn);
-    resumed.shutdown();
-
+    let mut resumed = session.resume(agent, &dir);
+    resumed
+        .turn("Reply with just: resumed", None)
+        .assert_success();
+    resumed.client.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-fn panic_text(payload: &(dyn Any + Send)) -> String {
-    payload
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| payload.downcast_ref::<&str>().map(|text| text.to_string()))
-        .unwrap_or_else(|| "panicked".to_string())
 }
 
 #[test]
@@ -377,7 +289,9 @@ fn live_harness_parity() {
     for harness in selected_harnesses() {
         let run = AssertUnwindSafe(|| with_real_harness(harness, || check_harness(harness)));
         if let Err(payload) = catch_unwind(run) {
-            failures.push(format!("{}: {}", harness.label(), panic_text(&*payload)));
+            let text: Option<&str> = payload.downcast_ref::<String>().map(String::as_str);
+            let text = text.or_else(|| payload.downcast_ref::<&str>().copied());
+            failures.push(format!("{}: {}", harness.0, text.unwrap_or("panicked")));
         }
     }
     assert!(
