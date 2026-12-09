@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use super::process_identity::start_token;
 use super::task_session_adopt::{adoptable_handles, REFUSED_ATTACH_FOR_TEST};
-use super::test_support::{fake_acp_fixture, BlockingSessionDirectory};
+use super::test_support::{fake_acp_fixture, pump_until, BlockingSessionDirectory};
 use super::{run_headless_dispatch, HeadlessTarget, SessionServerEvent};
 use crate::adapters::session_shim::shim_paths;
 use crate::adapters::session_shim::spawn::{probe_live, spawn_test_shim};
@@ -23,6 +23,78 @@ const SCRATCH_ROOT: &str = "../../target/web-adopt-directory-tests";
 const INTERRUPTED_NOTE: &str = "was interrupted by host restart";
 const WAIT: Duration = Duration::from_secs(5);
 
+fn wait_until(mut ready: impl FnMut() -> bool, message: &str) {
+    let deadline = Instant::now() + WAIT;
+    while !ready() {
+        assert!(Instant::now() < deadline, "{message}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn with_fake_acp<T>(run: impl FnOnce() -> T) -> T {
+    with_test_acp_program(&fake_acp_fixture(), run)
+}
+
+fn count_events(
+    directory: &BlockingSessionDirectory,
+    handle: &str,
+    matches: impl Fn(&SessionServerEvent) -> bool,
+) -> usize {
+    let (events, _) = directory.read_from(handle, 0);
+    events.iter().filter(|event| matches(event)).count()
+}
+
+fn message(role: &str, text: &str, item_id: &str) -> SessionServerEvent {
+    SessionServerEvent::Message {
+        role: role.to_string(),
+        text: text.to_string(),
+        content_blocks: Vec::new(),
+        item_id: item_id.to_string(),
+        message_id: None,
+    }
+}
+
+fn is_text(event: &SessionServerEvent, role: &str, expected: &str) -> bool {
+    matches!(
+        event,
+        SessionServerEvent::Message { role: actual, text, .. }
+            if actual == role && text == expected
+    )
+}
+
+fn chunk_line() -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "sess-1",
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "hello" }
+            }
+        }
+    })
+}
+
+fn stop_line() -> Value {
+    json!({ "jsonrpc": "2.0", "id": 0, "result": { "stopReason": "end_turn" } })
+}
+
+fn refuse_attach(worktree: &Path) {
+    REFUSED_ATTACH_FOR_TEST
+        .lock()
+        .expect("refusal list lock")
+        .push(worktree.to_string_lossy().into_owned());
+}
+
+fn accept_attach(worktree: &Path) {
+    let key = worktree.to_string_lossy();
+    REFUSED_ATTACH_FOR_TEST
+        .lock()
+        .expect("refusal list lock")
+        .retain(|refused| refused != &key);
+}
+
 struct LiveShim {
     state_dir: PathBuf,
     worktree: String,
@@ -32,11 +104,10 @@ struct LiveShim {
 impl LiveShim {
     fn start(state_dir: &Path, worktree: &str) -> Self {
         let serve = spawn_test_shim(state_dir, worktree);
-        let deadline = Instant::now() + WAIT;
-        while !probe_live(state_dir, Path::new(worktree)) {
-            assert!(Instant::now() < deadline, "shim never listened");
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_until(
+            || probe_live(state_dir, Path::new(worktree)),
+            "shim never listened",
+        );
         Self {
             state_dir: state_dir.to_path_buf(),
             worktree: worktree.to_owned(),
@@ -60,11 +131,7 @@ impl LiveShim {
             stream.write_all(text.as_bytes()).expect("write line");
         }
         drop(stream);
-        let deadline = Instant::now() + WAIT;
-        while self.log_len() < expected {
-            assert!(Instant::now() < deadline, "harness output never logged");
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_until(|| self.log_len() >= expected, "harness output never logged");
     }
 }
 
@@ -84,11 +151,43 @@ impl Drop for LiveShim {
     }
 }
 
+struct SleepChild {
+    child: Child,
+}
+
+impl SleepChild {
+    fn spawn() -> Self {
+        let child = Command::new("sleep")
+            .arg("60")
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("spawn sleep helper");
+        Self { child }
+    }
+
+    fn pid(&self) -> i64 {
+        i64::from(self.child.id())
+    }
+}
+
+impl Drop for SleepChild {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 struct Scratch {
     dir: PathBuf,
     worktree: PathBuf,
     store: SqliteRegistryStore,
     handle: String,
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 fn scratch(label: &str) -> Scratch {
@@ -155,14 +254,6 @@ impl Scratch {
             .count()
     }
 
-    fn phase_of_p1(&self) -> PromptPhase {
-        prompt_ledger::try_load(&self.store, &self.dir, &self.handle)
-            .expect("load ledger")
-            .entry("p1")
-            .expect("p1 exists")
-            .phase
-    }
-
     fn interruption_notes(&self) -> usize {
         let session =
             web_session_store::try_load::<Value>(&self.store, &self.dir, &self.handle, "cursor")
@@ -175,307 +266,243 @@ impl Scratch {
     }
 }
 
-struct SleepChild {
-    child: Child,
+struct Live {
+    directory: BlockingSessionDirectory,
+    shim: Option<LiveShim>,
+    child: Option<SleepChild>,
+    scratch: Scratch,
 }
 
-impl SleepChild {
-    fn spawn() -> Self {
-        let child = Command::new("sleep")
-            .arg("60")
-            .stdin(Stdio::null())
-            .spawn()
-            .expect("spawn sleep helper");
-        Self { child }
-    }
+impl std::ops::Deref for Live {
+    type Target = Scratch;
 
-    fn pid(&self) -> i64 {
-        i64::from(self.child.id())
+    fn deref(&self) -> &Scratch {
+        &self.scratch
     }
 }
 
-impl Drop for SleepChild {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+impl Live {
+    fn new(label: &str) -> Self {
+        let scratch = scratch(label);
+        let worktree = scratch.worktree.to_str().expect("utf-8 path");
+        let shim = LiveShim::start(&scratch.dir, worktree);
+        let directory = BlockingSessionDirectory::new(scratch.dir.clone());
+        Self {
+            directory,
+            shim: Some(shim),
+            child: None,
+            scratch,
+        }
     }
-}
 
-fn session_new_count(dir: &Path) -> usize {
-    std::fs::read_to_string(dir.join(".fake-acp-session-new-count"))
-        .ok()
-        .and_then(|text| text.trim().parse().ok())
-        .unwrap_or(0)
-}
+    fn with_child(mut self) -> Self {
+        self.child = Some(SleepChild::spawn());
+        self
+    }
 
-fn agent_text_count(directory: &BlockingSessionDirectory, handle: &str, needle: &str) -> usize {
-    let (events, _) = directory.read_from(handle, 0);
-    events
-        .iter()
-        .filter(|event| match event {
-            SessionServerEvent::Message { text, .. } => text == needle,
-            _ => false,
+    fn child_pid(&self) -> i64 {
+        self.child.as_ref().expect("sleep helper").pid()
+    }
+
+    fn drop_child(&mut self) {
+        self.child = None;
+    }
+
+    fn shim(&self) -> &LiveShim {
+        self.shim.as_ref().expect("live shim")
+    }
+
+    fn stop_shim(&mut self) {
+        self.shim = None;
+    }
+
+    fn shim_listening(&self) -> bool {
+        probe_live(&self.dir, &self.worktree)
+    }
+
+    fn acquire(&self, agent: AgentClient) -> Result<(), String> {
+        self.directory
+            .acquire(&self.handle, &self.worktree, "auto", agent)
+    }
+
+    fn append(&self, events: &[SessionServerEvent]) {
+        web_session_store::try_append_events(&self.store, &self.dir, &self.handle, "codex", events)
+            .expect("commit event after cursor");
+    }
+
+    fn seed_session(&self) {
+        self.seed_events("sess-1");
+    }
+
+    fn seed_turn(&self) {
+        self.seed_events("fake-sess-1");
+        std::fs::write(
+            self.worktree.join(".fake-acp-sessions"),
+            r#"["fake-sess-1"]"#,
+        )
+        .expect("fixture knows the stored session");
+        self.persist_dispatching();
+    }
+
+    fn seed_events(&self, session_id: &str) {
+        for (text, item_id) in [("seed", "seed-agent"), ("hello", "chunk-after-cursor")] {
+            self.append(&[message("agent", text, item_id)]);
+        }
+        web_session_store::try_save_meta(
+            &self.store,
+            &self.dir,
+            &self.handle,
+            "codex",
+            Some(session_id),
+            "auto",
+        )
+        .expect("save session");
+        let pid = self.child_pid();
+        record_child_identity(
+            &self.store,
+            &self.dir,
+            &self.handle,
+            "codex",
+            start_token(pid).map(|token| (pid, token)),
+            "foreign-boot",
+        )
+        .expect("record shim identity");
+    }
+
+    fn pump_until_turn_end(&self) {
+        pump_until(&self.directory, &self.handle, WAIT, |events| {
+            events
+                .iter()
+                .any(|event| matches!(event, SessionServerEvent::TurnEnd { .. }))
+        });
+    }
+
+    fn pump_until_phase(&self, id: &str, phase: PromptPhase) {
+        pump_until(&self.directory, &self.handle, WAIT, |_| {
+            self.phase(id) == Some(phase)
+        });
+    }
+
+    fn phase(&self, id: &str) -> Option<PromptPhase> {
+        prompt_ledger::try_load(&self.store, &self.dir, &self.handle)
+            .expect("load ledger")
+            .entry(id)
+            .map(|entry| entry.phase)
+    }
+
+    fn session_new_count(&self) -> usize {
+        std::fs::read_to_string(self.worktree.join(".fake-acp-session-new-count"))
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    fn agent_text_count(&self, needle: &str) -> usize {
+        count_events(
+            &self.directory,
+            &self.handle,
+            |event| matches!(event, SessionServerEvent::Message { text, .. } if text == needle),
+        )
+    }
+
+    fn event_text_count(&self, needle: &str) -> usize {
+        count_events(&self.directory, &self.handle, |event| {
+            format!("{event:?}").contains(needle)
         })
-        .count()
-}
-
-fn pump_until_turn_end(directory: &BlockingSessionDirectory, handle: &str) {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        directory.pump(handle);
-        let (events, _) = directory.read_from(handle, 0);
-        if events
-            .iter()
-            .any(|event| matches!(event, SessionServerEvent::TurnEnd { .. }))
-        {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "adopted turn never ended; events={events:?}"
-        );
-        thread::sleep(Duration::from_millis(10));
     }
-}
 
-fn agent_message(text: &str, item_id: &str) -> SessionServerEvent {
-    SessionServerEvent::Message {
-        role: "agent".to_string(),
-        text: text.to_string(),
-        content_blocks: Vec::new(),
-        item_id: item_id.to_string(),
-        message_id: None,
+    fn child_id(&self) -> Option<u32> {
+        self.directory.child_id(&self.handle)
     }
-}
-
-fn chunk_line() -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "method": "session/update",
-        "params": {
-            "sessionId": "sess-1",
-            "update": {
-                "sessionUpdate": "agent_message_chunk",
-                "content": { "type": "text", "text": "hello" }
-            }
-        }
-    })
-}
-
-fn stop_line() -> Value {
-    json!({ "jsonrpc": "2.0", "id": 0, "result": { "stopReason": "end_turn" } })
-}
-
-fn user_message(text: &str, item_id: &str) -> SessionServerEvent {
-    SessionServerEvent::Message {
-        role: "user".to_string(),
-        text: text.to_string(),
-        content_blocks: Vec::new(),
-        item_id: item_id.to_string(),
-        message_id: None,
-    }
-}
-
-fn seed_live_session(scratch: &Scratch, shim_child: &SleepChild) {
-    web_session_store::try_append_events(
-        &scratch.store,
-        &scratch.dir,
-        &scratch.handle,
-        "codex",
-        &[agent_message("seed", "seed-agent")],
-    )
-    .expect("seed transcript");
-    web_session_store::try_append_events(
-        &scratch.store,
-        &scratch.dir,
-        &scratch.handle,
-        "codex",
-        &[agent_message("hello", "chunk-after-cursor")],
-    )
-    .expect("commit event after cursor");
-    web_session_store::try_save_meta(
-        &scratch.store,
-        &scratch.dir,
-        &scratch.handle,
-        "codex",
-        Some("sess-1"),
-        "auto",
-    )
-    .expect("save session");
-    record_child_identity(
-        &scratch.store,
-        &scratch.dir,
-        &scratch.handle,
-        "codex",
-        start_token(shim_child.pid()).map(|token| (shim_child.pid(), token)),
-        "foreign-boot",
-    )
-    .expect("record shim identity");
-}
-
-fn acquire_codex(directory: &BlockingSessionDirectory, scratch: &Scratch) {
-    with_test_acp_program(&fake_acp_fixture(), || {
-        directory
-            .acquire(
-                &scratch.handle,
-                &scratch.worktree,
-                "auto",
-                AgentClient::Codex,
-            )
-            .expect("acquire adopts the live shim");
-    });
 }
 
 #[test]
 fn live_shim_is_adopted_not_interrupted() {
-    let scratch = scratch("adopt-ok");
-    let worktree = scratch.worktree.to_str().expect("utf-8 path").to_owned();
-    let shim = LiveShim::start(&scratch.dir, &worktree);
-    let shim_child = SleepChild::spawn();
-    seed_live_session(&scratch, &shim_child);
-    scratch.persist_dispatching();
-    shim.seed_outbound(&[chunk_line(), stop_line()]);
-    let log_before = shim.log_len();
+    let live = Live::new("adopt-ok").with_child();
+    live.seed_session();
+    live.persist_dispatching();
+    live.shim().seed_outbound(&[chunk_line(), stop_line()]);
+    let log_before = live.shim().log_len();
 
-    let directory = BlockingSessionDirectory::new(scratch.dir.clone());
-    acquire_codex(&directory, &scratch);
-    pump_until_turn_end(&directory, &scratch.handle);
+    with_fake_acp(|| live.acquire(AgentClient::Codex)).expect("acquire adopts the live shim");
+    live.pump_until_turn_end();
 
+    assert_eq!(live.session_new_count(), 0, "adoption must not spawn");
     assert_eq!(
-        session_new_count(&scratch.worktree),
-        0,
-        "adoption must not spawn"
-    );
-    assert_eq!(
-        shim.log_len(),
+        live.shim().log_len(),
         log_before,
         "adoption must not write a prompt"
     );
-    assert_eq!(agent_text_count(&directory, &scratch.handle, "hello"), 1);
-    assert_eq!(agent_text_count(&directory, &scratch.handle, "seed"), 1);
-    assert_eq!(scratch.phase_of_p1(), PromptPhase::Completed);
-
-    drop(directory);
-    drop(shim);
-    drop(shim_child);
-    let _ = std::fs::remove_dir_all(&scratch.dir);
+    assert_eq!(live.agent_text_count("hello"), 1);
+    assert_eq!(live.agent_text_count("seed"), 1);
+    assert_eq!(live.phase("p1"), Some(PromptPhase::Completed));
 }
 
 #[test]
 fn adoption_failure_interrupts_like_today() {
-    let scratch = scratch("adopt-fail");
-    let worktree = scratch.worktree.to_str().expect("utf-8 path").to_owned();
-    let shim = LiveShim::start(&scratch.dir, &worktree);
-    scratch.persist_dispatching();
+    let live = Live::new("adopt-fail");
+    live.persist_dispatching();
 
-    let directory = BlockingSessionDirectory::new(scratch.dir.clone());
-    with_test_acp_program(&fake_acp_fixture(), || {
-        directory
-            .acquire(
-                &scratch.handle,
-                &scratch.worktree,
-                "auto",
-                AgentClient::Cursor,
-            )
-            .expect("acquire falls back to the normal spawn path");
-    });
+    with_fake_acp(|| live.acquire(AgentClient::Cursor))
+        .expect("acquire falls back to the normal spawn path");
 
-    let deadline = Instant::now() + WAIT;
-    while probe_live(&scratch.dir, Path::new(&worktree)) {
-        assert!(Instant::now() < deadline, "shim was not told to shut down");
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(scratch.phase_of_p1(), PromptPhase::Interrupted);
-    assert_eq!(scratch.interruption_notes(), 1);
-    assert_eq!(
-        session_new_count(&scratch.worktree),
-        1,
-        "normal spawn continued"
-    );
-
-    drop(directory);
-    drop(shim);
-    let _ = std::fs::remove_dir_all(&scratch.dir);
+    wait_until(|| !live.shim_listening(), "shim was not told to shut down");
+    assert_eq!(live.phase("p1"), Some(PromptPhase::Interrupted));
+    assert_eq!(live.interruption_notes(), 1);
+    assert_eq!(live.session_new_count(), 1, "normal spawn continued");
 }
 
 #[test]
 fn queued_prompt_user_message_survives_adoption_rollback() {
-    let scratch = scratch("adopt-queued");
-    let worktree = scratch.worktree.to_str().expect("utf-8 path").to_owned();
-    let shim = LiveShim::start(&scratch.dir, &worktree);
-    let shim_child = SleepChild::spawn();
-    seed_live_session(&scratch, &shim_child);
-    web_session_store::try_append_events(
-        &scratch.store,
-        &scratch.dir,
-        &scratch.handle,
-        "codex",
-        &[
-            user_message("queued p2", "u:p2"),
-            SessionServerEvent::PromptAccepted {
-                client_message_id: "p2".to_owned(),
-            },
-        ],
-    )
-    .expect("commit queued prompt after cursor");
-    scratch.persist_ledger(true);
-    shim.seed_outbound(&[chunk_line(), stop_line()]);
+    let live = Live::new("adopt-queued").with_child();
+    live.seed_session();
+    live.append(&[
+        message("user", "queued p2", "u:p2"),
+        SessionServerEvent::PromptAccepted {
+            client_message_id: "p2".to_owned(),
+        },
+    ]);
+    live.persist_ledger(true);
+    live.shim().seed_outbound(&[chunk_line(), stop_line()]);
 
-    let directory = BlockingSessionDirectory::new(scratch.dir.clone());
-    acquire_codex(&directory, &scratch);
+    with_fake_acp(|| live.acquire(AgentClient::Codex)).expect("acquire adopts the live shim");
     assert_eq!(
-        scratch.transcript_count(|event| is_user_text(event, "queued p2")),
+        live.transcript_count(|event| is_text(event, "user", "queued p2")),
         1,
         "rollback must keep the queued prompt's user message"
     );
-    pump_until_turn_end(&directory, &scratch.handle);
+    live.pump_until_turn_end();
 
     assert_eq!(
-        scratch.transcript_count(|event| is_user_text(event, "queued p2")),
+        live.transcript_count(|event| is_text(event, "user", "queued p2")),
         1,
         "dispatching the queued prompt must not duplicate its user message"
     );
     assert_eq!(
-        scratch.transcript_count(|event| matches!(
+        live.transcript_count(|event| matches!(
             event,
             SessionServerEvent::PromptAccepted { client_message_id } if client_message_id == "p2"
         )),
         1
     );
-
-    drop(directory);
-    drop(shim);
-    drop(shim_child);
-    let _ = std::fs::remove_dir_all(&scratch.dir);
 }
 
 #[test]
 fn permission_decision_after_cursor_survives_adoption_rollback() {
-    let scratch = scratch("adopt-permission");
-    let worktree = scratch.worktree.to_str().expect("utf-8 path").to_owned();
-    let shim = LiveShim::start(&scratch.dir, &worktree);
-    let shim_child = SleepChild::spawn();
-    seed_live_session(&scratch, &shim_child);
-    web_session_store::try_append_events(
-        &scratch.store,
-        &scratch.dir,
-        &scratch.handle,
-        "codex",
-        &[SessionServerEvent::PermissionResolved {
-            request_id: "perm-1".to_owned(),
-            approved: true,
-        }],
-    )
-    .expect("commit permission decision after cursor");
-    scratch.persist_dispatching();
-    shim.seed_outbound(&[chunk_line(), stop_line()]);
+    let live = Live::new("adopt-permission").with_child();
+    live.seed_session();
+    live.append(&[SessionServerEvent::PermissionResolved {
+        request_id: "perm-1".to_owned(),
+        approved: true,
+    }]);
+    live.persist_dispatching();
+    live.shim().seed_outbound(&[chunk_line(), stop_line()]);
 
-    let directory = BlockingSessionDirectory::new(scratch.dir.clone());
-    acquire_codex(&directory, &scratch);
-    pump_until_turn_end(&directory, &scratch.handle);
+    with_fake_acp(|| live.acquire(AgentClient::Codex)).expect("acquire adopts the live shim");
+    live.pump_until_turn_end();
 
     assert_eq!(
-        scratch.transcript_count(|event| matches!(
+        live.transcript_count(|event| matches!(
             event,
             SessionServerEvent::PermissionResolved { request_id, approved: true }
                 if request_id == "perm-1"
@@ -483,47 +510,31 @@ fn permission_decision_after_cursor_survives_adoption_rollback() {
         1,
         "rollback must keep the user's permission decision"
     );
-
-    drop(directory);
-    drop(shim);
-    drop(shim_child);
-    let _ = std::fs::remove_dir_all(&scratch.dir);
 }
 
 #[test]
 fn kept_permission_resolution_leaves_no_pending_permission_after_adoption() {
-    let scratch = scratch("adopt-perm-pending");
-    let worktree = scratch.worktree.to_str().expect("utf-8 path").to_owned();
-    let shim = LiveShim::start(&scratch.dir, &worktree);
-    let shim_child = SleepChild::spawn();
-    seed_live_session(&scratch, &shim_child);
-    web_session_store::try_append_events(
-        &scratch.store,
-        &scratch.dir,
-        &scratch.handle,
-        "codex",
-        &[
-            SessionServerEvent::PermissionRequest {
-                request_id: "perm-1".to_owned(),
-                title: Some("Run?".to_owned()),
-                detail: None,
-            },
-            SessionServerEvent::PermissionResolved {
-                request_id: "perm-1".to_owned(),
-                approved: true,
-            },
-        ],
-    )
-    .expect("commit permission request and decision after cursor");
-    scratch.persist_dispatching();
-    shim.seed_outbound(&[chunk_line(), stop_line()]);
+    let live = Live::new("adopt-perm-pending").with_child();
+    live.seed_session();
+    live.append(&[
+        SessionServerEvent::PermissionRequest {
+            request_id: "perm-1".to_owned(),
+            title: Some("Run?".to_owned()),
+            detail: None,
+        },
+        SessionServerEvent::PermissionResolved {
+            request_id: "perm-1".to_owned(),
+            approved: true,
+        },
+    ]);
+    live.persist_dispatching();
+    live.shim().seed_outbound(&[chunk_line(), stop_line()]);
 
-    let directory = BlockingSessionDirectory::new(scratch.dir.clone());
-    acquire_codex(&directory, &scratch);
-    pump_until_turn_end(&directory, &scratch.handle);
+    with_fake_acp(|| live.acquire(AgentClient::Codex)).expect("acquire adopts the live shim");
+    live.pump_until_turn_end();
 
     assert_eq!(
-        scratch.transcript_count(|event| matches!(
+        live.transcript_count(|event| matches!(
             event,
             SessionServerEvent::PermissionResolved { request_id, .. } if request_id == "perm-1"
         )),
@@ -531,318 +542,126 @@ fn kept_permission_resolution_leaves_no_pending_permission_after_adoption() {
         "rollback must keep the user's permission decision"
     );
     assert_eq!(
-        scratch.transcript_count(|event| matches!(
+        live.transcript_count(|event| matches!(
             event,
             SessionServerEvent::PermissionRequest { .. }
         )),
         0,
         "the request after the cursor must not survive the rollback"
     );
-    let attach = directory
+    let attach = live
+        .directory
         .runtime_handle()
         .block_on(
-            directory
+            live.directory
                 .inner()
-                .attach_snapshot(&scratch.handle, "auto".to_string(), None),
+                .attach_snapshot(&live.handle, "auto".to_string(), None),
         );
     assert!(
         attach.snapshot.pending_permission.is_none(),
         "a resolved request must not be reported as pending"
     );
-
-    drop(directory);
-    drop(shim);
-    drop(shim_child);
-    let _ = std::fs::remove_dir_all(&scratch.dir);
 }
 
 #[test]
 fn adoption_failure_after_attach_leaves_transcript_untouched() {
-    let scratch = scratch("adopt-after-attach");
-    let worktree = scratch.worktree.to_str().expect("utf-8 path").to_owned();
-    let shim = LiveShim::start(&scratch.dir, &worktree);
-    let shim_child = SleepChild::spawn();
-    seed_live_session(&scratch, &shim_child);
-    scratch.persist_dispatching();
-    let before = scratch.transcript();
+    let live = Live::new("adopt-after-attach").with_child();
+    live.seed_session();
+    live.persist_dispatching();
+    let before = live.transcript();
 
-    let directory = BlockingSessionDirectory::new(scratch.dir.clone());
     web_session_store::set_force_child_identity_write_fail(true);
-    with_test_acp_program(&fake_acp_fixture(), || {
-        directory
-            .acquire(
-                &scratch.handle,
-                &scratch.worktree,
-                "auto",
-                AgentClient::Codex,
-            )
-            .expect_err("cold spawn also cannot record its child identity");
-    });
+    with_fake_acp(|| live.acquire(AgentClient::Codex))
+        .expect_err("cold spawn also cannot record its child identity");
     web_session_store::set_force_child_identity_write_fail(false);
 
-    assert_eq!(scratch.phase_of_p1(), PromptPhase::Interrupted);
-    let after = scratch.transcript();
+    assert_eq!(live.phase("p1"), Some(PromptPhase::Interrupted));
+    let after = live.transcript();
     assert!(
         before.iter().all(|event| after.contains(event)),
         "a failed adoption must not roll back the transcript; before={before:?} after={after:?}"
     );
     assert_eq!(
-        scratch.transcript_count(|event| json_text(event).contains("\"hello\"")),
+        live.transcript_count(|event| is_text(event, "agent", "hello")),
         1,
         "the event after the cursor must survive"
     );
-
-    drop(directory);
-    drop(shim);
-    drop(shim_child);
-    let _ = std::fs::remove_dir_all(&scratch.dir);
-}
-
-fn json_text(event: &SessionServerEvent) -> String {
-    serde_json::to_string(event).unwrap_or_default()
-}
-
-fn is_user_text(event: &SessionServerEvent, expected: &str) -> bool {
-    matches!(
-        event,
-        SessionServerEvent::Message { role, text, .. } if role == "user" && text == expected
-    )
-}
-
-fn seed_live_turn(scratch: &Scratch, shim_child: &SleepChild) {
-    web_session_store::try_append_events(
-        &scratch.store,
-        &scratch.dir,
-        &scratch.handle,
-        "codex",
-        &[agent_message("seed", "seed-agent")],
-    )
-    .expect("seed transcript");
-    web_session_store::try_append_events(
-        &scratch.store,
-        &scratch.dir,
-        &scratch.handle,
-        "codex",
-        &[agent_message("hello", "chunk-after-cursor")],
-    )
-    .expect("commit event after cursor");
-    web_session_store::try_save_meta(
-        &scratch.store,
-        &scratch.dir,
-        &scratch.handle,
-        "codex",
-        Some("fake-sess-1"),
-        "auto",
-    )
-    .expect("save session");
-    std::fs::write(
-        scratch.worktree.join(".fake-acp-sessions"),
-        r#"["fake-sess-1"]"#,
-    )
-    .expect("fixture knows the stored session");
-    record_child_identity(
-        &scratch.store,
-        &scratch.dir,
-        &scratch.handle,
-        "codex",
-        start_token(shim_child.pid()).map(|token| (shim_child.pid(), token)),
-        "foreign-boot",
-    )
-    .expect("record shim identity");
-    scratch.persist_dispatching();
-}
-
-fn event_text_count(directory: &BlockingSessionDirectory, handle: &str, needle: &str) -> usize {
-    let (events, _) = directory.read_from(handle, 0);
-    events
-        .iter()
-        .filter(|event| format!("{event:?}").contains(needle))
-        .count()
-}
-
-fn pump_until_phase(
-    directory: &BlockingSessionDirectory,
-    scratch: &Scratch,
-    id: &str,
-    phase: PromptPhase,
-) {
-    let deadline = Instant::now() + WAIT;
-    while phase_of(scratch, id) != Some(phase) {
-        directory.pump(&scratch.handle);
-        assert!(
-            Instant::now() < deadline,
-            "prompt {id} never reached {phase:?}"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
-fn refuse_attach(worktree: &str) {
-    REFUSED_ATTACH_FOR_TEST
-        .lock()
-        .expect("refusal list lock")
-        .push(worktree.to_owned());
-}
-
-fn accept_attach(worktree: &str) {
-    REFUSED_ATTACH_FOR_TEST
-        .lock()
-        .expect("refusal list lock")
-        .retain(|refused| refused != worktree);
 }
 
 #[test]
 fn adopted_turn_end_shuts_shim_then_next_acquire_resumes() {
-    let scratch = scratch("adopt-release");
-    let worktree = scratch.worktree.to_str().expect("utf-8 path").to_owned();
-    let shim = LiveShim::start(&scratch.dir, &worktree);
-    let shim_child = SleepChild::spawn();
-    seed_live_turn(&scratch, &shim_child);
-    shim.seed_outbound(&[chunk_line(), stop_line()]);
+    let mut live = Live::new("adopt-release").with_child();
+    live.seed_turn();
+    live.shim().seed_outbound(&[chunk_line(), stop_line()]);
 
-    let directory = BlockingSessionDirectory::new(scratch.dir.clone());
-    with_test_acp_program(&fake_acp_fixture(), || {
-        directory
-            .acquire(
-                &scratch.handle,
-                &scratch.worktree,
-                "auto",
-                AgentClient::Codex,
-            )
-            .expect("acquire adopts the live shim");
-    });
-    pump_until_turn_end(&directory, &scratch.handle);
+    with_fake_acp(|| live.acquire(AgentClient::Codex)).expect("acquire adopts the live shim");
+    live.pump_until_turn_end();
 
     assert_eq!(
-        directory.child_id(&scratch.handle),
+        live.child_id(),
         None,
         "the adopted slot must be empty once its turn ends"
     );
-    let deadline = Instant::now() + WAIT;
-    while probe_live(&scratch.dir, Path::new(&worktree)) {
-        assert!(Instant::now() < deadline, "shim never received SHUTDOWN");
-        thread::sleep(Duration::from_millis(10));
-    }
-    drop(shim_child);
+    wait_until(|| !live.shim_listening(), "shim never received SHUTDOWN");
+    live.drop_child();
     for needle in ["interrupted", "ACP process exited", "Model context reset"] {
         assert_eq!(
-            event_text_count(&directory, &scratch.handle, needle),
+            live.event_text_count(needle),
             0,
             "release must not write a `{needle}` note"
         );
     }
 
-    let spawned_before = session_new_count(&scratch.worktree);
-    with_test_acp_program(&fake_acp_fixture(), || {
-        directory
-            .acquire(
-                &scratch.handle,
-                &scratch.worktree,
-                "auto",
-                AgentClient::Codex,
-            )
-            .expect("next acquire resumes the stored session");
-    });
+    let spawned_before = live.session_new_count();
+    with_fake_acp(|| live.acquire(AgentClient::Codex))
+        .expect("next acquire resumes the stored session");
     assert_eq!(
-        session_new_count(&scratch.worktree),
+        live.session_new_count(),
         spawned_before,
         "the next prompt must resume, not start a new session"
     );
-    assert!(directory.child_id(&scratch.handle).is_some());
-
-    drop(directory);
-    drop(shim);
-    let _ = std::fs::remove_dir_all(&scratch.dir);
+    assert!(live.child_id().is_some());
 }
 
 #[test]
 fn adopted_eof_mid_turn_interrupts() {
-    let scratch = scratch("adopt-eof");
-    let worktree = scratch.worktree.to_str().expect("utf-8 path").to_owned();
-    let shim = LiveShim::start(&scratch.dir, &worktree);
-    let shim_child = SleepChild::spawn();
-    seed_live_turn(&scratch, &shim_child);
-    shim.seed_outbound(&[chunk_line()]);
+    let mut live = Live::new("adopt-eof").with_child();
+    live.seed_turn();
+    live.shim().seed_outbound(&[chunk_line()]);
 
-    let directory = BlockingSessionDirectory::new(scratch.dir.clone());
-    with_test_acp_program(&fake_acp_fixture(), || {
-        directory
-            .acquire(
-                &scratch.handle,
-                &scratch.worktree,
-                "auto",
-                AgentClient::Codex,
-            )
-            .expect("acquire adopts the live shim");
-    });
-    drop(shim);
-    pump_until_phase(&directory, &scratch, "p1", PromptPhase::Interrupted);
+    with_fake_acp(|| live.acquire(AgentClient::Codex)).expect("acquire adopts the live shim");
+    live.stop_shim();
+    live.pump_until_phase("p1", PromptPhase::Interrupted);
 
     assert_eq!(
-        event_text_count(
-            &directory,
-            &scratch.handle,
-            "was interrupted because the ACP process exited"
-        ),
+        live.event_text_count("was interrupted because the ACP process exited"),
         1
     );
-
-    drop(directory);
-    drop(shim_child);
-    let _ = std::fs::remove_dir_all(&scratch.dir);
 }
 
 #[test]
 fn adoption_attach_failure_keeps_transcript() {
-    let scratch = scratch("adopt-attach-refused");
-    let worktree = scratch.worktree.to_str().expect("utf-8 path").to_owned();
-    let shim = LiveShim::start(&scratch.dir, &worktree);
-    let shim_child = SleepChild::spawn();
-    seed_live_turn(&scratch, &shim_child);
-    drop(shim_child);
-    refuse_attach(&worktree);
+    let mut live = Live::new("adopt-attach-refused").with_child();
+    live.seed_turn();
+    live.drop_child();
+    refuse_attach(&live.worktree);
 
-    let directory = BlockingSessionDirectory::new(scratch.dir.clone());
-    with_test_acp_program(&fake_acp_fixture(), || {
-        directory
-            .acquire(
-                &scratch.handle,
-                &scratch.worktree,
-                "auto",
-                AgentClient::Codex,
-            )
-            .expect("acquire falls back to the normal resume path");
-    });
-    accept_attach(&worktree);
+    with_fake_acp(|| live.acquire(AgentClient::Codex))
+        .expect("acquire falls back to the normal resume path");
+    accept_attach(&live.worktree);
 
-    assert_eq!(scratch.phase_of_p1(), PromptPhase::Interrupted);
+    assert_eq!(live.phase("p1"), Some(PromptPhase::Interrupted));
+    assert_eq!(live.event_text_count(INTERRUPTED_NOTE), 1);
     assert_eq!(
-        event_text_count(&directory, &scratch.handle, INTERRUPTED_NOTE),
-        1
-    );
-    assert_eq!(
-        event_text_count(&directory, &scratch.handle, "hello"),
+        live.event_text_count("hello"),
         1,
         "events committed after the cursor must survive a failed attach"
     );
-
-    drop(directory);
-    drop(shim);
-    let _ = std::fs::remove_dir_all(&scratch.dir);
-}
-
-fn phase_of(scratch: &Scratch, id: &str) -> Option<PromptPhase> {
-    prompt_ledger::try_load(&scratch.store, &scratch.dir, &scratch.handle)
-        .expect("load ledger")
-        .entry(id)
-        .map(|entry| entry.phase)
 }
 
 #[test]
 fn adoptable_handles_lists_only_live_dispatching_handles() {
-    let scratch = scratch("adoptable-handles");
-    let worktree = scratch.worktree.to_str().expect("utf-8 path").to_owned();
-    let shim = LiveShim::start(&scratch.dir, &worktree);
+    let mut live = Live::new("adoptable-handles");
     let mut queued_only = PromptLedger::default();
     queued_only.upsert_queued(
         "p1".to_owned(),
@@ -850,141 +669,102 @@ fn adoptable_handles_lists_only_live_dispatching_handles() {
         "prompt p1".to_owned(),
         Vec::new(),
     );
-    prompt_ledger::try_persist(&scratch.store, &scratch.dir, &scratch.handle, &queued_only)
+    prompt_ledger::try_persist(&live.store, &live.dir, &live.handle, &queued_only)
         .expect("persist queued ledger");
     assert!(
-        adoptable_handles(&scratch.store, &scratch.dir).is_empty(),
+        adoptable_handles(&live.store, &live.dir).is_empty(),
         "a queued prompt has no dispatch offsets to adopt from"
     );
 
-    scratch.persist_dispatching();
+    live.persist_dispatching();
     assert_eq!(
-        adoptable_handles(&scratch.store, &scratch.dir),
-        vec![scratch.handle.clone()]
+        adoptable_handles(&live.store, &live.dir),
+        vec![live.handle.clone()]
     );
 
-    drop(shim);
+    live.stop_shim();
     assert!(
-        adoptable_handles(&scratch.store, &scratch.dir).is_empty(),
+        adoptable_handles(&live.store, &live.dir).is_empty(),
         "a shim that stopped listening is not adoptable"
     );
-    let _ = std::fs::remove_dir_all(&scratch.dir);
 }
 
 #[test]
 fn startup_dispatch_finishes_adopted_turn_without_a_browser() {
-    let scratch = scratch("adopt-startup");
-    let worktree = scratch.worktree.to_str().expect("utf-8 path").to_owned();
-    let shim = LiveShim::start(&scratch.dir, &worktree);
-    let shim_child = SleepChild::spawn();
-    seed_live_turn(&scratch, &shim_child);
-    shim.seed_outbound(&[chunk_line(), stop_line()]);
+    let live = Live::new("adopt-startup").with_child();
+    live.seed_turn();
+    live.shim().seed_outbound(&[chunk_line(), stop_line()]);
 
-    let directory = BlockingSessionDirectory::new(scratch.dir.clone());
-    let handles = adoptable_handles(&scratch.store, &scratch.dir);
-    let targets = handles
+    let targets = adoptable_handles(&live.store, &live.dir)
         .iter()
         .map(|handle| HeadlessTarget {
             handle: handle.clone(),
-            worktree_path: scratch.worktree.clone(),
+            worktree_path: live.worktree.clone(),
             model: "auto".to_owned(),
             agent: AgentClient::Codex,
         })
         .collect();
-    let results = with_test_acp_program(&fake_acp_fixture(), || {
-        directory
+    let results = with_fake_acp(|| {
+        live.directory
             .runtime_handle()
-            .block_on(run_headless_dispatch(directory.inner(), targets, WAIT))
+            .block_on(run_headless_dispatch(live.directory.inner(), targets, WAIT))
     });
 
     assert_eq!(results.len(), 1);
     assert!(results[0].1.is_ok(), "startup dispatch failed: {results:?}");
-    assert_eq!(scratch.phase_of_p1(), PromptPhase::Completed);
-    assert_eq!(agent_text_count(&directory, &scratch.handle, "hello"), 1);
+    assert_eq!(live.phase("p1"), Some(PromptPhase::Completed));
+    assert_eq!(live.agent_text_count("hello"), 1);
     assert_eq!(
-        session_new_count(&scratch.worktree),
+        live.session_new_count(),
         0,
         "startup adoption must not spawn"
     );
 
-    directory.drop_session(&scratch.handle);
-    drop(directory);
-    drop(shim);
-    drop(shim_child);
-    let _ = std::fs::remove_dir_all(&scratch.dir);
+    live.directory.drop_session(&live.handle);
 }
 
 #[test]
 fn adopted_turn_with_queued_prompt_dispatches_after_release() {
-    let scratch = scratch("adopt-queued");
-    let worktree = scratch.worktree.to_str().expect("utf-8 path").to_owned();
-    let shim = LiveShim::start(&scratch.dir, &worktree);
-    let shim_child = SleepChild::spawn();
-    seed_live_turn(&scratch, &shim_child);
-    shim.seed_outbound(&[chunk_line(), stop_line()]);
+    let live = Live::new("adopt-queued").with_child();
+    live.seed_turn();
+    live.shim().seed_outbound(&[chunk_line(), stop_line()]);
 
-    let directory = BlockingSessionDirectory::new(scratch.dir.clone());
-    with_test_acp_program(&fake_acp_fixture(), || {
-        directory
-            .acquire(
-                &scratch.handle,
-                &scratch.worktree,
-                "auto",
-                AgentClient::Codex,
-            )
+    with_fake_acp(|| {
+        live.acquire(AgentClient::Codex)
             .expect("acquire adopts the live shim");
-        directory
-            .submit_prompt_with_id(&scratch.handle, "p2".to_owned(), "queued prompt".to_owned())
+        live.directory
+            .submit_prompt_with_id(&live.handle, "p2".to_owned(), "queued prompt".to_owned())
             .expect("queue a prompt behind the adopted turn");
-        let spawned_before = session_new_count(&scratch.worktree);
-        pump_until_phase(&directory, &scratch, "p2", PromptPhase::Completed);
+        let spawned_before = live.session_new_count();
+        live.pump_until_phase("p2", PromptPhase::Completed);
         assert_eq!(
-            session_new_count(&scratch.worktree),
+            live.session_new_count(),
             spawned_before,
             "the queued prompt must resume the stored session, not start a new one"
         );
-        assert!(directory.child_id(&scratch.handle).is_some());
+        assert!(live.child_id().is_some());
     });
-    assert_eq!(scratch.phase_of_p1(), PromptPhase::Completed);
+    assert_eq!(live.phase("p1"), Some(PromptPhase::Completed));
 
-    directory.drop_session(&scratch.handle);
-    drop(directory);
-    drop(shim);
-    drop(shim_child);
-    let _ = std::fs::remove_dir_all(&scratch.dir);
+    live.directory.drop_session(&live.handle);
 }
 
 #[test]
 fn adopted_turn_end_then_submit_resumes_attached_session() {
-    let scratch = scratch("adopt-attached-submit");
-    let worktree = scratch.worktree.to_str().expect("utf-8 path").to_owned();
-    let shim = LiveShim::start(&scratch.dir, &worktree);
-    let shim_child = SleepChild::spawn();
-    seed_live_turn(&scratch, &shim_child);
-    shim.seed_outbound(&[chunk_line(), stop_line()]);
+    let live = Live::new("adopt-attached-submit").with_child();
+    live.seed_turn();
+    live.shim().seed_outbound(&[chunk_line(), stop_line()]);
 
-    let directory = BlockingSessionDirectory::new(scratch.dir.clone());
-    with_test_acp_program(&fake_acp_fixture(), || {
-        directory
-            .acquire(
-                &scratch.handle,
-                &scratch.worktree,
-                "auto",
-                AgentClient::Codex,
-            )
+    with_fake_acp(|| {
+        live.acquire(AgentClient::Codex)
             .expect("acquire adopts the live shim");
-        pump_until_turn_end(&directory, &scratch.handle);
-        let spawned_before = session_new_count(&scratch.worktree);
-        directory
-            .submit_prompt_with_id(&scratch.handle, "p2".to_owned(), "next prompt".to_owned())
+        live.pump_until_turn_end();
+        let spawned_before = live.session_new_count();
+        live.directory
+            .submit_prompt_with_id(&live.handle, "p2".to_owned(), "next prompt".to_owned())
             .expect("an attached holder submits after its adopted turn ended");
-        pump_until_phase(&directory, &scratch, "p2", PromptPhase::Completed);
-        assert_eq!(session_new_count(&scratch.worktree), spawned_before);
-        assert!(directory.child_id(&scratch.handle).is_some());
+        live.pump_until_phase("p2", PromptPhase::Completed);
+        assert_eq!(live.session_new_count(), spawned_before);
+        assert!(live.child_id().is_some());
     });
-
-    drop(directory);
-    drop(shim);
-    drop(shim_child);
-    let _ = std::fs::remove_dir_all(&scratch.dir);
 }
