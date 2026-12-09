@@ -12,635 +12,370 @@ use crate::adapters::web_session_acp::{with_test_acp_extra_args, with_test_acp_p
 use crate::adapters::web_session_store;
 use ajax_core::models::AgentClient;
 use std::{
+    path::PathBuf,
     thread,
     time::{Duration, Instant},
 };
 
 const CONTEXT_RESET_NOTE: &str =
     "Model context reset after restart. Prior turns are still visible here.";
+const WAIT: Duration = Duration::from_secs(5);
 
-fn log_contains_text(directory: &BlockingSessionDirectory, handle: &str, needle: &str) -> bool {
-    let (events, _) = directory.read_from(handle, 0);
-    events.iter().any(|event| match event {
-        SessionServerEvent::Message { text, .. } => text.contains(needle),
-        _ => false,
-    })
+struct EvictionRig {
+    dir: PathBuf,
+    directory: BlockingSessionDirectory,
+    script: PathBuf,
+    handle: String,
 }
 
-fn count_acp_process_exited_errors(events: &[SessionServerEvent]) -> usize {
-    events
-        .iter()
-        .filter(|event| {
-            matches!(
-                event,
-                SessionServerEvent::Error { message } if message == "ACP process exited"
-            )
-        })
-        .count()
+impl EvictionRig {
+    fn new(label: &str) -> Self {
+        let dir = scratch_dir(label);
+        let directory = BlockingSessionDirectory::new(dir.clone());
+        Self {
+            script: fake_acp_fixture(),
+            handle: format!("web/{label}"),
+            dir,
+            directory,
+        }
+    }
+
+    fn acquire(&self) {
+        self.acquire_handle(&self.handle);
+    }
+
+    fn acquire_handle(&self, handle: &str) {
+        self.directory
+            .acquire(handle, &self.dir, "auto", AgentClient::Cursor)
+            .expect("acquire");
+    }
+
+    fn release(&self) {
+        self.directory.release(&self.handle);
+    }
+
+    fn acquire_release(&self) {
+        self.acquire();
+        self.release();
+    }
+
+    fn submit_prompt(&self, text: &str) {
+        self.directory
+            .submit_prompt(&self.handle, text.to_string())
+            .expect("prompt");
+    }
+
+    fn cancel(&self, keep_queue: bool) {
+        self.directory
+            .cancel(&self.handle, keep_queue)
+            .expect("cancel");
+    }
+
+    fn ping_and_release(&self) {
+        self.acquire();
+        self.submit_prompt("ping");
+        self.release();
+    }
+
+    fn child_id(&self) -> u32 {
+        self.directory.child_id(&self.handle).expect("child id")
+    }
+
+    fn snapshot(&self) -> super::task_session::EvictionSnapshot {
+        self.directory
+            .eviction_snapshot(&self.handle)
+            .expect("snapshot")
+    }
+
+    fn idle_marked(&self) -> Option<bool> {
+        self.directory.is_marked_idle_release(&self.handle)
+    }
+
+    fn idle_slots(&self, prefix: &str, fill: bool) {
+        for i in 0..MAX_IDLE_SESSIONS {
+            let handle = format!("{prefix}-idle-{i}");
+            if fill {
+                self.acquire_handle(&handle);
+            }
+            self.directory.release(&handle);
+        }
+    }
+
+    fn cap_pressure(&self, prefix: &str) {
+        self.idle_slots(prefix, true);
+        let trigger = format!("{prefix}-trigger");
+        self.acquire_handle(&trigger);
+        self.directory.release(&trigger);
+    }
+
+    fn cap_pressure_replaces(&self, prefix: &str, message: &str) {
+        let child_before = self.child_id();
+        self.cap_pressure(prefix);
+        self.acquire();
+        self.assert_evicted(child_before, message);
+    }
+
+    fn cap_pressure_keeps(&self, prefix: &str, message: &str) {
+        let child_before = self.child_id();
+        self.cap_pressure(prefix);
+        self.acquire();
+        self.assert_kept(child_before, message);
+    }
+
+    fn wait_turn_end(&self, with_pong: bool) {
+        pump_until(&self.directory, &self.handle, WAIT, |events| {
+            events.iter().any(|event| match event {
+                SessionServerEvent::TurnEnd { .. } => true,
+                SessionServerEvent::Message { text, .. } => with_pong && text == "pong",
+                _ => false,
+            })
+        });
+    }
+
+    fn wait_evictable(&self, evictable: bool) {
+        pump_until(&self.directory, &self.handle, WAIT, |_| {
+            self.directory
+                .eviction_snapshot(&self.handle)
+                .is_some_and(|snapshot| snapshot.evictable == evictable)
+        });
+    }
+
+    fn exited_error_count(&self) -> usize {
+        let (events, _) = disk_read_from(&self.dir, &self.handle, 0);
+        events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    SessionServerEvent::Error { message } if message == "ACP process exited"
+                )
+            })
+            .count()
+    }
+
+    fn wait_host_exit_recorded(&self) {
+        let deadline = Instant::now() + WAIT;
+        while self.exited_error_count() == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "poll loop must drain host exit while idle disconnected"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn assert_kept(&self, before: u32, message: &str) {
+        let child = self.directory.child_id(&self.handle);
+        assert_eq!(child, Some(before), "{message}");
+    }
+
+    fn assert_evicted(&self, before: u32, message: &str) {
+        assert_ne!(before, self.child_id(), "{message}");
+    }
+
+    fn assert_message(&self, role: &str, text: &str, message: &str) {
+        let (events, _) = self.directory.read_from(&self.handle, 0);
+        assert!(has_message(&events, role, text), "{message}");
+    }
+
+    fn assert_no_message(&self, needle: &str) {
+        let (events, _) = self.directory.read_from(&self.handle, 0);
+        assert!(!events.iter().any(|event| match event {
+            SessionServerEvent::Message { text, .. } => text.contains(needle),
+            _ => false,
+        }));
+    }
+}
+
+impl Drop for EvictionRig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn with_idle_eviction<F, R>(grace: Duration, rig: &EvictionRig, args: &[&str], f: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    with_test_idle_release_grace(grace, || {
+        with_test_acp_program(&rig.script, || with_test_acp_extra_args(args, f))
+    })
 }
 
 #[test]
 fn idle_eviction_preserves_slots_with_in_flight_turn() {
-    let dir = scratch_dir("evict-inflight");
-    let handle_a = "web/evict-inflight-a";
-    let handle_c = "web/evict-inflight-c";
-    let directory = BlockingSessionDirectory::new(dir.clone());
-    let script = fake_acp_fixture();
+    let rig = EvictionRig::new("evict-inflight");
 
-    with_test_idle_release_grace(Duration::ZERO, || {
-        with_test_acp_program(&script, || {
-            with_test_acp_extra_args(&["--hold-prompt"], || {
-                directory
-                    .acquire(handle_a, &dir, "auto", AgentClient::Cursor)
-                    .expect("acquire a");
-                directory
-                    .submit_prompt(handle_a, "first".to_string())
-                    .expect("first");
-                directory.release(handle_a);
-
-                for i in 0..MAX_IDLE_SESSIONS {
-                    let handle = format!("web/evict-inflight-idle-{i}");
-                    directory
-                        .acquire(&handle, &dir, "auto", AgentClient::Cursor)
-                        .expect("acquire idle");
-                    directory.release(&handle);
-                }
-
-                directory
-                    .acquire(handle_c, &dir, "auto", AgentClient::Cursor)
-                    .expect("acquire c");
-                directory.release(handle_c);
-
-                directory
-                    .acquire(handle_a, &dir, "auto", AgentClient::Cursor)
-                    .expect("re-acquire a");
-                let (events, _) = directory.read_from(handle_a, 0);
-                assert!(
-                    has_message(&events, "user", "first"),
-                    "in-flight slot must survive idle eviction"
-                );
-                directory.cancel(handle_a, true).expect("cancel in-flight");
-                pump_until(&directory, handle_a, Duration::from_secs(5), |events| {
-                    events
-                        .iter()
-                        .any(|event| matches!(event, SessionServerEvent::TurnEnd { .. }))
-                });
-            });
-        });
+    with_idle_eviction(Duration::ZERO, &rig, &["--hold-prompt"], || {
+        rig.acquire();
+        rig.submit_prompt("first");
+        rig.release();
+        rig.cap_pressure_keeps("web/evict-inflight", "in-flight slot must survive eviction");
+        rig.assert_message("user", "first", "in-flight turn must be replayed");
+        rig.cancel(true);
+        rig.wait_turn_end(false);
     });
-
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn idle_eviction_preserves_slots_with_queued_prompts() {
-    let dir = scratch_dir("evict-queue");
-    let handle_a = "web/evict-a";
-    let handle_c = "web/evict-c";
-    let directory = BlockingSessionDirectory::new(dir.clone());
-    let script = fake_acp_fixture();
+    let rig = EvictionRig::new("evict-queue");
 
-    with_test_idle_release_grace(Duration::ZERO, || {
-        with_test_acp_program(&script, || {
-            with_test_acp_extra_args(&["--hold-prompt"], || {
-                directory
-                    .acquire(handle_a, &dir, "auto", AgentClient::Cursor)
-                    .expect("acquire a");
-                directory
-                    .submit_prompt(handle_a, "first".to_string())
-                    .expect("first");
-                directory
-                    .submit_prompt(handle_a, "kept".to_string())
-                    .expect("kept");
-                directory.release(handle_a);
-
-                for i in 0..MAX_IDLE_SESSIONS {
-                    let handle = format!("web/evict-idle-{i}");
-                    directory
-                        .acquire(&handle, &dir, "auto", AgentClient::Cursor)
-                        .expect("acquire idle");
-                    directory.release(&handle);
-                }
-
-                directory
-                    .acquire(handle_c, &dir, "auto", AgentClient::Cursor)
-                    .expect("acquire c");
-                directory.release(handle_c);
-
-                directory
-                    .acquire(handle_a, &dir, "auto", AgentClient::Cursor)
-                    .expect("re-acquire a");
-                directory.cancel(handle_a, true).expect("cancel keep queue");
-
-                pump_until(&directory, handle_a, Duration::from_secs(5), |events| {
-                    events.iter().any(|event| {
-                        matches!(
-                            event,
-                            SessionServerEvent::Message { text, .. } if text == "pong"
-                        )
-                    }) && has_message(events, "user", "kept")
-                });
-            });
-        });
+    with_idle_eviction(Duration::ZERO, &rig, &["--hold-prompt"], || {
+        rig.acquire();
+        rig.submit_prompt("first");
+        rig.submit_prompt("kept");
+        rig.release();
+        rig.cap_pressure_keeps("web/evict-queue", "queued prompt kept");
+        rig.cancel(true);
+        rig.wait_turn_end(true);
+        rig.assert_message("user", "kept", "queued prompt must still be delivered");
     });
-
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn idle_eviction_reclaims_finished_disconnected_sessions() {
-    let dir = scratch_dir("evict-finished");
-    let handle_a = "web/evict-finished-a";
-    let handle_trigger = "web/evict-finished-trigger";
-    let directory = BlockingSessionDirectory::new(dir.clone());
-    let script = fake_acp_fixture();
+    let rig = EvictionRig::new("evict-finished");
 
-    with_test_idle_release_grace(Duration::ZERO, || {
-        with_test_acp_program(&script, || {
-            directory
-                .acquire(handle_a, &dir, "auto", AgentClient::Cursor)
-                .expect("acquire a");
-            directory
-                .submit_prompt(handle_a, "ping".to_string())
-                .expect("prompt");
-            directory.release(handle_a);
-
-            pump_until(&directory, handle_a, Duration::from_secs(5), |events| {
-                events.iter().any(|event| match event {
-                    SessionServerEvent::TurnEnd { .. } => true,
-                    SessionServerEvent::Message { text, .. } => text == "pong",
-                    _ => false,
-                })
-            });
-
-            pump_until(&directory, handle_a, Duration::from_secs(5), |_| {
-                directory
-                    .eviction_snapshot(handle_a)
-                    .is_some_and(|snapshot| snapshot.evictable)
-            });
-
-            let snapshot = directory.eviction_snapshot(handle_a).expect("snapshot");
-            assert!(
-                snapshot.evictable,
-                "finished disconnected session must become eviction-eligible"
-            );
-
-            let child_before = directory.child_id(handle_a).expect("child before");
-
-            for i in 0..MAX_IDLE_SESSIONS {
-                let handle = format!("web/evict-finished-idle-{i}");
-                directory
-                    .acquire(&handle, &dir, "auto", AgentClient::Cursor)
-                    .expect("acquire idle");
-                directory.release(&handle);
-            }
-
-            directory
-                .acquire(handle_trigger, &dir, "auto", AgentClient::Cursor)
-                .expect("acquire trigger");
-            directory.release(handle_trigger);
-
-            directory
-                .acquire(handle_a, &dir, "auto", AgentClient::Cursor)
-                .expect("re-acquire a");
-            let child_after = directory.child_id(handle_a).expect("child after");
-            assert_ne!(
-                child_before, child_after,
-                "idle cap must evict the finished disconnected session after grace"
-            );
-            let (events, _) = directory.read_from(handle_a, 0);
-            assert!(
-                has_message(&events, "user", "ping"),
-                "evicted session transcript reloads from disk on re-acquire"
-            );
-        });
+    with_idle_eviction(Duration::ZERO, &rig, &[], || {
+        rig.ping_and_release();
+        rig.wait_turn_end(true);
+        rig.wait_evictable(true);
+        rig.cap_pressure_replaces("web/evict-finished", "finished session evicted");
+        rig.assert_message("user", "ping", "transcript reloads on re-acquire");
     });
-
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn idle_session_with_unsaved_backlog_is_not_evicted_1558() {
-    let dir = scratch_dir("evict-unsaved-backlog-1558");
-    let handle_a = "web/evict-unsaved-backlog-1558-a";
-    let handle_trigger = "web/evict-unsaved-backlog-1558-trigger";
-    let pool: Vec<String> = (0..MAX_IDLE_SESSIONS)
-        .map(|i| format!("web/evict-unsaved-backlog-1558-idle-{i}"))
-        .collect();
-    let directory = BlockingSessionDirectory::new(dir.clone());
-    let script = fake_acp_fixture();
+    let rig = EvictionRig::new("evict-unsaved-backlog-1558");
+    let pool = "web/evict-unsaved-backlog-1558";
 
-    with_test_idle_release_grace(Duration::ZERO, || {
-        with_test_acp_program(&script, || {
-            directory
-                .acquire(handle_a, &dir, "auto", AgentClient::Cursor)
-                .expect("acquire a");
-            directory
-                .submit_prompt(handle_a, "ping".to_string())
-                .expect("prompt");
-            pump_until(&directory, handle_a, Duration::from_secs(5), |events| {
-                events
-                    .iter()
-                    .any(|event| matches!(event, SessionServerEvent::TurnEnd { .. }))
-            });
-            let child_before = directory.child_id(handle_a).expect("child before");
-
-            for handle in &pool {
-                directory
-                    .acquire(handle, &dir, "auto", AgentClient::Cursor)
-                    .expect("acquire idle");
-                directory.release(handle);
-            }
-
-            let saved = snapshot_registry_files(&dir);
-            make_transcript_unreadable(&dir);
-            directory.record(handle_a, note("backlog-a"));
-            directory.release(handle_a);
-            for handle in &pool {
-                directory.release(handle);
-            }
-            restore_registry_files(&dir, saved);
-            let stored = web_session_store::load::<SessionServerEvent>(&dir, handle_a);
-            assert!(
-                !has_message(&stored.events, "agent", "backlog-a"),
-                "the backlog must still be unsaved when the idle cap runs: {:?}",
-                stored.events
-            );
-
-            directory
-                .acquire(handle_trigger, &dir, "auto", AgentClient::Cursor)
-                .expect("acquire trigger");
-            assert_eq!(
-                directory.child_id(handle_a),
-                Some(child_before),
-                "idle cap must not evict a session whose transcript backlog is unsaved"
-            );
-
-            pump_until(&directory, handle_a, Duration::from_secs(5), |events| {
-                has_message(events, "agent", "backlog-a")
-            });
-            pump_until(&directory, handle_a, Duration::from_secs(5), |_| {
-                directory
-                    .eviction_snapshot(handle_a)
-                    .is_some_and(|snapshot| snapshot.evictable)
-            });
-            assert!(
-                directory
-                    .eviction_snapshot(handle_a)
-                    .is_some_and(|snapshot| snapshot.evictable),
-                "a session with a committed backlog must become evictable"
-            );
+    with_idle_eviction(Duration::ZERO, &rig, &[], || {
+        rig.acquire();
+        rig.submit_prompt("ping");
+        rig.wait_turn_end(false);
+        let child_before = rig.child_id();
+        rig.idle_slots(pool, true);
+        let saved = snapshot_registry_files(&rig.dir);
+        make_transcript_unreadable(&rig.dir);
+        rig.directory.record(&rig.handle, note("backlog-a"));
+        rig.release();
+        rig.idle_slots(pool, false);
+        restore_registry_files(&rig.dir, saved);
+        let stored = web_session_store::load::<SessionServerEvent>(&rig.dir, &rig.handle);
+        let unsaved = !has_message(&stored.events, "agent", "backlog-a");
+        assert!(unsaved, "backlog must be unsaved when the idle cap runs");
+        let trigger = format!("{pool}-trigger");
+        rig.acquire_handle(&trigger);
+        rig.assert_kept(child_before, "unsaved backlog must not be evicted");
+        pump_until(&rig.directory, &rig.handle, WAIT, |events| {
+            has_message(events, "agent", "backlog-a")
         });
+        rig.wait_evictable(true);
     });
-
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn idle_eviction_preserves_recently_released_during_grace() {
-    let dir = scratch_dir("evict-grace");
-    let handle_a = "web/evict-grace-a";
-    let handle_trigger = "web/evict-grace-trigger";
-    let directory = BlockingSessionDirectory::new(dir.clone());
-    let script = fake_acp_fixture();
+    let rig = EvictionRig::new("evict-grace");
 
-    with_test_idle_release_grace(Duration::from_secs(3600), || {
-        with_test_acp_program(&script, || {
-            directory
-                .acquire(handle_a, &dir, "auto", AgentClient::Cursor)
-                .expect("acquire a");
-            directory
-                .submit_prompt(handle_a, "ping".to_string())
-                .expect("prompt");
-            directory.release(handle_a);
-
-            pump_until(&directory, handle_a, Duration::from_secs(5), |events| {
-                events.iter().any(|event| match event {
-                    SessionServerEvent::TurnEnd { .. } => true,
-                    SessionServerEvent::Message { text, .. } => text == "pong",
-                    _ => false,
-                })
-            });
-
-            let child_before = directory.child_id(handle_a).expect("child before");
-
-            for i in 0..MAX_IDLE_SESSIONS {
-                let handle = format!("web/evict-grace-idle-{i}");
-                directory
-                    .acquire(&handle, &dir, "auto", AgentClient::Cursor)
-                    .expect("acquire idle");
-                directory.release(&handle);
-            }
-
-            directory
-                .acquire(handle_trigger, &dir, "auto", AgentClient::Cursor)
-                .expect("acquire trigger");
-            directory.release(handle_trigger);
-
-            directory
-                .acquire(handle_a, &dir, "auto", AgentClient::Cursor)
-                .expect("re-acquire a");
-            assert_eq!(
-                directory.child_id(handle_a),
-                Some(child_before),
-                "recently released slot must keep its ACP child during grace"
-            );
-        });
+    with_idle_eviction(Duration::from_secs(3600), &rig, &[], || {
+        rig.ping_and_release();
+        rig.wait_turn_end(true);
+        rig.cap_pressure_keeps("web/evict-grace", "grace keeps the released child");
     });
-
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn acquire_clears_directory_idle_release_marker() {
-    let dir = scratch_dir("acquire-clear-released");
-    let handle = "web/acquire-clear-released";
-    let directory = BlockingSessionDirectory::new(dir.clone());
-    let script = fake_acp_fixture();
+    let rig = EvictionRig::new("acquire-clear-released");
 
-    with_test_acp_program(&script, || {
-        directory
-            .acquire(handle, &dir, "auto", AgentClient::Cursor)
-            .expect("acquire");
-        directory.release(handle);
-        assert_eq!(
-            directory.is_marked_idle_release(handle),
-            Some(true),
-            "release must mark slot idle in directory"
-        );
-
-        directory
-            .acquire(handle, &dir, "auto", AgentClient::Cursor)
-            .expect("re-acquire");
-        assert_eq!(
-            directory.is_marked_idle_release(handle),
-            Some(false),
-            "acquire must claim the slot in the same lock as sender lookup"
-        );
+    with_idle_eviction(Duration::ZERO, &rig, &[], || {
+        rig.acquire_release();
+        assert_eq!(rig.idle_marked(), Some(true), "release marks slot idle");
+        rig.acquire();
+        assert_eq!(rig.idle_marked(), Some(false), "acquire claims the slot");
     });
-
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn idle_disconnected_slot_pumps_host_exit_without_holder() {
-    let dir = scratch_dir("idle-pump-exit");
-    let handle = "web/idle-pump-exit";
-    let directory = BlockingSessionDirectory::new(dir.clone());
-    let script = fake_acp_fixture();
+    let rig = EvictionRig::new("idle-pump-exit");
 
-    with_test_idle_release_grace(Duration::from_secs(3600), || {
-        with_test_acp_program(&script, || {
-            directory
-                .acquire(handle, &dir, "auto", AgentClient::Cursor)
-                .expect("acquire");
-            directory
-                .submit_prompt(handle, "ping".to_string())
-                .expect("prompt");
-            directory.release(handle);
-
-            pump_until(&directory, handle, Duration::from_secs(5), |events| {
-                events.iter().any(|event| match event {
-                    SessionServerEvent::TurnEnd { .. } => true,
-                    SessionServerEvent::Message { text, .. } => text == "pong",
-                    _ => false,
-                })
-            });
-            pump_until(&directory, handle, Duration::from_secs(5), |_| {
-                directory
-                    .eviction_snapshot(handle)
-                    .is_some_and(|snapshot| snapshot.evictable)
-            });
-
-            let child_before = directory.child_id(handle).expect("child before");
-            directory.kill_host_for_test(handle);
-
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                let (events, _) = disk_read_from(&dir, handle, 0);
-                if count_acp_process_exited_errors(&events) >= 1 {
-                    break;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "poll loop must drain host exit while idle disconnected"
-                );
-                thread::sleep(Duration::from_millis(50));
-            }
-
-            let (events, _) = disk_read_from(&dir, handle, 0);
-            assert_eq!(
-                count_acp_process_exited_errors(&events),
-                1,
-                "host exit must be recorded once"
-            );
-            thread::sleep(Duration::from_millis(300));
-            let (events, _) = disk_read_from(&dir, handle, 0);
-            assert_eq!(
-                count_acp_process_exited_errors(&events),
-                1,
-                "extra poll ticks must not duplicate ACP process exited errors"
-            );
-
-            directory
-                .acquire(handle, &dir, "auto", AgentClient::Cursor)
-                .expect("re-acquire after host exit");
-            let child_after = directory.child_id(handle).expect("child after");
-            assert_ne!(
-                child_before, child_after,
-                "re-acquire must respawn after poll observes host exit"
-            );
-        });
+    with_idle_eviction(Duration::from_secs(3600), &rig, &[], || {
+        rig.ping_and_release();
+        rig.wait_turn_end(true);
+        rig.wait_evictable(true);
+        let child_before = rig.child_id();
+        rig.directory.kill_host_for_test(&rig.handle);
+        rig.wait_host_exit_recorded();
+        assert_eq!(rig.exited_error_count(), 1, "host exit recorded once");
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(rig.exited_error_count(), 1, "no duplicate exit errors");
+        rig.acquire();
+        rig.assert_evicted(child_before, "re-acquire respawns after host exit");
     });
-
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn issue_1181_non_restore_harness_survives_idle_cap_pressure() {
-    let dir = scratch_dir("issue-1181-no-restore-evict");
-    let handle_a = "web/issue-1181-no-restore-a";
-    let handle_trigger = "web/issue-1181-no-restore-trigger";
-    let directory = BlockingSessionDirectory::new(dir.clone());
-    let script = fake_acp_fixture();
+    let rig = EvictionRig::new("issue-1181-no-restore");
 
-    with_test_idle_release_grace(Duration::ZERO, || {
-        with_test_acp_program(&script, || {
-            with_test_acp_extra_args(&["--no-load-session"], || {
-                directory
-                    .acquire(handle_a, &dir, "auto", AgentClient::Cursor)
-                    .expect("acquire a");
-                directory.release(handle_a);
-            });
-
-            pump_until(&directory, handle_a, Duration::from_secs(5), |_| {
-                directory
-                    .eviction_snapshot(handle_a)
-                    .is_some_and(|snapshot| !snapshot.evictable)
-            });
-
-            let child_before = directory.child_id(handle_a).expect("child before");
-            assert!(
-                web_session_store::load::<SessionServerEvent>(&dir, handle_a)
-                    .acp_session_id
-                    .is_some(),
-                "session id must be persisted even without restore advertisement"
-            );
-
-            for i in 0..MAX_IDLE_SESSIONS {
-                let handle = format!("web/issue-1181-no-restore-idle-{i}");
-                directory
-                    .acquire(&handle, &dir, "auto", AgentClient::Cursor)
-                    .expect("acquire idle");
-                directory.release(&handle);
-            }
-
-            directory
-                .acquire(handle_trigger, &dir, "auto", AgentClient::Cursor)
-                .expect("acquire trigger");
-            directory.release(handle_trigger);
-
-            directory
-                .acquire(handle_a, &dir, "auto", AgentClient::Cursor)
-                .expect("re-acquire a");
-            let child_after = directory.child_id(handle_a).expect("child after");
-            assert_eq!(
-                child_before, child_after,
-                "non-restore harness child must survive idle-cap pressure"
-            );
-            assert!(!log_contains_text(&directory, handle_a, CONTEXT_RESET_NOTE));
-        });
+    with_idle_eviction(Duration::ZERO, &rig, &[], || {
+        with_test_acp_extra_args(&["--no-load-session"], || rig.acquire_release());
+        rig.wait_evictable(false);
+        let stored = web_session_store::load::<SessionServerEvent>(&rig.dir, &rig.handle);
+        assert!(stored.acp_session_id.is_some(), "session id persisted");
+        rig.cap_pressure_keeps("web/issue-1181-no-restore", "non-restore child survives");
+        rig.assert_no_message(CONTEXT_RESET_NOTE);
     });
-
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn reattached_session_survives_idle_cap_while_held() {
-    let dir = scratch_dir("reattach-survives-evict");
-    let handle_a = "web/reattach-survives-a";
-    let handle_trigger = "web/reattach-survives-trigger";
-    let directory = BlockingSessionDirectory::new(dir.clone());
-    let script = fake_acp_fixture();
+    let rig = EvictionRig::new("reattach-survives");
 
-    with_test_idle_release_grace(Duration::ZERO, || {
-        with_test_acp_program(&script, || {
-            directory
-                .acquire(handle_a, &dir, "auto", AgentClient::Cursor)
-                .expect("acquire a");
-            directory.release(handle_a);
-            directory
-                .acquire(handle_a, &dir, "auto", AgentClient::Cursor)
-                .expect("re-acquire a");
-            assert_eq!(
-                directory.is_marked_idle_release(handle_a),
-                Some(false),
-                "reattached session must not be in the idle-eviction pool"
-            );
-
-            let child_before = directory.child_id(handle_a).expect("child before");
-
-            for i in 0..MAX_IDLE_SESSIONS {
-                let handle = format!("web/reattach-survives-idle-{i}");
-                directory
-                    .acquire(&handle, &dir, "auto", AgentClient::Cursor)
-                    .expect("acquire idle");
-                directory.release(&handle);
-            }
-
-            directory
-                .acquire(handle_trigger, &dir, "auto", AgentClient::Cursor)
-                .expect("acquire trigger");
-            directory.release(handle_trigger);
-
-            assert_eq!(
-                directory.child_id(handle_a),
-                Some(child_before),
-                "held reattached session must not be shut down during idle-cap eviction"
-            );
-            directory
-                .submit_prompt(handle_a, "ping".to_string())
-                .expect("prompt after eviction pressure");
-        });
+    with_idle_eviction(Duration::ZERO, &rig, &[], || {
+        rig.acquire_release();
+        rig.acquire();
+        assert_eq!(rig.idle_marked(), Some(false), "reattached not idle");
+        let child_before = rig.child_id();
+        rig.cap_pressure("web/reattach-survives");
+        rig.assert_kept(child_before, "held reattach keeps its child");
+        rig.submit_prompt("ping");
     });
-
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn in_session_clear_does_not_leak_a_holder() {
-    let dir = scratch_dir("evict-clear-holder");
-    let handle = "web/evict-clear-holder";
-    let directory = BlockingSessionDirectory::new(dir.clone());
-    let script = fake_acp_fixture();
+    let rig = EvictionRig::new("evict-clear-holder");
 
-    with_test_acp_program(&script, || {
-        directory
-            .acquire(handle, &dir, "auto", AgentClient::Cursor)
-            .expect("acquire");
-        directory
+    with_idle_eviction(Duration::ZERO, &rig, &[], || {
+        rig.acquire();
+        rig.directory
             .runtime_handle()
-            .block_on(directory.inner().clear_context(handle, &dir))
+            .block_on(rig.directory.inner().clear_context(&rig.handle, &rig.dir))
             .expect("in-session clear");
-        assert_eq!(directory.eviction_snapshot(handle).unwrap().holders, 1);
-
-        directory.release(handle);
-        let snapshot = directory.eviction_snapshot(handle).expect("snapshot");
-        assert_eq!(snapshot.holders, 0);
-        assert!(
-            snapshot.evictable,
-            "a released, cleared slot must be evictable"
-        );
+        assert_eq!(rig.snapshot().holders, 1);
+        rig.release();
+        assert_eq!(rig.snapshot().holders, 0);
+        assert!(rig.snapshot().evictable, "cleared slot evictable");
     });
-
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn issue_1439_actor_with_background_work_survives_idle_cap() {
-    let dir = scratch_dir("issue-1439-background-evict");
-    let handle_a = "web/issue-1439-background-a";
-    let handle_trigger = "web/issue-1439-background-trigger";
-    let directory = BlockingSessionDirectory::new(dir.clone());
-    let reported = record_activities(&directory);
-    let script = fake_acp_fixture();
+    let rig = EvictionRig::new("issue-1439-background");
+    let reported = record_activities(&rig.directory);
 
-    with_test_idle_release_grace(Duration::ZERO, || {
-        with_test_acp_program(&script, || {
-            with_test_acp_extra_args(&["--background-shell"], || {
-                directory
-                    .acquire(handle_a, &dir, "auto", AgentClient::Cursor)
-                    .expect("acquire a");
-                directory
-                    .submit_prompt(handle_a, "start background work".to_string())
-                    .expect("prompt");
-            });
-            wait_for_last_activity(&reported, SessionActivity::BackgroundRunning);
-            directory.release(handle_a);
-
-            let child_before = directory.child_id(handle_a).expect("child before");
-            for i in 0..MAX_IDLE_SESSIONS {
-                let handle = format!("web/issue-1439-background-idle-{i}");
-                directory
-                    .acquire(&handle, &dir, "auto", AgentClient::Cursor)
-                    .expect("acquire idle");
-                directory.release(&handle);
-            }
-            directory
-                .acquire(handle_trigger, &dir, "auto", AgentClient::Cursor)
-                .expect("acquire trigger");
-            directory.release(handle_trigger);
-
-            directory
-                .acquire(handle_a, &dir, "auto", AgentClient::Cursor)
-                .expect("re-acquire a");
-            assert_eq!(
-                directory.child_id(handle_a),
-                Some(child_before),
-                "an actor with held background work must not be idle-evicted"
-            );
+    with_idle_eviction(Duration::ZERO, &rig, &[], || {
+        with_test_acp_extra_args(&["--background-shell"], || {
+            rig.acquire();
+            rig.submit_prompt("start background work");
         });
+        wait_for_last_activity(&reported, SessionActivity::BackgroundRunning);
+        rig.release();
+        rig.cap_pressure_keeps("web/issue-1439-background", "background work kept");
     });
-
-    let _ = std::fs::remove_dir_all(dir);
 }
