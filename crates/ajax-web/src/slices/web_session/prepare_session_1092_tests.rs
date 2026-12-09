@@ -1,103 +1,60 @@
-use super::prepare_task_session;
-use super::SessionRouteError;
-use ajax_core::adapters::CommandRunner;
+use super::{prepare_task_session, SessionAttachPlan, SessionRouteError};
+use crate::slices::web_session::test_support::scratch_dir;
 use ajax_core::{
-    adapters::{CommandOutput, CommandRunError, CommandSpec},
-    models::AgentClient,
+    adapters::{CommandOutput, CommandRunError, CommandRunner, CommandSpec},
+    models::{AgentClient, TaskId},
     registry::Registry as _,
 };
 
 struct PaneRunner {
-    stdout: String,
+    status_code: i32,
+    stdout: &'static str,
 }
 
 impl CommandRunner for PaneRunner {
     fn run(&mut self, _command: &CommandSpec) -> Result<CommandOutput, CommandRunError> {
         Ok(CommandOutput {
-            status_code: 0,
-            stdout: self.stdout.clone(),
+            status_code: self.status_code,
+            stdout: self.stdout.to_string(),
             stderr: String::new(),
         })
     }
 }
 
-struct FailingTmuxRunner;
-
-impl CommandRunner for FailingTmuxRunner {
-    fn run(&mut self, _command: &CommandSpec) -> Result<CommandOutput, CommandRunError> {
-        Ok(CommandOutput {
-            status_code: 1,
-            stdout: String::new(),
-            stderr: "no server".to_string(),
-        })
-    }
+fn attach_codex_task(
+    status_code: i32,
+    stdout: &'static str,
+) -> (Result<SessionAttachPlan, SessionRouteError>, bool) {
+    let mut task = crate::test_support::fix_login_task();
+    task.worktree_path = scratch_dir("prepare-session");
+    let mut context = crate::test_support::context_with_tasks(&["web"], vec![task]);
+    let mut runner = PaneRunner {
+        status_code,
+        stdout,
+    };
+    let result = prepare_task_session(&mut context, &mut runner, "web/fix-login", "auto");
+    let task_id = TaskId::new("web/fix-login");
+    let stored = context.registry.get_task(&task_id).expect("task");
+    (result, stored.skip_interactive_agent())
 }
 
 #[test]
 fn prepare_task_session_promotes_dead_pane_codex_issue_1092() {
-    let mut task = crate::test_support::fix_login_task();
-    task.selected_agent = AgentClient::Codex;
-    let worktree = std::env::temp_dir().join("ajax-web-session-test-promote-dead-codex");
-    let _ = std::fs::remove_dir_all(&worktree);
-    std::fs::create_dir_all(&worktree).expect("worktree dir");
-    task.worktree_path = worktree;
-    let mut context = crate::test_support::context_with_tasks(&["web"], vec![task]);
-    let mut runner = PaneRunner {
-        stdout: "zsh\n".to_string(),
-    };
-
-    let plan = prepare_task_session(&mut context, &mut runner, "web/fix-login", "auto")
-        .expect("promote-on-attach");
-
-    assert_eq!(plan.agent, AgentClient::Codex);
-    let task = context
-        .registry
-        .get_task(&ajax_core::models::TaskId::new("web/fix-login"))
-        .expect("task");
-    assert!(
-        task.skip_interactive_agent(),
-        "promote sets provisioned bit"
-    );
-}
-
-#[test]
-fn prepare_task_session_keeps_409_when_live_codex_pane_issue_1092() {
-    let mut task = crate::test_support::fix_login_task();
-    task.selected_agent = AgentClient::Codex;
-    let worktree = std::env::temp_dir().join("ajax-web-session-test-promote-live-codex");
-    let _ = std::fs::remove_dir_all(&worktree);
-    std::fs::create_dir_all(&worktree).expect("worktree dir");
-    task.worktree_path = worktree;
-    let mut context = crate::test_support::context_with_tasks(&["web"], vec![task]);
-    let mut runner = PaneRunner {
-        stdout: "codex\n".to_string(),
-    };
-
-    let error =
-        prepare_task_session(&mut context, &mut runner, "web/fix-login", "auto").unwrap_err();
-    assert_eq!(error, SessionRouteError::NotOrchestrationChat);
-    let task = context
-        .registry
-        .get_task(&ajax_core::models::TaskId::new("web/fix-login"))
-        .expect("task");
-    assert!(!task.skip_interactive_agent(), "live pane must not promote");
+    let (result, skip) = attach_codex_task(0, "zsh\n");
+    assert_eq!(result.expect("promote-on-attach").agent, AgentClient::Codex);
+    assert!(skip, "promote sets provisioned bit");
 }
 
 #[test]
 fn prepare_task_session_promotes_when_tmux_probe_fails_issue_1092() {
-    let mut task = crate::test_support::fix_login_task();
-    task.selected_agent = AgentClient::Codex;
-    let worktree = std::env::temp_dir().join("ajax-web-session-test-promote-no-tmux");
-    let _ = std::fs::remove_dir_all(&worktree);
-    std::fs::create_dir_all(&worktree).expect("worktree dir");
-    task.worktree_path = worktree;
-    let mut context = crate::test_support::context_with_tasks(&["web"], vec![task]);
-    let mut runner = FailingTmuxRunner;
+    let (result, skip) = attach_codex_task(1, "");
+    assert_eq!(result.expect("attach").agent, AgentClient::Codex);
+    assert!(skip);
+}
 
-    prepare_task_session(&mut context, &mut runner, "web/fix-login", "auto").expect("attach");
-    assert!(context
-        .registry
-        .get_task(&ajax_core::models::TaskId::new("web/fix-login"))
-        .expect("task")
-        .skip_interactive_agent());
+#[test]
+fn prepare_task_session_keeps_409_when_live_codex_pane_issue_1092() {
+    let (result, skip) = attach_codex_task(0, "codex\n");
+    assert_eq!(result.unwrap_err(), SessionRouteError::NotOrchestrationChat);
+    assert!(!skip, "live pane must not promote");
 }

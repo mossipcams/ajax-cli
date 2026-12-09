@@ -1,8 +1,6 @@
-use std::path::Path;
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
-use ajax_core::models::AgentClient;
-use ajax_core::registry::SqliteRegistryStore;
+use ajax_core::{models::AgentClient, registry::SqliteRegistryStore};
 
 use crate::adapters::web_session_acp::with_test_pi_program;
 use crate::adapters::web_session_store::prompt_ledger::{try_load, PromptPhase};
@@ -18,61 +16,31 @@ fn pi_confirm_dialog_reaches_the_browser_and_answer_finishes_the_turn() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi_rpc.js");
     with_test_pi_program(&fixture, &["--ui-confirm"], || {
         let dir = BlockingSessionDirectory::new(state_dir.clone());
-        let worktree = state_dir.join("wt");
-        std::fs::create_dir_all(&worktree).expect("create worktree dir");
-        dir.acquire(HANDLE, &worktree, "auto", AgentClient::Pi)
+        dir.acquire(HANDLE, &state_dir, "auto", AgentClient::Pi)
             .expect("acquire must succeed");
         dir.submit_prompt_with_id(HANDLE, "p1".into(), "go".into())
             .expect("submit p1");
-
-        let request_id = std::cell::RefCell::new(None);
+        let mut request_id = None;
         test_support::pump_until(&dir, HANDLE, Duration::from_secs(5), |events| {
-            if request_id.borrow().is_none() {
-                *request_id.borrow_mut() = events.iter().find_map(|event| match event {
-                    SessionServerEvent::ElicitationRequest { request_id, .. } => {
-                        Some(request_id.clone())
-                    }
-                    _ => None,
-                });
-            }
-            request_id.borrow().is_some()
+            request_id = events.iter().find_map(|event| match event {
+                SessionServerEvent::ElicitationRequest { request_id: id, .. } => Some(id.clone()),
+                _ => None,
+            });
+            request_id.is_some()
         });
-        let request_id = request_id.into_inner().expect("elicitation request id");
-
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(dir.inner().answer_elicitation(
-            HANDLE,
-            &request_id,
-            "accept",
-            Some(serde_json::json!({ "confirmed": true })),
-        ))
-        .expect("answer elicitation");
-
-        test_support::pump_until(&dir, HANDLE, Duration::from_secs(5), |events| {
-            events.iter().any(|event| {
-                matches!(
-                    event,
-                    SessionServerEvent::Message { role, text, .. }
-                        if role == "agent" && text.contains("confirmed:true")
-                )
-            })
-        });
-
+        let request_id = request_id.expect("elicitation request id");
+        let content = serde_json::json!({ "confirmed": true });
+        let inner = dir.inner();
+        let answer = inner.answer_elicitation(HANDLE, &request_id, "accept", Some(content));
+        dir.runtime_handle().block_on(answer).expect("answer sent");
         let store = SqliteRegistryStore::new(state_dir.join("ajax.db"));
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let mut ledger = try_load(&store, &state_dir, HANDLE).expect("ledger load");
-        while ledger.entry("p1").map(|entry| entry.phase) != Some(PromptPhase::Completed)
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(20));
-            ledger = try_load(&store, &state_dir, HANDLE).expect("ledger load");
-        }
-        assert_eq!(
-            ledger.entry("p1").map(|entry| entry.phase),
-            Some(PromptPhase::Completed),
-            "the prompt must no longer be in flight after the dialog is answered"
-        );
-
+        let ledger = || try_load(&store, &state_dir, HANDLE).expect("ledger load");
+        let phase = |id: &str| ledger().entry(id).map(|entry| entry.phase);
+        test_support::pump_until(&dir, HANDLE, Duration::from_secs(5), |events| {
+            test_support::has_message(events, "agent", "confirmed:true")
+                && phase("p1") == Some(PromptPhase::Completed)
+        });
+        assert_eq!(phase("p1"), Some(PromptPhase::Completed), "still running");
         let _ = std::fs::remove_dir_all(&state_dir);
     });
 }
