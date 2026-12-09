@@ -3,8 +3,9 @@ use crate::execution::{
     ExecutionState as State, Operation, ReplayPolicy, CHECKPOINT_SCHEMA_VERSION,
 };
 use crate::registry::{
-    CheckpointIntent, CheckpointResult, ExecutionCommit, ExecutionCommitError, NewExecutionTask,
-    NewPrompt, NewRun, OwnerClaim, RunRecord, RunUpdate, SqliteRegistryStore, TaskTransition,
+    CheckpointIntent, CheckpointResult, CommitReceipt, ExecutionCommit, ExecutionCommitError,
+    NewExecutionTask, NewPrompt, NewRun, OwnerClaim, RunRecord, RunUpdate, SqliteRegistryStore,
+    TaskTransition,
 };
 use rusqlite::types::Value;
 
@@ -72,6 +73,38 @@ fn intent(id: &str) -> CheckpointIntent {
     }
 }
 
+fn result(id: &str, result_json: &str) -> CheckpointResult {
+    CheckpointResult {
+        task_exec_id: id.into(),
+        result_json: result_json.into(),
+    }
+}
+
+fn events(events: &[&str]) -> ExecutionCommit {
+    ExecutionCommit {
+        events: events.iter().map(|event| (*event).into()).collect(),
+        ..commit()
+    }
+}
+
+fn apply(store: &SqliteRegistryStore, change: impl FnOnce() -> ExecutionCommit) -> CommitReceipt {
+    store.commit_execution(&change()).unwrap()
+}
+
+fn commit_events(store: &SqliteRegistryStore, list: &[&str]) -> Vec<u64> {
+    apply(store, || events(list)).event_seqs
+}
+
+fn rejected(
+    store: &SqliteRegistryStore,
+    change: impl FnOnce() -> ExecutionCommit,
+) -> ExecutionCommitError {
+    let before = snapshot(store);
+    let error = store.commit_execution(&change()).unwrap_err();
+    assert_eq!(snapshot(store), before);
+    error
+}
+
 pub(super) fn rows(store: &SqliteRegistryStore, sql: &str) -> Vec<Vec<Value>> {
     let connection = store.open().unwrap();
     let mut statement = connection.prepare(sql).unwrap();
@@ -99,23 +132,19 @@ fn snapshot(store: &SqliteRegistryStore) -> Vec<Vec<Vec<Value>>> {
 #[test]
 fn duplicate_admission_skips_every_section_of_a_mixed_commit() {
     let store = store();
-    let apply = |change| store.commit_execution(&change).unwrap();
-    apply(ExecutionCommit {
+    apply(&store, || ExecutionCommit {
         new_tasks: vec![new_task("existing")],
         prompts: vec![prompt("existing")],
         checkpoint_intents: vec![intent("existing")],
         ..commit()
     });
     let before = snapshot(&store);
-    let receipt = apply(ExecutionCommit {
+    let receipt = apply(&store, || ExecutionCommit {
         new_tasks: vec![new_task("new")],
         prompts: vec![prompt("new"), prompt("existing")],
         transitions: vec![to("existing", State::Running)],
         cancel_requests: vec!["existing".into()],
-        checkpoint_results: vec![CheckpointResult {
-            task_exec_id: "existing".into(),
-            result_json: "{}".into(),
-        }],
+        checkpoint_results: vec![result("existing", "{}")],
         checkpoint_intents: vec![intent("existing")],
         run_update: Some(RunUpdate {
             model: Some("changed".into()),
@@ -142,21 +171,18 @@ fn latest_run_uses_insertion_order_and_reads_all_fields() {
             ..new_run("other")
         })
         .unwrap();
-    store
-        .commit_execution(&ExecutionCommit {
-            run_id: "newest".into(),
-            run_update: Some(RunUpdate {
-                harness: None,
-                native_session_id: Some(Some("session".into())),
-                capabilities_json: Some("[]".into()),
-                model: Some("updated".into()),
-                child: Some(Some((42, 43))),
-                owner_boot_id: Some(Some("boot".into())),
-                child_started: None,
-            }),
+    apply(&store, || ExecutionCommit {
+        run_id: "newest".into(),
+        run_update: Some(RunUpdate {
+            native_session_id: Some(Some("session".into())),
+            capabilities_json: Some("[]".into()),
+            model: Some("updated".into()),
+            child: Some(Some((42, 43))),
+            owner_boot_id: Some(Some("boot".into())),
             ..Default::default()
-        })
-        .unwrap();
+        }),
+        ..Default::default()
+    });
     assert_eq!(
         store.latest_run_for_task("registry-task").unwrap(),
         Some(RunRecord {
@@ -189,17 +215,12 @@ fn imported_history_continues_sequence_and_duplicate_run_writes_nothing() {
     assert_eq!(record.capabilities_json, "{}");
     assert_eq!(record.child, None);
     assert_eq!(record.owner_boot_id, None);
-    assert_eq!(
-        store
-            .commit_execution(&ExecutionCommit {
-                run_id: "imported".into(),
-                events: vec!["c".into()],
-                ..Default::default()
-            })
-            .unwrap()
-            .event_seqs,
-        vec![14]
-    );
+    let imported = || ExecutionCommit {
+        run_id: "imported".into(),
+        events: vec!["c".into()],
+        ..Default::default()
+    };
+    assert_eq!(apply(&store, imported).event_seqs, vec![14]);
     assert_eq!(
         store.execution_events_since("imported", 0).unwrap(),
         vec![(12, "a".into()), (13, "b".into()), (14, "c".into())]
@@ -212,14 +233,8 @@ fn imported_history_continues_sequence_and_duplicate_run_writes_nothing() {
     store
         .create_run_with_history(&new_run("empty"), None, 5, &[], 0)
         .unwrap();
-    assert_eq!(
-        store
-            .latest_run_for_task("registry-task")
-            .unwrap()
-            .unwrap()
-            .next_event_seq,
-        5
-    );
+    let record = store.latest_run_for_task("registry-task").unwrap().unwrap();
+    assert_eq!(record.next_event_seq, 5);
 }
 
 #[test]
@@ -249,80 +264,64 @@ fn invalid_history_sequences_and_failed_event_insert_write_nothing() {
 #[test]
 fn unfinished_tasks_include_latest_checkpoint_prompt_and_recovery_decision() {
     let store = store();
-    store
-        .commit_execution(&ExecutionCommit {
-            new_tasks: vec![
-                new_task("queued"),
-                new_task("dispatched"),
-                new_task("unknown"),
-                new_task("closed"),
-                new_task("interrupted"),
-                new_task("cancelled"),
-                new_task("completed"),
-                new_task("failed"),
-            ],
-            prompts: vec![prompt("dispatched"), prompt("queued"), prompt("closed")],
-            transitions: vec![
-                to("dispatched", State::Running),
-                to("closed", State::Running),
-                to("interrupted", State::Running),
-                to("interrupted", State::Interrupted),
-                to("cancelled", State::Cancelled),
-                to("completed", State::Running),
-                to("completed", State::Completing),
-                to("completed", State::Completed),
-                to("failed", State::Running),
-                to("failed", State::Failed),
-            ],
-            checkpoint_intents: vec![intent("dispatched"), intent("unknown"), intent("closed")],
-            cancel_requests: vec!["closed".into()],
-            ..commit()
-        })
-        .unwrap();
-    store
-        .commit_execution(&ExecutionCommit {
-            checkpoint_results: vec![CheckpointResult {
-                task_exec_id: "dispatched".into(),
-                result_json: "{}".into(),
-            }],
-            checkpoint_intents: vec![intent("dispatched"), intent("closed")],
-            ..commit()
-        })
-        .unwrap();
-    store
-        .commit_execution(&ExecutionCommit {
-            checkpoint_results: vec![CheckpointResult {
-                task_exec_id: "closed".into(),
-                result_json: "null".into(),
-            }],
-            ..commit()
-        })
-        .unwrap();
+    apply(&store, || ExecutionCommit {
+        new_tasks: vec![
+            new_task("queued"),
+            new_task("dispatched"),
+            new_task("unknown"),
+            new_task("closed"),
+            new_task("interrupted"),
+            new_task("cancelled"),
+            new_task("completed"),
+            new_task("failed"),
+        ],
+        prompts: vec![prompt("dispatched"), prompt("queued"), prompt("closed")],
+        transitions: vec![
+            to("dispatched", State::Running),
+            to("closed", State::Running),
+            to("interrupted", State::Running),
+            to("interrupted", State::Interrupted),
+            to("cancelled", State::Cancelled),
+            to("completed", State::Running),
+            to("completed", State::Completing),
+            to("completed", State::Completed),
+            to("failed", State::Running),
+            to("failed", State::Failed),
+        ],
+        checkpoint_intents: vec![intent("dispatched"), intent("unknown"), intent("closed")],
+        cancel_requests: vec!["closed".into()],
+        ..commit()
+    });
+    apply(&store, || ExecutionCommit {
+        checkpoint_results: vec![result("dispatched", "{}")],
+        checkpoint_intents: vec![intent("dispatched"), intent("closed")],
+        ..commit()
+    });
+    apply(&store, || ExecutionCommit {
+        checkpoint_results: vec![result("closed", "null")],
+        ..commit()
+    });
     store.open().unwrap().execute_batch(
         "UPDATE execution_checkpoints SET operation = 'future_operation', replay_policy = 'future_policy',
          schema_version = 7 WHERE task_exec_id = 'unknown';"
     ).unwrap();
     store.create_run(&new_run("a-run")).unwrap();
-    store
-        .commit_execution(&ExecutionCommit {
-            run_id: "a-run".into(),
-            new_tasks: vec![
-                new_task("parent"),
-                NewExecutionTask {
-                    parent_id: Some("parent".into()),
-                    kind: "child".into(),
-                    ..new_task("child")
-                },
-            ],
-            ..Default::default()
-        })
-        .unwrap();
+    apply(&store, || ExecutionCommit {
+        run_id: "a-run".into(),
+        new_tasks: vec![
+            new_task("parent"),
+            NewExecutionTask {
+                parent_id: Some("parent".into()),
+                kind: "child".into(),
+                ..new_task("child")
+            },
+        ],
+        ..Default::default()
+    });
     let tasks = store.unfinished_executions().unwrap();
+    let ids: Vec<_> = tasks.iter().map(|t| t.task_exec_id.as_str()).collect();
     assert_eq!(
-        tasks
-            .iter()
-            .map(|t| t.task_exec_id.as_str())
-            .collect::<Vec<_>>(),
+        ids,
         vec![
             "parent",
             "child",
@@ -346,14 +345,10 @@ fn unfinished_tasks_include_latest_checkpoint_prompt_and_recovery_decision() {
     assert_eq!(checkpoint.policy, ReplayPolicy::Unsafe);
     assert_eq!(checkpoint.schema_version, CHECKPOINT_SCHEMA_VERSION);
     assert!(!checkpoint.has_result);
-    assert_eq!(
-        dispatched.checkpoint_intent_json.as_deref(),
-        Some("{\"prompt\":1}")
-    );
-    assert_eq!(
-        dispatched.external_operation_id.as_deref(),
-        Some("external")
-    );
+    let intent_json = dispatched.checkpoint_intent_json.as_deref();
+    assert_eq!(intent_json, Some("{\"prompt\":1}"));
+    let external = dispatched.external_operation_id.as_deref();
+    assert_eq!(external, Some("external"));
     assert_eq!(tasks[3].state, State::Pending);
     assert_eq!(tasks[3].checkpoint, None);
     assert_eq!(tasks[3].checkpoint_intent_json, None);
@@ -371,57 +366,39 @@ fn unfinished_tasks_include_latest_checkpoint_prompt_and_recovery_decision() {
 #[test]
 fn cancellation_is_atomic_and_cannot_target_another_run() {
     let store = store();
-    store
-        .commit_execution(&ExecutionCommit {
-            new_tasks: vec![new_task("task")],
-            transitions: vec![to("task", State::Running)],
-            cancel_requests: vec!["task".into()],
-            ..commit()
-        })
-        .unwrap();
+    apply(&store, || ExecutionCommit {
+        new_tasks: vec![new_task("task")],
+        transitions: vec![to("task", State::Running)],
+        cancel_requests: vec!["task".into()],
+        ..commit()
+    });
     assert!(store.unfinished_executions().unwrap()[0].cancel_requested);
     store.create_run(&new_run("other")).unwrap();
-    let before = snapshot(&store);
     for (run_id, target) in [("run", "missing"), ("other", "task")] {
-        let error = store
-            .commit_execution(&ExecutionCommit {
-                run_id: run_id.into(),
-                new_tasks: vec![new_task("new")],
-                transitions: vec![to("new", State::Running)],
-                cancel_requests: vec!["new".into(), target.into()],
-                events: vec!["{}".into()],
-                ..Default::default()
-            })
-            .unwrap_err();
+        let error = rejected(&store, || ExecutionCommit {
+            run_id: run_id.into(),
+            new_tasks: vec![new_task("new")],
+            transitions: vec![to("new", State::Running)],
+            cancel_requests: vec!["new".into(), target.into()],
+            events: vec!["{}".into()],
+            ..Default::default()
+        });
         assert!(matches!(error, ExecutionCommitError::UnknownTask(id) if id == target));
-        assert_eq!(snapshot(&store), before);
     }
-    store
-        .commit_execution(&ExecutionCommit {
-            new_tasks: vec![new_task("pending")],
-            ..commit()
-        })
-        .unwrap();
-    let before = snapshot(&store);
-    assert!(store
-        .commit_execution(&ExecutionCommit {
-            cancel_requests: vec!["pending".into()],
-            checkpoint_results: vec![CheckpointResult {
-                task_exec_id: "missing".into(),
-                result_json: "{}".into()
-            }],
-            ..commit()
-        })
-        .is_err());
-    assert_eq!(snapshot(&store), before);
-    assert!(store
-        .commit_execution(&ExecutionCommit {
-            cancel_requests: vec!["pending".into()],
-            checkpoint_intents: vec![intent("missing")],
-            ..commit()
-        })
-        .is_err());
-    assert_eq!(snapshot(&store), before);
+    apply(&store, || ExecutionCommit {
+        new_tasks: vec![new_task("pending")],
+        ..commit()
+    });
+    rejected(&store, || ExecutionCommit {
+        cancel_requests: vec!["pending".into()],
+        checkpoint_results: vec![result("missing", "{}")],
+        ..commit()
+    });
+    rejected(&store, || ExecutionCommit {
+        cancel_requests: vec!["pending".into()],
+        checkpoint_intents: vec![intent("missing")],
+        ..commit()
+    });
 }
 
 #[test]
@@ -430,12 +407,7 @@ fn pruning_preserves_other_runs_and_monotonic_sequences() {
     store
         .create_run_with_history(&new_run("other"), None, 1, &["other".into()], 0)
         .unwrap();
-    store
-        .commit_execution(&ExecutionCommit {
-            events: vec!["a".into(), "b".into(), "c".into()],
-            ..commit()
-        })
-        .unwrap();
+    apply(&store, || events(&["a", "b", "c"]));
     assert_eq!(store.prune_execution_events("run", 2).unwrap(), 1);
     assert_eq!(
         store.execution_events_since("run", 0).unwrap(),
@@ -443,28 +415,10 @@ fn pruning_preserves_other_runs_and_monotonic_sequences() {
     );
     assert_eq!(store.prune_execution_events("run", u64::MAX).unwrap(), 0);
     assert_eq!(store.prune_execution_events("missing", 0).unwrap(), 0);
-    assert_eq!(
-        store
-            .commit_execution(&ExecutionCommit {
-                events: vec!["d".into()],
-                ..commit()
-            })
-            .unwrap()
-            .event_seqs,
-        vec![4]
-    );
+    assert_eq!(commit_events(&store, &["d"]), vec![4]);
     assert_eq!(store.prune_execution_events("run", 0).unwrap(), 3);
     assert!(store.execution_events_since("run", 0).unwrap().is_empty());
-    assert_eq!(
-        store
-            .commit_execution(&ExecutionCommit {
-                events: vec!["e".into()],
-                ..commit()
-            })
-            .unwrap()
-            .event_seqs,
-        vec![5]
-    );
+    assert_eq!(commit_events(&store, &["e"]), vec![5]);
     assert_eq!(
         store.execution_events_since("other", 0).unwrap(),
         vec![(1, "other".into())]
@@ -491,16 +445,14 @@ fn deletion_removes_all_execution_rows_for_only_the_selected_task_atomically() {
         })
         .unwrap();
     for run_id in ["run", "second", "other"] {
-        store
-            .commit_execution(&ExecutionCommit {
-                run_id: run_id.into(),
-                new_tasks: vec![new_task(run_id)],
-                prompts: vec![prompt(run_id)],
-                checkpoint_intents: vec![intent(run_id)],
-                events: vec!["{}".into()],
-                ..Default::default()
-            })
-            .unwrap();
+        apply(&store, || ExecutionCommit {
+            run_id: run_id.into(),
+            new_tasks: vec![new_task(run_id)],
+            prompts: vec![prompt(run_id)],
+            checkpoint_intents: vec![intent(run_id)],
+            events: vec!["{}".into()],
+            ..Default::default()
+        });
     }
     let before = snapshot(&store);
     store
@@ -543,12 +495,7 @@ fn owner_fence_takeover_rejects_old_owner_without_writes() {
         store_a.claim_execution_owner("A", 10, 100, 100).unwrap(),
         OwnerClaim::Acquired { previous: None }
     );
-    store_a
-        .commit_execution(&ExecutionCommit {
-            events: vec!["before takeover".into()],
-            ..commit()
-        })
-        .unwrap();
+    apply(&store_a, || events(&["before takeover"]));
     assert_eq!(
         store_b.claim_execution_owner("B", 20, 201, 100).unwrap(),
         OwnerClaim::Acquired {
@@ -567,30 +514,22 @@ fn owner_fence_takeover_rejects_old_owner_without_writes() {
         events: vec!["after takeover".into()],
         ..commit()
     };
-    let before = snapshot(&store_a);
-    let error = store_a.commit_execution(&change).unwrap_err();
+    let error = rejected(&store_a, || change.clone());
     assert!(matches!(error, ExecutionCommitError::Fenced));
     assert_eq!(
         error.to_string(),
         "execution fenced: this host no longer owns the execution lease"
     );
-    assert_eq!(snapshot(&store_a), before);
     assert_eq!(
         store_a.execution_events_since("run", 0).unwrap(),
         vec![(1, "before takeover".into())]
     );
-    assert_eq!(
-        store_a
-            .latest_run_for_task("registry-task")
-            .unwrap()
-            .unwrap()
-            .next_event_seq,
-        2
-    );
-    assert_eq!(
-        store_b.commit_execution(&change).unwrap().event_seqs,
-        vec![2]
-    );
+    let run = store_a
+        .latest_run_for_task("registry-task")
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.next_event_seq, 2);
+    assert_eq!(apply(&store_b, || change.clone()).event_seqs, vec![2]);
     assert_eq!(
         store_b.execution_events_since("run", 0).unwrap(),
         vec![(1, "before takeover".into()), (2, "after takeover".into())]
@@ -602,23 +541,10 @@ fn owner_fence_absent_preserves_unfenced_commits() {
     let store = store();
     for (index, owner) in [None, Some("A"), Some("B")].into_iter().enumerate() {
         if let Some(owner) = owner {
-            assert!(matches!(
-                store
-                    .claim_execution_owner(owner, 10, index as i64 * 101, 100)
-                    .unwrap(),
-                OwnerClaim::Acquired { .. }
-            ));
+            let claim = store.claim_execution_owner(owner, 10, index as i64 * 101, 100);
+            assert!(matches!(claim.unwrap(), OwnerClaim::Acquired { .. }));
         }
-        assert_eq!(
-            store
-                .commit_execution(&ExecutionCommit {
-                    events: vec!["unfenced".into()],
-                    ..commit()
-                })
-                .unwrap()
-                .event_seqs,
-            vec![index as u64 + 1]
-        );
+        assert_eq!(commit_events(&store, &["unfenced"]), vec![index as u64 + 1]);
     }
 }
 
@@ -634,14 +560,12 @@ fn owner_fence_release_rejects_old_owner_without_writes() {
         events: vec!["owned".into()],
         ..commit()
     };
-    store.commit_execution(&change).unwrap();
+    apply(&store, || change.clone());
     store.release_execution_owner("A").unwrap();
-    let before = snapshot(&store);
     assert!(matches!(
-        store.commit_execution(&change),
-        Err(ExecutionCommitError::Fenced)
+        rejected(&store, || change.clone()),
+        ExecutionCommitError::Fenced
     ));
-    assert_eq!(snapshot(&store), before);
 }
 
 #[test]
@@ -656,17 +580,15 @@ fn owner_fence_commit_overrides_store_default() {
         events: vec!["override".into()],
         ..commit()
     };
-    assert_eq!(store.commit_execution(&change).unwrap().event_seqs, vec![1]);
+    assert_eq!(apply(&store, || change.clone()).event_seqs, vec![1]);
     let store = store.with_owner_fence("B");
-    let before = snapshot(&store);
     assert!(matches!(
-        store.commit_execution(&ExecutionCommit {
+        rejected(&store, || ExecutionCommit {
             owner_fence: Some("A".into()),
-            ..change
+            ..change.clone()
         }),
-        Err(ExecutionCommitError::Fenced)
+        ExecutionCommitError::Fenced
     ));
-    assert_eq!(snapshot(&store), before);
 }
 
 #[test]
@@ -677,29 +599,15 @@ fn owner_lease_refresh_refusal_takeover_and_release() {
     assert_eq!(claim("a", 10, 100), OwnerClaim::Acquired { previous: None });
     assert_eq!(claim("a", 10, 200), OwnerClaim::Acquired { previous: None });
     let before = rows(&store, "SELECT * FROM execution_owner");
-    assert_eq!(
-        claim("b", 20, 299),
-        OwnerClaim::HeldBy {
-            boot_id: "a".into(),
-            pid: 10
-        }
-    );
-    assert_eq!(
-        claim("b", 20, 300),
-        OwnerClaim::HeldBy {
-            boot_id: "a".into(),
-            pid: 10
-        }
-    );
+    let held = OwnerClaim::HeldBy {
+        boot_id: "a".into(),
+        pid: 10,
+    };
+    assert_eq!(claim("b", 20, 299), held.clone());
+    assert_eq!(claim("b", 20, 300), held.clone());
     assert_eq!(rows(&store, "SELECT * FROM execution_owner"), before);
     assert!(store.heartbeat_execution_owner("a", 250).unwrap());
-    assert_eq!(
-        claim("b", 20, 301),
-        OwnerClaim::HeldBy {
-            boot_id: "a".into(),
-            pid: 10
-        }
-    );
+    assert_eq!(claim("b", 20, 301), held.clone());
     assert_eq!(
         claim("b", 20, 351),
         OwnerClaim::Acquired {
