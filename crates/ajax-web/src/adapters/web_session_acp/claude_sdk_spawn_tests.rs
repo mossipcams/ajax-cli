@@ -57,7 +57,7 @@ fn spawn_returns_client_and_report() {
         assert!(!report.close_advertised);
         assert!(!report.resumed);
         assert!(report.prompt_capabilities.image);
-        assert!(!report.prompt_capabilities.embedded_context);
+        assert!(report.prompt_capabilities.embedded_context);
 
         let options = report
             .config_options

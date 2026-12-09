@@ -27,9 +27,9 @@ fn spawn_sidecar() -> JsonlProcess {
         .expect("claude sdk sidecar must spawn (is node installed?)")
 }
 
-struct Sidecar {
-    process: JsonlProcess,
-    records: Vec<Value>,
+pub(super) struct Sidecar {
+    pub(super) process: JsonlProcess,
+    pub(super) records: Vec<Value>,
 }
 
 impl Sidecar {
@@ -40,13 +40,13 @@ impl Sidecar {
         }
     }
 
-    fn command(&mut self, command_type: &str, fields: Value) -> String {
+    pub(super) fn command(&mut self, command_type: &str, fields: Value) -> String {
         self.process
             .send(command_type, fields)
             .unwrap_or_else(|error| panic!("send {command_type}: {error}"))
     }
 
-    fn wait_until(&mut self, label: &str, predicate: impl Fn(&[Value]) -> bool) {
+    pub(super) fn wait_until(&mut self, label: &str, predicate: impl Fn(&[Value]) -> bool) {
         let deadline = Instant::now() + STEP_TIMEOUT;
         while !predicate(&self.records) {
             match self.process.try_recv() {
@@ -99,7 +99,7 @@ impl Sidecar {
         }
     }
 
-    fn response(&mut self, id: &str) -> Value {
+    pub(super) fn response(&mut self, id: &str) -> Value {
         self.wait_until(&format!("response {id}"), |records| {
             records.iter().any(|record| is_response_for(record, id))
         });
@@ -110,7 +110,7 @@ impl Sidecar {
             .expect("response collected")
     }
 
-    fn init(&mut self) -> Value {
+    pub(super) fn init(&mut self) -> Value {
         let id = self.command("init", json!({ "cwd": env!("CARGO_MANIFEST_DIR") }));
         self.response(&id)
     }
@@ -121,7 +121,10 @@ fn is_response_for(record: &Value, id: &str) -> bool {
         && record.get("id").and_then(Value::as_str) == Some(id)
 }
 
-fn events<'a>(records: &'a [Value], kind: &'a str) -> impl Iterator<Item = &'a Value> + 'a {
+pub(super) fn events<'a>(
+    records: &'a [Value],
+    kind: &'a str,
+) -> impl Iterator<Item = &'a Value> + 'a {
     records
         .iter()
         .filter(move |record| record.get("type").and_then(Value::as_str) == Some(kind))
@@ -131,7 +134,7 @@ fn event_kind(record: &Value) -> Option<&str> {
     record.get("type").and_then(Value::as_str)
 }
 
-fn subtype(record: &Value) -> &str {
+pub(super) fn subtype(record: &Value) -> &str {
     record
         .get("subtype")
         .and_then(Value::as_str)

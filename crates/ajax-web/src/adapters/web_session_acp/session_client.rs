@@ -8,7 +8,7 @@ use agent_client_protocol::v1::schema::ContentBlock;
 use agent_client_protocol::v1::schema::{ResourceLink, TextContent};
 
 use super::acp_adopted::AcpAdoptedClient;
-use super::agent_event::{AgentEvent, NativeCommand, NativeImage};
+use super::agent_event::{AgentEvent, NativeCommand};
 use super::available_command_descriptors::AvailableCommandDescriptor;
 use super::claude_sdk_client::ClaudeSdkClient;
 use super::claude_sdk_spawn::{apply_pin_to_claude, spawn_claude_sdk};
@@ -19,6 +19,7 @@ use super::client::{
 };
 use super::cursor_sdk_client::CursorSdkClient;
 use super::cursor_sdk_spawn::{apply_pin_to_cursor, spawn_cursor_sdk};
+use super::native_prompt::prompt_parts;
 use super::pi_rpc_client::PiRpcClient;
 use super::rpc_client::RpcClientCore;
 use super::{
@@ -315,7 +316,7 @@ impl SessionClient {
             config_options: Some(client.config_options()),
             prompt_capabilities: PromptCapabilityDescriptor {
                 image: true,
-                embedded_context: false,
+                embedded_context: true,
             },
         };
         Ok((SessionClient::from_pi(client), report))
@@ -402,18 +403,18 @@ impl SessionClient {
             SessionClient::Acp(client) => client.begin_prompt(blocks),
             SessionClient::AcpAdopted(_) => Err(ADOPTED_TURN_BUSY.to_string()),
             SessionClient::Pi(session) => {
-                let (text, images) = prompt_parts(blocks);
+                let (text, images) = prompt_parts(blocks, false)?;
                 session.client.begin_prompt_with_images(&text, &images)
             }
             SessionClient::Claude(session) => {
-                let (text, images) = prompt_parts(blocks);
+                let (text, images) = prompt_parts(blocks, true)?;
                 session
                     .client
                     .core()
                     .begin_prompt_with_images(&text, &images)
             }
             SessionClient::Cursor(session) => {
-                let (text, images) = prompt_parts(blocks);
+                let (text, images) = prompt_parts(blocks, false)?;
                 session
                     .client
                     .core()
@@ -789,23 +790,6 @@ where
     let result = f();
     *TEST_PI_PROGRAM.lock().unwrap() = None;
     result
-}
-
-fn prompt_parts(blocks: &[ContentBlock]) -> (String, Vec<NativeImage>) {
-    let mut parts: Vec<String> = Vec::new();
-    let mut images = Vec::new();
-    for block in blocks {
-        match block {
-            ContentBlock::Text(tc) => parts.push(tc.text.clone()),
-            ContentBlock::ResourceLink(rl) => parts.push(rl.uri.clone()),
-            ContentBlock::Image(image) => images.push(NativeImage {
-                data: image.data.clone(),
-                mime_type: image.mime_type.clone(),
-            }),
-            _ => parts.push("[attachment omitted]".to_string()),
-        }
-    }
-    (parts.join("\n\n"), images)
 }
 
 #[cfg(test)]
