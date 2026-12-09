@@ -1,8 +1,12 @@
 use super::session_cleanup::{
     is_session_owned, owned_session_handles, prune_stale_persisted_sessions,
 };
+use super::test_support::{has_message, scratch_dir, BlockingSessionDirectory};
+use super::SessionStorage;
+use crate::adapters::web_session_acp::{with_test_acp_extra_args, with_test_acp_program};
 use crate::adapters::web_session_store;
-use ajax_core::models::LifecycleStatus;
+use ajax_core::models::{AgentClient, LifecycleStatus};
+use std::collections::HashSet;
 
 fn note(text: &str) -> serde_json::Value {
     serde_json::json!({
@@ -12,59 +16,66 @@ fn note(text: &str) -> serde_json::Value {
     })
 }
 
-fn scratch_dir(label: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ajax-web-session-cleanup-{label}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn transcript(dir: &std::path::Path, handle: &str) -> Vec<serde_json::Value> {
+    web_session_store::load::<serde_json::Value>(dir, handle).events
+}
+
+fn acquire_held(directory: &BlockingSessionDirectory, dir: &std::path::Path, handles: &[&str]) {
+    let script = super::test_support::fake_acp_fixture();
+    with_test_acp_program(&script, || {
+        with_test_acp_extra_args(&["--hold-prompt"], || {
+            for handle in handles {
+                directory
+                    .acquire(handle, dir, "auto", AgentClient::Cursor)
+                    .expect("acquire session");
+            }
+        });
+    });
+}
+
+fn assert_session(
+    dir: &std::path::Path,
+    directory: &BlockingSessionDirectory,
+    handle: &str,
+    kept: Option<&str>,
+) {
+    let live = directory.inner().has_live_entry(handle);
+    let events = transcript(dir, handle);
+    match kept {
+        Some(text) => {
+            assert!(live, "owned session must stay live");
+            assert!(events.contains(&note(text)), "transcript must survive");
+        }
+        None => {
+            assert!(!live, "unowned session must be shut down");
+            assert!(events.is_empty(), "unowned transcript must be deleted");
+        }
+    }
 }
 
 #[test]
-fn issue_977_startup_prunes_unowned_persisted_sessions() {
+fn issue_977_startup_prunes_only_unowned_persisted_sessions() {
     let dir = scratch_dir("startup-prune");
-    let owned_handle = "web/owned";
-    let stale_handle = "web/stale-dropped";
-    web_session_store::append_events(&dir, owned_handle, &[note("keep")]);
-    web_session_store::append_events(&dir, stale_handle, &[note("drop")]);
-
-    let mut owned = std::collections::HashSet::new();
-    owned.insert(owned_handle.to_string());
-
-    let pruned = prune_stale_persisted_sessions(&super::SessionStorage::under(dir.clone()), &owned);
-    assert_eq!(pruned, vec![stale_handle.to_string()]);
-    assert_eq!(
-        web_session_store::load::<serde_json::Value>(&dir, owned_handle).events,
-        vec![note("keep")]
-    );
-    assert!(
-        web_session_store::load::<serde_json::Value>(&dir, stale_handle)
-            .events
-            .is_empty(),
-        "stale transcript must be deleted at startup"
-    );
-
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn issue_977_startup_keeps_owned_recoverable_task_transcripts() {
-    let dir = scratch_dir("startup-keep");
     let handle = "web/fix-login";
-    web_session_store::append_events(&dir, handle, &[note("recoverable")]);
-
+    let stale_handle = "web/stale-dropped";
+    web_session_store::append_events(&dir, handle, &[note("keep")]);
+    web_session_store::append_events(&dir, stale_handle, &[note("drop")]);
     let mut task = crate::test_support::fix_login_task();
     task.lifecycle_status = LifecycleStatus::Reviewable;
     let context = crate::test_support::context_with_tasks(&["web"], vec![task]);
     let owned = owned_session_handles(&context);
+    let everything = HashSet::from([handle.to_string(), stale_handle.to_string()]);
+    let storage = SessionStorage::under(dir.clone());
 
-    let pruned = prune_stale_persisted_sessions(&super::SessionStorage::under(dir.clone()), &owned);
-    assert!(pruned.is_empty(), "owned transcript must survive prune");
+    assert!(prune_stale_persisted_sessions(&storage, &everything).is_empty());
     assert_eq!(
-        web_session_store::load::<serde_json::Value>(&dir, handle).events,
-        vec![note("recoverable")]
+        prune_stale_persisted_sessions(&storage, &owned),
+        vec![stale_handle.to_string()]
+    );
+    assert_eq!(transcript(&dir, handle), vec![note("keep")]);
+    assert!(
+        transcript(&dir, stale_handle).is_empty(),
+        "stale transcript must be deleted at startup"
     );
 
     let _ = std::fs::remove_dir_all(dir);
@@ -82,27 +93,14 @@ fn issue_977_removed_tasks_are_not_session_owners() {
 
 #[test]
 fn issue_977_drop_cleanup_isolates_handle_reuse() {
-    use super::test_support::BlockingSessionDirectory;
-    use super::SessionServerEvent;
-    use crate::adapters::web_session_acp::{with_test_acp_extra_args, with_test_acp_program};
-    use ajax_core::models::AgentClient;
-
     let dir = scratch_dir("drop-reuse");
     let handle = "web/reuse-handle";
     web_session_store::append_events(&dir, handle, &[note("old transcript")]);
     let directory = BlockingSessionDirectory::new(dir.clone());
-    let script = super::test_support::fake_acp_fixture();
-
-    with_test_acp_program(&script, || {
-        with_test_acp_extra_args(&["--hold-prompt"], || {
-            directory
-                .acquire(handle, &dir, "auto", AgentClient::Cursor)
-                .expect("acquire before drop");
-            directory
-                .submit_prompt(handle, "before drop".to_string())
-                .expect("prompt before drop");
-        });
-    });
+    acquire_held(&directory, &dir, &[handle]);
+    directory
+        .submit_prompt(handle, "before drop".to_string())
+        .expect("prompt before drop");
 
     directory.cleanup_session(handle);
     assert!(
@@ -110,19 +108,11 @@ fn issue_977_drop_cleanup_isolates_handle_reuse() {
         "drop cleanup must delete persisted transcript"
     );
 
-    with_test_acp_program(&script, || {
-        directory
-            .acquire(handle, &dir, "auto", AgentClient::Cursor)
-            .expect("acquire after drop");
-    });
-
+    acquire_held(&directory, &dir, &[handle]);
     let (events, _) = directory.read_from(handle, 0);
     assert!(
-        !events.iter().any(|event| matches!(
-            event,
-            SessionServerEvent::Message { text, .. }
-                if text == "old transcript" || text == "before drop"
-        )),
+        !has_message(&events, "agent", "old transcript")
+            && !has_message(&events, "agent", "before drop"),
         "reused handle must not replay the dropped task's transcript"
     );
 
@@ -131,174 +121,84 @@ fn issue_977_drop_cleanup_isolates_handle_reuse() {
 
 #[test]
 fn issue_1436_registry_reload_shuts_down_live_sessions_for_unowned_handles() {
-    use super::test_support::BlockingSessionDirectory;
-    use crate::adapters::web_session_acp::{with_test_acp_extra_args, with_test_acp_program};
-    use ajax_core::models::AgentClient;
-    use std::collections::HashSet;
-
     let dir = scratch_dir("reload-unowned");
     let kept = "web/kept";
     let dropped = "web/dropped";
     web_session_store::append_events(&dir, kept, &[note("kept transcript")]);
     web_session_store::append_events(&dir, dropped, &[note("dropped transcript")]);
     let directory = BlockingSessionDirectory::new(dir.clone());
-    let script = super::test_support::fake_acp_fixture();
-
-    with_test_acp_program(&script, || {
-        with_test_acp_extra_args(&["--hold-prompt"], || {
-            for handle in [kept, dropped] {
-                directory
-                    .acquire(handle, &dir, "auto", AgentClient::Cursor)
-                    .expect("acquire before reload");
-            }
-        });
-    });
-
+    acquire_held(&directory, &dir, &[kept, dropped]);
     let owned: HashSet<String> = [kept.to_string()].into_iter().collect();
-    directory.runtime_handle().block_on(
-        directory
-            .inner()
-            .cleanup_unowned(|handle| owned.contains(handle)),
-    );
+    let is_owned = |handle: &str| owned.contains(handle);
 
-    assert!(
-        !directory.inner().has_live_entry(dropped),
-        "unowned session actor must be shut down on reload"
-    );
-    assert!(
-        web_session_store::load::<serde_json::Value>(&dir, dropped)
-            .events
-            .is_empty(),
-        "unowned session transcript must be deleted on reload"
-    );
-    assert!(
-        directory.inner().has_live_entry(kept),
-        "owned session actor must stay live"
-    );
-    assert!(
-        web_session_store::load::<serde_json::Value>(&dir, kept)
-            .events
-            .contains(&note("kept transcript")),
-        "owned session transcript must survive reload"
-    );
+    let runtime = directory.runtime_handle();
+    runtime.block_on(directory.inner().cleanup_unowned(is_owned));
+
+    assert_session(&dir, &directory, dropped, None);
+    assert_session(&dir, &directory, kept, Some("kept transcript"));
 
     let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn issue_1436_handle_owned_again_before_cleanup_keeps_its_session() {
-    use super::test_support::BlockingSessionDirectory;
-    use crate::adapters::web_session_acp::{with_test_acp_extra_args, with_test_acp_program};
-    use ajax_core::models::AgentClient;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let dir = scratch_dir("reowned");
     let recreated = "web/recreated";
     web_session_store::append_events(&dir, recreated, &[note("recreated transcript")]);
     let directory = BlockingSessionDirectory::new(dir.clone());
-    let script = super::test_support::fake_acp_fixture();
-
-    with_test_acp_program(&script, || {
-        with_test_acp_extra_args(&["--hold-prompt"], || {
-            directory
-                .acquire(recreated, &dir, "auto", AgentClient::Cursor)
-                .expect("acquire before reload");
-        });
-    });
-
+    acquire_held(&directory, &dir, &[recreated]);
     let checks = AtomicUsize::new(0);
-    directory.runtime_handle().block_on(
-        directory
-            .inner()
-            .cleanup_unowned(|_| checks.fetch_add(1, Ordering::SeqCst) > 0),
-    );
+    let owned_after_first_check = |_: &str| checks.fetch_add(1, Ordering::SeqCst) > 0;
+
+    directory
+        .runtime_handle()
+        .block_on(directory.inner().cleanup_unowned(owned_after_first_check));
 
     assert!(
         checks.load(Ordering::SeqCst) > 1,
         "ownership must be re-checked before the actor is shut down"
     );
-    assert!(
-        directory.inner().has_live_entry(recreated),
-        "recreated handle must keep its live session"
-    );
-    assert!(
-        web_session_store::load::<serde_json::Value>(&dir, recreated)
-            .events
-            .contains(&note("recreated transcript")),
-        "recreated handle must keep its stored transcript"
-    );
+    assert_session(&dir, &directory, recreated, Some("recreated transcript"));
 
     let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn issue_1436_registry_reload_keeps_sessions_when_every_handle_is_owned() {
-    use super::test_support::BlockingSessionDirectory;
-    use crate::adapters::web_session_acp::{with_test_acp_extra_args, with_test_acp_program};
-    use ajax_core::models::AgentClient;
-    use std::collections::HashSet;
-
     let dir = scratch_dir("reload-owned");
     let first = "web/first";
     let second = "web/second";
     web_session_store::append_events(&dir, first, &[note("first transcript")]);
     web_session_store::append_events(&dir, second, &[note("second transcript")]);
     let directory = BlockingSessionDirectory::new(dir.clone());
-    let script = super::test_support::fake_acp_fixture();
+    acquire_held(&directory, &dir, &[first, second]);
+    let owned: HashSet<String> = [first.to_string(), second.to_string()]
+        .into_iter()
+        .collect();
 
-    with_test_acp_program(&script, || {
-        with_test_acp_extra_args(&["--hold-prompt"], || {
-            for handle in [first, second] {
-                directory
-                    .acquire(handle, &dir, "auto", AgentClient::Cursor)
-                    .expect("acquire before reload");
-            }
-        });
-    });
-
-    let owned: HashSet<String> = [first, second].into_iter().map(str::to_string).collect();
     directory.runtime_handle().block_on(
         directory
             .inner()
             .cleanup_unowned(|handle| owned.contains(handle)),
     );
 
-    for handle in [first, second] {
-        assert!(
-            directory.inner().has_live_entry(handle),
-            "owned session {handle} must stay live"
-        );
-        assert!(
-            !web_session_store::load::<serde_json::Value>(&dir, handle)
-                .events
-                .is_empty(),
-            "owned transcript {handle} must survive"
-        );
-    }
+    assert_session(&dir, &directory, first, Some("first transcript"));
+    assert_session(&dir, &directory, second, Some("second transcript"));
 
     let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn issue_1436_ownership_check_runs_without_the_sessions_lock() {
-    use super::test_support::BlockingSessionDirectory;
-    use crate::adapters::web_session_acp::{with_test_acp_extra_args, with_test_acp_program};
-    use ajax_core::models::AgentClient;
     use std::{sync::mpsc, sync::Arc, time::Duration};
 
     let dir = scratch_dir("lock-order");
     let handle = "web/lock-order";
     web_session_store::append_events(&dir, handle, &[note("unowned transcript")]);
     let directory = BlockingSessionDirectory::new(dir.clone());
-    let script = super::test_support::fake_acp_fixture();
-
-    with_test_acp_program(&script, || {
-        with_test_acp_extra_args(&["--hold-prompt"], || {
-            directory
-                .acquire(handle, &dir, "auto", AgentClient::Cursor)
-                .expect("acquire before reload");
-        });
-    });
+    acquire_held(&directory, &dir, &[handle]);
 
     let inner = Arc::clone(directory.inner());
     let probe = Arc::clone(&inner);
@@ -315,16 +215,7 @@ fn issue_1436_ownership_check_runs_without_the_sessions_lock() {
         .recv_timeout(Duration::from_secs(10))
         .expect("cleanup must not call is_owned while holding the sessions lock");
 
-    assert!(
-        !directory.inner().has_live_entry(handle),
-        "unowned session actor must be shut down"
-    );
-    assert!(
-        web_session_store::load::<serde_json::Value>(&dir, handle)
-            .events
-            .is_empty(),
-        "unowned session transcript must be deleted"
-    );
+    assert_session(&dir, &directory, handle, None);
 
     let _ = std::fs::remove_dir_all(dir);
 }
