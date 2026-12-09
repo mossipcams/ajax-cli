@@ -1,9 +1,13 @@
+use super::output_content::OutputContentBlockWire;
 use super::*;
 use agent_client_protocol::v1::schema::{ContentBlock, TextContent};
 use ajax_core::adapters::{CommandOutput, CommandRunError, CommandRunner, CommandSpec};
 use ajax_core::models::AgentClient;
 use ajax_core::registry::Registry as _;
+use serde_json::{json, Value};
 use std::collections::VecDeque;
+
+const SERVE_RS: &str = "/repo/crates/gateway/src/serve.rs";
 
 struct OkRunner;
 
@@ -17,25 +21,138 @@ impl CommandRunner for OkRunner {
     }
 }
 
-fn prepare(
-    context: &mut ajax_core::commands::CommandContext<ajax_core::registry::InMemoryRegistry>,
-    handle: &str,
-    model: &str,
-) -> Result<SessionAttachPlan, SessionRouteError> {
-    prepare_task_session(context, &mut OkRunner, handle, model)
+type TestContext = ajax_core::commands::CommandContext<ajax_core::registry::InMemoryRegistry>;
+
+fn worktree_task(label: &str, agent: AgentClient) -> ajax_core::models::Task {
+    let mut task = crate::test_support::fix_login_task();
+    task.selected_agent = agent;
+    task.set_skip_interactive_agent(true);
+    let worktree = std::env::temp_dir().join(format!("ajax-web-session-test-{label}"));
+    let _ = std::fs::remove_dir_all(&worktree);
+    std::fs::create_dir_all(&worktree).expect("worktree dir");
+    task.worktree_path = worktree;
+    task
+}
+
+fn plan_for(task: ajax_core::models::Task, url_model: &str) -> (TestContext, SessionAttachPlan) {
+    let mut context = crate::test_support::context_with_tasks(&["web"], vec![task]);
+    let runner = &mut OkRunner;
+    let plan =
+        prepare_task_session(&mut context, runner, "web/fix-login", url_model).expect("plan");
+    (context, plan)
+}
+
+fn update_json(session_update: &str, fields: &[(&str, Value)]) -> Value {
+    let mut body = serde_json::Map::new();
+    body.insert("sessionUpdate".to_string(), Value::from(session_update));
+    for (key, value) in fields {
+        body.insert((*key).to_string(), value.clone());
+    }
+    json!({ "update": Value::Object(body) })
+}
+
+fn tool_update_json(session_update: &str, id: &str, fields: &[(&str, Value)]) -> Value {
+    let mut all = vec![("toolCallId", Value::from(id))];
+    all.extend(fields.iter().cloned());
+    update_json(session_update, &all)
+}
+
+fn tool_call_json(
+    id: &str,
+    title: &str,
+    kind: &str,
+    status: &str,
+    extra: &[(&str, Value)],
+) -> Value {
+    let mut fields = vec![
+        ("title", Value::from(title)),
+        ("kind", Value::from(kind)),
+        ("status", Value::from(status)),
+    ];
+    fields.extend(extra.iter().cloned());
+    tool_update_json("tool_call", id, &fields)
+}
+
+fn content_block(block: Value) -> Value {
+    json!({ "type": "content", "content": block })
+}
+
+fn diff_content(path: &str, old_text: Option<&str>, new_text: &str) -> ToolContent {
+    ToolContent::Diff {
+        path: path.to_string(),
+        old_text: old_text.map(str::to_string),
+        new_text: new_text.to_string(),
+    }
+}
+
+fn expected_tool_call(
+    id: &str,
+    title: &str,
+    kind: &str,
+    status: &str,
+    locations: &[&str],
+) -> SessionServerEvent {
+    SessionServerEvent::ToolCall {
+        call_id: id.to_string(),
+        title: title.to_string(),
+        kind: kind.to_string(),
+        status: status.to_string(),
+        locations: locations.iter().map(|path| path.to_string()).collect(),
+        content: Vec::new(),
+    }
+}
+
+fn expected_message(role: &str, text: &str, message_id: Option<&str>) -> SessionServerEvent {
+    SessionServerEvent::Message {
+        role: role.to_string(),
+        text: text.to_string(),
+        content_blocks: Vec::new(),
+        item_id: String::new(),
+        message_id: message_id.map(str::to_string),
+    }
+}
+
+fn text_chunk(session_update: &str, text: &str) -> Value {
+    let content = json!({ "type": "text", "text": text });
+    update_json(session_update, &[("content", content)])
+}
+
+fn first_event(update: &Value) -> SessionServerEvent {
+    let mut events = map_acp_session_update(update);
+    assert_eq!(events.len(), 1, "expected one event, got {events:?}");
+    events.remove(0)
+}
+
+fn tool_call_content(update: &Value) -> Vec<ToolContent> {
+    let event = first_event(update);
+    let SessionServerEvent::ToolCall { content, .. } = &event else {
+        panic!("expected tool call, got {event:?}");
+    };
+    content.clone()
+}
+
+fn message_blocks(update: &Value) -> Vec<OutputContentBlockWire> {
+    let event = first_event(update);
+    let SessionServerEvent::Message { content_blocks, .. } = &event else {
+        panic!("expected message, got {event:?}");
+    };
+    content_blocks.clone()
+}
+
+fn queued_prompt(text: &str) -> QueuedPrompt {
+    QueuedPrompt {
+        client_message_id: String::new(),
+        transcript_text: text.to_string(),
+        prompt_text: text.to_string(),
+        wire_blocks: Vec::new(),
+        blocks: vec![ContentBlock::Text(TextContent::new(text))],
+    }
 }
 
 #[test]
 fn prepare_task_session_returns_worktree_for_cursor_task() {
-    let mut task = crate::test_support::fix_login_task();
-    task.selected_agent = AgentClient::Cursor;
-    task.set_skip_interactive_agent(true);
-    let worktree = std::env::temp_dir().join("ajax-web-session-test-fix-login");
-    let _ = std::fs::remove_dir_all(&worktree);
-    std::fs::create_dir_all(&worktree).expect("worktree dir");
-    task.worktree_path = worktree;
-    let mut context = crate::test_support::context_with_tasks(&["web"], vec![task]);
-    let plan = prepare(&mut context, "web/fix-login", "auto").expect("plan");
+    let task = worktree_task("fix-login", AgentClient::Cursor);
+    let (_, plan) = plan_for(task, "auto");
     assert_eq!(plan.qualified_handle, "web/fix-login");
     assert_eq!(plan.model, ajax_core::adapters::CURSOR_DEFAULT_MODEL);
     assert!(plan
@@ -45,14 +162,9 @@ fn prepare_task_session_returns_worktree_for_cursor_task() {
 
 #[test]
 fn prepare_task_session_rejects_interactive_cursor_without_skip_bit() {
-    let mut task = crate::test_support::fix_login_task();
-    task.selected_agent = AgentClient::Cursor;
-    let worktree = std::env::temp_dir().join("ajax-web-session-test-interactive-cursor");
-    let _ = std::fs::remove_dir_all(&worktree);
-    std::fs::create_dir_all(&worktree).expect("worktree dir");
-    task.worktree_path = worktree;
-    let mut context = crate::test_support::context_with_tasks(&["web"], vec![task]);
-    let plan = prepare(&mut context, "web/fix-login", "auto").expect("promoted attach");
+    let mut task = worktree_task("interactive-cursor", AgentClient::Cursor);
+    task.set_skip_interactive_agent(false);
+    let (context, plan) = plan_for(task, "auto");
     assert_eq!(plan.agent, AgentClient::Cursor);
     assert!(context
         .registry
@@ -62,66 +174,37 @@ fn prepare_task_session_rejects_interactive_cursor_without_skip_bit() {
 }
 
 #[test]
-fn prepare_task_session_leaves_the_model_to_a_bridge_harness() {
-    let mut task = crate::test_support::fix_login_task();
-    task.selected_agent = AgentClient::Codex;
-    task.set_skip_interactive_agent(true);
-    let worktree = std::env::temp_dir().join("ajax-web-session-test-codex-default");
-    let _ = std::fs::remove_dir_all(&worktree);
-    std::fs::create_dir_all(&worktree).expect("worktree dir");
-    task.worktree_path = worktree;
-    let mut context = crate::test_support::context_with_tasks(&["web"], vec![task]);
-
-    let plan = prepare(&mut context, "web/fix-login", "auto").expect("plan");
-    assert_eq!(plan.model, "");
-}
-
-#[test]
-fn prepare_task_session_prefers_stored_model_over_url_pin() {
-    let mut task = crate::test_support::fix_login_task();
-    task.selected_agent = AgentClient::Codex;
-    task.set_skip_interactive_agent(true);
-    task.set_session_model(Some("gpt-5.6-sol[high]"));
-    let worktree = std::env::temp_dir().join("ajax-web-session-test-url-pin");
-    let _ = std::fs::remove_dir_all(&worktree);
-    std::fs::create_dir_all(&worktree).expect("worktree dir");
-    task.worktree_path = worktree;
-    let mut context = crate::test_support::context_with_tasks(&["web"], vec![task]);
-
-    let plan = prepare(&mut context, "web/fix-login", "composer-2.5").expect("plan");
-    assert_eq!(plan.model, "gpt-5.6-sol[high]");
-}
-
-#[test]
-fn prepare_task_session_uses_the_model_chosen_when_the_task_was_created() {
-    let mut task = crate::test_support::fix_login_task();
-    task.selected_agent = AgentClient::Codex;
-    task.set_skip_interactive_agent(true);
-    task.set_session_model(Some("gpt-5.6-sol[high]"));
-    let worktree = std::env::temp_dir().join("ajax-web-session-test-codex-stored");
-    let _ = std::fs::remove_dir_all(&worktree);
-    std::fs::create_dir_all(&worktree).expect("worktree dir");
-    task.worktree_path = worktree;
-    let mut context = crate::test_support::context_with_tasks(&["web"], vec![task]);
-
-    let plan = prepare(&mut context, "web/fix-login", "auto").expect("plan");
-    assert_eq!(plan.model, "gpt-5.6-sol[high]");
-}
-
-#[test]
-fn prepare_task_session_treats_stored_auto_like_unspecified() {
-    let mut task = crate::test_support::fix_login_task();
-    task.selected_agent = AgentClient::Cursor;
-    task.set_skip_interactive_agent(true);
-    task.set_session_model(Some("auto"));
-    let worktree = std::env::temp_dir().join("ajax-web-session-test-stored-auto");
-    let _ = std::fs::remove_dir_all(&worktree);
-    std::fs::create_dir_all(&worktree).expect("worktree dir");
-    task.worktree_path = worktree;
-    let mut context = crate::test_support::context_with_tasks(&["web"], vec![task]);
-
-    let plan = prepare(&mut context, "web/fix-login", "auto").expect("plan");
-    assert_eq!(plan.model, ajax_core::adapters::CURSOR_DEFAULT_MODEL);
+fn prepare_task_session_resolves_the_session_model_from_task_url_and_harness() {
+    let cases = [
+        ("codex-default", AgentClient::Codex, None, "auto", ""),
+        (
+            "url-pin",
+            AgentClient::Codex,
+            Some("gpt-5.6-sol[high]"),
+            "composer-2.5",
+            "gpt-5.6-sol[high]",
+        ),
+        (
+            "codex-stored",
+            AgentClient::Codex,
+            Some("gpt-5.6-sol[high]"),
+            "auto",
+            "gpt-5.6-sol[high]",
+        ),
+        (
+            "stored-auto",
+            AgentClient::Cursor,
+            Some("auto"),
+            "auto",
+            ajax_core::adapters::CURSOR_DEFAULT_MODEL,
+        ),
+    ];
+    for (label, agent, session_model, url_model, expected) in cases {
+        let mut task = worktree_task(label, agent);
+        task.set_session_model(session_model);
+        let (_, plan) = plan_for(task, url_model);
+        assert_eq!(plan.model, expected, "{label}");
+    }
 }
 
 #[test]
@@ -131,15 +214,8 @@ fn prepare_task_session_admits_every_provisioned_acp_harness() {
         (AgentClient::Claude, "claude"),
         (AgentClient::Pi, "pi"),
     ] {
-        let mut task = crate::test_support::fix_login_task();
-        task.selected_agent = agent;
-        task.set_skip_interactive_agent(true);
-        let worktree = std::env::temp_dir().join(format!("ajax-web-session-test-{label}"));
-        let _ = std::fs::remove_dir_all(&worktree);
-        std::fs::create_dir_all(&worktree).expect("worktree dir");
-        task.worktree_path = worktree;
-        let mut context = crate::test_support::context_with_tasks(&["web"], vec![task]);
-        let plan = prepare(&mut context, "web/fix-login", "auto").expect("plan");
+        let task = worktree_task(label, agent);
+        let (_, plan) = plan_for(task, "auto");
         assert_eq!(plan.agent, agent, "{label} should attach to its own ACP");
     }
 }
@@ -150,8 +226,8 @@ fn prepare_task_session_rejects_agent_without_acp() {
     task.selected_agent = AgentClient::Other;
     task.set_skip_interactive_agent(true);
     let mut context = crate::test_support::context_with_tasks(&["web"], vec![task]);
-    let error = prepare(&mut context, "web/fix-login", "auto").unwrap_err();
-    assert_eq!(error, SessionRouteError::NotOrchestrationChat);
+    let error = prepare_task_session(&mut context, &mut OkRunner, "web/fix-login", "auto");
+    assert_eq!(error.unwrap_err(), SessionRouteError::NotOrchestrationChat);
 }
 
 #[test]
@@ -172,297 +248,161 @@ fn normalize_session_model_defaults_and_rejects_junk() {
 
 #[test]
 fn map_tool_call_to_structured_event_not_raw_json() {
-    let update = serde_json::json!({
-        "sessionId": "sess_1",
-        "update": {
-            "sessionUpdate": "tool_call",
-            "toolCallId": "call_001",
-            "title": "Read configuration",
-            "kind": "read",
-            "status": "pending",
-            "locations": [{ "path": "/repo/config.json" }]
-        }
-    });
+    let update = json!({ "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_001",
+        "title": "Read configuration",
+        "kind": "read",
+        "status": "pending",
+        "locations": [{ "path": "/repo/config.json" }],
+    } });
     assert_eq!(
         map_acp_session_update(&update),
-        vec![SessionServerEvent::ToolCall {
-            call_id: "call_001".to_string(),
-            title: "Read configuration".to_string(),
-            kind: "read".to_string(),
-            status: "pending".to_string(),
-            locations: vec!["/repo/config.json".to_string()],
-            content: Vec::new(),
-        }]
+        vec![expected_tool_call(
+            "call_001",
+            "Read configuration",
+            "read",
+            "pending",
+            &["/repo/config.json"],
+        )]
     );
 }
 
 #[test]
-fn map_tool_call_derives_location_from_raw_input_path_for_1090() {
-    let update = serde_json::json!({
-        "update": {
-            "sessionUpdate": "tool_call",
-            "toolCallId": "call_read",
-            "title": "Read File",
-            "kind": "read",
-            "status": "in_progress",
-            "rawInput": { "path": "/repo/crates/gateway/src/serve.rs" }
-        }
-    });
-    let events = map_acp_session_update(&update);
-    let SessionServerEvent::ToolCall { locations, .. } = &events[0] else {
-        panic!("expected tool call, got {events:?}");
-    };
-    assert_eq!(
-        locations,
-        &vec!["/repo/crates/gateway/src/serve.rs".to_string()]
-    );
-}
-
-#[test]
-fn map_tool_call_derives_location_from_raw_input_tool_name() {
-    let update = serde_json::json!({
-        "update": {
-            "sessionUpdate": "tool_call",
-            "toolCallId": "call_mcp",
-            "title": "MCP: tool",
-            "kind": "fetch",
-            "status": "in_progress",
-            "rawInput": { "toolName": "gitnexus_query" }
-        }
-    });
-    let events = map_acp_session_update(&update);
-    let SessionServerEvent::ToolCall { locations, .. } = &events[0] else {
-        panic!("expected tool call, got {events:?}");
-    };
-    assert_eq!(locations, &vec!["gitnexus_query".to_string()]);
-}
-
-#[test]
-fn map_tool_call_update_derives_location_from_raw_input_for_1090() {
-    let update = serde_json::json!({
-        "update": {
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "call_read",
-            "title": "",
-            "kind": "",
-            "status": "completed",
-            "rawInput": { "path": "/repo/crates/gateway/src/serve.rs" }
-        }
-    });
-    let events = map_acp_session_update(&update);
-    let SessionServerEvent::ToolCall {
-        locations,
-        title,
-        kind,
-        ..
-    } = &events[0]
-    else {
-        panic!("expected tool call, got {events:?}");
-    };
-    assert_eq!(title, "");
-    assert_eq!(kind, "");
-    assert_eq!(
-        locations,
-        &vec!["/repo/crates/gateway/src/serve.rs".to_string()]
-    );
-}
-
-#[test]
-fn map_tool_call_update_keeps_call_id_when_title_absent() {
-    let update = serde_json::json!({
-        "update": {
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "call_001",
-            "status": "completed"
-        }
-    });
-    let events = map_acp_session_update(&update);
-    let SessionServerEvent::ToolCall {
-        call_id,
-        title,
-        status,
-        ..
-    } = &events[0]
-    else {
-        panic!("expected tool call, got {events:?}");
-    };
-    assert_eq!(call_id, "call_001");
-    assert_eq!(title, "");
-    assert_eq!(status, "completed");
+fn map_tool_call_events_keep_identity_and_derive_locations_for_1090() {
+    let cases = [
+        (
+            tool_call_json(
+                "call_read",
+                "Read File",
+                "read",
+                "in_progress",
+                &[("rawInput", json!({ "path": SERVE_RS }))],
+            ),
+            (
+                "call_read",
+                "Read File",
+                "read",
+                "in_progress",
+                Some(SERVE_RS),
+            ),
+        ),
+        (
+            tool_call_json(
+                "call_mcp",
+                "MCP: tool",
+                "fetch",
+                "in_progress",
+                &[("rawInput", json!({ "toolName": "gitnexus_query" }))],
+            ),
+            (
+                "call_mcp",
+                "MCP: tool",
+                "fetch",
+                "in_progress",
+                Some("gitnexus_query"),
+            ),
+        ),
+        (
+            tool_update_json(
+                "tool_call_update",
+                "call_read",
+                &[
+                    ("title", Value::from("")),
+                    ("kind", Value::from("")),
+                    ("status", Value::from("completed")),
+                    ("rawInput", json!({ "path": SERVE_RS })),
+                ],
+            ),
+            ("call_read", "", "", "completed", Some(SERVE_RS)),
+        ),
+        (
+            tool_update_json(
+                "tool_call_update",
+                "call_001",
+                &[("status", Value::from("completed"))],
+            ),
+            ("call_001", "", "", "completed", None),
+        ),
+    ];
+    for (update, (id, title, kind, status, location)) in cases {
+        let locations: Vec<&str> = location.into_iter().collect();
+        assert_eq!(
+            map_acp_session_update(&update),
+            vec![expected_tool_call(id, title, kind, status, &locations)]
+        );
+    }
 }
 
 #[test]
 fn map_tool_call_without_id_is_dropped() {
-    let update = serde_json::json!({
-        "update": { "sessionUpdate": "tool_call", "title": "Nameless" }
-    });
+    let update = json!({ "update": { "sessionUpdate": "tool_call", "title": "Nameless" } });
     assert!(map_acp_session_update(&update).is_empty());
 }
 
 #[test]
-fn map_tool_call_carries_diff_content_to_the_browser() {
-    let update = serde_json::json!({
-        "update": {
-            "sessionUpdate": "tool_call",
-            "toolCallId": "call_002",
-            "title": "Edit config",
-            "kind": "edit",
-            "status": "completed",
-            "content": [
-                {
-                    "type": "diff",
-                    "path": "/repo/config.json",
-                    "oldText": "a\n",
-                    "newText": "b\n"
+fn map_tool_call_maps_diff_content_with_and_without_old_text() {
+    let cases = [
+        (
+            tool_call_json(
+                "call_002",
+                "Edit config",
+                "edit",
+                "completed",
+                &[(
+                    "content",
+                    json!([
+                        json!({ "type": "diff", "path": "/repo/config.json",
+                            "oldText": "a\n", "newText": "b\n" }),
+                        content_block(json!({ "type": "text", "text": "wrote 1 line" })),
+                    ]),
+                )],
+            ),
+            vec![
+                diff_content("/repo/config.json", Some("a\n"), "b\n"),
+                ToolContent::Text {
+                    text: "wrote 1 line".to_string(),
                 },
-                { "type": "content", "content": { "type": "text", "text": "wrote 1 line" } }
-            ]
-        }
-    });
-    let events = map_acp_session_update(&update);
-    let SessionServerEvent::ToolCall { content, .. } = &events[0] else {
-        panic!("expected tool call, got {events:?}");
-    };
-    assert_eq!(
-        content,
-        &vec![
-            ToolContent::Diff {
-                path: "/repo/config.json".to_string(),
-                old_text: Some("a\n".to_string()),
-                new_text: "b\n".to_string(),
-            },
-            ToolContent::Text {
-                text: "wrote 1 line".to_string()
-            },
-        ]
-    );
-}
-
-#[test]
-fn map_tool_call_diff_without_old_text_is_kept() {
-    let update = serde_json::json!({
-        "update": {
-            "sessionUpdate": "tool_call",
-            "toolCallId": "call_003",
-            "content": [{ "type": "diff", "path": "/repo/new.rs", "newText": "fn main() {}" }]
-        }
-    });
-    let events = map_acp_session_update(&update);
-    let SessionServerEvent::ToolCall { content, .. } = &events[0] else {
-        panic!("expected tool call, got {events:?}");
-    };
-    assert_eq!(
-        content,
-        &vec![ToolContent::Diff {
-            path: "/repo/new.rs".to_string(),
-            old_text: None,
-            new_text: "fn main() {}".to_string(),
-        }]
-    );
-}
-
-#[test]
-fn map_message_preserves_message_id_when_present() {
-    let update = serde_json::json!({
-        "update": {
-            "sessionUpdate": "agent_message_chunk",
-            "messageId": "msg_7",
-            "content": { "type": "text", "text": "hi" }
-        }
-    });
-    assert_eq!(
-        map_acp_session_update(&update),
-        vec![SessionServerEvent::Message {
-            role: "agent".to_string(),
-            text: "hi".to_string(),
-            content_blocks: Vec::new(),
-            item_id: String::new(),
-            message_id: Some("msg_7".to_string()),
-        }]
-    );
-}
-
-#[test]
-fn map_agent_message_carries_image_and_resource_link_blocks() {
-    use super::output_content::OutputContentBlockWire;
-
-    let update = serde_json::json!({
-        "update": {
-            "sessionUpdate": "agent_message_chunk",
-            "content": {
-                "type": "image",
-                "mimeType": "image/png",
-                "uri": "https://example.com/shot.png"
-            }
-        }
-    });
-    let events = map_acp_session_update(&update);
-    let SessionServerEvent::Message { content_blocks, .. } = &events[0] else {
-        panic!("expected message, got {events:?}");
-    };
-    assert_eq!(
-        content_blocks,
-        &vec![OutputContentBlockWire::Image {
-            mime_type: "image/png".to_string(),
-            uri: Some("https://example.com/shot.png".to_string()),
-            data: None,
-        }]
-    );
-
-    let link = serde_json::json!({
-        "update": {
-            "sessionUpdate": "agent_message_chunk",
-            "content": {
-                "type": "resource_link",
-                "name": "README.md",
-                "uri": "file:///README.md"
-            }
-        }
-    });
-    let events = map_acp_session_update(&link);
-    let SessionServerEvent::Message { content_blocks, .. } = &events[0] else {
-        panic!("expected message, got {events:?}");
-    };
-    assert!(matches!(
-        content_blocks.first(),
-        Some(OutputContentBlockWire::ResourceLink { name, .. }) if name == "README.md"
-    ));
+            ],
+        ),
+        (
+            tool_call_json(
+                "call_003",
+                "",
+                "",
+                "",
+                &[(
+                    "content",
+                    json!([json!({ "type": "diff", "path": "/repo/new.rs",
+                        "newText": "fn main() {}" })]),
+                )],
+            ),
+            vec![diff_content("/repo/new.rs", None, "fn main() {}")],
+        ),
+    ];
+    for (update, expected) in cases {
+        assert_eq!(tool_call_content(&update), expected);
+    }
 }
 
 #[test]
 fn map_tool_call_carries_image_and_omits_terminal() {
-    let update = serde_json::json!({
-        "update": {
-            "sessionUpdate": "tool_call",
-            "toolCallId": "call_img",
-            "title": "Screenshot",
-            "kind": "other",
-            "status": "completed",
-            "content": [
-                {
-                    "type": "content",
-                    "content": {
-                        "type": "image",
-                        "mimeType": "image/png",
-                        "data": "aGVsbG8="
-                    }
-                },
-                {
-                    "type": "content",
-                    "content": {
-                        "type": "resource_link",
-                        "name": "notes.txt",
-                        "uri": "file:///notes.txt"
-                    }
-                },
-                { "type": "terminal", "terminalId": "term-1" }
-            ]
-        }
-    });
-    let events = map_acp_session_update(&update);
-    let SessionServerEvent::ToolCall { content, .. } = &events[0] else {
-        panic!("expected tool call, got {events:?}");
-    };
+    let update = tool_call_json(
+        "call_img",
+        "Screenshot",
+        "other",
+        "completed",
+        &[(
+            "content",
+            json!([
+                content_block(json!({ "type": "image", "mimeType": "image/png", "data": "aGVsbG8=" })),
+                content_block(json!({ "type": "resource_link", "name": "notes.txt",
+                    "uri": "file:///notes.txt" })),
+                { "type": "terminal", "terminalId": "term-1" },
+            ]),
+        )],
+    );
+    let content = tool_call_content(&update);
     assert_eq!(content.len(), 2);
     assert!(matches!(content[0], ToolContent::Image { .. }));
     assert!(matches!(content[1], ToolContent::ResourceLink { .. }));
@@ -472,59 +412,123 @@ fn map_tool_call_carries_image_and_omits_terminal() {
 }
 
 #[test]
-fn map_usage_update_is_typed_not_an_artifact() {
-    let update = serde_json::json!({
-        "update": { "sessionUpdate": "usage_update", "used": 4200, "size": 200000 }
-    });
-    assert_eq!(
-        map_acp_session_update(&update),
-        vec![SessionServerEvent::Usage {
-            used: 4200,
-            size: 200000,
-        }]
-    );
+fn map_message_chunks_to_browser_messages_with_role_and_message_id() {
+    let cases = [
+        (
+            text_chunk("agent_message_chunk", "Working on it"),
+            expected_message("agent", "Working on it", None),
+        ),
+        (
+            text_chunk("agent_message_chunk", "\n"),
+            expected_message("agent", "\n", None),
+        ),
+        (
+            text_chunk("thought_chunk", "Checking the router"),
+            expected_message("thought", "Checking the router", None),
+        ),
+        (
+            update_json(
+                "agent_message_chunk",
+                &[
+                    ("messageId", Value::from("msg_7")),
+                    ("content", json!({ "type": "text", "text": "hi" })),
+                ],
+            ),
+            expected_message("agent", "hi", Some("msg_7")),
+        ),
+    ];
+    for (update, expected) in cases {
+        assert_eq!(map_acp_session_update(&update), vec![expected]);
+    }
 }
 
 #[test]
-fn map_usage_update_without_a_window_is_dropped() {
-    let update = serde_json::json!({
-        "update": { "sessionUpdate": "usage_update", "used": 0, "size": 0 }
-    });
-    assert!(map_acp_session_update(&update).is_empty());
+fn map_agent_message_carries_image_and_resource_link_blocks() {
+    let image = update_json(
+        "agent_message_chunk",
+        &[(
+            "content",
+            json!({
+                "type": "image",
+                "mimeType": "image/png",
+                "uri": "https://example.com/shot.png",
+            }),
+        )],
+    );
+    assert_eq!(
+        message_blocks(&image),
+        vec![OutputContentBlockWire::Image {
+            mime_type: "image/png".to_string(),
+            uri: Some("https://example.com/shot.png".to_string()),
+            data: None,
+        }]
+    );
+
+    let link = update_json(
+        "agent_message_chunk",
+        &[(
+            "content",
+            json!({ "type": "resource_link", "name": "README.md", "uri": "file:///README.md" }),
+        )],
+    );
+    assert!(matches!(
+        message_blocks(&link).first(),
+        Some(OutputContentBlockWire::ResourceLink { name, .. }) if name == "README.md"
+    ));
 }
 
 #[test]
-fn map_thought_uses_its_own_role_so_chat_can_separate_reasoning() {
-    let update = serde_json::json!({
-        "update": {
-            "sessionUpdate": "thought_chunk",
-            "content": { "type": "text", "text": "Checking the router" }
-        }
-    });
-    assert_eq!(
-        map_acp_session_update(&update),
-        vec![SessionServerEvent::Message {
-            role: "thought".to_string(),
-            text: "Checking the router".to_string(),
-            content_blocks: Vec::new(),
-            item_id: String::new(),
-            message_id: None,
-        }]
-    );
+fn map_usage_update_is_typed_and_drops_an_empty_window() {
+    let cases = [
+        (
+            json!({ "update": { "sessionUpdate": "usage_update", "used": 4200, "size": 200000 } }),
+            vec![SessionServerEvent::Usage {
+                used: 4200,
+                size: 200000,
+            }],
+        ),
+        (
+            json!({ "update": { "sessionUpdate": "usage_update", "used": 0, "size": 0 } }),
+            Vec::new(),
+        ),
+    ];
+    for (update, expected) in cases {
+        assert_eq!(map_acp_session_update(&update), expected);
+    }
+}
+
+#[test]
+fn status_and_state_updates_map_to_status_with_human_detail() {
+    let cases = [
+        (
+            json!({ "update": { "sessionUpdate": "status", "state": "running",
+                "label": "Indexing workspace" } }),
+            vec![SessionServerEvent::Status {
+                state: "running".to_string(),
+                detail: Some("Indexing workspace".to_string()),
+            }],
+        ),
+        (
+            json!({ "update": { "sessionUpdate": "state_update", "state": "idle",
+                "stopReason": "end_turn" } }),
+            vec![SessionServerEvent::Status {
+                state: "idle".to_string(),
+                detail: Some("end_turn".to_string()),
+            }],
+        ),
+    ];
+    for (update, expected) in cases {
+        assert_eq!(map_acp_session_update(&update), expected);
+    }
 }
 
 #[test]
 fn map_plan_to_structured_entries() {
-    let update = serde_json::json!({
-        "update": {
-            "sessionUpdate": "plan",
-            "entries": [
-                { "content": "Read the router", "status": "completed" },
-                { "content": "Patch the guard", "status": "in_progress" },
-                { "content": "   ", "status": "pending" }
-            ]
-        }
-    });
+    let update = json!({ "update": { "sessionUpdate": "plan", "entries": [
+        { "content": "Read the router", "status": "completed" },
+        { "content": "Patch the guard", "status": "in_progress" },
+        { "content": "   ", "status": "pending" },
+    ] } });
     assert_eq!(
         map_acp_session_update(&update),
         vec![SessionServerEvent::Plan {
@@ -544,12 +548,9 @@ fn map_plan_to_structured_entries() {
 
 #[test]
 fn unknown_update_body_is_pretty_printed_not_a_single_line_dump() {
-    let update = serde_json::json!({
-        "update": { "sessionUpdate": "some_future_update", "detail": ["a"] }
-    });
-    let events = map_acp_session_update(&update);
-    let SessionServerEvent::Artifact { body, .. } = &events[0] else {
-        panic!("expected artifact, got {events:?}");
+    let update = json!({ "update": { "sessionUpdate": "some_future_update", "detail": ["a"] } });
+    let SessionServerEvent::Artifact { body, .. } = first_event(&update) else {
+        panic!("expected artifact");
     };
     assert!(body.as_deref().unwrap_or_default().contains('\n'));
 }
@@ -561,9 +562,7 @@ fn capability_announcements_stay_out_of_transcript() {
         "current_mode_update",
         "session_info_update",
     ] {
-        let update = serde_json::json!({
-            "update": { "sessionUpdate": kind, "availableCommands": [] }
-        });
+        let update = update_json(kind, &[("availableCommands", json!([]))]);
         assert!(
             map_acp_session_update(&update).is_empty(),
             "{kind} should not reach the transcript"
@@ -572,127 +571,31 @@ fn capability_announcements_stay_out_of_transcript() {
 }
 
 #[test]
-fn status_update_prefers_human_detail_over_raw_state() {
-    let update = serde_json::json!({
-        "update": {
-            "sessionUpdate": "status",
-            "state": "running",
-            "label": "Indexing workspace"
-        }
-    });
-    let events = map_acp_session_update(&update);
-    assert_eq!(
-        events,
-        vec![SessionServerEvent::Status {
-            state: "running".to_string(),
-            detail: Some("Indexing workspace".to_string()),
-        }]
-    );
-}
-
-#[test]
-fn state_update_still_maps_to_status() {
-    let update = serde_json::json!({
-        "update": {
-            "sessionUpdate": "state_update",
-            "state": "idle",
-            "stopReason": "end_turn"
-        }
-    });
-    let events = map_acp_session_update(&update);
-    assert_eq!(
-        events,
-        vec![SessionServerEvent::Status {
-            state: "idle".to_string(),
-            detail: Some("end_turn".to_string()),
-        }]
-    );
-}
-
-#[test]
-fn map_agent_message_chunk_to_browser_message() {
-    let update = serde_json::json!({
-        "sessionId": "sess_1",
-        "update": {
-            "sessionUpdate": "agent_message_chunk",
-            "content": { "type": "text", "text": "Working on it" }
-        }
-    });
-    let events = map_acp_session_update(&update);
-    assert_eq!(
-        events,
-        vec![SessionServerEvent::Message {
-            role: "agent".to_string(),
-            text: "Working on it".to_string(),
-            content_blocks: Vec::new(),
-            item_id: String::new(),
-            message_id: None,
-        }]
-    );
-}
-
-#[test]
-fn map_agent_message_chunk_preserves_newline_only_delta() {
-    let update = serde_json::json!({
-        "sessionId": "sess_1",
-        "update": {
-            "sessionUpdate": "agent_message_chunk",
-            "content": { "type": "text", "text": "\n" }
-        }
-    });
-    let events = map_acp_session_update(&update);
-    assert_eq!(
-        events,
-        vec![SessionServerEvent::Message {
-            role: "agent".to_string(),
-            text: "\n".to_string(),
-            content_blocks: Vec::new(),
-            item_id: String::new(),
-            message_id: None,
-        }]
-    );
-}
-
-#[test]
-fn cancel_message_defaults_keep_queue_false() {
-    let msg: SessionClientMessage = serde_json::from_str(r#"{"type":"cancel"}"#).expect("cancel");
-    assert_eq!(msg, SessionClientMessage::Cancel { keep_queue: false });
-}
-
-#[test]
-fn cancel_message_keep_queue_true() {
-    let msg: SessionClientMessage =
-        serde_json::from_str(r#"{"type":"cancel","keepQueue":true}"#).expect("cancel");
-    assert_eq!(msg, SessionClientMessage::Cancel { keep_queue: true });
-}
-
-#[test]
-fn clear_message_parses() {
-    let msg: SessionClientMessage = serde_json::from_str(r#"{"type":"clear"}"#).expect("clear");
-    assert_eq!(msg, SessionClientMessage::Clear);
-}
-
-#[test]
-fn restore_recovery_messages_parse() {
-    assert_eq!(
-        serde_json::from_str::<SessionClientMessage>(r#"{"type":"retry_restore"}"#)
-            .expect("retry restore"),
-        SessionClientMessage::RetryRestore
-    );
-    assert_eq!(
-        serde_json::from_str::<SessionClientMessage>(r#"{"type":"start_fresh"}"#)
-            .expect("start fresh"),
-        SessionClientMessage::StartFresh
-    );
-}
-
-fn queued_prompt(text: &str) -> QueuedPrompt {
-    QueuedPrompt {
-        client_message_id: String::new(),
-        transcript_text: text.to_string(),
-        prompt_text: text.to_string(),
-        wire_blocks: Vec::new(),
-        blocks: vec![ContentBlock::Text(TextContent::new(text))],
+fn parses_client_cancel_clear_and_recovery_messages() {
+    let cases = [
+        (
+            r#"{"type":"cancel"}"#,
+            SessionClientMessage::Cancel { keep_queue: false },
+        ),
+        (
+            r#"{"type":"cancel","keepQueue":true}"#,
+            SessionClientMessage::Cancel { keep_queue: true },
+        ),
+        (r#"{"type":"clear"}"#, SessionClientMessage::Clear),
+        (
+            r#"{"type":"retry_restore"}"#,
+            SessionClientMessage::RetryRestore,
+        ),
+        (
+            r#"{"type":"start_fresh"}"#,
+            SessionClientMessage::StartFresh,
+        ),
+    ];
+    for (wire, expected) in cases {
+        assert_eq!(
+            serde_json::from_str::<SessionClientMessage>(wire).expect(wire),
+            expected
+        );
     }
 }
 
@@ -704,75 +607,52 @@ fn clear_prompt_queue_empties_queued() {
 }
 
 #[test]
-fn apply_cancel_to_queue_keep_true_leaves_queue() {
-    let mut queued = VecDeque::from([queued_prompt("next")]);
-    apply_cancel_to_queue(&mut queued, true);
-    assert_eq!(queued.len(), 1);
-    assert_eq!(queued[0].transcript_text, "next");
+fn apply_cancel_to_queue_keeps_or_clears_queued_prompts() {
+    let cases = [(true, vec!["next"], 1), (false, Vec::new(), 0)];
+    for (keep_queue, expected_texts, expected_len) in cases {
+        let mut queued = VecDeque::from([queued_prompt("next")]);
+        apply_cancel_to_queue(&mut queued, keep_queue);
+        let texts: Vec<&str> = queued
+            .iter()
+            .map(|prompt| prompt.transcript_text.as_str())
+            .collect();
+        assert_eq!(queued.len(), expected_len, "keep_queue={keep_queue}");
+        assert_eq!(texts, expected_texts, "keep_queue={keep_queue}");
+    }
 }
 
 #[test]
-fn apply_cancel_to_queue_keep_false_clears() {
-    let mut queued = VecDeque::from([queued_prompt("next")]);
-    apply_cancel_to_queue(&mut queued, false);
-    assert!(queued.is_empty());
-}
-
-#[test]
-fn map_acp_client_request_session_request_permission() {
-    let params = serde_json::json!({
-        "requestId": "req-1",
-        "title": "Run tests?",
-        "message": "Allow npm test",
-    });
-    assert_eq!(
-        map_acp_client_request("session/request_permission", &params),
-        Some(SessionServerEvent::PermissionRequest {
-            request_id: "req-1".to_string(),
-            title: Some("Run tests?".to_string()),
-            detail: Some("Allow npm test".to_string()),
-        })
-    );
-}
-
-#[test]
-fn map_standard_acp_permission_request_without_an_embedded_request_id() {
-    let params = serde_json::json!({
-        "sessionId": "session-1",
-        "toolCall": {
-            "toolCallId": "call-1",
-            "title": "Run tests"
-        },
-        "options": [
-            { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
-            { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }
-        ]
-    });
-    assert_eq!(
-        map_acp_client_request("session/request_permission", &params),
-        Some(SessionServerEvent::PermissionRequest {
-            request_id: String::new(),
-            title: Some("Run tests".to_string()),
-            detail: None,
-        })
-    );
-}
-
-#[test]
-fn map_acp_client_request_permission_nested_fields() {
-    let params = serde_json::json!({
-        "request_id": "req-2",
-        "permission": {
-            "title": "Deploy?",
-            "description": "Push to prod",
-        },
-    });
-    assert_eq!(
-        map_acp_client_request("session/request_permission", &params),
-        Some(SessionServerEvent::PermissionRequest {
-            request_id: "req-2".to_string(),
-            title: Some("Deploy?".to_string()),
-            detail: Some("Push to prod".to_string()),
-        })
-    );
+fn map_acp_client_request_maps_permission_requests() {
+    let cases = [
+        (
+            json!({ "requestId": "req-1", "title": "Run tests?", "message": "Allow npm test" }),
+            ("req-1", Some("Run tests?"), Some("Allow npm test")),
+        ),
+        (
+            json!({
+                "sessionId": "session-1",
+                "toolCall": { "toolCallId": "call-1", "title": "Run tests" },
+                "options": [
+                    { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+                    { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" },
+                ],
+            }),
+            ("", Some("Run tests"), None),
+        ),
+        (
+            json!({ "request_id": "req-2", "permission": {
+                "title": "Deploy?", "description": "Push to prod" } }),
+            ("req-2", Some("Deploy?"), Some("Push to prod")),
+        ),
+    ];
+    for (params, (request_id, title, detail)) in cases {
+        assert_eq!(
+            map_acp_client_request("session/request_permission", &params),
+            Some(SessionServerEvent::PermissionRequest {
+                request_id: request_id.to_string(),
+                title: title.map(str::to_string),
+                detail: detail.map(str::to_string),
+            })
+        );
+    }
 }
