@@ -2,8 +2,9 @@ use super::*;
 use crate::adapters::web_session_store::prompt_ledger::{
     PromptLedger, PromptLedgerEntry, PromptPhase,
 };
+use ajax_core::registry::ExecutionCommit;
 
-fn prompt(key: &str, state: ExecutionState, content_json: Option<&str>) -> RunPrompt {
+fn p(key: &str, state: ExecutionState, content_json: Option<&str>) -> RunPrompt {
     RunPrompt {
         idempotency_key: key.to_string(),
         task_exec_id: format!("run-1:prompt:{key}"),
@@ -36,235 +37,215 @@ fn ledger(entries: Vec<PromptLedgerEntry>) -> PromptLedger {
     PromptLedger { entries }
 }
 
-#[test]
-fn new_queued_prompt_creates_task_and_prompt() {
-    let desired = ledger(vec![entry("m1", PromptPhase::Queued, "t", "p", Vec::new())]);
-    let commit = plan_commit("run-1", &[], &desired)
+fn commit(current: &[RunPrompt], desired: &PromptLedger) -> ExecutionCommit {
+    plan_commit("run-1", current, desired)
         .unwrap()
-        .expect("commit");
-    assert_eq!(commit.run_id, "run-1");
-    assert_eq!(commit.new_tasks.len(), 1);
-    assert_eq!(commit.new_tasks[0].task_exec_id, "run-1:prompt:m1");
-    assert_eq!(commit.new_tasks[0].kind, "prompt");
-    assert!(commit.new_tasks[0].parent_id.is_none());
-    assert_eq!(commit.prompts.len(), 1);
-    assert_eq!(commit.prompts[0].idempotency_key, "m1");
-    assert_eq!(commit.prompts[0].task_exec_id, "run-1:prompt:m1");
-    assert!(commit.transitions.is_empty());
-    assert!(commit.checkpoint_intents.is_empty());
+        .expect("commit")
+}
+
+fn want(phase: PromptPhase, t: &str, pt: &str) -> PromptLedger {
+    ledger(vec![entry("m1", phase, t, pt, Vec::new())])
+}
+
+fn rt(
+    key: &str,
+    state: ExecutionState,
+    phase: PromptPhase,
+    t: &str,
+    pt: &str,
+    blocks: Vec<serde_json::Value>,
+) -> RunPrompt {
+    p(
+        key,
+        state,
+        Some(&entry_content_json(&entry(key, phase, t, pt, blocks))),
+    )
 }
 
 #[test]
-fn new_prompt_already_dispatching_transitions_and_sets_intent() {
-    let current = Vec::<RunPrompt>::new();
-    let desired = ledger(vec![entry(
-        "m1",
-        PromptPhase::Dispatching,
-        "t",
-        "p",
-        Vec::new(),
-    )]);
-    let commit = plan_commit("run-1", &current, &desired)
-        .unwrap()
-        .expect("commit");
-    assert_eq!(commit.new_tasks.len(), 1);
-    assert_eq!(commit.prompts.len(), 1);
-    assert_eq!(commit.transitions.len(), 1);
-    assert_eq!(commit.transitions[0].to, ExecutionState::Running);
-    assert_eq!(commit.transitions[0].task_exec_id, "run-1:prompt:m1");
-    assert_eq!(commit.checkpoint_intents.len(), 1);
-    assert_eq!(
-        commit.checkpoint_intents[0].operation,
-        Operation::PromptDispatch
+fn plan_commit_queued_desired_with_empty_current_admits_new_prompt() {
+    let c = commit(&[], &want(PromptPhase::Queued, "t", "p"));
+    assert_eq!(c.run_id, "run-1");
+    assert_eq!(c.new_tasks.len(), 1);
+    assert_eq!(c.new_tasks[0].task_exec_id, "run-1:prompt:m1");
+    assert_eq!(c.new_tasks[0].kind, "prompt");
+    assert!(c.new_tasks[0].parent_id.is_none());
+    assert_eq!(c.prompts.len(), 1);
+    assert_eq!(c.prompts[0].idempotency_key, "m1");
+    assert_eq!(c.prompts[0].task_exec_id, "run-1:prompt:m1");
+    assert!(c.transitions.is_empty());
+    assert!(c.checkpoint_intents.is_empty());
+}
+
+#[test]
+fn plan_commit_dispatching_desired_with_empty_current_dispatches_prompt() {
+    let c = commit(&[], &want(PromptPhase::Dispatching, "t", "p"));
+    assert_eq!(c.new_tasks.len(), 1);
+    assert_eq!(c.prompts.len(), 1);
+    assert_eq!(c.transitions.len(), 1);
+    assert_eq!(c.transitions[0].to, ExecutionState::Running);
+    assert_eq!(c.transitions[0].task_exec_id, "run-1:prompt:m1");
+    assert_eq!(c.checkpoint_intents.len(), 1);
+    assert_eq!(c.checkpoint_intents[0].operation, Operation::PromptDispatch);
+    assert_eq!(c.checkpoint_intents[0].replay_policy, ReplayPolicy::Unsafe);
+}
+
+#[test]
+fn plan_commit_completed_desired_with_empty_current_strips_prompt_content() {
+    let c = commit(&[], &want(PromptPhase::Completed, "t", "p"));
+    assert_eq!(c.prompts.len(), 1);
+    assert_eq!(c.prompts[0].content_json, "{}");
+    assert!(c.prompt_content_clears.is_empty());
+}
+
+#[test]
+fn plan_commit_dispatching_desired_for_pending_prompt_creates_no_new_task() {
+    let c = commit(
+        &[p("m1", ExecutionState::Pending, None)],
+        &want(PromptPhase::Dispatching, "t", "p"),
     );
-    assert_eq!(
-        commit.checkpoint_intents[0].replay_policy,
-        ReplayPolicy::Unsafe
+    assert!(c.new_tasks.is_empty());
+    assert_eq!(c.transitions.len(), 1);
+    assert_eq!(c.transitions[0].to, ExecutionState::Running);
+    assert_eq!(c.checkpoint_intents.len(), 1);
+}
+
+#[test]
+fn plan_commit_completed_desired_for_running_prompt_completes_and_clears_content() {
+    let c = commit(
+        &[p("m1", ExecutionState::Running, None)],
+        &want(PromptPhase::Completed, "t", "p"),
     );
+    assert_eq!(c.transitions.len(), 2);
+    assert_eq!(c.transitions[0].to, ExecutionState::Completing);
+    assert_eq!(c.transitions[1].to, ExecutionState::Completed);
+    assert_eq!(c.checkpoint_results.len(), 1);
+    assert_eq!(c.checkpoint_results[0].task_exec_id, "run-1:prompt:m1");
+    assert_eq!(c.checkpoint_results[0].result_json, "{}");
+    assert!(c.checkpoint_intents.is_empty());
+    assert_eq!(c.prompt_content_clears, vec!["m1".to_string()]);
 }
 
 #[test]
-fn queued_to_dispatching_adds_intent() {
-    let current = vec![prompt("m1", ExecutionState::Pending, None)];
-    let desired = ledger(vec![entry(
-        "m1",
-        PromptPhase::Dispatching,
-        "t",
-        "p",
-        Vec::new(),
-    )]);
-    let commit = plan_commit("run-1", &current, &desired)
-        .unwrap()
-        .expect("commit");
-    assert!(commit.new_tasks.is_empty());
-    assert_eq!(commit.transitions.len(), 1);
-    assert_eq!(commit.transitions[0].to, ExecutionState::Running);
-    assert_eq!(commit.checkpoint_intents.len(), 1);
+fn plan_commit_interrupted_desired_for_running_prompt_interrupts_task() {
+    let c = commit(
+        &[p("m1", ExecutionState::Running, None)],
+        &want(PromptPhase::Interrupted, "t", "p"),
+    );
+    assert_eq!(c.transitions.len(), 1);
+    assert_eq!(c.transitions[0].to, ExecutionState::Interrupted);
+    assert!(c.checkpoint_intents.is_empty());
+    assert!(c.checkpoint_results.is_empty());
 }
 
 #[test]
-fn dispatching_to_completed_adds_result_two_transitions_and_a_clear() {
-    let current = vec![prompt("m1", ExecutionState::Running, None)];
-    let desired = ledger(vec![entry(
-        "m1",
-        PromptPhase::Completed,
-        "t",
-        "p",
-        Vec::new(),
-    )]);
-    let commit = plan_commit("run-1", &current, &desired)
-        .unwrap()
-        .expect("commit");
-    assert_eq!(commit.transitions.len(), 2);
-    assert_eq!(commit.transitions[0].to, ExecutionState::Completing);
-    assert_eq!(commit.transitions[1].to, ExecutionState::Completed);
-    assert_eq!(commit.checkpoint_results.len(), 1);
-    assert_eq!(commit.checkpoint_results[0].task_exec_id, "run-1:prompt:m1");
-    assert_eq!(commit.checkpoint_results[0].result_json, "{}");
-    assert!(commit.checkpoint_intents.is_empty());
-    assert_eq!(commit.prompt_content_clears, vec!["m1".to_string()]);
+fn plan_commit_queued_desired_for_interrupted_prompt_requeues_as_pending() {
+    let c = commit(
+        &[p("m1", ExecutionState::Interrupted, None)],
+        &want(PromptPhase::Queued, "t2", "p2"),
+    );
+    assert_eq!(c.transitions.len(), 1);
+    assert_eq!(c.transitions[0].to, ExecutionState::Pending);
+    assert_eq!(c.prompt_content_updates.len(), 1);
+    assert_eq!(c.prompt_content_updates[0].idempotency_key, "m1");
 }
 
 #[test]
-fn dispatching_to_interrupted() {
-    let current = vec![prompt("m1", ExecutionState::Running, None)];
-    let desired = ledger(vec![entry(
-        "m1",
-        PromptPhase::Interrupted,
-        "t",
-        "p",
-        Vec::new(),
-    )]);
-    let commit = plan_commit("run-1", &current, &desired)
-        .unwrap()
-        .expect("commit");
-    assert_eq!(commit.transitions.len(), 1);
-    assert_eq!(commit.transitions[0].to, ExecutionState::Interrupted);
-    assert!(commit.checkpoint_intents.is_empty());
-    assert!(commit.checkpoint_results.is_empty());
+fn plan_commit_queued_desired_for_running_prompt_interrupts_then_pends() {
+    let c = commit(
+        &[p("m1", ExecutionState::Running, Some("{}"))],
+        &want(PromptPhase::Queued, "t2", "p2"),
+    );
+    assert_eq!(c.transitions.len(), 2);
+    assert_eq!(c.transitions[0].to, ExecutionState::Interrupted);
+    assert_eq!(c.transitions[1].to, ExecutionState::Pending);
+    assert_eq!(c.prompt_content_updates.len(), 1);
 }
 
 #[test]
-fn interrupted_to_queued() {
-    let current = vec![prompt("m1", ExecutionState::Interrupted, None)];
-    let desired = ledger(vec![entry(
-        "m1",
-        PromptPhase::Queued,
-        "t2",
-        "p2",
-        Vec::new(),
-    )]);
-    let commit = plan_commit("run-1", &current, &desired)
-        .unwrap()
-        .expect("commit");
-    assert_eq!(commit.transitions.len(), 1);
-    assert_eq!(commit.transitions[0].to, ExecutionState::Pending);
-    assert_eq!(commit.prompt_content_updates.len(), 1);
-    assert_eq!(commit.prompt_content_updates[0].idempotency_key, "m1");
+fn plan_commit_queued_desired_for_pending_prompt_updates_content_without_transition() {
+    let c = commit(
+        &[p("m1", ExecutionState::Pending, Some("{}"))],
+        &want(PromptPhase::Queued, "t2", "p2"),
+    );
+    assert!(c.transitions.is_empty());
+    assert_eq!(c.prompt_content_updates.len(), 1);
+    assert!(c.checkpoint_intents.is_empty());
 }
 
 #[test]
-fn requeue_after_failed_begin_adds_two_transitions_and_content_update() {
-    let current = vec![prompt("m1", ExecutionState::Running, Some("{}"))];
-    let desired = ledger(vec![entry(
-        "m1",
-        PromptPhase::Queued,
-        "t2",
-        "p2",
-        Vec::new(),
-    )]);
-    let commit = plan_commit("run-1", &current, &desired)
-        .unwrap()
-        .expect("commit");
-    assert_eq!(commit.transitions.len(), 2);
-    assert_eq!(commit.transitions[0].to, ExecutionState::Interrupted);
-    assert_eq!(commit.transitions[1].to, ExecutionState::Pending);
-    assert_eq!(commit.prompt_content_updates.len(), 1);
-}
-
-#[test]
-fn edit_of_queued_prompt_adds_only_content_update() {
-    let current = vec![prompt("m1", ExecutionState::Pending, Some("{}"))];
-    let desired = ledger(vec![entry(
-        "m1",
-        PromptPhase::Queued,
-        "t2",
-        "p2",
-        Vec::new(),
-    )]);
-    let commit = plan_commit("run-1", &current, &desired)
-        .unwrap()
-        .expect("commit");
-    assert!(commit.transitions.is_empty());
-    assert_eq!(commit.prompt_content_updates.len(), 1);
-    assert!(commit.checkpoint_intents.is_empty());
-}
-
-#[test]
-fn removal_of_queued_prompt_cancels_it_and_completed_removal_does_nothing() {
-    let current = vec![
-        prompt("m1", ExecutionState::Pending, None),
-        prompt("m2", ExecutionState::Completed, Some("{}")),
+fn plan_commit_empty_desired_cancels_pending_prompt_and_clears_content() {
+    let empty = ledger(Vec::new());
+    let cur = vec![
+        p("m1", ExecutionState::Pending, None),
+        p("m2", ExecutionState::Completed, Some("{}")),
     ];
-    assert!(plan_commit("run-1", &current, &ledger(Vec::new()))
-        .unwrap()
-        .is_some());
+    let c = commit(&cur, &empty);
+    assert_eq!(c.transitions.len(), 1);
+    assert_eq!(c.transitions[0].task_exec_id, "run-1:prompt:m1");
+    assert_eq!(c.transitions[0].to, ExecutionState::Cancelled);
+    assert_eq!(c.prompt_content_clears, vec!["m1".to_string()]);
+}
 
-    let commit = plan_commit("run-1", &current, &ledger(Vec::new()))
-        .unwrap()
-        .expect("commit");
-    assert_eq!(commit.transitions.len(), 1);
-    assert_eq!(commit.transitions[0].task_exec_id, "run-1:prompt:m1");
-    assert_eq!(commit.transitions[0].to, ExecutionState::Cancelled);
-    assert_eq!(commit.prompt_content_clears, vec!["m1".to_string()]);
+#[test]
+fn plan_commit_empty_desired_with_completed_prompt_only_makes_no_commit() {
+    let empty = ledger(Vec::new());
+    assert!(plan_commit(
+        "run-1",
+        &[p("m2", ExecutionState::Completed, Some("{}"))],
+        &empty
+    )
+    .unwrap()
+    .is_none());
+}
 
-    let current_completed_only = vec![prompt("m2", ExecutionState::Completed, Some("{}"))];
-    assert!(
-        plan_commit("run-1", &current_completed_only, &ledger(Vec::new()))
+#[test]
+fn plan_commit_empty_desired_cancel_only_pending_from_mixed_states() {
+    let empty = ledger(Vec::new());
+    let mixed = vec![
+        p("m1", ExecutionState::Pending, None),
+        p("m2", ExecutionState::Completed, None),
+        p("m3", ExecutionState::Cancelled, None),
+    ];
+    let c = commit(&mixed, &empty);
+    assert_eq!(c.transitions.len(), 1);
+    assert_eq!(c.transitions[0].task_exec_id, "run-1:prompt:m1");
+    assert_eq!(c.transitions[0].to, ExecutionState::Cancelled);
+    let mut clears = c.prompt_content_clears.clone();
+    clears.sort();
+    assert_eq!(clears, vec!["m1", "m2", "m3"]);
+    clears.dedup();
+    assert_eq!(clears.len(), 3);
+}
+
+#[test]
+fn plan_commit_empty_desired_clears_content_for_terminal_states() {
+    let empty = ledger(Vec::new());
+    for state in [
+        ExecutionState::Completed,
+        ExecutionState::Cancelled,
+        ExecutionState::Failed,
+    ] {
+        let c = commit(&[p("m1", state, None)], &empty);
+        assert!(c.transitions.is_empty() && c.prompts.is_empty());
+        assert_eq!(c.prompt_content_clears, vec!["m1".to_string()]);
+    }
+}
+
+#[test]
+fn plan_commit_empty_desired_with_prompt_content_only_makes_no_commit() {
+    let empty = ledger(Vec::new());
+    for state in [ExecutionState::Completed, ExecutionState::Cancelled] {
+        assert!(plan_commit("run-1", &[p("m1", state, Some("{}"))], &empty)
             .unwrap()
-            .is_none()
-    );
+            .is_none());
+    }
 }
 
 #[test]
-fn new_prompt_admitted_as_completed_stores_empty_content() {
-    let desired = ledger(vec![entry(
-        "m1",
-        PromptPhase::Completed,
-        "t",
-        "p",
-        Vec::new(),
-    )]);
-    let commit = plan_commit("run-1", &[], &desired)
-        .unwrap()
-        .expect("commit");
-    assert_eq!(commit.prompts.len(), 1);
-    assert_eq!(commit.prompts[0].content_json, "{}");
-    assert!(commit.prompt_content_clears.is_empty());
-}
-
-#[test]
-fn completed_prompt_with_stale_content_yields_only_a_clear() {
-    let current = vec![prompt("m1", ExecutionState::Completed, None)];
-    let commit = plan_commit("run-1", &current, &ledger(Vec::new()))
-        .unwrap()
-        .expect("commit with a clear for pre-fix content");
-    assert!(commit.transitions.is_empty());
-    assert!(commit.prompts.is_empty());
-    assert_eq!(commit.prompt_content_clears, vec!["m1".to_string()]);
-}
-
-#[test]
-fn completed_prompt_with_empty_content_yields_none() {
-    let current = vec![prompt("m1", ExecutionState::Completed, Some("{}"))];
-    assert!(plan_commit("run-1", &current, &ledger(Vec::new()))
-        .unwrap()
-        .is_none());
-}
-
-#[test]
-fn identical_state_returns_none() {
-    let current = vec![prompt(
+fn plan_commit_queued_desired_matching_pending_content_makes_no_commit() {
+    let want_q = ledger(vec![entry("m1", PromptPhase::Queued, "t", "p", Vec::new())]);
+    let same = vec![p(
         "m1",
         ExecutionState::Pending,
         Some(&entry_content_json(&entry(
@@ -275,155 +256,86 @@ fn identical_state_returns_none() {
             Vec::new(),
         ))),
     )];
-    let desired = ledger(vec![entry("m1", PromptPhase::Queued, "t", "p", Vec::new())]);
-    assert!(plan_commit("run-1", &current, &desired).unwrap().is_none());
+    assert!(plan_commit("run-1", &same, &want_q).unwrap().is_none());
 }
 
 #[test]
-fn readding_cancelled_key_is_an_error() {
-    let current = vec![prompt("m1", ExecutionState::Cancelled, None)];
-    let desired = ledger(vec![entry("m1", PromptPhase::Queued, "t", "p", Vec::new())]);
-    assert!(plan_commit("run-1", &current, &desired).is_err());
-
-    let current_failed = vec![prompt("m1", ExecutionState::Failed, None)];
-    assert!(plan_commit("run-1", &current_failed, &desired).is_err());
+fn plan_commit_queued_desired_rejects_cancelled_or_failed_prompt() {
+    let want_q = ledger(vec![entry("m1", PromptPhase::Queued, "t", "p", Vec::new())]);
+    for state in [ExecutionState::Cancelled, ExecutionState::Failed] {
+        assert!(plan_commit("run-1", &[p("m1", state, None)], &want_q).is_err());
+    }
 }
 
 #[test]
-fn completed_to_queued_is_an_error() {
-    let current = vec![prompt("m1", ExecutionState::Completed, None)];
-    let desired = ledger(vec![entry("m1", PromptPhase::Queued, "t", "p", Vec::new())]);
-    assert!(plan_commit("run-1", &current, &desired).is_err());
+fn plan_commit_queued_desired_rejects_completed_prompt() {
+    let want_q = ledger(vec![entry("m1", PromptPhase::Queued, "t", "p", Vec::new())]);
+    assert!(plan_commit(
+        "run-1",
+        &[p("m1", ExecutionState::Completed, None)],
+        &want_q
+    )
+    .is_err());
 }
 
 #[test]
 fn ledger_from_prompts_round_trip() {
     let prompts = vec![
-        prompt(
+        rt(
             "m1",
             ExecutionState::Pending,
-            Some(&entry_content_json(&entry(
-                "m1",
-                PromptPhase::Queued,
-                "t1",
-                "p1",
-                Vec::new(),
-            ))),
+            PromptPhase::Queued,
+            "t1",
+            "p1",
+            Vec::new(),
         ),
-        prompt(
+        rt(
             "m2",
             ExecutionState::Running,
-            Some(&entry_content_json(&entry(
-                "m2",
-                PromptPhase::Dispatching,
-                "t2",
-                "p2",
-                vec![serde_json::json!({"a": 1})],
-            ))),
+            PromptPhase::Dispatching,
+            "t2",
+            "p2",
+            vec![serde_json::json!({"a": 1})],
         ),
-        prompt(
+        rt(
             "m3",
             ExecutionState::Interrupted,
-            Some(&entry_content_json(&entry(
-                "m3",
-                PromptPhase::Interrupted,
-                "t3",
-                "p3",
-                Vec::new(),
-            ))),
+            PromptPhase::Interrupted,
+            "t3",
+            "p3",
+            Vec::new(),
         ),
-        prompt(
+        rt(
             "m4",
             ExecutionState::Completed,
-            Some(&entry_content_json(&entry(
-                "m4",
-                PromptPhase::Completed,
-                "hidden-t",
-                "hidden-p",
-                Vec::new(),
-            ))),
+            PromptPhase::Completed,
+            "hidden-t",
+            "hidden-p",
+            Vec::new(),
         ),
-        prompt("m5", ExecutionState::Cancelled, None),
-        prompt("m6", ExecutionState::Failed, None),
+        p("m5", ExecutionState::Cancelled, None),
+        p("m6", ExecutionState::Failed, None),
     ];
-
-    let ledger = ledger_from_prompts(&prompts);
-    assert_eq!(ledger.entries.len(), 4);
-    assert_eq!(ledger.entries[0].client_message_id, "m1");
-    assert_eq!(ledger.entries[0].phase, PromptPhase::Queued);
-    assert_eq!(ledger.entries[0].transcript_text, "t1");
-    assert_eq!(ledger.entries[0].prompt_text, "p1");
-
-    assert_eq!(ledger.entries[1].client_message_id, "m2");
-    assert_eq!(ledger.entries[1].phase, PromptPhase::Dispatching);
+    let got = ledger_from_prompts(&prompts);
+    assert_eq!(got.entries.len(), 4);
+    assert_eq!(got.entries[0].client_message_id, "m1");
+    assert_eq!(got.entries[0].phase, PromptPhase::Queued);
+    assert_eq!(got.entries[0].transcript_text, "t1");
+    assert_eq!(got.entries[0].prompt_text, "p1");
+    assert_eq!(got.entries[1].client_message_id, "m2");
+    assert_eq!(got.entries[1].phase, PromptPhase::Dispatching);
     assert_eq!(
-        ledger.entries[1].content_blocks,
+        got.entries[1].content_blocks,
         vec![serde_json::json!({"a": 1})]
     );
-
-    assert_eq!(ledger.entries[2].phase, PromptPhase::Interrupted);
-
-    let completed = &ledger.entries[3];
-    assert_eq!(completed.client_message_id, "m4");
-    assert_eq!(completed.phase, PromptPhase::Completed);
-    assert_eq!(completed.transcript_text, "");
-    assert_eq!(completed.prompt_text, "");
-    assert!(completed.content_blocks.is_empty());
-
-    let malformed = prompt("m7", ExecutionState::Pending, Some("not json"));
-    let ledger = ledger_from_prompts(&[malformed]);
-    assert_eq!(ledger.entries[0].transcript_text, "");
-    assert_eq!(ledger.entries[0].prompt_text, "");
-    assert!(ledger.entries[0].content_blocks.is_empty());
-}
-
-#[test]
-fn cancelled_prompt_with_stale_content_yields_only_a_clear() {
-    let current = vec![prompt("m1", ExecutionState::Cancelled, None)];
-    let commit = plan_commit("run-1", &current, &ledger(Vec::new()))
-        .unwrap()
-        .expect("commit with a clear for pre-fix content");
-    assert!(commit.transitions.is_empty());
-    assert!(commit.prompts.is_empty());
-    assert_eq!(commit.prompt_content_clears, vec!["m1".to_string()]);
-}
-
-#[test]
-fn failed_prompt_with_stale_content_yields_only_a_clear() {
-    let current = vec![prompt("m1", ExecutionState::Failed, None)];
-    let commit = plan_commit("run-1", &current, &ledger(Vec::new()))
-        .unwrap()
-        .expect("commit with a clear for pre-fix content");
-    assert!(commit.transitions.is_empty());
-    assert!(commit.prompts.is_empty());
-    assert_eq!(commit.prompt_content_clears, vec!["m1".to_string()]);
-}
-
-#[test]
-fn cancelled_prompt_with_empty_content_yields_none() {
-    let current = vec![prompt("m1", ExecutionState::Cancelled, Some("{}"))];
-    assert!(plan_commit("run-1", &current, &ledger(Vec::new()))
-        .unwrap()
-        .is_none());
-}
-
-#[test]
-fn mixed_current_with_empty_desired_clears_every_leftover_row_once() {
-    let current = vec![
-        prompt("m1", ExecutionState::Pending, None),
-        prompt("m2", ExecutionState::Completed, None),
-        prompt("m3", ExecutionState::Cancelled, None),
-    ];
-    let commit = plan_commit("run-1", &current, &ledger(Vec::new()))
-        .unwrap()
-        .expect("commit");
-    assert_eq!(commit.transitions.len(), 1);
-    assert_eq!(commit.transitions[0].task_exec_id, "run-1:prompt:m1");
-    assert_eq!(commit.transitions[0].to, ExecutionState::Cancelled);
-    let mut clears = commit.prompt_content_clears.clone();
-    clears.sort();
-    assert_eq!(clears, vec!["m1", "m2", "m3"]);
-    let mut deduped = clears.clone();
-    deduped.dedup();
-    assert_eq!(deduped.len(), clears.len());
+    assert_eq!(got.entries[2].phase, PromptPhase::Interrupted);
+    assert_eq!(got.entries[3].client_message_id, "m4");
+    assert_eq!(got.entries[3].phase, PromptPhase::Completed);
+    assert_eq!(got.entries[3].transcript_text, "");
+    assert_eq!(got.entries[3].prompt_text, "");
+    assert!(got.entries[3].content_blocks.is_empty());
+    let bad = ledger_from_prompts(&[p("m7", ExecutionState::Pending, Some("not json"))]);
+    assert_eq!(bad.entries[0].transcript_text, "");
+    assert_eq!(bad.entries[0].prompt_text, "");
+    assert!(bad.entries[0].content_blocks.is_empty());
 }

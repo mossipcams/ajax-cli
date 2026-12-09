@@ -5,6 +5,7 @@ use axum::{body::Body, http::Request as AxumRequest};
 use tower::ServiceExt;
 
 const HANDLE: &str = "web/fix-login";
+const TRANSCRIPT: &str = "/api/tasks/web/fix-login/session/transcript";
 
 fn message(role: &str, text: &str) -> SessionServerEvent {
     SessionServerEvent::Message {
@@ -16,8 +17,25 @@ fn message(role: &str, text: &str) -> SessionServerEvent {
     }
 }
 
+fn events(count: usize) -> Vec<SessionServerEvent> {
+    (0..count)
+        .map(|i| {
+            message(
+                if i % 2 == 0 { "user" } else { "assistant" },
+                &i.to_string(),
+            )
+        })
+        .collect()
+}
+
 async fn transcript_get(app: &axum::Router, cookie: &str, path: &str) -> axum::response::Response {
     send_transcript_request(app, cookie, path, Some("localhost"), None).await
+}
+
+async fn transcript_body(app: &axum::Router, cookie: &str, path: &str) -> serde_json::Value {
+    let response = transcript_get(app, cookie, path).await;
+    assert_eq!(response.status(), 200);
+    json_of(response).await
 }
 
 async fn send_transcript_request(
@@ -56,110 +74,32 @@ fn cursors(body: &serde_json::Value) -> Vec<usize> {
 }
 
 #[tokio::test]
-async fn session_transcript_returns_200_with_ascending_events_and_from_floor() {
-    let events = vec![
-        message("user", "one"),
-        message("assistant", "two"),
-        message("user", "three"),
-        message("assistant", "four"),
-        message("assistant", "five"),
+async fn session_transcript_enforces_origin_guard() {
+    let (cookie, app) = seeded_state("session-transcript-origin", &events(2));
+
+    let allowed = [
+        (Some("localhost"), None),
+        (Some("localhost"), Some("http://localhost")),
+        (Some("localhost"), Some("http://LOCALHOST")),
     ];
-    let (cookie, app) = seeded_state("session-transcript-basic", &events);
+    for (host, origin) in allowed {
+        let response = send_transcript_request(&app, &cookie, TRANSCRIPT, host, origin).await;
+        assert_eq!(response.status(), 200);
+        let body = json_of(response).await;
+        assert_eq!(cursors(&body), vec![0, 1]);
+    }
 
-    let response = send_transcript_request(
-        &app,
-        &cookie,
-        "/api/tasks/web/fix-login/session/transcript",
-        Some("localhost"),
-        Some("http://localhost"),
-    )
-    .await;
-
-    assert_eq!(response.status(), 200);
-    let body = json_of(response).await;
-    assert_eq!(body["protocolVersion"], 2);
-    assert_eq!(cursors(&body), vec![0, 1, 2, 3, 4]);
-    assert_eq!(body["from"], 0);
-    assert_eq!(body["floor"], 0);
-}
-
-#[tokio::test]
-async fn session_transcript_absent_origin_is_allowed_like_same_origin_fetch() {
-    let events = vec![message("user", "one"), message("assistant", "two")];
-    let (cookie, app) = seeded_state("session-transcript-no-origin", &events);
-
-    let response =
-        transcript_get(&app, &cookie, "/api/tasks/web/fix-login/session/transcript").await;
-
-    assert_eq!(response.status(), 200);
-    let body = json_of(response).await;
-    assert_eq!(cursors(&body), vec![0, 1]);
-}
-
-#[tokio::test]
-async fn session_transcript_origin_authority_matches_host_case_insensitively() {
-    let events = vec![message("user", "one")];
-    let (cookie, app) = seeded_state("session-transcript-origin-case", &events);
-
-    let response = send_transcript_request(
-        &app,
-        &cookie,
-        "/api/tasks/web/fix-login/session/transcript",
-        Some("localhost"),
-        Some("http://LOCALHOST"),
-    )
-    .await;
-
-    assert_eq!(response.status(), 200);
-    let body = json_of(response).await;
-    assert_eq!(cursors(&body), vec![0]);
-}
-
-#[tokio::test]
-async fn session_transcript_mismatched_origin_is_forbidden() {
-    let events = vec![message("user", "one")];
-    let (cookie, app) = seeded_state("session-transcript-mismatch", &events);
-
-    let response = send_transcript_request(
-        &app,
-        &cookie,
-        "/api/tasks/web/fix-login/session/transcript",
-        Some("localhost"),
-        Some("http://evil.example"),
-    )
-    .await;
-
-    assert_eq!(response.status(), 403);
-    let body = json_of(response).await;
-    assert_eq!(body["ok"], false);
-    assert_eq!(body["error"], "origin forbidden");
-}
-
-#[tokio::test]
-async fn session_transcript_malformed_origin_or_missing_host_is_forbidden() {
-    let events = vec![message("user", "one")];
-    let (cookie, app) = seeded_state("session-transcript-malformed-origin", &events);
-
-    for (host, origin) in [
+    let forbidden = [
+        (Some("localhost"), Some("http://evil.example")),
         (Some("localhost"), Some("null")),
         (Some("localhost"), Some("ftp://localhost")),
         (Some("localhost"), Some("localhost")),
         (Some("localhost"), Some("http://localhost@evil.example")),
         (None, Some("http://localhost")),
-    ] {
-        let response = send_transcript_request(
-            &app,
-            &cookie,
-            "/api/tasks/web/fix-login/session/transcript",
-            host,
-            origin,
-        )
-        .await;
-        assert_eq!(
-            response.status(),
-            403,
-            "expected 403 for host {host:?} origin {origin:?}"
-        );
+    ];
+    for (host, origin) in forbidden {
+        let response = send_transcript_request(&app, &cookie, TRANSCRIPT, host, origin).await;
+        assert_eq!(response.status(), 403, "host {host:?} origin {origin:?}");
         let body = json_of(response).await;
         assert_eq!(body["ok"], false);
         assert_eq!(body["error"], "origin forbidden");
@@ -167,58 +107,26 @@ async fn session_transcript_malformed_origin_or_missing_host_is_forbidden() {
 }
 
 #[tokio::test]
-async fn session_transcript_honors_before_cursor() {
-    let events = vec![
-        message("user", "one"),
-        message("assistant", "two"),
-        message("user", "three"),
-        message("assistant", "four"),
+async fn session_transcript_returns_windowed_events_with_from_and_floor() {
+    let (cookie, app) = seeded_state("session-transcript-window", &events(7));
+
+    let cases = [
+        ("", vec![0, 1, 2, 3, 4, 5, 6]),
+        ("?before=3", vec![0, 1, 2]),
+        ("?limit=2000", vec![0, 1, 2, 3, 4, 5, 6]),
     ];
-    let (cookie, app) = seeded_state("session-transcript-before", &events);
-
-    let response = transcript_get(
-        &app,
-        &cookie,
-        "/api/tasks/web/fix-login/session/transcript?before=3",
-    )
-    .await;
-
-    assert_eq!(response.status(), 200);
-    let body = json_of(response).await;
-    assert_eq!(cursors(&body), vec![0, 1, 2]);
-    assert_eq!(body["from"], 0);
-    assert_eq!(body["floor"], 0);
-}
-
-#[tokio::test]
-async fn session_transcript_clamps_limit_to_at_most_1000() {
-    let events = (0..7)
-        .map(|i| {
-            message(
-                if i % 2 == 0 { "user" } else { "assistant" },
-                &i.to_string(),
-            )
-        })
-        .collect::<Vec<_>>();
-    let (cookie, app) = seeded_state("session-transcript-limit", &events);
-
-    let response = transcript_get(
-        &app,
-        &cookie,
-        "/api/tasks/web/fix-login/session/transcript?limit=2000",
-    )
-    .await;
-
-    assert_eq!(response.status(), 200);
-    let body = json_of(response).await;
-    assert_eq!(cursors(&body), vec![0, 1, 2, 3, 4, 5, 6]);
-    assert_eq!(body["from"], 0);
+    for (query, expected) in cases {
+        let body = transcript_body(&app, &cookie, &format!("{TRANSCRIPT}{query}")).await;
+        assert_eq!(body["protocolVersion"], 2);
+        assert_eq!(cursors(&body), expected);
+        assert_eq!(body["from"], 0);
+        assert_eq!(body["floor"], 0);
+    }
 }
 
 #[tokio::test]
 async fn session_transcript_rejects_non_numeric_query_values() {
-    let events = vec![message("user", "one")];
-    let (cookie, app) = seeded_state("session-transcript-bad-query", &events);
+    let (cookie, app) = seeded_state("session-transcript-bad-query", &events(1));
 
     for path in [
         "/api/tasks/web/fix-login/session/transcript?limit=abc",
@@ -234,16 +142,10 @@ async fn session_transcript_rejects_non_numeric_query_values() {
 
 #[tokio::test]
 async fn session_transcript_unknown_task_is_404() {
-    let events = vec![message("user", "one")];
-    let (cookie, app) = seeded_state("session-transcript-unknown", &events);
+    let (cookie, app) = seeded_state("session-transcript-unknown", &events(1));
 
-    let response = transcript_get(
-        &app,
-        &cookie,
-        "/api/tasks/web/does-not-exist/session/transcript",
-    )
-    .await;
-
+    let path = "/api/tasks/web/does-not-exist/session/transcript";
+    let response = transcript_get(&app, &cookie, path).await;
     assert_eq!(response.status(), 404);
     let body = json_of(response).await;
     assert_eq!(body["ok"], false);
@@ -252,51 +154,20 @@ async fn session_transcript_unknown_task_is_404() {
 
 #[tokio::test]
 async fn session_transcript_walk_back_with_from_reaches_floor() {
-    let events = vec![
-        message("user", "one"),
-        message("assistant", "two"),
-        message("user", "three"),
-        message("assistant", "four"),
-        message("user", "five"),
-    ];
-    let (cookie, app) = seeded_state("session-transcript-walk", &events);
+    let (cookie, app) = seeded_state("session-transcript-walk", &events(5));
 
-    let first = json_of(
-        transcript_get(
-            &app,
-            &cookie,
-            "/api/tasks/web/fix-login/session/transcript?limit=2",
-        )
-        .await,
-    )
-    .await;
+    let first = transcript_body(&app, &cookie, &format!("{TRANSCRIPT}?limit=2")).await;
     assert_eq!(first["floor"], 0);
     let from = first["from"].as_u64().expect("from");
 
-    let second = json_of(
-        transcript_get(
-            &app,
-            &cookie,
-            &format!("/api/tasks/web/fix-login/session/transcript?before={from}"),
-        )
-        .await,
-    )
-    .await;
+    let second = transcript_body(&app, &cookie, &format!("{TRANSCRIPT}?before={from}")).await;
     assert_eq!(cursors(&second), vec![0, 1]);
     assert_eq!(
         second["from"], second["floor"],
         "walk should stop at the floor"
     );
 
-    let third = json_of(
-        transcript_get(
-            &app,
-            &cookie,
-            "/api/tasks/web/fix-login/session/transcript?before=0",
-        )
-        .await,
-    )
-    .await;
+    let third = transcript_body(&app, &cookie, &format!("{TRANSCRIPT}?before=0")).await;
     assert_eq!(
         third["from"], third["floor"],
         "stopped walk stays at the floor"

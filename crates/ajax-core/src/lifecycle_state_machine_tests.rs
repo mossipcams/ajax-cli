@@ -8,6 +8,12 @@ use crate::models::{
 };
 use crate::recommended::{available_operator_actions, operator_action, primary_blocker_reason};
 use proptest::prelude::*;
+use rstest::rstest;
+
+const BRANCH: &str = "ajax/handle";
+const SESSION: &str = "ajax-repo-handle";
+const WINDOW: &str = "task";
+const WORKTREE: &str = "/tmp/worktrees/repo-handle";
 
 fn sample_task() -> Task {
     Task::new(
@@ -15,11 +21,11 @@ fn sample_task() -> Task {
         "repo",
         "handle",
         "title",
-        "ajax/handle",
+        BRANCH,
         "main",
-        "/tmp/worktrees/repo-handle",
-        "ajax-repo-handle",
-        "task",
+        WORKTREE,
+        SESSION,
+        WINDOW,
         AgentClient::Codex,
     )
 }
@@ -28,7 +34,7 @@ fn present_git() -> GitStatus {
     GitStatus {
         worktree_exists: true,
         branch_exists: true,
-        current_branch: Some("ajax/handle".to_string()),
+        current_branch: Some(BRANCH.to_string()),
         dirty: false,
         ahead: 0,
         behind: 0,
@@ -44,11 +50,8 @@ fn healthy_active_task() -> Task {
     let mut task = sample_task();
     mark_active(&mut task).expect("Created -> Active");
     task.apply_git_status(present_git());
-    task.apply_tmux_status(Some(TmuxStatus::present("ajax-repo-handle")));
-    task.apply_task_window_status(Some(TaskWindowStatus::present(
-        "task",
-        "/tmp/worktrees/repo-handle",
-    )));
+    task.apply_tmux_status(Some(TmuxStatus::present(SESSION)));
+    task.apply_task_window_status(Some(TaskWindowStatus::present(WINDOW, WORKTREE)));
     task
 }
 
@@ -82,163 +85,69 @@ fn transition_reason_strategy() -> impl Strategy<Value = LifecycleTransitionReas
 
 #[derive(Clone, Copy, Debug)]
 enum SubstrateOp {
-    TmuxPresent,
-    TmuxMissing,
-    WindowPresent,
-    WindowMissing,
-    GitPresent,
-    GitWorktreeMissing,
-    LiveTmuxMissing,
-    LiveWindowMissing,
-    LiveWorktreeMissing,
-    LiveShellIdle,
-    LiveAgentRunning,
+    Tmux(bool),
+    Window(bool),
+    Git(bool),
+    Live(LiveStatusKind, &'static str),
     ClearLive,
 }
 
 fn substrate_op_strategy() -> impl Strategy<Value = SubstrateOp> {
-    prop_oneof![
-        Just(SubstrateOp::TmuxPresent),
-        Just(SubstrateOp::TmuxMissing),
-        Just(SubstrateOp::WindowPresent),
-        Just(SubstrateOp::WindowMissing),
-        Just(SubstrateOp::GitPresent),
-        Just(SubstrateOp::GitWorktreeMissing),
-        Just(SubstrateOp::LiveTmuxMissing),
-        Just(SubstrateOp::LiveWindowMissing),
-        Just(SubstrateOp::LiveWorktreeMissing),
-        Just(SubstrateOp::LiveShellIdle),
-        Just(SubstrateOp::LiveAgentRunning),
-        Just(SubstrateOp::ClearLive),
-    ]
+    prop::sample::select(vec![
+        SubstrateOp::Tmux(true),
+        SubstrateOp::Tmux(false),
+        SubstrateOp::Window(true),
+        SubstrateOp::Window(false),
+        SubstrateOp::Git(true),
+        SubstrateOp::Git(false),
+        SubstrateOp::Live(LiveStatusKind::TmuxMissing, "tmux session missing"),
+        SubstrateOp::Live(LiveStatusKind::TaskWindowMissing, "task window missing"),
+        SubstrateOp::Live(LiveStatusKind::WorktreeMissing, "worktree missing"),
+        SubstrateOp::Live(LiveStatusKind::ShellIdle, "idle"),
+        SubstrateOp::Live(LiveStatusKind::AgentRunning, "agent running"),
+        SubstrateOp::ClearLive,
+    ])
 }
 
 fn apply_substrate_op(task: &mut Task, op: SubstrateOp) {
     match op {
-        SubstrateOp::TmuxPresent => {
-            task.apply_tmux_status(Some(TmuxStatus::present("ajax-repo-handle")));
-        }
-        SubstrateOp::TmuxMissing => {
+        SubstrateOp::Tmux(exists) => {
             task.apply_tmux_status(Some(TmuxStatus {
-                exists: false,
-                session_name: "ajax-repo-handle".to_string(),
+                exists,
+                session_name: SESSION.to_string(),
             }));
         }
-        SubstrateOp::WindowPresent => {
-            task.apply_task_window_status(Some(TaskWindowStatus::present(
-                "task",
-                "/tmp/worktrees/repo-handle",
-            )));
-        }
-        SubstrateOp::WindowMissing => {
-            task.apply_task_window_status(Some(TaskWindowStatus::missing(
-                "task",
-                "/tmp/worktrees/repo-handle",
-            )));
-        }
-        SubstrateOp::GitPresent => {
-            task.apply_git_status(present_git());
-        }
-        SubstrateOp::GitWorktreeMissing => {
+        SubstrateOp::Window(present) => task.apply_task_window_status(Some(if present {
+            TaskWindowStatus::present(WINDOW, WORKTREE)
+        } else {
+            TaskWindowStatus::missing(WINDOW, WORKTREE)
+        })),
+        SubstrateOp::Git(worktree_exists) => {
             let mut git = present_git();
-            git.worktree_exists = false;
+            git.worktree_exists = worktree_exists;
             task.apply_git_status(git);
         }
-        SubstrateOp::LiveTmuxMissing => {
-            task.live_status = Some(LiveObservation::new(
-                LiveStatusKind::TmuxMissing,
-                "tmux session missing",
-            ));
-        }
-        SubstrateOp::LiveWindowMissing => {
-            task.live_status = Some(LiveObservation::new(
-                LiveStatusKind::TaskWindowMissing,
-                "task window missing",
-            ));
-        }
-        SubstrateOp::LiveWorktreeMissing => {
-            task.live_status = Some(LiveObservation::new(
-                LiveStatusKind::WorktreeMissing,
-                "worktree missing",
-            ));
-        }
-        SubstrateOp::LiveShellIdle => {
-            task.live_status = Some(LiveObservation::new(LiveStatusKind::ShellIdle, "idle"));
-        }
-        SubstrateOp::LiveAgentRunning => {
-            task.live_status = Some(LiveObservation::new(
-                LiveStatusKind::AgentRunning,
-                "agent running",
-            ));
-        }
-        SubstrateOp::ClearLive => {
-            task.live_status = None;
-        }
+        SubstrateOp::Live(kind, note) => task.live_status = Some(LiveObservation::new(kind, note)),
+        SubstrateOp::ClearLive => task.live_status = None,
     }
 }
 
 fn durable_all_present(task: &Task) -> bool {
-    durable_tmux_present(task) && durable_window_present(task) && durable_git_present(task)
-}
-
-fn durable_tmux_present(task: &Task) -> bool {
     task.tmux_status
         .as_ref()
         .is_some_and(|status| status.exists)
+        && task
+            .task_window_status
+            .as_ref()
+            .is_some_and(|status| status.exists && status.points_at_expected_path)
+        && task
+            .git_status
+            .as_ref()
+            .is_some_and(|status| status.worktree_exists && status.branch_exists)
         && !task.has_side_flag(SideFlag::TmuxMissing)
-}
-
-fn durable_window_present(task: &Task) -> bool {
-    task.task_window_status
-        .as_ref()
-        .is_some_and(|status| status.exists && status.points_at_expected_path)
         && !task.has_side_flag(SideFlag::TaskWindowMissing)
-}
-
-fn durable_git_present(task: &Task) -> bool {
-    task.git_status
-        .as_ref()
-        .is_some_and(|status| status.worktree_exists && status.branch_exists)
         && !task.has_side_flag(SideFlag::WorktreeMissing)
         && !task.has_side_flag(SideFlag::BranchMissing)
-}
-
-fn assert_not_drop_only_when_durable_present(task: &Task) -> Result<(), TestCaseError> {
-    let actions = available_operator_actions(task);
-    let plan = operator_action(task);
-    let live = task.live_status.as_ref().map(|live| live.kind);
-    let blocker = primary_blocker_reason(task);
-
-    prop_assert_ne!(
-        &actions,
-        &vec![OperatorAction::Drop],
-        "durable substrate present but actions={:?}; live={:?}; blocker={:?}; plan={:?}",
-        actions,
-        live,
-        blocker,
-        plan,
-    );
-    prop_assert!(
-        actions.contains(&OperatorAction::Resume),
-        "expected Resume when durable substrate is present; actions={:?}; live={:?}",
-        actions,
-        live,
-    );
-    prop_assert_ne!(
-        plan.action,
-        OperatorAction::Drop,
-        "primary action must not be Drop when durable substrate is present; plan={:?}; live={:?}",
-        plan,
-        live,
-    );
-    prop_assert_ne!(
-        plan.reason.as_str(),
-        "invalid_task",
-        "must not classify as invalid_task when durable substrate is present; plan={:?}; live={:?}",
-        plan,
-        live,
-    );
-    Ok(())
 }
 
 proptest! {
@@ -259,25 +168,13 @@ proptest! {
             let from = task.lifecycle_status;
             let expected = validate_lifecycle_transition(from, to, reason);
             let applied = transition_lifecycle(&mut task, to, reason);
-
             match (expected, applied) {
-                (Ok(()), Ok(())) => {
-                    prop_assert_eq!(task.lifecycle_status, to);
-                }
+                (Ok(()), Ok(())) => prop_assert_eq!(task.lifecycle_status, to),
                 (Err(expected_err), Err(applied_err)) => {
                     prop_assert_eq!(expected_err, applied_err);
                     prop_assert_eq!(task.lifecycle_status, from);
                 }
-                (Ok(()), Err(err)) => {
-                    return Err(TestCaseError::fail(format!(
-                        "validator allowed {from:?} -> {to:?} ({reason:?}) but transition failed: {err:?}"
-                    )));
-                }
-                (Err(err), Ok(())) => {
-                    return Err(TestCaseError::fail(format!(
-                        "validator rejected {from:?} -> {to:?} ({reason:?}) as {err:?} but transition mutated"
-                    )));
-                }
+                (expected, applied) => prop_assert_eq!(expected, applied),
             }
         }
     }
@@ -294,116 +191,50 @@ proptest! {
                 continue;
             }
 
-            prop_assert!(
-                !task.has_missing_substrate(),
-                "has_missing_substrate true despite durable present; live={:?}",
-                task.live_status.as_ref().map(|live| live.kind),
-            );
-            prop_assert!(
-                !task.has_missing_worktree(),
-                "has_missing_worktree true despite durable git present; live={:?}",
-                task.live_status.as_ref().map(|live| live.kind),
-            );
-
+            prop_assert!(!task.has_missing_substrate() && !task.has_missing_worktree());
             if let Some(blocker) = primary_blocker_reason(&task) {
                 prop_assert!(
                     !matches!(
                         blocker,
                         "tmux session missing" | "task window missing" | "worktree missing"
-                    ),
-                    "blocker claims missing substrate while durable facts are present: {blocker}; live={:?}",
-                    task.live_status.as_ref().map(|live| live.kind),
+                    )
                 );
             }
 
-            assert_not_drop_only_when_durable_present(&task)?;
+            let actions = available_operator_actions(&task);
+            let plan = operator_action(&task);
+            prop_assert_ne!(&actions, &vec![OperatorAction::Drop]);
+            prop_assert!(actions.contains(&OperatorAction::Resume));
+            prop_assert_ne!(plan.action, OperatorAction::Drop);
+            prop_assert_ne!(plan.reason.as_str(), "invalid_task");
         }
     }
 }
 
-#[test]
-fn stale_live_tmux_missing_with_present_session_is_not_drop_only() {
+#[rstest]
+#[case::issue_788_tmux(LiveStatusKind::TmuxMissing, "tmux session missing")]
+#[case::task_window(LiveStatusKind::TaskWindowMissing, "task window missing")]
+#[case::worktree(LiveStatusKind::WorktreeMissing, "worktree missing")]
+fn stale_live_missing_with_durable_substrate_is_not_drop_only(
+    #[case] kind: LiveStatusKind,
+    #[case] blocker: &str,
+) {
     let mut task = healthy_active_task();
-    task.live_status = Some(LiveObservation::new(
-        LiveStatusKind::TmuxMissing,
-        "stale tmux missing",
-    ));
+    task.live_status = Some(LiveObservation::new(kind, "stale"));
 
     assert!(durable_all_present(&task));
-    assert!(
-        !task.has_missing_substrate(),
-        "durable session present must not report missing substrate"
-    );
-    assert_ne!(
-        primary_blocker_reason(&task),
-        Some("tmux session missing"),
-        "blocker must not claim tmux missing when session exists"
-    );
+    assert!(!task.has_missing_substrate() && !task.has_missing_worktree());
+    assert_ne!(primary_blocker_reason(&task), Some(blocker));
 
     let actions = available_operator_actions(&task);
     let plan = operator_action(&task);
-    assert_ne!(
-        actions,
-        vec![OperatorAction::Drop],
-        "issue #788: present session + stale live TmuxMissing must not be Drop-only; got {actions:?}"
-    );
-    assert!(actions.contains(&OperatorAction::Resume), "{actions:?}");
-    assert_ne!(plan.action, OperatorAction::Drop, "{plan:?}");
-    assert_ne!(plan.reason, "invalid_task", "{plan:?}");
-}
-
-#[test]
-fn stale_live_task_window_missing_with_present_window_is_not_drop_only() {
-    let mut task = healthy_active_task();
-    task.live_status = Some(LiveObservation::new(
-        LiveStatusKind::TaskWindowMissing,
-        "stale task window missing",
-    ));
-
-    assert!(durable_all_present(&task));
-    assert!(!task.has_missing_substrate());
-    assert_ne!(primary_blocker_reason(&task), Some("task window missing"));
-
-    let actions = available_operator_actions(&task);
-    let plan = operator_action(&task);
-    assert_ne!(
-        actions,
-        vec![OperatorAction::Drop],
-        "present window + stale live TaskWindowMissing must not be Drop-only; got {actions:?}"
-    );
-    assert!(actions.contains(&OperatorAction::Resume), "{actions:?}");
-    assert_ne!(plan.action, OperatorAction::Drop, "{plan:?}");
-    assert_ne!(plan.reason, "invalid_task", "{plan:?}");
-}
-
-#[test]
-fn stale_live_worktree_missing_with_present_worktree_is_not_treated_missing() {
-    let mut task = healthy_active_task();
-    task.live_status = Some(LiveObservation::new(
-        LiveStatusKind::WorktreeMissing,
-        "stale worktree missing",
-    ));
-
-    assert!(durable_all_present(&task));
-    assert!(
-        !task.has_missing_worktree(),
-        "durable worktree present must not report missing worktree"
-    );
-    assert!(!task.has_missing_substrate());
-    assert_ne!(primary_blocker_reason(&task), Some("worktree missing"));
-
-    let actions = available_operator_actions(&task);
-    let plan = operator_action(&task);
-    assert_ne!(
-        actions,
-        vec![OperatorAction::Drop],
-        "present worktree + stale live WorktreeMissing must not be Drop-only; got {actions:?}"
-    );
+    assert_ne!(actions, vec![OperatorAction::Drop], "{actions:?}");
     assert!(
         !actions.contains(&OperatorAction::Repair) || actions.contains(&OperatorAction::Resume),
-        "must not collapse to repair-only false missing; actions={actions:?}"
+        "{actions:?}"
     );
     assert!(actions.contains(&OperatorAction::Resume), "{actions:?}");
+    assert_ne!(plan.action, OperatorAction::Drop, "{plan:?}");
     assert_ne!(plan.reason, "invalid_task", "{plan:?}");
 }
 
@@ -411,14 +242,8 @@ fn stale_live_worktree_missing_with_present_worktree_is_not_treated_missing() {
 fn apply_tmux_present_clears_stale_live_tmux_missing() {
     let mut task = healthy_active_task();
     task.live_status = Some(LiveObservation::new(LiveStatusKind::TmuxMissing, "stale"));
-    task.apply_tmux_status(Some(TmuxStatus::present("ajax-repo-handle")));
+    task.apply_tmux_status(Some(TmuxStatus::present(SESSION)));
 
-    assert!(
-        !matches!(
-            task.live_status.as_ref().map(|live| live.kind),
-            Some(LiveStatusKind::TmuxMissing)
-        ),
-        "apply_tmux_status(present) must clear stale live TmuxMissing; live={:?}",
-        task.live_status
-    );
+    let live_kind = task.live_status.as_ref().map(|live| live.kind);
+    assert_ne!(live_kind, Some(LiveStatusKind::TmuxMissing));
 }

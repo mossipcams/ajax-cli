@@ -1,4 +1,4 @@
-use super::protocol::{PendingPermission, SessionChrome, SessionSnapshot};
+use super::protocol::{PendingPermission, SessionChrome, SessionEventEnvelope, SessionSnapshot};
 use super::replay::{
     attach_inline_tail, build_attach, pending_permission, plan_replay, read_before,
     TAIL_EVENT_LIMIT,
@@ -8,125 +8,133 @@ use crate::adapters::web_session_store::MAX_LOG_EVENTS;
 use crate::slices::web_session::output_content::OutputContentBlockWire;
 use crate::slices::web_session::SessionServerEvent;
 
-fn note(text: &str) -> SessionServerEvent {
+type Attached = (SessionSnapshot, Vec<SessionEventEnvelope>);
+
+fn message(role: &str, text: &str) -> SessionServerEvent {
     SessionServerEvent::Message {
-        role: "agent".to_string(),
+        role: role.to_string(),
         text: text.to_string(),
         content_blocks: Vec::new(),
-        item_id: format!("n-{text}"),
+        item_id: format!("{role}-{text}"),
         message_id: None,
     }
+}
+
+fn note(text: &str) -> SessionServerEvent {
+    message("agent", text)
 }
 
 fn user_note(text: &str) -> SessionServerEvent {
-    SessionServerEvent::Message {
-        role: "user".to_string(),
-        text: text.to_string(),
-        content_blocks: Vec::new(),
-        item_id: format!("u-{text}"),
-        message_id: None,
+    message("user", text)
+}
+
+fn texts(values: &[&str]) -> Vec<SessionServerEvent> {
+    values.iter().map(|text| note(text)).collect()
+}
+
+fn notes(prefix: &str, count: usize) -> Vec<SessionServerEvent> {
+    (0..count)
+        .map(|index| note(&format!("{prefix}-{index}")))
+        .collect()
+}
+
+fn permission_request(request_id: &str) -> SessionServerEvent {
+    SessionServerEvent::PermissionRequest {
+        request_id: request_id.to_string(),
+        title: Some("Run?".to_string()),
+        detail: None,
+    }
+}
+
+fn permission_resolved(request_id: &str, approved: bool) -> SessionServerEvent {
+    SessionServerEvent::PermissionResolved {
+        request_id: request_id.to_string(),
+        approved,
+    }
+}
+
+fn log_of(events: Vec<SessionServerEvent>) -> TranscriptLog {
+    let mut log = TranscriptLog::default();
+    log.append(events);
+    log
+}
+
+fn attach(log: &TranscriptLog, cursor: Option<usize>) -> Attached {
+    build_attach(
+        log,
+        "auto".to_string(),
+        false,
+        cursor,
+        SessionChrome::default(),
+    )
+}
+
+fn reset_snapshot(next: usize) -> SessionSnapshot {
+    SessionSnapshot::new(
+        next,
+        "auto".to_string(),
+        false,
+        true,
+        None,
+        None,
+        SessionChrome::default(),
+    )
+}
+
+fn snapshot_events(snapshot: &SessionSnapshot) -> Vec<SessionEventEnvelope> {
+    snapshot
+        .transcript
+        .clone()
+        .expect("snapshot carries transcript")
+}
+
+fn cursors(events: &[SessionEventEnvelope]) -> Vec<usize> {
+    events.iter().map(|env| env.cursor).collect()
+}
+
+#[test]
+fn plan_replay_resets_from_start_or_replay_floor_issue_1031() {
+    let log = log_of(notes("n", MAX_LOG_EVENTS + 3));
+    assert!(log.dropped > 0);
+    let dropped = log.dropped;
+    for (cursor, expected_from) in [(None, 0usize), (Some(0), dropped)] {
+        let plan = plan_replay(cursor, &log);
+        assert!(plan.reset, "cursor {cursor:?}");
+        assert_eq!(plan.from, expected_from, "cursor {cursor:?}");
     }
 }
 
 #[test]
-fn reconnect_before_retained_history_receives_reset_snapshot() {
-    let mut log = TranscriptLog::default();
-    log.append(
-        (0..MAX_LOG_EVENTS + 3)
-            .map(|i| note(&i.to_string()))
-            .collect(),
-    );
-    let plan = plan_replay(Some(0), &log);
-    assert!(plan.reset);
-    assert_eq!(plan.from, log.dropped);
-    let (snapshot, _) = build_attach(
-        &log,
-        "auto".to_string(),
-        false,
-        Some(0),
-        SessionChrome::default(),
-    );
-    assert!(snapshot.reset);
-}
-
-#[test]
-fn reconnect_replays_only_transcript_events_after_cursor() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![note("one"), note("two")]);
+fn reconnect_replays_after_cursor_into_resumable_snapshot_without_transcript() {
+    let log = log_of(vec![note("one"), note("two")]);
     let plan = plan_replay(Some(1), &log);
     assert!(!plan.reset);
     assert_eq!(plan.from, 1);
     let (events, _) = log.read_from(plan.from);
     assert_eq!(events, vec![note("two")]);
-    let (snapshot, replayed) = build_attach(
-        &log,
-        "auto".to_string(),
-        false,
-        Some(1),
-        SessionChrome::default(),
-    );
+    let (snapshot, replayed) = attach(&log, Some(1));
     assert!(!snapshot.reset);
+    assert!(snapshot.transcript.is_none());
+    assert!(snapshot.transcript_from.is_none());
     assert_eq!(replayed.len(), 1);
     assert_eq!(replayed[0].cursor, 1);
 }
 
 #[test]
-fn cold_attach_replays_authoritative_transcript_from_start_issue_1031() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![note("cached")]);
-    let plan = plan_replay(None, &log);
-    assert!(plan.reset);
-    assert_eq!(plan.from, 0);
-    let (snapshot, _) = build_attach(
-        &log,
-        "auto".to_string(),
-        false,
-        None,
-        SessionChrome::default(),
-    );
-    assert!(snapshot.reset);
-}
-
-#[test]
 fn resolved_permission_is_not_pending_after_reconnect_issue_1018() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![
-        SessionServerEvent::PermissionRequest {
-            request_id: "p1".to_string(),
-            title: Some("Run?".to_string()),
-            detail: None,
-        },
-        SessionServerEvent::PermissionResolved {
-            request_id: "p1".to_string(),
-            approved: true,
-        },
-    ]);
-    let (snapshot, _) = build_attach(
-        &log,
-        "auto".to_string(),
-        false,
-        None,
-        SessionChrome::default(),
-    );
+    let mut log = log_of(vec![permission_request("p1")]);
+    log.append(vec![permission_resolved("p1", true)]);
+    let (snapshot, _) = attach(&log, None);
     assert!(snapshot.pending_permission.is_none());
 }
 
 #[test]
 fn filtered_permissions_keep_absolute_cursors() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![
-        note("before"),
-        SessionServerEvent::PermissionRequest {
-            request_id: "p1".to_string(),
-            title: Some("Run?".to_string()),
-            detail: None,
-        },
-        SessionServerEvent::PermissionResolved {
-            request_id: "p1".to_string(),
-            approved: true,
-        },
-        note("after"),
-    ]);
+    let mut events = vec![note("before")];
+    events.push(permission_request("p1"));
+    events.push(permission_resolved("p1", true));
+    events.push(note("after"));
+    let log = log_of(events);
     let (envelopes, _) = log.read_from_enveloped(0);
     assert_eq!(envelopes.len(), 3);
     assert_eq!(envelopes[0].cursor, 0);
@@ -136,165 +144,57 @@ fn filtered_permissions_keep_absolute_cursors() {
 
 #[test]
 fn reset_snapshot_carries_retained_transcript_in_cursor_order() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![note("one"), note("two")]);
-    let (snapshot, replayed) = build_attach(
-        &log,
-        "auto".to_string(),
-        false,
-        None,
-        SessionChrome::default(),
-    );
-    assert!(snapshot.reset);
-    let transcript = snapshot
-        .transcript
-        .expect("reset snapshot carries transcript");
-    assert_eq!(transcript.len(), 2);
-    assert_eq!(transcript[0].cursor, 0);
-    assert_eq!(transcript[1].cursor, 1);
-    assert_eq!(transcript, replayed);
+    for dropped in [0, 5] {
+        let log = TranscriptLog::from_events(vec![note("one"), note("two")], dropped);
+        let (snapshot, replayed) = attach(&log, None);
+        assert!(snapshot.reset);
+        let transcript = snapshot_events(&snapshot);
+        assert_eq!(transcript, replayed);
+        assert_eq!(transcript.len(), 2);
+        assert_eq!(transcript[0].cursor, dropped);
+        assert_eq!(transcript[1].cursor, dropped + 1);
+        assert_eq!(snapshot.transcript_from, Some(dropped));
+    }
 }
 
 #[test]
-fn resumable_snapshot_omits_transcript_field() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![note("one"), note("two")]);
-    let (snapshot, replayed) = build_attach(
-        &log,
-        "auto".to_string(),
-        false,
-        Some(1),
-        SessionChrome::default(),
-    );
-    assert!(!snapshot.reset);
-    assert!(snapshot.transcript.is_none());
-    assert_eq!(replayed.len(), 1);
-    assert_eq!(replayed[0].cursor, 1);
-}
-
-#[test]
-fn empty_reset_snapshot_carries_empty_transcript() {
+fn empty_reset_snapshot_carries_empty_transcript_and_cursor_bounds() {
     let log = TranscriptLog::default();
-    let (snapshot, replayed) = build_attach(
-        &log,
-        "auto".to_string(),
-        false,
-        None,
-        SessionChrome::default(),
-    );
+    let (snapshot, replayed) = attach(&log, None);
     assert!(snapshot.reset);
     assert_eq!(snapshot.transcript, Some(Vec::new()));
     assert!(replayed.is_empty());
-}
-
-#[test]
-fn reset_snapshot_carries_only_tail_with_transcript_from() {
-    let mut log = TranscriptLog::default();
-    log.append(
-        (0..MAX_LOG_EVENTS + 3)
-            .map(|i| note(&i.to_string()))
-            .collect(),
-    );
-    let (snapshot, replayed) = build_attach(
-        &log,
-        "auto".to_string(),
-        false,
-        Some(0),
-        SessionChrome::default(),
-    );
-    assert!(snapshot.reset);
-    let transcript = snapshot
-        .transcript
-        .expect("reset snapshot carries transcript");
-    assert_eq!(transcript.len(), TAIL_EVENT_LIMIT);
-    let first_cursor = log.dropped + MAX_LOG_EVENTS - TAIL_EVENT_LIMIT;
-    assert_eq!(transcript.first().map(|e| e.cursor), Some(first_cursor));
-    assert_eq!(snapshot.transcript_from, Some(first_cursor));
-
-    assert_eq!(replayed.len(), MAX_LOG_EVENTS);
-    assert_eq!(replayed.first().map(|e| e.cursor), Some(log.dropped));
-}
-
-#[test]
-fn reset_snapshot_small_log_transcript_from_is_retention_floor() {
-    let log = TranscriptLog::from_events(vec![note("one"), note("two")], 5);
-    let (snapshot, replayed) = build_attach(
-        &log,
-        "auto".to_string(),
-        false,
-        None,
-        SessionChrome::default(),
-    );
-    assert!(snapshot.reset);
-    let transcript = snapshot
-        .transcript
-        .expect("reset snapshot carries transcript");
-    assert_eq!(transcript, replayed);
-    assert_eq!(transcript.len(), 2);
-    assert_eq!(snapshot.transcript_from, Some(log.dropped));
-}
-
-#[test]
-fn reset_snapshot_empty_log_transcript_from_is_next_cursor() {
-    let log = TranscriptLog::default();
-    let (snapshot, _) = build_attach(
-        &log,
-        "auto".to_string(),
-        false,
-        None,
-        SessionChrome::default(),
-    );
-    assert!(snapshot.reset);
-    assert_eq!(snapshot.transcript, Some(Vec::new()));
     let next = log.dropped + log.events.len();
     assert_eq!(snapshot.transcript_from, Some(next));
     assert_eq!(snapshot.transcript_floor, Some(log.dropped));
 }
 
 #[test]
-fn resumable_snapshot_omits_transcript_from() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![note("one"), note("two")]);
-    let (snapshot, _) = build_attach(
-        &log,
-        "auto".to_string(),
-        false,
-        Some(1),
-        SessionChrome::default(),
-    );
-    assert!(!snapshot.reset);
-    assert!(snapshot.transcript.is_none());
-    assert!(snapshot.transcript_from.is_none());
+fn reset_snapshot_carries_only_tail_with_transcript_from_and_floor() {
+    let log = log_of(notes("n", MAX_LOG_EVENTS + 3));
+    assert!(log.dropped > 0);
+    let (snapshot, replayed) = attach(&log, Some(0));
+    assert!(snapshot.reset);
+    let transcript = snapshot_events(&snapshot);
+    assert_eq!(transcript.len(), TAIL_EVENT_LIMIT);
+    let first_cursor = log.dropped + MAX_LOG_EVENTS - TAIL_EVENT_LIMIT;
+    assert_eq!(transcript.first().map(|env| env.cursor), Some(first_cursor));
+    assert_eq!(snapshot.transcript_from, Some(first_cursor));
+    assert_eq!(snapshot.transcript_floor, Some(log.dropped));
+    assert_eq!(replayed.len(), MAX_LOG_EVENTS);
+    assert_eq!(replayed.first().map(|env| env.cursor), Some(log.dropped));
 }
 
 #[test]
 fn open_permission_older_than_tail_limit_stays_inside_transcript() {
-    let mut events = vec![SessionServerEvent::PermissionRequest {
-        request_id: "p1".to_string(),
-        title: Some("Run?".to_string()),
-        detail: None,
-    }];
-    events.extend(
-        (0..TAIL_EVENT_LIMIT + 100)
-            .map(|i| note(&format!("tail-{i}")))
-            .collect::<Vec<_>>(),
-    );
-    let mut log = TranscriptLog::default();
-    log.append(events);
+    let mut events = vec![permission_request("p1")];
+    events.extend(notes("tail", TAIL_EVENT_LIMIT + 100));
+    let log = log_of(events);
     assert!(log.events.len() > TAIL_EVENT_LIMIT);
-
-    let (snapshot, replayed) = build_attach(
-        &log,
-        "auto".to_string(),
-        true,
-        None,
-        SessionChrome::default(),
-    );
+    let (snapshot, replayed) = attach(&log, None);
     assert!(snapshot.reset);
     assert!(snapshot.pending_permission.is_some());
-    let transcript = snapshot
-        .transcript
-        .expect("reset snapshot carries transcript");
+    let transcript = snapshot_events(&snapshot);
     assert_eq!(transcript, replayed);
     assert_eq!(transcript.len(), TAIL_EVENT_LIMIT + 101);
     assert_eq!(snapshot.transcript_from, Some(0));
@@ -308,27 +208,13 @@ fn open_permission_older_than_tail_limit_stays_inside_transcript() {
 #[test]
 fn reset_tail_snaps_back_to_user_message_boundary() {
     let mut events = vec![user_note("go")];
-    events.extend(
-        (0..TAIL_EVENT_LIMIT + 9)
-            .map(|i| note(&format!("agent-{i}")))
-            .collect::<Vec<_>>(),
-    );
-    let mut log = TranscriptLog::default();
-    log.append(events);
+    events.extend(notes("agent", TAIL_EVENT_LIMIT + 9));
+    let log = log_of(events);
     assert!(log.events.len() > TAIL_EVENT_LIMIT);
-
-    let (snapshot, _) = build_attach(
-        &log,
-        "auto".to_string(),
-        false,
-        None,
-        SessionChrome::default(),
-    );
-    let transcript = snapshot
-        .transcript
-        .expect("reset snapshot carries transcript");
+    let (snapshot, _) = attach(&log, None);
+    let transcript = snapshot_events(&snapshot);
     assert_eq!(transcript.len(), TAIL_EVENT_LIMIT + 10);
-    assert_eq!(transcript.first().map(|e| e.cursor), Some(0));
+    assert_eq!(transcript.first().map(|env| env.cursor), Some(0));
     assert!(matches!(
         transcript[0].payload,
         SessionServerEvent::Message { ref role, .. } if role == "user"
@@ -339,82 +225,31 @@ fn reset_tail_snaps_back_to_user_message_boundary() {
 #[test]
 fn reset_tail_falls_back_to_naive_start_when_user_message_beyond_limit() {
     let mut events = vec![user_note("go")];
-    events.extend(
-        (0..TAIL_EVENT_LIMIT * 2)
-            .map(|i| note(&format!("agent-{i}")))
-            .collect::<Vec<_>>(),
-    );
-    let mut log = TranscriptLog::default();
-    log.append(events);
-
-    let (snapshot, _) = build_attach(
-        &log,
-        "auto".to_string(),
-        false,
-        None,
-        SessionChrome::default(),
-    );
-    let transcript = snapshot
-        .transcript
-        .expect("reset snapshot carries transcript");
+    events.extend(notes("agent", TAIL_EVENT_LIMIT * 2));
+    let log = log_of(events);
+    let (snapshot, _) = attach(&log, None);
+    let transcript = snapshot_events(&snapshot);
     assert_eq!(transcript.len(), TAIL_EVENT_LIMIT);
     let first_cursor = log.dropped + log.events.len() - TAIL_EVENT_LIMIT;
-    assert_eq!(transcript.first().map(|e| e.cursor), Some(first_cursor));
+    assert_eq!(transcript.first().map(|env| env.cursor), Some(first_cursor));
     assert_eq!(snapshot.transcript_from, Some(first_cursor));
 }
 
 #[test]
-fn reset_snapshot_transcript_floor_is_log_dropped() {
-    let mut log = TranscriptLog::default();
-    log.append(
-        (0..MAX_LOG_EVENTS + 3)
-            .map(|i| note(&i.to_string()))
-            .collect(),
-    );
-    assert!(log.dropped > 0);
-
-    let (snapshot, _) = build_attach(
-        &log,
-        "auto".to_string(),
-        false,
-        Some(0),
-        SessionChrome::default(),
-    );
-    assert!(snapshot.transcript.is_some());
-    assert_eq!(snapshot.transcript_floor, Some(log.dropped));
-}
-
-#[test]
 fn read_before_returns_preceding_events_ascending() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![
-        note("a"),
-        note("b"),
-        note("c"),
-        note("d"),
-        note("e"),
-        note("f"),
-    ]);
+    let log = log_of(texts(&["a", "b", "c", "d", "e", "f"]));
     let page = read_before(&log, 6, 3);
     assert_eq!(page.events.len(), 3);
-    assert_eq!(
-        page.events.iter().map(|e| e.cursor).collect::<Vec<_>>(),
-        vec![3, 4, 5]
-    );
+    assert_eq!(cursors(&page.events), vec![3, 4, 5]);
     assert_eq!(page.from, 3);
     assert_eq!(page.floor, 0);
 }
 
 #[test]
 fn read_before_snaps_back_to_user_message() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![
-        user_note("go"),
-        note("a"),
-        note("b"),
-        note("c"),
-        note("d"),
-    ]);
+    let mut events = vec![user_note("go")];
+    events.extend(texts(&["a", "b", "c", "d"]));
+    let log = log_of(events);
     let page = read_before(&log, 5, 4);
     assert_eq!(page.from, 0);
     assert!(matches!(
@@ -431,38 +266,21 @@ fn read_before_stops_at_floor_when_events_dropped() {
     let page = read_before(&log, 10, 5);
     assert_eq!(page.floor, log.dropped);
     assert!(page.from >= page.floor);
-    assert_eq!(
-        page.events.iter().map(|e| e.cursor).collect::<Vec<_>>(),
-        vec![7, 8, 9]
-    );
+    assert_eq!(cursors(&page.events), vec![7, 8, 9]);
 }
 
 #[test]
-fn read_before_clamps_before_beyond_next_cursor() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![note("one"), note("two")]);
+fn read_before_clamps_past_end_and_returns_empty_pages_at_bounds() {
+    let log = log_of(vec![note("one"), note("two")]);
     let page = read_before(&log, 99, 3);
-    assert_eq!(
-        page.events.iter().map(|e| e.cursor).collect::<Vec<_>>(),
-        vec![0, 1]
-    );
+    assert_eq!(cursors(&page.events), vec![0, 1]);
     assert_eq!(page.from, 0);
-}
 
-#[test]
-fn read_before_at_floor_returns_empty_page_with_from_at_floor() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![note("one"), note("two")]);
     let page = read_before(&log, 0, 3);
     assert!(page.events.is_empty());
     assert_eq!(page.from, 0);
     assert_eq!(page.floor, 0);
-}
 
-#[test]
-fn read_before_zero_limit_returns_empty_page_with_from_at_end() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![note("one"), note("two")]);
     let page = read_before(&log, 2, 0);
     assert!(page.events.is_empty());
     assert_eq!(page.from, 2);
@@ -470,16 +288,11 @@ fn read_before_zero_limit_returns_empty_page_with_from_at_end() {
 
 #[test]
 fn walking_back_with_from_reproduces_full_retained_log() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![
-        user_note("go"),
-        note("a"),
-        user_note("again"),
-        note("b"),
-        note("c"),
-        user_note("third"),
-        note("d"),
-    ]);
+    let mut events = vec![user_note("go"), note("a"), user_note("again")];
+    events.extend(texts(&["b", "c"]));
+    events.push(user_note("third"));
+    events.push(note("d"));
+    let log = log_of(events);
     let next = log.absolute_next_cursor();
     let mut before = next;
     let mut pages: Vec<Vec<usize>> = Vec::new();
@@ -487,62 +300,36 @@ fn walking_back_with_from_reproduces_full_retained_log() {
         let page = read_before(&log, before, 2);
         assert!(!page.events.is_empty(), "walk must terminate at floor");
         assert!(page.from <= before);
-        pages.push(page.events.iter().map(|e| e.cursor).collect());
+        pages.push(cursors(&page.events));
         if page.from == page.floor {
             break;
         }
         before = page.from;
     }
-    let mut collected: Vec<usize> = Vec::new();
-    for cursors in pages.into_iter().rev() {
-        collected.extend(cursors);
-    }
+    let collected: Vec<usize> = pages.into_iter().rev().flatten().collect();
     assert_eq!(collected, (0..next).collect::<Vec<_>>());
 }
 
 #[test]
 fn read_before_empty_page_past_filtered_permissions_still_walks_to_floor() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![
-        user_note("go"),
-        note("a"),
-        note("b"),
-        SessionServerEvent::PermissionRequest {
-            request_id: "p1".to_string(),
-            title: Some("Run?".to_string()),
-            detail: None,
-        },
-        SessionServerEvent::PermissionRequest {
-            request_id: "p2".to_string(),
-            title: Some("Run again?".to_string()),
-            detail: None,
-        },
-        SessionServerEvent::PermissionResolved {
-            request_id: "p1".to_string(),
-            approved: true,
-        },
-        SessionServerEvent::PermissionResolved {
-            request_id: "p2".to_string(),
-            approved: false,
-        },
-    ]);
+    let mut events = vec![user_note("go")];
+    events.extend(texts(&["a", "b"]));
+    events.push(permission_request("p1"));
+    events.push(permission_request("p2"));
+    events.push(permission_resolved("p1", true));
+    events.push(permission_resolved("p2", false));
+    let log = log_of(events);
     let before = 5;
     let page = read_before(&log, before, 2);
     assert!(page.events.is_empty());
     assert_eq!(page.floor, log.dropped);
-    assert!(
-        page.from < before,
-        "empty page must make progress; got from == end"
-    );
+    assert!(page.from < before, "empty page must make progress");
 
     let mut cursor = page.from;
     let mut steps = 0;
     while cursor > log.dropped {
         let next_page = read_before(&log, cursor, 2);
-        assert!(
-            next_page.from < cursor,
-            "every non-floor page must lower the cursor"
-        );
+        assert!(next_page.from < cursor, "every page must lower the cursor");
         cursor = next_page.from;
         steps += 1;
         assert!(steps <= 8, "walk must terminate at the floor");
@@ -550,98 +337,29 @@ fn read_before_empty_page_past_filtered_permissions_still_walks_to_floor() {
     assert_eq!(cursor, log.dropped);
 }
 
-fn reset_snapshot(next: usize) -> SessionSnapshot {
-    SessionSnapshot::new(
-        next,
-        "auto".to_string(),
-        false,
-        true,
-        None,
-        None,
-        SessionChrome::default(),
-    )
-}
-
 #[test]
-fn attach_inline_tail_long_log_carries_only_tail_with_from_and_floor() {
-    let mut log = TranscriptLog::default();
-    log.append(
-        (0..MAX_LOG_EVENTS + 3)
-            .map(|i| note(&i.to_string()))
-            .collect(),
-    );
+fn attach_inline_tail_widens_tail_only_for_snapshot_pending_ids() {
+    let mut events = vec![permission_request("p1")];
+    events.extend(notes("tail", TAIL_EVENT_LIMIT + 50));
+    let log = log_of(events);
     let (replayed, next) = log.read_from_enveloped(log.dropped);
-    let snapshot = attach_inline_tail(reset_snapshot(next), &replayed, next, log.dropped);
-
-    let transcript = snapshot
-        .transcript
-        .expect("attached snapshot carries transcript");
-    assert_eq!(transcript.len(), TAIL_EVENT_LIMIT);
-    let first_cursor = log.dropped + MAX_LOG_EVENTS - TAIL_EVENT_LIMIT;
-    assert_eq!(transcript.first().map(|e| e.cursor), Some(first_cursor));
-    assert_eq!(snapshot.transcript_from, Some(first_cursor));
-    assert_eq!(snapshot.transcript_floor, Some(log.dropped));
-}
-
-#[test]
-fn attach_inline_tail_open_permission_older_than_limit_stays_inside() {
-    let mut events = vec![SessionServerEvent::PermissionRequest {
-        request_id: "p1".to_string(),
-        title: Some("Run?".to_string()),
-        detail: None,
-    }];
-    events.extend(
-        (0..TAIL_EVENT_LIMIT + 50)
-            .map(|i| note(&format!("tail-{i}")))
-            .collect::<Vec<_>>(),
-    );
-    let mut log = TranscriptLog::default();
-    log.append(events);
-
-    let (replayed, next) = log.read_from_enveloped(log.dropped);
-    let mut snapshot = reset_snapshot(next);
-    snapshot.pending_permission = Some(PendingPermission {
-        request_id: "p1".to_string(),
-        title: None,
-        detail: None,
-    });
-    let snapshot = attach_inline_tail(snapshot, &replayed, next, log.dropped);
-
-    let transcript = snapshot
-        .transcript
-        .expect("attached snapshot carries transcript");
-    assert_eq!(transcript.len(), TAIL_EVENT_LIMIT + 51);
-    assert_eq!(snapshot.transcript_from, Some(0));
-}
-
-#[test]
-fn attach_inline_tail_uses_snapshot_pending_ids_not_log() {
-    let mut events = vec![SessionServerEvent::PermissionRequest {
-        request_id: "p1".to_string(),
-        title: Some("Run?".to_string()),
-        detail: None,
-    }];
-    events.extend(
-        (0..TAIL_EVENT_LIMIT + 50)
-            .map(|i| note(&format!("tail-{i}")))
-            .collect::<Vec<_>>(),
-    );
-    let mut log = TranscriptLog::default();
-    log.append(events);
-
-    let (replayed, next) = log.read_from_enveloped(log.dropped);
-    let mut snapshot = reset_snapshot(next);
-    snapshot.pending_permission = Some(PendingPermission {
-        request_id: "p2".to_string(),
-        title: None,
-        detail: None,
-    });
-    let snapshot = attach_inline_tail(snapshot, &replayed, next, log.dropped);
-
-    let transcript = snapshot
-        .transcript
-        .expect("attached snapshot carries transcript");
-    assert_eq!(transcript.len(), TAIL_EVENT_LIMIT);
+    let cases = [
+        ("p1", TAIL_EVENT_LIMIT + 51, 0),
+        ("p2", TAIL_EVENT_LIMIT, next - TAIL_EVENT_LIMIT),
+    ];
+    for (request_id, expected_len, expected_from) in cases {
+        let mut snapshot = reset_snapshot(next);
+        snapshot.pending_permission = Some(PendingPermission {
+            request_id: request_id.to_string(),
+            title: None,
+            detail: None,
+        });
+        let snapshot = attach_inline_tail(snapshot, &replayed, next, log.dropped);
+        let len = snapshot_events(&snapshot).len();
+        assert_eq!(len, expected_len, "pending {request_id}");
+        let from = snapshot.transcript_from;
+        assert_eq!(from, Some(expected_from), "{request_id}");
+    }
 }
 
 #[test]
@@ -675,6 +393,18 @@ fn resource_block(uri: &str) -> OutputContentBlockWire {
     }
 }
 
+fn message_parts(env: &SessionEventEnvelope) -> (&str, &[OutputContentBlockWire], &str) {
+    match &env.payload {
+        SessionServerEvent::Message {
+            text,
+            content_blocks,
+            item_id,
+            ..
+        } => (text.as_str(), content_blocks.as_slice(), item_id.as_str()),
+        other => panic!("expected Message payload, got {other:?}"),
+    }
+}
+
 fn tool_call(call_id: &str) -> SessionServerEvent {
     SessionServerEvent::ToolCall {
         call_id: call_id.to_string(),
@@ -688,39 +418,20 @@ fn tool_call(call_id: &str) -> SessionServerEvent {
 
 #[test]
 fn attach_compacts_streamed_message_versions_issue_1352() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![
+    let log = log_of(vec![
         user_note("go"),
         stream_msg("he", "i1", Vec::new()),
         stream_msg("hel", "i1", vec![resource_block("a")]),
         stream_msg("hello", "i1", vec![resource_block("b")]),
     ]);
-    let (snapshot, _) = build_attach(
-        &log,
-        "auto".to_string(),
-        false,
-        None,
-        SessionChrome::default(),
-    );
-    let transcript = snapshot
-        .transcript
-        .expect("reset snapshot carries transcript");
+    let (snapshot, _) = attach(&log, None);
+    let transcript = snapshot_events(&snapshot);
     assert_eq!(transcript.len(), 2);
-    assert_eq!(transcript[0].cursor, 0);
-    assert_eq!(transcript[1].cursor, 1);
-    match &transcript[1].payload {
-        SessionServerEvent::Message {
-            text,
-            content_blocks,
-            item_id,
-            ..
-        } => {
-            assert_eq!(text, "hello");
-            assert_eq!(*content_blocks, vec![resource_block("b")]);
-            assert_eq!(item_id, "i1");
-        }
-        other => panic!("expected Message payload, got {other:?}"),
-    }
+    assert_eq!(cursors(&transcript), vec![0, 1]);
+    let (text, blocks, item_id) = message_parts(&transcript[1]);
+    assert_eq!(text, "hello");
+    assert_eq!(blocks.to_vec(), vec![resource_block("b")]);
+    assert_eq!(item_id, "i1");
     assert_eq!(snapshot.cursor, 4);
     assert_eq!(snapshot.transcript_from, Some(0));
     assert_eq!(snapshot.transcript_floor, Some(0));
@@ -728,71 +439,38 @@ fn attach_compacts_streamed_message_versions_issue_1352() {
 
 #[test]
 fn attach_compaction_keeps_first_seen_item_order() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![
+    let log = log_of(vec![
         stream_msg("t1", "i1", Vec::new()),
         stream_msg("a1", "i2", Vec::new()),
         stream_msg("t2", "i1", vec![resource_block("x")]),
         stream_msg("a2", "i2", vec![resource_block("y")]),
     ]);
-    let (snapshot, _) = build_attach(
-        &log,
-        "auto".to_string(),
-        false,
-        None,
-        SessionChrome::default(),
-    );
-    let transcript = snapshot
-        .transcript
-        .expect("reset snapshot carries transcript");
+    let (snapshot, _) = attach(&log, None);
+    let transcript = snapshot_events(&snapshot);
     assert_eq!(transcript.len(), 2);
-    assert_eq!(transcript[0].cursor, 0);
-    assert_eq!(transcript[1].cursor, 1);
-    let texts: Vec<&str> = transcript
-        .iter()
-        .map(|env| match &env.payload {
-            SessionServerEvent::Message {
-                text,
-                item_id,
-                content_blocks,
-                ..
-            } => {
-                if item_id == "i1" {
-                    assert_eq!(content_blocks, &[resource_block("x")]);
-                } else {
-                    assert_eq!(item_id.as_str(), "i2");
-                    assert_eq!(content_blocks, &[resource_block("y")]);
-                }
-                text.as_str()
-            }
-            other => panic!("expected Message payload, got {other:?}"),
-        })
-        .collect();
-    assert_eq!(texts, vec!["t2", "a2"]);
+    assert_eq!(cursors(&transcript), vec![0, 1]);
+    let folded: Vec<&str> = transcript.iter().map(|env| message_parts(env).0).collect();
+    assert_eq!(folded, vec!["t2", "a2"]);
+    let expected = [("i1", resource_block("x")), ("i2", resource_block("y"))];
+    for (env, (expected_id, expected_block)) in transcript.iter().zip(expected) {
+        let (_, blocks, item_id) = message_parts(env);
+        assert_eq!(item_id, expected_id);
+        assert_eq!(blocks.to_vec(), vec![expected_block]);
+    }
 }
 
 #[test]
 fn attach_compaction_leaves_tool_calls_and_empty_item_ids_alone() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![
+    let log = log_of(vec![
         stream_msg("same", "", Vec::new()),
         stream_msg("same", "", Vec::new()),
         tool_call("c1"),
         tool_call("c1"),
     ]);
-    let (snapshot, _) = build_attach(
-        &log,
-        "auto".to_string(),
-        false,
-        None,
-        SessionChrome::default(),
-    );
-    let transcript = snapshot
-        .transcript
-        .expect("reset snapshot carries transcript");
+    let (snapshot, _) = attach(&log, None);
+    let transcript = snapshot_events(&snapshot);
     assert_eq!(transcript.len(), 4);
-    let cursors: Vec<usize> = transcript.iter().map(|env| env.cursor).collect();
-    assert_eq!(cursors, vec![0, 1, 2, 3]);
+    assert_eq!(cursors(&transcript), vec![0, 1, 2, 3]);
     for (idx, env) in transcript.iter().enumerate() {
         match &env.payload {
             SessionServerEvent::Message { text, item_id, .. } => {
@@ -810,8 +488,7 @@ fn attach_compaction_leaves_tool_calls_and_empty_item_ids_alone() {
 
 #[test]
 fn read_before_compacts_streamed_versions_and_keeps_from() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![
+    let log = log_of(vec![
         user_note("go"),
         stream_msg("he", "i1", Vec::new()),
         stream_msg("hello", "i1", vec![resource_block("z")]),
@@ -820,43 +497,18 @@ fn read_before_compacts_streamed_versions_and_keeps_from() {
     assert_eq!(page.from, 0);
     assert_eq!(page.floor, 0);
     assert_eq!(page.events.len(), 2);
-    let cursors: Vec<usize> = page.events.iter().map(|env| env.cursor).collect();
-    assert_eq!(cursors, vec![0, 1]);
-    match &page.events[1].payload {
-        SessionServerEvent::Message {
-            text,
-            content_blocks,
-            item_id,
-            ..
-        } => {
-            assert_eq!(text, "hello");
-            assert_eq!(*content_blocks, vec![resource_block("z")]);
-            assert_eq!(item_id, "i1");
-        }
-        other => panic!("expected Message payload, got {other:?}"),
-    }
-}
-
-fn permission_request(request_id: &str) -> SessionServerEvent {
-    SessionServerEvent::PermissionRequest {
-        request_id: request_id.to_string(),
-        title: Some("Run?".to_string()),
-        detail: None,
-    }
+    assert_eq!(cursors(&page.events), vec![0, 1]);
+    let (text, blocks, item_id) = message_parts(&page.events[1]);
+    assert_eq!(text, "hello");
+    assert_eq!(blocks.to_vec(), vec![resource_block("z")]);
+    assert_eq!(item_id, "i1");
 }
 
 #[test]
 fn pending_permission_ignores_request_resolved_earlier_in_the_log() {
-    let mut log = TranscriptLog::default();
-    log.append(vec![
-        SessionServerEvent::PermissionResolved {
-            request_id: "perm-1".to_string(),
-            approved: true,
-        },
-        permission_request("perm-1"),
-    ]);
+    let mut log = log_of(vec![permission_resolved("perm-1", true)]);
+    log.append(vec![permission_request("perm-1")]);
     assert!(pending_permission(&log).is_none());
-
     log.append(vec![permission_request("perm-2")]);
     assert_eq!(
         pending_permission(&log).map(|pending| pending.request_id),

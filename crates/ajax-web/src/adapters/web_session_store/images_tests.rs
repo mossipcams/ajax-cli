@@ -8,7 +8,7 @@ use base64::Engine;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn scratch_dir(label: &str) -> PathBuf {
+fn scratch(label: &str) -> PathBuf {
     let dir = PathBuf::from("target").join(format!(
         "ajax-web-images-tests-{label}-{}-{}",
         std::process::id(),
@@ -22,16 +22,15 @@ fn scratch_dir(label: &str) -> PathBuf {
 }
 
 #[test]
-fn png_inline_image_is_stored_with_uri_path() {
-    let dir = scratch_dir("png-offload");
+fn inline_image_store_writes_png_bytes_and_returns_valid_file_name() {
+    let dir = scratch("png-offload");
     let handle = "repo/task";
     let bytes = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
     let file_name = try_store_inline_image(&dir, handle, "image/png", &b64).unwrap();
     assert!(is_valid_image_file_name(&file_name));
-    let uri = image_uri_for(handle, &file_name);
     assert_eq!(
-        uri,
+        image_uri_for(handle, &file_name),
         format!("/api/tasks/{handle}/session/images/{file_name}")
     );
     let file_path = dir
@@ -43,24 +42,19 @@ fn png_inline_image_is_stored_with_uri_path() {
 }
 
 #[test]
-fn svg_mime_is_not_stored() {
-    let dir = scratch_dir("svg-inline");
+fn inline_image_store_rejects_svg_and_invalid_base64_payloads() {
+    let dir = scratch("reject-inline");
     let handle = "web/task";
-    let b64 = base64::engine::general_purpose::STANDARD.encode(b"<svg/>");
-    assert!(try_store_inline_image(&dir, handle, "image/svg+xml", &b64).is_none());
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn invalid_base64_is_not_stored() {
-    let dir = scratch_dir("bad-b64");
-    let handle = "web/task";
+    let b64_svg = base64::engine::general_purpose::STANDARD.encode(b"<svg/>");
+    assert!(try_store_inline_image(&dir, handle, "image/svg+xml", &b64_svg).is_none());
     assert!(try_store_inline_image(&dir, handle, "image/png", "not!!!valid-base64").is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
-fn file_name_validator_rejects_invalid_names() {
+fn image_file_name_validator_and_image_file_path_resolve_names() {
+    let dir = scratch("reject-inline");
+    let handle = "web/task";
     assert!(!is_valid_image_file_name("../x.png"));
     assert!(!is_valid_image_file_name(
         "ABCDEF0123456789ABCDEF0123456789.png"
@@ -72,12 +66,6 @@ fn file_name_validator_rejects_invalid_names() {
     assert!(is_valid_image_file_name(
         "0123456789abcdef0123456789abcdef.png"
     ));
-}
-
-#[test]
-fn image_file_path_and_content_type_require_valid_names() {
-    let dir = scratch_dir("validator");
-    let handle = "web/task";
     assert!(image_file_path(&dir, handle, "../x.png").is_none());
     assert!(image_content_type("../x.png").is_none());
     let valid = "0123456789abcdef0123456789abcdef.jpg";
@@ -93,15 +81,14 @@ fn image_file_path_and_content_type_require_valid_names() {
 }
 
 #[test]
-fn delete_session_removes_images_directory() {
-    let dir = scratch_dir("delete-images");
+fn delete_session_removes_session_images_dir() {
+    let dir = scratch("delete-images");
     let handle = "web/fix-login";
     let images = dir
         .join(WEB_SESSION_DIR)
         .join(format!("{}.images", encode_handle(handle)));
     std::fs::create_dir_all(&images).unwrap();
     std::fs::write(images.join("0123456789abcdef0123456789abcdef.png"), b"png").unwrap();
-    assert!(images.is_dir());
     let store = SqliteRegistryStore::new(dir.join("ajax.db"));
     assert!(delete_session(&store, &dir, handle));
     assert!(!images.exists());
@@ -109,8 +96,8 @@ fn delete_session_removes_images_directory() {
 }
 
 #[test]
-fn delete_images_dir_reports_success_only_when_present() {
-    let dir = scratch_dir("delete-images-dir");
+fn delete_images_dir_reports_missing_dir_and_removes_existing_dir() {
+    let dir = scratch("delete-images");
     let handle = "web/a";
     assert!(!delete_images_dir(&dir, handle));
     let images = dir
