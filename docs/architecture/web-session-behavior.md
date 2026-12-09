@@ -175,6 +175,13 @@ model, Cursor runs `CURSOR_DEFAULT_MODEL` and every other harness (Codex's ACP a
   the transcript keeps only a `/api/tasks/<handle>/session/images/<file>` uri;
   other image types stay inline. Files are deleted with the session. Images of
   events pruned past `MAX_LOG_EVENTS` remain until the session is deleted.
+  Native harnesses (Claude SDK, Cursor SDK, Pi RPC) have no ACP `initialize` handshake;
+  Ajax advertises `{ image, embeddedContext }` for them itself and converts embedded
+  resources host-side: text resources and blobs that decode to UTF-8 are inlined into the
+  prompt text as `<file uri="...">…</file>`, `application/pdf` blobs are sent as native
+  `document` blocks on the Claude SDK harness only, and any other binary is rejected with
+  `This agent cannot read <mime> attachments`. ACP harnesses are unchanged: their
+  capabilities come from the handshake and blocks pass through.
 - Non-text **output** from ACP `session/update` (agent/user/thought chunks and tool-call
   content) maps `image`, `resource_link`, and embedded `resource` blocks into wire
   `message.contentBlocks` and extended `tool_call.content` (text chunks and diffs

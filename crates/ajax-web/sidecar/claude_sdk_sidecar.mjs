@@ -420,7 +420,7 @@ function handlePrompt(cmd) {
   }
   for (const image of cmd.images ?? []) {
     content.push({
-      type: "image",
+      type: image.mimeType === "application/pdf" ? "document" : "image",
       source: { type: "base64", media_type: image.mimeType, data: image.data },
     });
   }

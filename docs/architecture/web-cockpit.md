@@ -506,7 +506,10 @@ cap (with headroom for typed text and up to eight image blocks) before send. If
 compression cannot fit the frame, the composer keeps the attachment and surfaces a
 specific error (not the generic “shorten the message” prompt). The host
 revalidates frame size, base64, image MIME/format, block count, and advertised
-capabilities before mapping to ACP. Queued attachment bytes stay in memory only
+capabilities before mapping to ACP. Native harnesses (Claude SDK, Cursor SDK, Pi)
+also advertise `embeddedContext`; the host converts embedded resources host-side,
+inlining text files into the prompt text, sending PDFs as native `document` blocks on
+Claude only, and rejecting any other binary. Queued attachment bytes stay in memory only
 and are not written to `localStorage`. The host forwards a full ACP
 `ContentBlock` array and keeps JSONL to text plus attachment names only.
 
