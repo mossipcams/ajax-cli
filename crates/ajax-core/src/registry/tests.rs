@@ -1,184 +1,174 @@
-use std::time::SystemTime;
-
 use super::{InMemoryRegistry, Registry, RegistryError, RegistryEventKind, RegistrySnapshotError};
+use crate::models::projection::task_fixture;
 use crate::models::{
-    AgentClient, AnnotationKind, GitStatus, LifecycleStatus, LiveObservation, RuntimeHealth,
-    SideFlag, StepReceipt, Task, TaskId, TaskOperationKind, TaskWindowStatus, TmuxStatus,
+    AnnotationKind, GitStatus, LifecycleStatus, LiveObservation, RuntimeHealth, SideFlag,
+    StepReceipt, TaskId, TaskOperationKind, TaskWindowStatus, TmuxStatus,
 };
 
-fn task(id: &str, repo: &str, handle: &str) -> Task {
-    Task::new(
-        TaskId::new(id),
-        repo,
-        handle,
-        "Fix login",
-        format!("ajax/{handle}"),
-        "main",
-        format!("/tmp/worktrees/{repo}-{handle}"),
-        format!("ajax-{repo}-{handle}"),
-        "task",
-        AgentClient::Codex,
-    )
+#[derive(Clone, Copy)]
+enum Evidence {
+    Healthy,
+    Broken,
+}
+
+fn registry_with_status(status: LifecycleStatus) -> InMemoryRegistry {
+    let mut task = task_fixture("fix-login");
+    task.lifecycle_status = status;
+    let mut registry = InMemoryRegistry::default();
+    registry.create_task(task).unwrap();
+    registry
+}
+
+fn git_status(evidence: Evidence) -> GitStatus {
+    let broken = matches!(evidence, Evidence::Broken);
+    GitStatus {
+        worktree_exists: !broken,
+        branch_exists: !broken,
+        current_branch: (!broken).then(|| "ajax/fix-login".to_string()),
+        dirty: broken,
+        ahead: u32::from(broken),
+        behind: 0,
+        merged: false,
+        untracked_files: if broken { 2 } else { 0 },
+        unpushed_commits: u32::from(broken),
+        conflicted: broken,
+        last_commit: None,
+    }
+}
+
+fn apply_substrate(registry: &mut InMemoryRegistry, evidence: Evidence) {
+    let healthy = matches!(evidence, Evidence::Healthy);
+    let id = TaskId::new("task-fix-login");
+    let tmux = Some(if healthy {
+        TmuxStatus::present("ajax-web-fix-login")
+    } else {
+        TmuxStatus {
+            exists: false,
+            session_name: "ajax-web-fix-login".to_string(),
+        }
+    });
+    let window = Some(if healthy {
+        TaskWindowStatus::present("task", "/tmp/web")
+    } else {
+        TaskWindowStatus {
+            exists: false,
+            window_name: "task".to_string(),
+            current_path: "/tmp/web".into(),
+            points_at_expected_path: false,
+        }
+    });
+    registry
+        .update_git_status(&id, git_status(evidence))
+        .unwrap();
+    registry.update_tmux_status(&id, tmux).unwrap();
+    registry.update_task_window_status(&id, window).unwrap();
 }
 
 #[test]
 fn creates_and_lists_tasks_in_stable_order() {
     let mut registry = InMemoryRegistry::default();
-
-    registry
-        .create_task(task("task-2", "web", "b-task"))
-        .unwrap();
-    registry
-        .create_task(task("task-1", "web", "a-task"))
-        .unwrap();
-
+    for handle in ["b-task", "a-task"] {
+        registry.create_task(task_fixture(handle)).unwrap();
+    }
     let tasks = registry.list_tasks();
-
     assert_eq!(tasks.len(), 2);
-    assert_eq!(tasks[0].id.as_str(), "task-1");
-    assert_eq!(tasks[1].id.as_str(), "task-2");
+    assert_eq!(tasks[0].id.as_str(), "task-a-task");
+    assert_eq!(tasks[1].id.as_str(), "task-b-task");
 }
 
 #[test]
 fn rejects_duplicate_task_ids() {
-    let mut registry = InMemoryRegistry::default();
-
-    registry
-        .create_task(task("task-1", "web", "fix-login"))
-        .unwrap();
-    let error = registry
-        .create_task(task("task-1", "web", "fix-login-again"))
-        .unwrap_err();
-
-    assert_eq!(error, RegistryError::DuplicateTask(TaskId::new("task-1")));
+    let mut registry = registry_with_status(LifecycleStatus::Created);
+    let error = registry.create_task(task_fixture("fix-login")).unwrap_err();
+    assert_eq!(
+        error,
+        RegistryError::DuplicateTask(TaskId::new("task-fix-login"))
+    );
 }
 
 #[test]
 fn create_task_replaces_removed_task_tombstone() {
-    let mut registry = InMemoryRegistry::default();
-    let mut removed = task("task-1", "web", "fix-login");
-    removed.lifecycle_status = LifecycleStatus::Removed;
-    registry.create_task(removed).unwrap();
-
-    registry
-        .create_task(task("task-1", "web", "fix-login"))
-        .unwrap();
-
-    let task = registry.get_task(&TaskId::new("task-1")).unwrap();
+    let mut registry = registry_with_status(LifecycleStatus::Removed);
+    registry.create_task(task_fixture("fix-login")).unwrap();
+    let id = TaskId::new("task-fix-login");
+    let task = registry.get_task(&id).unwrap();
     assert_eq!(task.lifecycle_status, LifecycleStatus::Created);
-    assert_eq!(registry.events_for_task(&TaskId::new("task-1")).len(), 1);
+    assert_eq!(registry.events_for_task(&id).len(), 1);
 }
 
 #[test]
-fn registry_errors_have_operator_facing_display() {
-    assert_eq!(
-        RegistryError::DuplicateTask(TaskId::new("task-1")).to_string(),
-        "duplicate task: task-1"
-    );
-    assert_eq!(
-        RegistryError::TaskNotFound(TaskId::new("missing")).to_string(),
-        "task not found: missing"
-    );
+fn registry_and_snapshot_errors_have_operator_facing_display() {
+    let duplicate = RegistryError::DuplicateTask(TaskId::new("task-1"));
+    let missing = RegistryError::TaskNotFound(TaskId::new("missing"));
+    let database = RegistrySnapshotError::Database("file is not a database".to_string());
+    let schema = RegistrySnapshotError::IncompatibleSchema {
+        found: 4,
+        supported: 3,
+    };
+    let cases: [(&dyn std::fmt::Display, &str); 4] = [
+        (&duplicate, "duplicate task: task-1"),
+        (&missing, "task not found: missing"),
+        (&database, "database error: file is not a database"),
+        (&schema, "incompatible state schema: found 4, supported 3"),
+    ];
+    for (error, text) in cases {
+        assert_eq!(error.to_string(), text);
+    }
 }
 
 #[test]
-fn registry_snapshot_errors_have_operator_facing_display() {
-    assert_eq!(
-        RegistrySnapshotError::Database("file is not a database".to_string()).to_string(),
-        "database error: file is not a database"
-    );
-    assert_eq!(
-        RegistrySnapshotError::IncompatibleSchema {
-            found: 4,
-            supported: 3,
-        }
-        .to_string(),
-        "incompatible state schema: found 4, supported 3"
-    );
-}
-
-#[test]
-fn updates_task_lifecycle() {
-    let mut registry = InMemoryRegistry::default();
-    registry
-        .create_task(task("task-1", "web", "fix-login"))
-        .unwrap();
-
-    registry
-        .update_lifecycle(&TaskId::new("task-1"), LifecycleStatus::Reviewable)
-        .unwrap();
-
-    let updated = registry.get_task(&TaskId::new("task-1")).unwrap();
-    assert_eq!(updated.lifecycle_status, LifecycleStatus::Reviewable);
-}
-
-#[test]
-fn listed_tasks_carry_annotations() {
-    let mut registry = InMemoryRegistry::default();
-    registry
-        .create_task(task("task-1", "web", "fix-login"))
-        .unwrap();
-
-    registry
-        .update_lifecycle(&TaskId::new("task-1"), LifecycleStatus::Reviewable)
-        .unwrap();
-
-    let tasks = registry.list_tasks();
-
-    assert_eq!(tasks[0].annotations.len(), 1);
-    assert_eq!(tasks[0].annotations[0].kind, AnnotationKind::Reviewable);
+fn lifecycle_updates_set_status_annotations_and_events() {
+    let target = LifecycleStatus::Reviewable;
+    let annotation = Some(AnnotationKind::Reviewable);
+    let reviewable = (target, annotation, "lifecycle changed to Reviewable");
+    let active = (LifecycleStatus::Active, None, "lifecycle changed to Active");
+    for (target, annotation, message) in [reviewable, active] {
+        let mut registry = registry_with_status(LifecycleStatus::Created);
+        let id = TaskId::new("task-fix-login");
+        registry.update_lifecycle(&id, target).unwrap();
+        let updated = registry.get_task(&id).unwrap();
+        assert_eq!(updated.lifecycle_status, target);
+        let listed = registry.list_tasks();
+        let annotations = &listed[0].annotations;
+        assert_eq!(annotations.first().map(|entry| entry.kind), annotation);
+        assert_eq!(annotations.len(), usize::from(annotation.is_some()));
+        let events = registry.events_for_task(&id);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].kind, RegistryEventKind::LifecycleChanged);
+        assert_eq!(events[1].message, message);
+    }
 }
 
 #[test]
 fn lifecycle_updates_clear_stale_attention() {
-    let mut registry = InMemoryRegistry::default();
-    let mut task = task("task-1", "web", "fix-login");
+    let mut registry = registry_with_status(LifecycleStatus::Created);
+    let id = TaskId::new("task-fix-login");
+    let task = registry.get_task_mut(&id).unwrap();
     task.add_side_flag(SideFlag::Stale);
-    registry.create_task(task).unwrap();
-
-    registry
-        .update_lifecycle(&TaskId::new("task-1"), LifecycleStatus::Active)
-        .unwrap();
-
-    let updated = registry.get_task(&TaskId::new("task-1")).unwrap();
+    let applied = registry.update_lifecycle(&id, LifecycleStatus::Active);
+    applied.unwrap();
+    let updated = registry.get_task(&id).unwrap();
     assert!(!updated.has_side_flag(SideFlag::Stale));
 }
 
 #[test]
 fn invalid_lifecycle_update_is_rejected_without_mutating_task() {
-    let mut registry = InMemoryRegistry::default();
-    let mut task = task("task-1", "web", "fix-login");
-    task.lifecycle_status = LifecycleStatus::Merged;
-    registry.create_task(task).unwrap();
-
-    let result = registry.update_lifecycle(&TaskId::new("task-1"), LifecycleStatus::Active);
-
+    let mut registry = registry_with_status(LifecycleStatus::Merged);
+    let id = TaskId::new("task-fix-login");
+    let result = registry.update_lifecycle(&id, LifecycleStatus::Active);
     assert!(result.is_err());
-    assert_eq!(
-        registry
-            .get_task(&TaskId::new("task-1"))
-            .unwrap()
-            .lifecycle_status,
-        LifecycleStatus::Merged
-    );
+    let updated = registry.get_task(&id).unwrap();
+    assert_eq!(updated.lifecycle_status, LifecycleStatus::Merged);
 }
 
 #[test]
 fn records_event_history_for_task_changes() {
-    let mut registry = InMemoryRegistry::default();
-    registry
-        .create_task(task("task-1", "web", "fix-login"))
-        .unwrap();
-    registry
-        .record_event(
-            TaskId::new("task-1"),
-            RegistryEventKind::UserNote,
-            "ready for review",
-        )
-        .unwrap();
-
-    let events = registry.events_for_task(&TaskId::new("task-1"));
-
+    let mut registry = registry_with_status(LifecycleStatus::Created);
+    let id = TaskId::new("task-fix-login");
+    let recorded =
+        registry.record_event(id.clone(), RegistryEventKind::UserNote, "ready for review");
+    recorded.unwrap();
+    let events = registry.events_for_task(&id);
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].kind, RegistryEventKind::TaskCreated);
     assert_eq!(events[1].kind, RegistryEventKind::UserNote);
@@ -187,82 +177,27 @@ fn records_event_history_for_task_changes() {
 
 #[test]
 fn records_step_receipts_idempotently_by_logical_identity() {
-    let mut registry = InMemoryRegistry::default();
-    registry
-        .create_task(task("task-1", "web", "fix-login"))
-        .unwrap();
+    let mut registry = registry_with_status(LifecycleStatus::Created);
+    let id = TaskId::new("task-fix-login");
     let receipt = StepReceipt::succeeded(
-        TaskId::new("task-1"),
+        id.clone(),
         TaskOperationKind::Start,
         "worktree_created",
-        "/tmp/worktrees/web-fix-login",
+        "/tmp/worktrees/fix-login",
         r#"{"attempt":1}"#,
     );
-
     registry.record_step_receipt(receipt.clone()).unwrap();
     registry.record_step_receipt(receipt).unwrap();
-
-    let receipts = registry.step_receipts_for_task(&TaskId::new("task-1"));
+    let receipts = registry.step_receipts_for_task(&id);
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0].step_key, "worktree_created");
 }
 
 #[test]
-fn lifecycle_updates_record_central_registry_events() {
-    let mut registry = InMemoryRegistry::default();
-    registry
-        .create_task(task("task-1", "web", "fix-login"))
-        .unwrap();
-
-    registry
-        .update_lifecycle(&TaskId::new("task-1"), LifecycleStatus::Active)
-        .unwrap();
-
-    let events = registry.events_for_task(&TaskId::new("task-1"));
-    assert_eq!(events.len(), 2);
-    assert_eq!(events[1].kind, RegistryEventKind::LifecycleChanged);
-    assert_eq!(events[1].message, "lifecycle changed to Active");
-}
-
-#[test]
 fn substrate_evidence_updates_record_central_registry_events() {
-    let mut registry = InMemoryRegistry::default();
-    registry
-        .create_task(task("task-1", "web", "fix-login"))
-        .unwrap();
-
-    registry
-        .update_git_status(
-            &TaskId::new("task-1"),
-            GitStatus {
-                worktree_exists: true,
-                branch_exists: true,
-                current_branch: Some("ajax/fix-login".to_string()),
-                dirty: false,
-                ahead: 0,
-                behind: 0,
-                merged: false,
-                untracked_files: 0,
-                unpushed_commits: 0,
-                conflicted: false,
-                last_commit: None,
-            },
-        )
-        .unwrap();
-    registry
-        .update_tmux_status(
-            &TaskId::new("task-1"),
-            Some(TmuxStatus::present("ajax-web-fix-login")),
-        )
-        .unwrap();
-    registry
-        .update_task_window_status(
-            &TaskId::new("task-1"),
-            Some(TaskWindowStatus::present("task", "/tmp/web")),
-        )
-        .unwrap();
-
-    let events = registry.events_for_task(&TaskId::new("task-1"));
+    let mut registry = registry_with_status(LifecycleStatus::Created);
+    apply_substrate(&mut registry, Evidence::Healthy);
+    let events = registry.events_for_task(&TaskId::new("task-fix-login"));
     assert_eq!(events.len(), 4);
     assert_eq!(events[1].kind, RegistryEventKind::SubstrateChanged);
     assert_eq!(events[1].message, "git evidence changed");
@@ -272,52 +207,9 @@ fn substrate_evidence_updates_record_central_registry_events() {
 
 #[test]
 fn substrate_evidence_updates_maintain_side_flags() {
-    let mut registry = InMemoryRegistry::default();
-    registry
-        .create_task(task("task-1", "web", "fix-login"))
-        .unwrap();
-
-    registry
-        .update_git_status(
-            &TaskId::new("task-1"),
-            GitStatus {
-                worktree_exists: false,
-                branch_exists: false,
-                current_branch: None,
-                dirty: true,
-                ahead: 1,
-                behind: 0,
-                merged: false,
-                untracked_files: 2,
-                unpushed_commits: 1,
-                conflicted: true,
-                last_commit: None,
-            },
-        )
-        .unwrap();
-    registry
-        .update_tmux_status(
-            &TaskId::new("task-1"),
-            Some(TmuxStatus {
-                exists: false,
-                session_name: "ajax-web-fix-login".to_string(),
-            }),
-        )
-        .unwrap();
-    registry
-        .update_task_window_status(
-            &TaskId::new("task-1"),
-            Some(TaskWindowStatus {
-                exists: false,
-                window_name: "task".to_string(),
-                current_path: "/tmp/web".into(),
-                points_at_expected_path: false,
-            }),
-        )
-        .unwrap();
-
-    let task = registry.get_task(&TaskId::new("task-1")).unwrap();
-    for flag in [
+    let mut registry = registry_with_status(LifecycleStatus::Created);
+    let id = TaskId::new("task-fix-login");
+    let flags = [
         SideFlag::WorktreeMissing,
         SideFlag::BranchMissing,
         SideFlag::Dirty,
@@ -325,108 +217,43 @@ fn substrate_evidence_updates_maintain_side_flags() {
         SideFlag::Unpushed,
         SideFlag::TmuxMissing,
         SideFlag::TaskWindowMissing,
-    ] {
+    ];
+    apply_substrate(&mut registry, Evidence::Broken);
+    let task = registry.get_task(&id).unwrap();
+    for flag in flags {
         assert!(task.has_side_flag(flag), "missing side flag: {flag:?}");
     }
-
-    registry
-        .update_git_status(
-            &TaskId::new("task-1"),
-            GitStatus {
-                worktree_exists: true,
-                branch_exists: true,
-                current_branch: Some("ajax/fix-login".to_string()),
-                dirty: false,
-                ahead: 0,
-                behind: 0,
-                merged: false,
-                untracked_files: 0,
-                unpushed_commits: 0,
-                conflicted: false,
-                last_commit: None,
-            },
-        )
-        .unwrap();
-    registry
-        .update_tmux_status(
-            &TaskId::new("task-1"),
-            Some(TmuxStatus::present("ajax-web-fix-login")),
-        )
-        .unwrap();
-    registry
-        .update_task_window_status(
-            &TaskId::new("task-1"),
-            Some(TaskWindowStatus::present("task", "/tmp/web")),
-        )
-        .unwrap();
-
-    let task = registry.get_task(&TaskId::new("task-1")).unwrap();
-    for flag in [
-        SideFlag::WorktreeMissing,
-        SideFlag::BranchMissing,
-        SideFlag::Dirty,
-        SideFlag::Conflicted,
-        SideFlag::Unpushed,
-        SideFlag::TmuxMissing,
-        SideFlag::TaskWindowMissing,
-    ] {
+    apply_substrate(&mut registry, Evidence::Healthy);
+    let task = registry.get_task(&id).unwrap();
+    for flag in flags {
         assert!(!task.has_side_flag(flag), "unexpected side flag: {flag:?}");
     }
 }
 
 #[test]
 fn registry_creation_refreshes_runtime_projection_from_hydrated_evidence() {
-    let mut registry = InMemoryRegistry::default();
-    let mut task = task("task-1", "web", "fix-login");
-    task.git_status = Some(GitStatus {
-        worktree_exists: true,
-        branch_exists: true,
-        current_branch: Some("ajax/fix-login".to_string()),
-        dirty: false,
-        ahead: 0,
-        behind: 0,
-        merged: false,
-        untracked_files: 0,
-        unpushed_commits: 0,
-        conflicted: false,
-        last_commit: None,
-    });
+    let mut task = task_fixture("fix-login");
+    task.git_status = Some(git_status(Evidence::Healthy));
     task.tmux_status = Some(TmuxStatus::present("ajax-web-fix-login"));
     task.task_window_status = Some(TaskWindowStatus::present("task", "/tmp/web"));
-
+    let mut registry = InMemoryRegistry::default();
     registry.create_task(task).unwrap();
-
-    assert_eq!(
-        registry
-            .get_task(&TaskId::new("task-1"))
-            .unwrap()
-            .runtime_projection
-            .health,
-        RuntimeHealth::Healthy
-    );
+    let created = registry.get_task(&TaskId::new("task-fix-login")).unwrap();
+    assert_eq!(created.runtime_projection.health, RuntimeHealth::Healthy);
 }
 
 #[test]
 fn live_observation_updates_runtime_without_lifecycle_event() {
-    let mut registry = InMemoryRegistry::default();
-    let mut task = task("task-1", "web", "fix-login");
-    task.lifecycle_status = LifecycleStatus::Active;
-    registry.create_task(task).unwrap();
-
-    registry
-        .apply_live_observation(
-            &TaskId::new("task-1"),
-            LiveObservation::new(crate::live::LiveStatusKind::WaitingForInput, "waiting"),
-        )
-        .unwrap();
-
-    let task = registry.get_task(&TaskId::new("task-1")).unwrap();
+    let mut registry = registry_with_status(LifecycleStatus::Active);
+    let id = TaskId::new("task-fix-login");
+    let kind = crate::live::LiveStatusKind::WaitingForInput;
+    let observation = LiveObservation::new(kind, "waiting");
+    registry.apply_live_observation(&id, observation).unwrap();
+    let task = registry.get_task(&id).unwrap();
     assert_eq!(task.lifecycle_status, LifecycleStatus::Active);
-    assert_eq!(
-        task.live_status.as_ref().map(|status| status.kind),
-        Some(crate::live::LiveStatusKind::WaitingForInput)
-    );
-    let events = registry.events_for_task(&TaskId::new("task-1"));
+    let live = task.live_status.as_ref().map(|status| status.kind);
+    assert_eq!(live, Some(kind));
+    let events = registry.events_for_task(&id);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].kind, RegistryEventKind::TaskCreated);
 }
@@ -434,38 +261,28 @@ fn live_observation_updates_runtime_without_lifecycle_event() {
 #[test]
 fn missing_task_updates_return_explicit_error() {
     let mut registry = InMemoryRegistry::default();
-
+    let missing = TaskId::new("missing");
     let error = registry
-        .update_lifecycle(&TaskId::new("missing"), LifecycleStatus::Removed)
+        .update_lifecycle(&missing, LifecycleStatus::Removed)
         .unwrap_err();
-
     assert_eq!(error, RegistryError::TaskNotFound(TaskId::new("missing")));
 }
 
 #[test]
 fn delete_task_removes_task_events_and_receipts() {
-    let mut registry = InMemoryRegistry::default();
-    let task_id = TaskId::new("task-1");
-    registry
-        .create_task(task("task-1", "web", "fix-login"))
-        .unwrap();
-    registry
-        .record_event(task_id.clone(), RegistryEventKind::UserNote, "ready")
-        .unwrap();
-    registry
-        .record_step_receipt(StepReceipt {
-            task_id: task_id.clone(),
-            operation: TaskOperationKind::Drop,
-            step_key: "worktree_absent".to_string(),
-            target: "/tmp/web".to_string(),
-            status: crate::models::StepReceiptStatus::Succeeded,
-            receipt_json: "{}".to_string(),
-            created_at: SystemTime::UNIX_EPOCH,
-        })
-        .unwrap();
-
+    let mut registry = registry_with_status(LifecycleStatus::Created);
+    let task_id = TaskId::new("task-fix-login");
+    let recorded = registry.record_event(task_id.clone(), RegistryEventKind::UserNote, "ready");
+    recorded.unwrap();
+    let receipt = StepReceipt::succeeded(
+        task_id.clone(),
+        TaskOperationKind::Drop,
+        "worktree_absent",
+        "/tmp/web",
+        "{}",
+    );
+    registry.record_step_receipt(receipt).unwrap();
     registry.delete_task(&task_id).unwrap();
-
     assert!(registry.get_task(&task_id).is_none());
     assert!(registry.events_for_task(&task_id).is_empty());
     assert!(registry.step_receipts_for_task(&task_id).is_empty());
@@ -473,17 +290,12 @@ fn delete_task_removes_task_events_and_receipts() {
 
 #[test]
 fn registry_exposes_typed_snapshot_parts_for_output_boundary() {
-    let mut registry = InMemoryRegistry::default();
-    registry
-        .create_task(task("task-1", "web", "fix-login"))
-        .unwrap();
-    registry
-        .record_event(TaskId::new("task-1"), RegistryEventKind::UserNote, "ready")
-        .unwrap();
-
+    let mut registry = registry_with_status(LifecycleStatus::Created);
+    let id = TaskId::new("task-fix-login");
+    let recorded = registry.record_event(id, RegistryEventKind::UserNote, "ready");
+    recorded.unwrap();
     let tasks = registry.list_tasks();
     let events = registry.list_events();
-
     assert_eq!(tasks[0].repo, "web");
     assert_eq!(tasks[0].handle, "fix-login");
     assert_eq!(events[1].message, "ready");
