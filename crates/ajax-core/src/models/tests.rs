@@ -7,43 +7,62 @@ use super::{
 use proptest::prelude::*;
 use std::collections::BTreeSet;
 
-fn acknowledgment_task() -> Task {
+fn task_fixture(id: &str, handle: &str, title: &str, agent: AgentClient) -> Task {
     Task::new(
-        TaskId::new("task-1"),
+        TaskId::new(id),
         "web",
-        "fix-login",
-        "Fix login",
-        "ajax/fix-login",
+        handle,
+        title,
+        format!("ajax/{handle}"),
         "main",
-        "/tmp/worktrees/web-fix-login",
-        "ajax-web-fix-login",
+        format!("/tmp/worktrees/web-{handle}"),
+        format!("ajax-web-{handle}"),
         "task",
-        AgentClient::Claude,
+        agent,
     )
 }
 
-#[test]
-fn new_task_has_no_attention_acknowledgment() {
-    assert_eq!(acknowledgment_task().attention_acknowledged_at, None);
+fn acknowledgment_task() -> Task {
+    task_fixture("task-1", "fix-login", "Fix login", AgentClient::Claude)
 }
 
-#[test]
-fn new_task_has_no_live_status_observation_timestamp() {
-    assert_eq!(acknowledgment_task().live_status_observed_at, None);
+fn codex_task() -> Task {
+    task_fixture("task-1", "fix-login", "Fix login", AgentClient::Codex)
 }
 
-#[test]
-fn task_attention_acknowledgment_uses_latest_timestamp() {
-    let mut task = acknowledgment_task();
-    let earlier = std::time::UNIX_EPOCH + std::time::Duration::from_secs(100);
-    let later = std::time::UNIX_EPOCH + std::time::Duration::from_secs(200);
+fn sample_task() -> Task {
+    task_fixture(
+        "task-generated",
+        "generated",
+        "Generated task",
+        AgentClient::Codex,
+    )
+}
 
-    task.record_attention_acknowledgment(earlier);
-    task.record_attention_acknowledgment(later);
-    assert_eq!(task.attention_acknowledged_at, Some(later));
+fn lifecycle_task_fixture(status: LifecycleStatus) -> Task {
+    let mut task = task_fixture("task", "lifecycle", "Lifecycle task", AgentClient::Codex);
+    task.lifecycle_status = status;
+    task
+}
 
-    task.record_attention_acknowledgment(earlier);
-    assert_eq!(task.attention_acknowledged_at, Some(later));
+fn projection_health(task: &Task) -> RuntimeHealth {
+    task.runtime_projection.health
+}
+
+fn git_status_for_checkout(worktree_exists: bool, current_branch: Option<&str>) -> GitStatus {
+    GitStatus {
+        worktree_exists,
+        branch_exists: true,
+        current_branch: current_branch.map(str::to_string),
+        dirty: false,
+        ahead: 0,
+        behind: 0,
+        merged: false,
+        untracked_files: 0,
+        unpushed_commits: 0,
+        conflicted: false,
+        last_commit: None,
+    }
 }
 
 fn text_strategy() -> impl Strategy<Value = String> {
@@ -96,60 +115,38 @@ fn live_status_kind_strategy() -> impl Strategy<Value = LiveStatusKind> {
     )
 }
 
-fn sample_task() -> Task {
-    Task::new(
-        TaskId::new("task-generated"),
-        "web",
-        "generated",
-        "Generated task",
-        "ajax/generated",
-        "main",
-        "/tmp/worktrees/generated",
-        "ajax-web-generated",
-        "task",
-        AgentClient::Codex,
-    )
-}
-
-fn lifecycle_task_fixture(status: LifecycleStatus) -> Task {
-    let mut task = Task::new(
-        TaskId::new(format!("task-{status:?}")),
-        "web",
-        format!("{status:?}").to_ascii_lowercase(),
-        format!("{status:?} task"),
-        format!("ajax/{status:?}").to_ascii_lowercase(),
-        "main",
-        format!("/tmp/worktrees/{status:?}").to_ascii_lowercase(),
-        format!("ajax-web-{status:?}").to_ascii_lowercase(),
-        "task",
-        AgentClient::Codex,
-    );
-    task.lifecycle_status = status;
-    task
+#[test]
+fn new_task_starts_without_acknowledgment_live_observation_or_annotations() {
+    let task = acknowledgment_task();
+    assert_eq!(task.attention_acknowledged_at, None);
+    assert_eq!(task.live_status_observed_at, None);
+    assert_eq!(task.annotations, Vec::<Annotation>::new());
 }
 
 #[test]
-fn lifecycle_fixture_builders_create_representative_states() {
-    let provisioning = lifecycle_task_fixture(LifecycleStatus::Provisioning);
-    let active = lifecycle_task_fixture(LifecycleStatus::Active);
-    let reviewable = lifecycle_task_fixture(LifecycleStatus::Reviewable);
-    let cleanable = lifecycle_task_fixture(LifecycleStatus::Cleanable);
-    let removing = lifecycle_task_fixture(LifecycleStatus::Removing);
-    let teardown_incomplete = lifecycle_task_fixture(LifecycleStatus::TeardownIncomplete);
-    let removed = lifecycle_task_fixture(LifecycleStatus::Removed);
-    let error = lifecycle_task_fixture(LifecycleStatus::Error);
+fn task_attention_acknowledgment_uses_latest_timestamp() {
+    let mut task = acknowledgment_task();
+    let earlier = std::time::UNIX_EPOCH + std::time::Duration::from_secs(100);
+    let later = std::time::UNIX_EPOCH + std::time::Duration::from_secs(200);
 
-    assert_eq!(provisioning.lifecycle_status, LifecycleStatus::Provisioning);
-    assert_eq!(active.lifecycle_status, LifecycleStatus::Active);
-    assert_eq!(reviewable.lifecycle_status, LifecycleStatus::Reviewable);
-    assert_eq!(cleanable.lifecycle_status, LifecycleStatus::Cleanable);
-    assert_eq!(removing.lifecycle_status, LifecycleStatus::Removing);
-    assert_eq!(
-        teardown_incomplete.lifecycle_status,
-        LifecycleStatus::TeardownIncomplete
-    );
-    assert_eq!(removed.lifecycle_status, LifecycleStatus::Removed);
-    assert_eq!(error.lifecycle_status, LifecycleStatus::Error);
+    task.record_attention_acknowledgment(earlier);
+    task.record_attention_acknowledgment(later);
+    assert_eq!(task.attention_acknowledged_at, Some(later));
+    task.record_attention_acknowledgment(earlier);
+    assert_eq!(task.attention_acknowledged_at, Some(later));
+}
+
+#[rstest::rstest]
+#[case(LifecycleStatus::Provisioning)]
+#[case(LifecycleStatus::Active)]
+#[case(LifecycleStatus::Reviewable)]
+#[case(LifecycleStatus::Cleanable)]
+#[case(LifecycleStatus::Removing)]
+#[case(LifecycleStatus::TeardownIncomplete)]
+#[case(LifecycleStatus::Removed)]
+#[case(LifecycleStatus::Error)]
+fn lifecycle_fixture_builders_create_representative_states(#[case] status: LifecycleStatus) {
+    assert_eq!(lifecycle_task_fixture(status).lifecycle_status, status);
 }
 
 #[test]
@@ -160,35 +157,19 @@ fn runtime_projection_records_health_freshness_and_source() {
         observed_at,
         RuntimeObservationSource::TmuxProbe,
     );
+    let ttl = std::time::Duration::from_secs(30);
+    let at = |secs: u64| observed_at + std::time::Duration::from_secs(secs);
 
     assert_eq!(projection.health, RuntimeHealth::MissingTaskWindow);
     assert_eq!(projection.observed_at, observed_at);
     assert_eq!(projection.source, RuntimeObservationSource::TmuxProbe);
-    assert!(projection.is_fresh_at(
-        observed_at + std::time::Duration::from_secs(1),
-        std::time::Duration::from_secs(30),
-    ));
-    assert!(!projection.is_fresh_at(
-        observed_at + std::time::Duration::from_secs(31),
-        std::time::Duration::from_secs(30),
-    ));
+    assert!(projection.is_fresh_at(at(1), ttl));
+    assert!(!projection.is_fresh_at(at(31), ttl));
 }
 
 #[test]
 fn task_identity_maps_to_repo_handle() {
-    let task = Task::new(
-        TaskId::new("task-1"),
-        "web",
-        "fix-login",
-        "Fix login",
-        "ajax/fix-login",
-        "main",
-        "/tmp/worktrees/web-fix-login",
-        "ajax-web-fix-login",
-        "task",
-        AgentClient::Codex,
-    );
-
+    let task = codex_task();
     assert_eq!(task.qualified_handle(), "web/fix-login");
     assert_eq!(task.lifecycle_status, LifecycleStatus::Created);
     assert_eq!(task.agent_attempts.len(), 0);
@@ -197,31 +178,18 @@ fn task_identity_maps_to_repo_handle() {
 
 #[test]
 fn task_intent_contains_only_ajax_owned_expected_identity_and_resources() {
-    let mut task = Task::new(
-        TaskId::new("task-1"),
-        "web",
-        "fix-login",
-        "Fix login",
-        "ajax/fix-login",
-        "main",
-        "/tmp/worktrees/web-fix-login",
-        "ajax-web-fix-login",
-        "task",
-        AgentClient::Codex,
-    );
+    let mut task = codex_task();
     task.lifecycle_status = LifecycleStatus::Reviewable;
     task.git_status = Some(GitStatus {
         worktree_exists: false,
         branch_exists: false,
-        current_branch: None,
         dirty: true,
         ahead: 1,
-        behind: 0,
-        merged: false,
         untracked_files: 2,
         unpushed_commits: 1,
         conflicted: true,
         last_commit: Some("abc123 Fix login".to_string()),
+        ..git_status_for_checkout(false, None)
     });
     task.tmux_status = Some(TmuxStatus {
         exists: false,
@@ -316,19 +284,7 @@ proptest! {
 
 #[test]
 fn task_tracks_advisory_side_flags() {
-    let mut task = Task::new(
-        TaskId::new("task-2"),
-        "api",
-        "add-cache",
-        "Add cache",
-        "ajax/add-cache",
-        "main",
-        "/tmp/worktrees/api-add-cache",
-        "ajax-api-add-cache",
-        "task",
-        AgentClient::Claude,
-    );
-
+    let mut task = sample_task();
     task.add_side_flag(SideFlag::Dirty);
     task.add_side_flag(SideFlag::AgentRunning);
 
@@ -351,12 +307,10 @@ proptest! {
             task.add_side_flag(flag);
             expected.insert(flag);
         }
-
         prop_assert_eq!(task.side_flags().collect::<Vec<_>>(), expected.iter().copied().collect::<Vec<_>>());
 
         task.remove_side_flag(removed);
         expected.remove(&removed);
-
         prop_assert_eq!(task.side_flags().collect::<Vec<_>>(), expected.iter().copied().collect::<Vec<_>>());
     }
 
@@ -402,26 +356,14 @@ proptest! {
 
 #[test]
 fn task_marks_and_detects_missing_substrate() {
-    let mut task = Task::new(
-        TaskId::new("task-3"),
-        "web",
-        "repair-cockpit",
-        "Repair cockpit",
-        "ajax/repair-cockpit",
-        "main",
-        "/tmp/worktrees/repair-cockpit",
-        "ajax-web-repair-cockpit",
-        "task",
-        AgentClient::Codex,
-    );
-
-    task.agent_status = super::AgentRuntimeStatus::Running;
+    let mut task = sample_task();
+    task.agent_status = AgentRuntimeStatus::Running;
     task.add_side_flag(SideFlag::AgentRunning);
     task.mark_resource_missing(SideFlag::WorktreeMissing);
 
     assert!(task.has_side_flag(SideFlag::WorktreeMissing));
     assert!(task.has_missing_substrate());
-    assert_eq!(task.agent_status, super::AgentRuntimeStatus::Dead);
+    assert_eq!(task.agent_status, AgentRuntimeStatus::Dead);
     assert!(!task.has_side_flag(SideFlag::AgentRunning));
 }
 
@@ -429,19 +371,9 @@ fn task_marks_and_detects_missing_substrate() {
 fn repo_and_status_models_capture_external_reality() {
     let repo = Repo::new("web", "/Users/matt/projects/web", "main");
     let attempt = AgentAttempt::new(AgentClient::Codex, "tmux:%1");
-    let git = GitStatus {
-        worktree_exists: true,
-        branch_exists: true,
-        current_branch: Some("ajax/fix-login".to_string()),
-        dirty: false,
-        ahead: 1,
-        behind: 0,
-        merged: false,
-        untracked_files: 0,
-        unpushed_commits: 1,
-        conflicted: false,
-        last_commit: Some("abc123 Fix login".to_string()),
-    };
+    let mut git = git_status_for_checkout(true, Some("ajax/fix-login"));
+    git.unpushed_commits = 1;
+    git.last_commit = Some("abc123 Fix login".to_string());
     let tmux = TmuxStatus::present("ajax-web-fix-login");
     let task = TaskWindowStatus::present("task", "/Users/matt/projects/web");
 
@@ -454,59 +386,37 @@ fn repo_and_status_models_capture_external_reality() {
 
 #[test]
 fn task_window_missing_constructor_records_expected_identity() {
-    let task = TaskWindowStatus::missing("task", "/Users/matt/projects/web");
+    let path = "/Users/matt/projects/web";
+    let task = TaskWindowStatus::missing("task", path);
 
     assert!(!task.exists);
     assert_eq!(task.window_name, "task");
-    assert_eq!(
-        task.current_path,
-        std::path::PathBuf::from("/Users/matt/projects/web")
-    );
+    assert_eq!(task.current_path, std::path::PathBuf::from(path));
     assert!(!task.points_at_expected_path);
 }
 
-fn git_status_for_checkout(worktree_exists: bool, current_branch: Option<&str>) -> GitStatus {
-    GitStatus {
-        worktree_exists,
-        branch_exists: true,
-        current_branch: current_branch.map(str::to_string),
-        dirty: false,
-        ahead: 0,
-        behind: 0,
-        merged: false,
-        untracked_files: 0,
-        unpushed_commits: 0,
-        conflicted: false,
-        last_commit: None,
-    }
-}
-
-#[test]
-fn task_checkout_mismatch_requires_present_observed_worktree() {
+#[rstest::rstest]
+#[case(true, Some("ajax/generated"), false)]
+#[case(true, Some("ajax/other"), true)]
+#[case(true, None, true)]
+#[case(false, Some("ajax/other"), false)]
+fn task_checkout_mismatch_requires_present_observed_worktree(
+    #[case] worktree_exists: bool,
+    #[case] current_branch: Option<&str>,
+    #[case] mismatch: bool,
+) {
     let mut task = sample_task();
     assert!(!task.has_checkout_mismatch());
-
-    task.git_status = Some(git_status_for_checkout(true, Some("ajax/generated")));
-    assert!(!task.has_checkout_mismatch());
-
-    task.git_status = Some(git_status_for_checkout(true, Some("ajax/other")));
-    assert!(task.has_checkout_mismatch());
-
-    task.git_status = Some(git_status_for_checkout(true, None));
-    assert!(task.has_checkout_mismatch());
-
-    task.git_status = Some(git_status_for_checkout(false, Some("ajax/other")));
-    assert!(!task.has_checkout_mismatch());
+    task.git_status = Some(git_status_for_checkout(worktree_exists, current_branch));
+    assert_eq!(task.has_checkout_mismatch(), mismatch);
 }
 
 #[test]
 fn pr_head_branch_never_uses_the_base_branch_observed_in_the_worktree() {
     let mut task = acknowledgment_task();
     assert_eq!(task.pr_head_branch(), "ajax/fix-login");
-
     task.git_status = Some(git_status_for_checkout(true, Some("main")));
     assert_eq!(task.pr_head_branch(), "ajax/fix-login");
-
     task.git_status = Some(git_status_for_checkout(true, Some("ajax/other")));
     assert_eq!(task.pr_head_branch(), "ajax/other");
 }
@@ -514,49 +424,15 @@ fn pr_head_branch_never_uses_the_base_branch_observed_in_the_worktree() {
 #[test]
 fn task_status_updates_refresh_runtime_projection_health() {
     let mut task = sample_task();
-
-    assert_eq!(task.runtime_projection.health, RuntimeHealth::Unobservable);
-
-    task.apply_git_status(GitStatus {
-        worktree_exists: false,
-        branch_exists: true,
-        current_branch: Some("ajax/generated".to_string()),
-        dirty: false,
-        ahead: 0,
-        behind: 0,
-        merged: false,
-        untracked_files: 0,
-        unpushed_commits: 0,
-        conflicted: false,
-        last_commit: None,
-    });
-    assert_eq!(
-        task.runtime_projection.health,
-        RuntimeHealth::MissingWorktree
-    );
-
-    task.apply_git_status(GitStatus {
-        worktree_exists: true,
-        branch_exists: true,
-        current_branch: Some("ajax/generated".to_string()),
-        dirty: false,
-        ahead: 0,
-        behind: 0,
-        merged: false,
-        untracked_files: 0,
-        unpushed_commits: 0,
-        conflicted: false,
-        last_commit: None,
-    });
+    assert_eq!(projection_health(&task), RuntimeHealth::Unobservable);
+    task.apply_git_status(git_status_for_checkout(false, Some("ajax/generated")));
+    assert_eq!(projection_health(&task), RuntimeHealth::MissingWorktree);
+    task.apply_git_status(git_status_for_checkout(true, Some("ajax/generated")));
     task.apply_tmux_status(Some(TmuxStatus {
         exists: false,
         session_name: "ajax-web-generated".to_string(),
     }));
-    assert_eq!(
-        task.runtime_projection.health,
-        RuntimeHealth::MissingSession
-    );
-
+    assert_eq!(projection_health(&task), RuntimeHealth::MissingSession);
     task.apply_tmux_status(Some(TmuxStatus::present("ajax-web-generated")));
     task.apply_task_window_status(Some(TaskWindowStatus {
         exists: true,
@@ -564,32 +440,22 @@ fn task_status_updates_refresh_runtime_projection_health() {
         current_path: "/tmp/other".into(),
         points_at_expected_path: false,
     }));
-    assert_eq!(
-        task.runtime_projection.health,
-        RuntimeHealth::WrongTaskWindowPath
-    );
-
+    assert_eq!(projection_health(&task), RuntimeHealth::WrongTaskWindowPath);
     task.apply_task_window_status(Some(TaskWindowStatus::present(
         "task",
         "/tmp/worktrees/generated",
     )));
-    assert_eq!(task.runtime_projection.health, RuntimeHealth::Healthy);
+    assert_eq!(projection_health(&task), RuntimeHealth::Healthy);
 }
 
 #[test]
 fn operator_action_labels_are_operator_facing() {
-    let labels = OperatorAction::all()
-        .iter()
-        .map(|action| action.as_str())
-        .collect::<Vec<_>>();
-
-    assert_eq!(
-        labels,
-        vec!["start", "resume", "review", "ship", "drop", "repair"]
-    );
-    for label in labels {
+    let expected = ["start", "resume", "review", "ship", "drop", "repair"];
+    let labels = OperatorAction::all().iter().map(|action| action.as_str());
+    assert_eq!(labels.collect::<Vec<_>>(), expected);
+    for label in expected {
         assert_eq!(
-            OperatorAction::from_label(label).map(|action| action.as_str()),
+            OperatorAction::from_label(label).map(|a| a.as_str()),
             Some(label)
         );
     }
@@ -627,58 +493,43 @@ fn runtime_projection_labels_are_stable_for_storage_and_json() {
     }
 }
 
-#[test]
-fn annotation_kind_suggests_one_operator_action() {
-    let cases = [
-        (AnnotationKind::NeedsMe, OperatorAction::Resume),
-        (AnnotationKind::Broken, OperatorAction::Repair),
-        (AnnotationKind::Reviewable, OperatorAction::Review),
-        (AnnotationKind::Cleanable, OperatorAction::Drop),
-    ];
+#[rstest::rstest]
+#[case(AnnotationKind::NeedsMe, OperatorAction::Resume)]
+#[case(AnnotationKind::Broken, OperatorAction::Repair)]
+#[case(AnnotationKind::Reviewable, OperatorAction::Review)]
+#[case(AnnotationKind::Cleanable, OperatorAction::Drop)]
+fn annotation_kind_suggests_one_operator_action(
+    #[case] kind: AnnotationKind,
+    #[case] expected_action: OperatorAction,
+) {
+    let annotation = Annotation::new(kind, Evidence::Lifecycle(LifecycleStatus::Active));
 
-    for (kind, expected_action) in cases {
-        let annotation = Annotation::new(kind, Evidence::Lifecycle(LifecycleStatus::Active));
-
-        assert_eq!(kind.suggests(), expected_action);
-        assert_eq!(annotation.suggests, expected_action);
-    }
+    assert_eq!(kind.suggests(), expected_action);
+    assert_eq!(annotation.suggests, expected_action);
 }
 
 #[test]
-fn task_carries_empty_annotations_by_default() {
-    let task = sample_task();
+fn annotation_row_label_omits_needs_you_and_names_other_evidence() {
+    let needs_me = |evidence| Annotation::new(AnnotationKind::NeedsMe, evidence);
+    let broken = |evidence| Annotation::new(AnnotationKind::Broken, evidence);
+    let waiting_for_input = needs_me(Evidence::LiveStatus(LiveStatusKind::WaitingForInput));
+    let waiting_for_approval = needs_me(Evidence::LiveStatus(LiveStatusKind::WaitingForApproval));
+    let agent_dead = needs_me(Evidence::SideFlag(SideFlag::AgentDead));
+    let tmux_missing = broken(Evidence::Substrate(super::SubstrateGap::TmuxMissing));
 
-    assert_eq!(task.annotations, Vec::<Annotation>::new());
+    assert_eq!(waiting_for_input.row_label(), "waiting for input");
+    assert_eq!(waiting_for_approval.row_label(), "waiting for approval");
+    assert_eq!(agent_dead.row_label(), "needs you · agent dead");
+    assert_eq!(tmux_missing.row_label(), "broken · tmux missing");
 }
 
 #[test]
-fn annotation_row_label_does_not_duplicate_needs_you_for_waiting_states() {
-    let annotation = Annotation::new(
-        AnnotationKind::NeedsMe,
-        Evidence::LiveStatus(LiveStatusKind::WaitingForInput),
-    );
-
-    assert_eq!(annotation.row_label(), "waiting for input");
-
-    let annotation = Annotation::new(
-        AnnotationKind::NeedsMe,
-        Evidence::LiveStatus(LiveStatusKind::WaitingForApproval),
-    );
-
-    assert_eq!(annotation.row_label(), "waiting for approval");
-}
-
-#[test]
-fn checkout_mismatch_evidence_labels_are_specific() {
+fn evidence_labels_are_specific_and_collapse_needs_input_variants() {
     assert_eq!(Evidence::CheckoutMismatch.label(), "checkout mismatch");
     assert_eq!(
         Evidence::CheckoutMismatch.attention_label(),
         "checkout mismatch"
     );
-}
-
-#[test]
-fn evidence_attention_label_collapses_needs_input_variants() {
     assert_eq!(
         Evidence::SideFlag(SideFlag::NeedsInput).attention_label(),
         "needs input"
@@ -703,23 +554,6 @@ fn live_status_evidence_labels_are_specific(#[case] kind: LiveStatusKind, #[case
 }
 
 #[test]
-fn annotation_row_label_combines_kind_and_non_waiting_evidence() {
-    let annotation = Annotation::new(
-        AnnotationKind::NeedsMe,
-        Evidence::SideFlag(SideFlag::AgentDead),
-    );
-
-    assert_eq!(annotation.row_label(), "needs you · agent dead");
-
-    let annotation = Annotation::new(
-        AnnotationKind::Broken,
-        Evidence::Substrate(super::SubstrateGap::TmuxMissing),
-    );
-
-    assert_eq!(annotation.row_label(), "broken · tmux missing");
-}
-
-#[test]
 fn annotation_kind_has_distinct_glyphs() {
     let glyphs = [
         (AnnotationKind::NeedsMe, '?'),
@@ -727,8 +561,7 @@ fn annotation_kind_has_distinct_glyphs() {
         (AnnotationKind::Reviewable, 'R'),
         (AnnotationKind::Cleanable, '~'),
     ];
-
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for (kind, expected) in glyphs {
         assert_eq!(kind.glyph(), expected, "{kind:?}");
         assert!(seen.insert(kind.glyph()), "glyph for {kind:?} not distinct");
@@ -758,30 +591,23 @@ fn step_receipt_identity_is_stable_for_idempotent_steps() {
     );
 }
 
-#[test]
-fn git_refresh_follows_renamed_branch_but_not_base_detached_or_checkout() {
+#[rstest::rstest]
+#[case(Some("main"), true, "ajax/generated", true)]
+#[case(None, true, "ajax/generated", true)]
+#[case(Some("develop"), true, "ajax/generated", true)]
+#[case(Some("fix/web/login"), false, "fix/web/login", false)]
+fn git_refresh_keeps_observed_branch_or_adopts_renamed_branch(
+    #[case] observed: Option<&str>,
+    #[case] branch_exists: bool,
+    #[case] expected_branch: &str,
+    #[case] mismatch: bool,
+) {
     let mut task = sample_task();
-    let original = task.branch.clone();
+    let mut git = git_status_for_checkout(true, observed);
+    git.branch_exists = branch_exists;
 
-    task.apply_git_status(git_status_for_checkout(
-        true,
-        Some(&task.base_branch.clone()),
-    ));
-    assert_eq!(task.branch, original);
-    assert!(task.has_checkout_mismatch());
-
-    task.apply_git_status(git_status_for_checkout(true, None));
-    assert_eq!(task.branch, original);
-    assert!(task.has_checkout_mismatch());
-
-    task.apply_git_status(git_status_for_checkout(true, Some("develop")));
-    assert_eq!(task.branch, original);
-    assert!(task.has_checkout_mismatch());
-
-    let mut renamed = git_status_for_checkout(true, Some("fix/web/login"));
-    renamed.branch_exists = false;
-    task.apply_git_status(renamed);
-    assert_eq!(task.branch, "fix/web/login");
-    assert!(!task.has_checkout_mismatch());
+    task.apply_git_status(git);
+    assert_eq!(task.branch, expected_branch);
+    assert_eq!(task.has_checkout_mismatch(), mismatch);
     assert!(!task.has_missing_branch());
 }
