@@ -107,6 +107,32 @@ describe("useSessionConnection open timeout and wake reopen", () => {
     unmount();
   });
 
+  it("keeps the connection open when the socket opens but the snapshot is slower than OPEN_TIMEOUT_MS (#1791)", () => {
+    vi.useFakeTimers();
+    setHidden(false);
+    const { callbacks, transport, setConnectionState, unmount } = renderConnection();
+
+    act(() => callbacks[0]?.onOpen?.());
+    act(() => vi.advanceTimersByTime(OPEN_TIMEOUT_MS * 2));
+
+    act(() =>
+      callbacks[0]?.onSnapshot?.({
+        type: "snapshot",
+        protocolVersion: 2,
+        cursor: 0,
+        model: "auto",
+        turnState: "idle",
+        reset: false,
+      })
+    );
+    act(() => callbacks[0]?.onReady("auto"));
+
+    expect(transport.dispose).not.toHaveBeenCalled();
+    expect(callbacks).toHaveLength(1);
+    expect(setConnectionState).toHaveBeenLastCalledWith("connected");
+    unmount();
+  });
+
   it("counts timed-out opens as failed handshakes and stops reopening", () => {
     vi.useFakeTimers();
     setHidden(false);

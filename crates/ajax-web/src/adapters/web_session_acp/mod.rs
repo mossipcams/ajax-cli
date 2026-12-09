@@ -16,6 +16,7 @@ mod cursor_sdk_client;
 mod cursor_sdk_map;
 mod cursor_sdk_spawn;
 mod jsonl_process;
+mod native_prompt;
 mod pi_rpc_client;
 mod pi_rpc_handshake;
 mod pi_rpc_map;
@@ -52,6 +53,9 @@ mod apply_model_tests;
 
 #[cfg(test)]
 mod claude_sidecar_tests;
+
+#[cfg(test)]
+mod claude_sidecar_pdf_tests;
 
 #[cfg(test)]
 mod claude_sidecar_override_tests;
@@ -120,6 +124,8 @@ mod jsonl_process_bound_tests;
 mod jsonl_process_group_tests;
 #[cfg(test)]
 mod jsonl_process_tests;
+#[cfg(test)]
+mod native_prompt_tests;
 #[cfg(test)]
 mod rpc_session_mapper_tests;
 #[cfg(test)]

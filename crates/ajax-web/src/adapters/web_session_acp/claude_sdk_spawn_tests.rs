@@ -51,7 +51,8 @@ fn spawn_resume_and_default_report() {
         assert!(!report.close_advertised);
         assert!(!report.resumed);
         assert!(report.prompt_capabilities.image);
-        assert!(!report.prompt_capabilities.embedded_context);
+        assert!(report.prompt_capabilities.embedded_context);
+
         let options = report
             .config_options
             .as_ref()

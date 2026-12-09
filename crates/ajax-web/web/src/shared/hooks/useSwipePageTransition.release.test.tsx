@@ -246,4 +246,48 @@ describe("useSwipePageTransition motion", () => {
       expect(gestureBusyGate.isBusy()).toBe(false);
     } finally { back.mockRestore(); }
   });
+
+  it("ignores bubbled transitionend from descendants (#1794)", () => {
+    window.location.hash = taskHash("web/fix-login");
+    const beginCommitRef: { current: BeginCommit | null } = { current: null };
+    const crossSlideRef: { current: PageCrossSlideContextValue | null } = { current: null };
+    const dragX = 200;
+
+    function CrossSlideProbe() {
+      const crossSlide = usePageCrossSlide();
+      crossSlideRef.current = crossSlide;
+      if (beginCommitRef) beginCommitRef.current = crossSlide?.beginCommit ?? null;
+      return (
+        <div data-testid="entering-pane" onTransitionEnd={crossSlide?.onEnteringTransitionEnd}>
+          <span data-testid="entering-child" />
+        </div>
+      );
+    }
+
+    render(
+      <PageCrossSlideProvider>
+        <CrossSlideProbe />
+      </PageCrossSlideProvider>,
+    );
+
+    act(() => {
+      beginCommitRef.current!(commitParams(dragX, vi.fn(), window.location.hash));
+    });
+
+    const crossSlide = crossSlideRef.current!;
+    const pane = screen.getByTestId("entering-pane");
+    const child = screen.getByTestId("entering-child");
+
+    expect(crossSlide.isBusy()).toBe(true);
+
+    child.dispatchEvent(
+      new TransitionEvent("transitionend", { propertyName: "transform", bubbles: true }),
+    );
+    expect(crossSlide.isBusy()).toBe(true);
+
+    pane.dispatchEvent(
+      new TransitionEvent("transitionend", { propertyName: "transform", bubbles: true }),
+    );
+    expect(crossSlide.isBusy()).toBe(false);
+  });
 });

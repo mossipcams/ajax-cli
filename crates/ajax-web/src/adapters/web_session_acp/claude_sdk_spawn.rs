@@ -119,7 +119,7 @@ pub(super) fn spawn_claude_sdk(
         config_options: Some(client.config_options()),
         prompt_capabilities: PromptCapabilityDescriptor {
             image: true,
-            embedded_context: false,
+            embedded_context: true,
         },
     };
 

@@ -51,7 +51,8 @@ export function computeSwipeCommitDurationMs(
   maxMs = SWIPE_PAGE_COMMIT_MS,
   minMs = SWIPE_COMMIT_MIN_MS,
 ): number {
-  if (velocityPxPerMs > SWIPE_COMMIT_VELOCITY_FLOOR && remainingPx > 0) {
+  if (remainingPx <= 0) return 0;
+  if (velocityPxPerMs > SWIPE_COMMIT_VELOCITY_FLOOR) {
     return Math.round(Math.max(minMs, Math.min(maxMs, remainingPx / velocityPxPerMs)));
   }
   return maxMs;
@@ -131,6 +132,11 @@ function swipeVelocity(distance_px: number, duration_ms: number): number {
 function isListRouteHash(hash: string): boolean {
   const kind = parseRoute(hash).kind;
   return kind === "dashboard" || kind === "project";
+}
+
+function isWorkspaceRouteHash(hash: string): boolean {
+  const kind = parseRoute(hash).kind;
+  return kind === "task" || kind === "session";
 }
 
 const BELOW_REST_OFFSET_RATIO = 0.3;
@@ -393,6 +399,7 @@ export function PageCrossSlideProvider({ children }: { children: ReactNode }) {
   const onEnteringTransitionEnd = useCallback(
     (event: ReactTransitionEvent) => {
       if (!activeRef.current || event.propertyName !== "transform") return;
+      if (event.target !== event.currentTarget) return;
       finishCrossSlide();
     },
     [finishCrossSlide],
@@ -590,14 +597,13 @@ export function useSwipePageTransition(
       direction: SwipeEnterDirection,
       swipeOutcome: SwipeOutcome,
       navigate: () => void,
+      dragX = swipeRef.current.engaged ? navigateSwipeTranslateX(swipeRef.current) : 0,
     ): boolean => {
       const controller = crossSlideRef.current;
       if (!controller || controller.isBusy()) return false;
       return controller.beginCommit({
         direction,
-        dragX: swipeRef.current.engaged
-          ? navigateSwipeTranslateX(swipeRef.current)
-          : 0,
+        dragX,
         pageWidth: pageWidth(),
         fromRoute: readFromRoute(),
         swipeOutcome,
@@ -613,7 +619,11 @@ export function useSwipePageTransition(
       commitDurationMs = SWIPE_PAGE_COMMIT_MS,
     ) => {
       if (settlingRef.current) return;
-      if (direction && then && swipeOutcome) {
+      const listBack =
+        direction === "right" &&
+        swipeRef.current.engaged &&
+        isWorkspaceRouteHash(window.location.hash);
+      if (direction && then && swipeOutcome && !listBack) {
         if (tryCrossSlideCommit(direction, swipeOutcome, then)) {
           reset();
           return;
@@ -637,6 +647,12 @@ export function useSwipePageTransition(
         if (finished || settleAborted) return;
         finished = true;
         clearSettle();
+        if (listBack && direction && then && swipeOutcome) {
+          if (tryCrossSlideCommit(direction, swipeOutcome, then, targetX)) {
+            reset();
+            return;
+          }
+        }
         const settle_ms = Math.round(performance.now() - settleStartedAt);
         if (swipeOutcome) {
           const page_width_px = pageWidth();
@@ -859,6 +875,7 @@ export function useSwipePageTransition(
             to_route: optsRef.current.to_routeRight,
           },
           () => optsRef.current.onRight?.(),
+          computeSwipeCommitDurationMs(width - dragX, Math.abs(v)),
         );
         return;
       }

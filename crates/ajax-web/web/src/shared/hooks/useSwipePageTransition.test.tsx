@@ -569,6 +569,14 @@ describe("useSwipePageTransition", () => {
         ]);
         await vi.advanceTimersByTimeAsync(0);
       });
+      expect(back).not.toHaveBeenCalled();
+      expect(node.style.transform).toBe("translate3d(390px, 0px, 0px)");
+      expect(node.style.transition).toContain("transform");
+      expect(gestureBusyGate.isBusy()).toBe(true);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 40);
+      });
       expect(back).toHaveBeenCalledOnce();
       const pane = screen.getByTestId("leaving-pane");
       expect(pane.style.transition).toContain("transform");
@@ -802,20 +810,24 @@ describe("useSwipePageTransition", () => {
       const node = screen.getByTestId("swipe-target");
       setPageWidth(node);
       await act(async () => {
-        dispatchSteps(node, [
-          ["touchstart", 40, 40],
-          ["touchmove", 160],
-          ["touchmove", 200],
-          ["touchend", 200],
-        ]);
+        node.dispatchEvent(touch("touchstart", 40, 40, node, 0));
+        node.dispatchEvent(touch("touchmove", 160, 42, node, 100));
+        node.dispatchEvent(touch("touchmove", 200, 42, node, 200));
+        node.dispatchEvent(touch("touchmove", 180, 42, node, 310));
+        node.dispatchEvent(touch("touchmove", 196, 42, node, 370));
+        node.dispatchEvent(touch("touchend", 196, 42, node, 400));
         await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(onRight).not.toHaveBeenCalled();
+      expect(belowMounted()).toBe(true);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 40);
       });
       expect(onRight).toHaveBeenCalledOnce();
       expect(belowMounted()).toBe(true);
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(
-          SWIPE_PAGE_COMMIT_MS + 40 + CROSS_SLIDE_ARMED_SLACK_MS,
-        );
+        await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 40 + CROSS_SLIDE_ARMED_SLACK_MS);
       });
       expect(onRight).toHaveBeenCalledOnce();
       expect(belowMounted()).toBe(false);
