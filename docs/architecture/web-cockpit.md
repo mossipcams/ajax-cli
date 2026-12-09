@@ -717,7 +717,12 @@ pages in that one movement. `app/routes/PageStackBelow.tsx` renders an inert,
 scroll position. During a back swipe it sits at `translateX(-30% + 30% *
 progress)` under a black scrim fading from 0.1 to 0, and the moving page carries
 a leading-edge shadow; on release both finish with the top page's settle
-duration and easing. A tap Back pop slides the copy in from -30% the same way.
+duration and easing. A tap Back pop slides the copy in from -30% the same way. On a
+committed back swipe from a task or chat to the list, the dragged page keeps
+sliding to the right edge directly from the release — no React render or layout
+change in the release frame — and the shell's cross-slide hand-off and
+history-back navigation run only once it is off-screen (#1794). The cross-slide
+ends only on its own pane's `transitionend`, not one bubbled from a descendant.
 A list-to-task push (row tap) keeps the copy mounted under the incoming page
 while it slides to -30% and dims over `--dur-sheet`, then unmounts on its own
 `animationend`. Under reduced motion the global transition and animation
