@@ -252,6 +252,9 @@ export function useSessionConnection({
       const transport = connectWebSessionTransport(
         handle,
         {
+          onOpen: () => {
+            signalOpen();
+          },
           onCursorAdvance: (cursor) => {
             nextToReadCursor = cursor;
           },
