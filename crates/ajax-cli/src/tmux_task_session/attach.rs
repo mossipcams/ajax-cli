@@ -47,10 +47,9 @@ pub(super) fn run_pty_task_attach(
             if prepared.clear_tmux_env {
                 unsafe { nix::libc::unsetenv(prepared.tmux_env_name.as_ptr()) };
             }
-            if let Some(cwd) = prepared.cwd.as_ref() {
-                if unsafe { nix::libc::chdir(cwd.as_ptr()) } != 0 {
-                    exit_child_after_exec_failure();
-                }
+            let cwd = prepared.cwd.as_ref();
+            if cwd.is_some_and(|cwd| unsafe { nix::libc::chdir(cwd.as_ptr()) } != 0) {
+                exit_child_after_exec_failure();
             }
             unsafe { nix::libc::execvp(prepared.executable.as_ptr(), prepared.argv.as_ptr()) };
             exit_child_after_exec_failure();
@@ -82,14 +81,10 @@ pub(super) fn task_pty_fork_config(
 }
 
 pub(super) fn read_task_terminal_winsize(fd: i32) -> Result<Winsize, CliError> {
-    let mut raw: nix::libc::winsize = unsafe { std::mem::zeroed() };
-    let result = unsafe { nix::libc::ioctl(fd, nix::libc::TIOCGWINSZ, &mut raw) };
-    if result != 0 {
-        return Err(CliError::CommandFailed(format!(
-            "failed to read terminal window size: {}",
-            io::Error::last_os_error()
-        )));
-    }
+    let raw = read_operator_winsize(fd).ok_or_else(|| {
+        let error = io::Error::last_os_error();
+        CliError::CommandFailed(format!("failed to read terminal window size: {error}"))
+    })?;
     Ok(task_pty_winsize(raw.ws_row, raw.ws_col))
 }
 
@@ -198,10 +193,8 @@ pub(super) fn sync_pending_winsize(
     }
     let result = unsafe { nix::libc::ioctl(master_fd, nix::libc::TIOCSWINSZ, &raw) };
     if result != 0 {
-        trace.log(
-            "winsize_apply_err",
-            format!("error={}", io::Error::last_os_error()),
-        );
+        let error = io::Error::last_os_error();
+        trace.log("winsize_apply_err", format!("error={error}"));
         return;
     }
     *last = Some(current);
@@ -237,8 +230,7 @@ impl Drop for TaskScreenGuard {
 
 fn duplicate_task_terminal_fd(fd: i32, context: &'static str) -> Result<File, CliError> {
     let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
-    let duplicate = dup(borrowed).map_err(tty_error(context))?;
-    Ok(File::from(duplicate))
+    dup(borrowed).map_err(tty_error(context)).map(File::from)
 }
 
 fn pump_task_pty(
@@ -310,16 +302,11 @@ fn pump_task_pty(
         };
 
         if tty_ready {
-            let count = match terminal_input.read(&mut tty_input) {
-                Ok(count) => {
-                    trace.log("tty_read", format!("bytes={count}"));
-                    count
-                }
-                Err(error) => {
-                    trace.log("tty_read_err", format!("error={error}"));
-                    return Err(io_error("failed to read task terminal input")(error));
-                }
-            };
+            let count = terminal_input.read(&mut tty_input).map_err(|error| {
+                trace.log("tty_read_err", format!("error={error}"));
+                io_error("failed to read task terminal input")(error)
+            })?;
+            trace.log("tty_read", format!("bytes={count}"));
             if count == 0 {
                 trace.log("outcome", "kind=detach reason=tty_eof");
                 return detach_task_child(master, child, false);
@@ -349,25 +336,8 @@ fn pump_task_pty(
         }
 
         if master_ready {
-            match master.read(&mut pty_output) {
-                Ok(0) => {
-                    trace.log("master_read", "bytes=0");
-                    trace.log("outcome", "kind=attach_exit reason=master_eof");
-                    return attach_client_exit(child, recent_output, attached_at.elapsed(), trace);
-                }
-                Ok(count) => {
-                    trace.log("master_read", format!("bytes={count}"));
-                    append_recent_output(&mut recent_output, &pty_output[..count]);
-                    if let Err(error) = terminal_output.write_all(&pty_output[..count]) {
-                        trace.log("tty_write_err", format!("error={error}"));
-                        return Err(io_error("failed to write task terminal output")(error));
-                    }
-                    trace.log("tty_write", format!("bytes={count}"));
-                    if let Err(error) = terminal_output.flush() {
-                        trace.log("tty_flush_err", format!("error={error}"));
-                        return Err(io_error("failed to flush task terminal output")(error));
-                    }
-                }
+            let count = match master.read(&mut pty_output) {
+                Ok(count) => count,
                 Err(error) if pty_was_closed(&error) => {
                     trace.log("master_read_closed", format!("error={error}"));
                     trace.log("outcome", "kind=attach_exit reason=master_closed");
@@ -375,10 +345,23 @@ fn pump_task_pty(
                 }
                 Err(error) => {
                     trace.log("master_read_err", format!("error={error}"));
-                    return Err(CliError::CommandFailed(format!(
-                        "failed to read task PTY: {error}"
-                    )));
+                    return Err(io_error("failed to read task PTY")(error));
                 }
+            };
+            trace.log("master_read", format!("bytes={count}"));
+            if count == 0 {
+                trace.log("outcome", "kind=attach_exit reason=master_eof");
+                return attach_client_exit(child, recent_output, attached_at.elapsed(), trace);
+            }
+            append_recent_output(&mut recent_output, &pty_output[..count]);
+            if let Err(error) = terminal_output.write_all(&pty_output[..count]) {
+                trace.log("tty_write_err", format!("error={error}"));
+                return Err(io_error("failed to write task terminal output")(error));
+            }
+            trace.log("tty_write", format!("bytes={count}"));
+            if let Err(error) = terminal_output.flush() {
+                trace.log("tty_flush_err", format!("error={error}"));
+                return Err(io_error("failed to flush task terminal output")(error));
             }
         }
     }
@@ -399,14 +382,12 @@ fn attach_client_exit(
     trace: &mut TaskSessionTrace,
 ) -> Result<PtyAttachResult, CliError> {
     let status = wait_for_attach_child_status(child)?;
-    trace.log(
-        "child_status",
-        format!(
-            "status={status:?} attached_ms={} output_bytes={}",
-            attached_for.as_millis(),
-            output.len()
-        ),
+    let detail = format!(
+        "status={status:?} attached_ms={} output_bytes={}",
+        attached_for.as_millis(),
+        output.len()
     );
+    trace.log("child_status", detail);
     Ok(PtyAttachResult::ClientExit(TaskAttachExit {
         output,
         status,
@@ -414,18 +395,22 @@ fn attach_client_exit(
     }))
 }
 
+fn wait_attach_client(child: nix::unistd::Pid) -> Result<Option<WaitStatus>, CliError> {
+    match waitpid(child, Some(WaitPidFlag::WNOHANG)) {
+        Ok(status) => Ok(Some(status)),
+        Err(nix::errno::Errno::ECHILD) => Ok(None),
+        Err(error) => Err(CliError::CommandFailed(format!(
+            "failed to wait for task attach client: {error}"
+        ))),
+    }
+}
+
 fn wait_for_attach_child_status(child: nix::unistd::Pid) -> Result<Option<WaitStatus>, CliError> {
     let started = Instant::now();
     loop {
-        match waitpid(child, Some(WaitPidFlag::WNOHANG)) {
-            Ok(WaitStatus::StillAlive) => {}
-            Ok(status) => return Ok(Some(status)),
-            Err(nix::errno::Errno::ECHILD) => return Ok(None),
-            Err(error) => {
-                return Err(CliError::CommandFailed(format!(
-                    "failed to wait for task attach client: {error}"
-                )));
-            }
+        match wait_attach_client(child)? {
+            Some(WaitStatus::StillAlive) => {}
+            status => return Ok(status),
         }
         if started.elapsed() >= GIVE_UP_ATTACH_AFTER {
             return Ok(None);
@@ -440,13 +425,9 @@ fn detach_task_child(
     open_new_task: bool,
 ) -> Result<PtyAttachResult, CliError> {
     drop(master);
-    request_task_child_exit(child)?;
-    Ok(PtyAttachResult::Detached { open_new_task })
-}
-
-fn request_task_child_exit(child: nix::unistd::Pid) -> Result<(), CliError> {
     let _ = kill(child, Signal::SIGHUP);
-    wait_for_task_child_exit(child)
+    wait_for_task_child_exit(child)?;
+    Ok(PtyAttachResult::Detached { open_new_task })
 }
 
 fn wait_for_task_child_exit(child: nix::unistd::Pid) -> Result<(), CliError> {
@@ -455,20 +436,10 @@ fn wait_for_task_child_exit(child: nix::unistd::Pid) -> Result<(), CliError> {
     let mut sent_kill = false;
 
     loop {
-        match waitpid(child, Some(WaitPidFlag::WNOHANG)) {
-            Ok(WaitStatus::Exited(_, _)) | Ok(WaitStatus::Signaled(_, _, _)) => return Ok(()),
-            Ok(WaitStatus::StillAlive) => {}
-            Ok(_) => {}
-            Err(nix::errno::Errno::ECHILD) => {
-                return Ok(());
-            }
-            Err(error) => {
-                return Err(CliError::CommandFailed(format!(
-                    "failed to wait for task attach client: {error}"
-                )));
-            }
+        match wait_attach_client(child)? {
+            None | Some(WaitStatus::Exited(..) | WaitStatus::Signaled(..)) => return Ok(()),
+            Some(_) => {}
         }
-
         let elapsed = started.elapsed();
         if elapsed >= GIVE_UP_ATTACH_AFTER {
             return Err(CliError::CommandFailed(
@@ -534,10 +505,7 @@ impl PreparedTaskCommand {
                 CliError::CommandFailed("task command argument contains a nul byte".to_string())
             })?);
         }
-        let mut argv = args
-            .iter()
-            .map(|arg| arg.as_ptr())
-            .collect::<Vec<*const c_char>>();
+        let mut argv = args.iter().map(|arg| arg.as_ptr()).collect::<Vec<_>>();
         argv.push(std::ptr::null());
         let cwd = command
             .cwd
@@ -549,8 +517,6 @@ impl PreparedTaskCommand {
             })
             .transpose()?;
 
-        let clear_tmux_env = command_needs_detached_tmux_environment(command);
-
         Ok(Self {
             executable,
             args,
@@ -561,7 +527,7 @@ impl PreparedTaskCommand {
                     "task command environment name contains a nul byte".to_string(),
                 )
             })?,
-            clear_tmux_env,
+            clear_tmux_env: command_needs_detached_tmux_environment(command),
         })
     }
 }

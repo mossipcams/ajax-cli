@@ -40,50 +40,55 @@ pub(crate) struct AgentRuntimeSnapshot {
     pub message: Option<String>,
 }
 
-fn run_agent_runtime(
+fn failed<E: std::fmt::Display>(context: &str) -> impl FnOnce(E) -> CliError + '_ {
+    move |error| CliError::CommandFailed(format!("{context}: {error}"))
+}
+
+fn runtime_snapshot(
     task_id: &str,
-    state_root: &Path,
-    program: &str,
-    args: &[String],
-) -> Result<i32, CliError> {
-    let borrowed = args.iter().map(String::as_str).collect::<Vec<_>>();
-    run_agent_runtime_with_interval(
-        task_id,
-        state_root,
-        program,
-        &borrowed,
-        DEFAULT_HEARTBEAT_INTERVAL,
-    )
+    state: AgentRuntimeState,
+    pid: Option<u32>,
+    exit_code: Option<i32>,
+) -> Result<AgentRuntimeSnapshot, CliError> {
+    Ok(AgentRuntimeSnapshot {
+        task_id: task_id.to_string(),
+        state,
+        observed_at_unix_millis: now_millis()?,
+        pid,
+        exit_code,
+        message: None,
+    })
+}
+
+fn runtime_arg<'a>(matches: &'a ArgMatches, id: &str, label: &str) -> Result<&'a str, CliError> {
+    matches
+        .get_one::<String>(id)
+        .map(String::as_str)
+        .ok_or_else(|| CliError::CommandFailed(format!("agent runtime {label} is required")))
 }
 
 pub(crate) fn run_agent_runtime_command(matches: &ArgMatches) -> Result<String, CliError> {
-    let task_id = matches
-        .get_one::<String>("task-id")
-        .map(String::as_str)
-        .ok_or_else(|| CliError::CommandFailed("agent runtime task id is required".to_string()))?;
-    let state_root = matches
-        .get_one::<String>("state-root")
-        .map(PathBuf::from)
-        .ok_or_else(|| {
-            CliError::CommandFailed("agent runtime state root is required".to_string())
-        })?;
-    let program = matches
-        .get_one::<String>("program")
-        .map(String::as_str)
-        .ok_or_else(|| CliError::CommandFailed("agent runtime program is required".to_string()))?;
+    let task_id = runtime_arg(matches, "task-id", "task id")?;
+    let state_root = PathBuf::from(runtime_arg(matches, "state-root", "state root")?);
+    let program = runtime_arg(matches, "program", "program")?;
     let args = matches
         .get_many::<String>("agent-args")
         .map(|values| values.cloned().collect::<Vec<_>>())
         .unwrap_or_default();
-
-    let exit_code = run_agent_runtime(task_id, &state_root, program, &args)?;
+    let borrowed = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let exit_code = run_agent_runtime_with_interval(
+        task_id,
+        &state_root,
+        program,
+        &borrowed,
+        DEFAULT_HEARTBEAT_INTERVAL,
+    )?;
     if exit_code == 0 {
-        Ok(String::new())
-    } else {
-        Err(CliError::CommandFailed(format!(
-            "agent exited with status {exit_code}"
-        )))
+        return Ok(String::new());
     }
+    Err(CliError::CommandFailed(format!(
+        "agent exited with status {exit_code}"
+    )))
 }
 
 fn run_agent_runtime_with_interval(
@@ -114,41 +119,32 @@ fn run_agent_runtime_sandboxed(
     heartbeat_interval: Duration,
     sandbox: SandboxInputs,
 ) -> Result<i32, CliError> {
-    write_runtime_snapshot(
-        state_root,
-        &AgentRuntimeSnapshot {
-            task_id: task_id.to_string(),
-            state: AgentRuntimeState::Starting,
-            observed_at_unix_millis: now_millis()?,
-            pid: None,
-            exit_code: None,
-            message: None,
-        },
-    )?;
+    let starting = runtime_snapshot(task_id, AgentRuntimeState::Starting, None, None)?;
+    write_runtime_snapshot(state_root, &starting)?;
 
     let agent_events_dir = state_root
         .parent()
         .unwrap_or(state_root)
         .join("agent-events");
-    fs::create_dir_all(&agent_events_dir).map_err(|error| {
-        CliError::CommandFailed(format!("failed to create agent events directory: {error}"))
-    })?;
+    fs::create_dir_all(&agent_events_dir)
+        .map_err(failed("failed to create agent events directory"))?;
     let agent_events_dir = fs::canonicalize(&agent_events_dir).unwrap_or(agent_events_dir);
-    let cwd = std::env::current_dir().map_err(|error| {
-        CliError::CommandFailed(format!("failed to read current directory: {error}"))
-    })?;
+    let cwd = std::env::current_dir().map_err(failed("failed to read current directory"))?;
     publish_cwd_index(&agent_events_dir, task_id, "primary", &cwd)?;
+    let fail_launch = |message: String| -> Result<i32, CliError> {
+        let _ = clear_cwd_index(&agent_events_dir, &cwd);
+        let mut exit = runtime_snapshot(task_id, AgentRuntimeState::ExitedFailure, None, None)?;
+        exit.message = Some(message.clone());
+        write_runtime_snapshot(state_root, &exit)?;
+        Err(CliError::CommandFailed(message))
+    };
     let (program, args, reaper) =
         match agent_command(sandbox, task_id, &cwd, &agent_events_dir, program, args) {
             Ok(command) => command,
-            Err(message) => {
-                return fail_launch(state_root, task_id, &agent_events_dir, &cwd, message);
-            }
+            Err(message) => return fail_launch(message),
         };
     if reaper.is_some() {
-        install_termination_handlers().map_err(|error| {
-            CliError::CommandFailed(format!("failed to install termination handlers: {error}"))
-        })?;
+        install_termination_handlers().map_err(failed("failed to install termination handlers"))?;
     }
     let child = Command::new(&program)
         .args(&args)
@@ -161,15 +157,7 @@ fn run_agent_runtime_sandboxed(
         .spawn();
     let mut child = match child {
         Ok(child) => child,
-        Err(error) => {
-            return fail_launch(
-                state_root,
-                task_id,
-                &agent_events_dir,
-                &cwd,
-                format!("failed to start agent: {error}"),
-            );
-        }
+        Err(error) => return fail_launch(format!("failed to start agent: {error}")),
     };
     let pid = child.id();
 
@@ -178,41 +166,21 @@ fn run_agent_runtime_sandboxed(
             let _ = child.kill();
             let _ = child.wait();
         }
-        let status = child.try_wait().map_err(|error| {
-            CliError::CommandFailed(format!("failed to observe agent: {error}"))
-        })?;
+        let status = child.try_wait();
+        let status = status.map_err(failed("failed to observe agent"))?;
         if let Some(status) = status {
-            let exit_code = status.code();
             let state = if status.success() {
                 AgentRuntimeState::ExitedSuccess
             } else {
                 AgentRuntimeState::ExitedFailure
             };
-            write_runtime_snapshot(
-                state_root,
-                &AgentRuntimeSnapshot {
-                    task_id: task_id.to_string(),
-                    state,
-                    observed_at_unix_millis: now_millis()?,
-                    pid: Some(pid),
-                    exit_code,
-                    message: None,
-                },
-            )?;
-            return Ok(exit_code.unwrap_or(1));
+            let exited = runtime_snapshot(task_id, state, Some(pid), status.code())?;
+            write_runtime_snapshot(state_root, &exited)?;
+            return Ok(status.code().unwrap_or(1));
         }
 
-        write_runtime_snapshot(
-            state_root,
-            &AgentRuntimeSnapshot {
-                task_id: task_id.to_string(),
-                state: AgentRuntimeState::Running,
-                observed_at_unix_millis: now_millis()?,
-                pid: Some(pid),
-                exit_code: None,
-                message: None,
-            },
-        )?;
+        let running = runtime_snapshot(task_id, AgentRuntimeState::Running, Some(pid), None)?;
+        write_runtime_snapshot(state_root, &running)?;
         thread::sleep(heartbeat_interval);
     }
 }
@@ -274,35 +242,11 @@ fn install_termination_handlers() -> Result<(), nix::errno::Errno> {
     }
 }
 
-fn fail_launch(
-    state_root: &Path,
-    task_id: &str,
-    agent_events_dir: &Path,
-    cwd: &Path,
-    message: String,
-) -> Result<i32, CliError> {
-    let _ = clear_cwd_index(agent_events_dir, cwd);
-    write_runtime_snapshot(
-        state_root,
-        &AgentRuntimeSnapshot {
-            task_id: task_id.to_string(),
-            state: AgentRuntimeState::ExitedFailure,
-            observed_at_unix_millis: now_millis()?,
-            pid: None,
-            exit_code: None,
-            message: Some(message.clone()),
-        },
-    )?;
-    Err(CliError::CommandFailed(message))
-}
-
 fn write_runtime_snapshot(
     state_root: &Path,
     snapshot: &AgentRuntimeSnapshot,
 ) -> Result<(), CliError> {
-    fs::create_dir_all(state_root).map_err(|error| {
-        CliError::CommandFailed(format!("failed to create agent runtime directory: {error}"))
-    })?;
+    fs::create_dir_all(state_root).map_err(failed("failed to create agent runtime directory"))?;
     let encoded = serde_json::to_vec(snapshot)
         .map_err(|error| CliError::JsonSerialization(error.to_string()))?;
     let latest_path = snapshot_path(state_root, &snapshot.task_id);
@@ -311,30 +255,26 @@ fn write_runtime_snapshot(
         task_file_stem(&snapshot.task_id),
         std::process::id()
     ));
-    fs::write(&temporary_path, &encoded).map_err(|error| {
-        CliError::CommandFailed(format!("failed to write agent runtime snapshot: {error}"))
-    })?;
-    fs::rename(&temporary_path, &latest_path).map_err(|error| {
-        CliError::CommandFailed(format!("failed to publish agent runtime snapshot: {error}"))
-    })?;
+    fs::write(&temporary_path, &encoded)
+        .map_err(failed("failed to write agent runtime snapshot"))?;
+    fs::rename(&temporary_path, &latest_path)
+        .map_err(failed("failed to publish agent runtime snapshot"))?;
 
     let history_path = state_root.join(format!("{}.jsonl", task_file_stem(&snapshot.task_id)));
     let mut history = OpenOptions::new()
         .create(true)
         .append(true)
         .open(history_path)
-        .map_err(|error| {
-            CliError::CommandFailed(format!("failed to open agent runtime history: {error}"))
-        })?;
-    history.write_all(&encoded).map_err(|error| {
-        CliError::CommandFailed(format!("failed to append agent runtime history: {error}"))
-    })?;
-    history.write_all(b"\n").map_err(|error| {
-        CliError::CommandFailed(format!("failed to append agent runtime history: {error}"))
-    })?;
-    history.flush().map_err(|error| {
-        CliError::CommandFailed(format!("failed to flush agent runtime history: {error}"))
-    })
+        .map_err(failed("failed to open agent runtime history"))?;
+    history
+        .write_all(&encoded)
+        .map_err(failed("failed to append agent runtime history"))?;
+    history
+        .write_all(b"\n")
+        .map_err(failed("failed to append agent runtime history"))?;
+    history
+        .flush()
+        .map_err(failed("failed to flush agent runtime history"))
 }
 
 fn snapshot_path(state_root: &Path, task_id: &str) -> PathBuf {
@@ -356,13 +296,12 @@ pub(crate) struct CwdIndexEntry {
 const CWD_PATH_STEM_MAX_LEN: usize = 200;
 
 fn cwd_path_stem(path: &str) -> String {
-    if path.len() <= CWD_PATH_STEM_MAX_LEN {
-        path.replace(['/', '\\', ':'], "__")
-    } else {
+    if path.len() > CWD_PATH_STEM_MAX_LEN {
         let mut hasher = DefaultHasher::new();
         path.hash(&mut hasher);
-        format!("hash__{:x}", hasher.finish())
+        return format!("hash__{:x}", hasher.finish());
     }
+    path.replace(['/', '\\', ':'], "__")
 }
 
 pub(crate) fn cwd_index_path(agent_events_dir: &Path, cwd: &Path) -> PathBuf {
@@ -380,9 +319,8 @@ pub(crate) fn publish_cwd_index(
 ) -> Result<(), CliError> {
     let absolute_events_dir =
         fs::canonicalize(agent_events_dir).unwrap_or_else(|_| agent_events_dir.to_path_buf());
-    fs::create_dir_all(&absolute_events_dir).map_err(|error| {
-        CliError::CommandFailed(format!("failed to create agent events directory: {error}"))
-    })?;
+    fs::create_dir_all(&absolute_events_dir)
+        .map_err(failed("failed to create agent events directory"))?;
     let absolute_cwd = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let entry = CwdIndexEntry {
         task_id: task_id.to_string(),
@@ -391,20 +329,14 @@ pub(crate) fn publish_cwd_index(
         cwd: absolute_cwd.to_string_lossy().into_owned(),
     };
     let index_dir = absolute_events_dir.join("cwd-index");
-    fs::create_dir_all(&index_dir).map_err(|error| {
-        CliError::CommandFailed(format!("failed to create cwd index directory: {error}"))
-    })?;
+    fs::create_dir_all(&index_dir).map_err(failed("failed to create cwd index directory"))?;
     let stem = cwd_path_stem(&entry.cwd);
     let index_path = index_dir.join(format!("{stem}.json"));
     let temporary_path = index_dir.join(format!(".{stem}.tmp-{}", std::process::id()));
     let encoded = serde_json::to_vec(&entry)
         .map_err(|error| CliError::JsonSerialization(error.to_string()))?;
-    fs::write(&temporary_path, &encoded).map_err(|error| {
-        CliError::CommandFailed(format!("failed to write cwd index entry: {error}"))
-    })?;
-    fs::rename(&temporary_path, &index_path).map_err(|error| {
-        CliError::CommandFailed(format!("failed to publish cwd index entry: {error}"))
-    })
+    fs::write(&temporary_path, &encoded).map_err(failed("failed to write cwd index entry"))?;
+    fs::rename(&temporary_path, &index_path).map_err(failed("failed to publish cwd index entry"))
 }
 
 fn clear_cwd_index(agent_events_dir: &Path, cwd: &Path) -> Result<(), CliError> {
@@ -412,9 +344,7 @@ fn clear_cwd_index(agent_events_dir: &Path, cwd: &Path) -> Result<(), CliError> 
         fs::canonicalize(agent_events_dir).unwrap_or_else(|_| agent_events_dir.to_path_buf());
     let index_path = cwd_index_path(&absolute_events_dir, cwd);
     if index_path.is_file() {
-        fs::remove_file(&index_path).map_err(|error| {
-            CliError::CommandFailed(format!("failed to clear cwd index entry: {error}"))
-        })?;
+        fs::remove_file(&index_path).map_err(failed("failed to clear cwd index entry"))?;
     }
     Ok(())
 }
@@ -423,7 +353,7 @@ pub(crate) fn now_millis() -> Result<u128, CliError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis())
-        .map_err(|error| CliError::CommandFailed(format!("system clock before epoch: {error}")))
+        .map_err(failed("system clock before epoch"))
 }
 
 pub(crate) fn runtime_hooks_accepted(
@@ -441,13 +371,11 @@ pub(crate) fn runtime_hooks_accepted(
         None => return false,
     };
     let snapshot_path = runtime_root.join(format!("{}.json", task_file_stem(task_id)));
-    let content = match fs::read_to_string(&snapshot_path) {
-        Ok(content) => content,
-        Err(_) => return false,
+    let Ok(content) = fs::read_to_string(snapshot_path) else {
+        return false;
     };
-    let snapshot: AgentRuntimeSnapshot = match serde_json::from_str(&content) {
-        Ok(snapshot) => snapshot,
-        Err(_) => return false,
+    let Ok(snapshot) = serde_json::from_str::<AgentRuntimeSnapshot>(&content) else {
+        return false;
     };
 
     match snapshot.state {
