@@ -155,10 +155,13 @@ impl HealthStore {
         let failed = in_window.iter().any(|sample| !sample.ok);
         let slow = !window_times.is_empty() && nearest_rank(&window_times, 95) > budget_ms;
         let unhealthy = failed || slow;
-        let violating = in_window
-            .iter()
-            .rev()
-            .find(|sample| unhealthy && (!sample.ok || sample.ms > budget_ms));
+        let violating = in_window.iter().rev().find(|sample| {
+            if failed {
+                !sample.ok
+            } else {
+                slow && sample.ms > budget_ms
+            }
+        });
         let reason = violating.map(|sample| {
             let name = sample.handle.as_deref().unwrap_or("a task");
             if sample.ok {
@@ -379,6 +382,20 @@ mod tests {
         assert_eq!(open["reason"], "a task failed");
         assert_eq!(report["healthy"], false);
         assert_eq!(open["failures"], 1);
+    }
+
+    #[test]
+    fn failure_reason_wins_over_tolerated_slow_sample() {
+        let mut store = HealthStore::default();
+        for _ in 0..47 {
+            store.record_stage(Stage::Open, Some("fast"), 100, true, NOW);
+        }
+        store.record_stage(Stage::Open, Some("broken"), 100, false, NOW);
+        store.record_stage(Stage::Open, Some("slow"), 4_400, true, NOW + 1);
+        let report = store.report(NOW + 1);
+        let open = stage(&report, "open");
+        assert_eq!(open["unhealthy"], true);
+        assert_eq!(open["reason"], "broken failed");
     }
 
     #[test]
