@@ -587,7 +587,12 @@ append the same authentication error repeatedly.
   The first open then attaches to the live child instead of paying the spawn.
   The warmed slot is an ordinary released slot under the grace and idle rules
   above; a failed warm spawn is only logged, and the open retries the spawn as
-  before ([#1764](https://github.com/mossipcams/ajax-cli/issues/1764)).
+  before ([#1764](https://github.com/mossipcams/ajax-cli/issues/1764)). An
+  optional `prompt` field is submitted as the task's first chat turn (client
+  message id = the request id) right after the warm acquire and before release,
+  so a handoff brief starts at once; a blank prompt is ignored. A prompt without
+  `orchestration_chat` is rejected with 400 `prompt requires orchestration_chat`,
+  and a failed submit is only logged.
 - Idle eviction never evicts a session whose transcript backlog is unsaved or
   that has a transcript durability fault
   ([#1558](https://github.com/mossipcams/ajax-cli/issues/1558)).

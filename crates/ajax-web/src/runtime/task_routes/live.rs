@@ -556,9 +556,17 @@ where
     })
 }
 
+#[derive(serde::Deserialize)]
+pub(in crate::runtime) struct StartTaskBody {
+    #[serde(flatten)]
+    request: crate::slices::operate::StartTaskRequest,
+    #[serde(default)]
+    prompt: Option<String>,
+}
+
 pub(crate) async fn axum_start_task<C, B>(
     State(state): State<WebAppState<C, B>>,
-    Json(request): Json<crate::slices::operate::StartTaskRequest>,
+    Json(StartTaskBody { request, prompt }): Json<StartTaskBody>,
 ) -> AxumResponse
 where
     C: CommandRunner + Clone + Send + 'static,
@@ -591,6 +599,21 @@ where
             }),
         );
     }
+    let prompt = prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|prompt| !prompt.is_empty())
+        .map(str::to_string);
+    if prompt.is_some() && !request.orchestration_chat {
+        return json_value_response(
+            400,
+            serde_json::json!({
+                "ok": false,
+                "request_id": request_id,
+                "error": "prompt requires orchestration_chat",
+            }),
+        );
+    }
     let task_key = ajax_core::commands::start_task_identity(&request.repo, &request.title)
         .as_str()
         .to_string();
@@ -601,6 +624,7 @@ where
     let state_for_finish = state.clone();
     let error_request_id = request_id.clone();
     let task_key_for_finish = task_key.clone();
+    let warm_request_id = request_id.clone();
     let started = std::time::Instant::now();
     let response = tokio::task::spawn_blocking(move || {
         let response = state.run_task_start(request, &request_id);
@@ -623,13 +647,22 @@ where
         response.status_code == 200,
     );
     if warm_chat && response.status_code == 200 {
-        warm_task_session(state_for_finish, task_key_for_finish);
+        warm_task_session(
+            state_for_finish,
+            task_key_for_finish,
+            prompt,
+            warm_request_id,
+        );
     }
     response.into_axum_response()
 }
 
-fn warm_task_session<C, B>(state: WebAppState<C, B>, handle: String)
-where
+fn warm_task_session<C, B>(
+    state: WebAppState<C, B>,
+    handle: String,
+    prompt: Option<String>,
+    request_id: String,
+) where
     C: CommandRunner + Clone + Send + 'static,
     B: RuntimeBridge<C> + Clone + Send + 'static,
 {
@@ -660,7 +693,27 @@ where
             result.is_ok(),
         );
         match result {
-            Ok(()) => directory.release(&plan.qualified_handle).await,
+            Ok(()) => {
+                if let Some(prompt) = prompt {
+                    if let Err(error) = directory
+                        .submit_prompt_with_id(
+                            &plan.qualified_handle,
+                            request_id,
+                            prompt,
+                            Vec::new(),
+                        )
+                        .await
+                    {
+                        tracing::warn!(
+                            target: "ajax_web",
+                            %handle,
+                            %error,
+                            "warm start prompt submit failed"
+                        );
+                    }
+                }
+                directory.release(&plan.qualified_handle).await
+            }
             Err(error) => {
                 tracing::warn!(target: "ajax_web", %handle, %error, "warm start failed")
             }

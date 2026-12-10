@@ -657,6 +657,27 @@ async fn post_tasks_endpoint_delegates_to_start_bridge_method() {
 }
 
 #[tokio::test]
+async fn post_tasks_rejects_prompt_without_orchestration_chat() {
+    let context = CommandContext::new(Config::default(), InMemoryRegistry::default());
+    let (state, cookie, app) = app_with(context, TestBridge::default(), "start-prompt-rejected");
+
+    let response = post_json(
+        &app,
+        &cookie,
+        "/api/tasks",
+        r#"{"repo":"web","title":"Fix login","agent":"codex","request_id":"req-prompt","prompt":"handoff"}"#,
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = json_of(response).await;
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["request_id"], "req-prompt");
+    assert_eq!(body["error"], "prompt requires orchestration_chat");
+    assert_eq!(state.shared().bridge.start, None);
+}
+
+#[tokio::test]
 async fn action_endpoint_keeps_start_out_of_bridge() {
     let context = CommandContext::new(Config::default(), InMemoryRegistry::default());
     let (state, cookie, app) = app_with(context, TestBridge::default(), "native-action");
