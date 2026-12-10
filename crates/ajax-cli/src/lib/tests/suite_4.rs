@@ -27,7 +27,7 @@ fn live_refresh_updates_changed_tmux_status_before_window_failure() {
             expected_commands[0].clone(),
             expected_commands[1].clone(),
             expected_ci_discovery_command(),
-            expected_ci_probe_command(),
+            expected_ci_batch_command(),
         ]
     );
 }

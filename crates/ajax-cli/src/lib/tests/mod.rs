@@ -346,15 +346,27 @@ fn expected_ci_discovery_command() -> CommandSpec {
     .with_timeout(std::time::Duration::from_secs(30))
 }
 
-fn expected_ci_probe_command() -> CommandSpec {
-    CommandSpec::new("gh", ["pr", "checks", "42", "--json", "name,state,link"])
-        .with_cwd("/tmp/worktrees/web-fix-login")
-        .with_timeout(std::time::Duration::from_secs(30))
+fn expected_ci_batch_command() -> CommandSpec {
+    CommandSpec::new(
+        "gh",
+        [
+            "pr",
+            "list",
+            "--state",
+            "open",
+            "--limit",
+            "200",
+            "--json",
+            "number,title,url,state,headRefName,headRefOid,mergeable,statusCheckRollup",
+        ],
+    )
+    .with_cwd("/tmp/worktrees/web-fix-login")
+    .with_timeout(std::time::Duration::from_secs(30))
 }
 
 fn extend_expected_ci_monitor_commands(expected: &mut Vec<CommandSpec>) {
     expected.push(expected_ci_discovery_command());
-    expected.push(expected_ci_probe_command());
+    expected.push(expected_ci_batch_command());
 }
 
 fn ci_pr_list_output() -> CommandOutput {
@@ -364,8 +376,23 @@ fn ci_pr_list_output() -> CommandOutput {
     )
 }
 
-fn ci_pr_checks_output() -> CommandOutput {
-    output(0, r#"[{"name":"ci","state":"SUCCESS","link":"x"}]"#)
+fn ci_batch_output() -> CommandOutput {
+    output(
+        0,
+        r#"[{"number":42,"title":"Test PR","url":"https://example.test/pull/42","state":"OPEN","headRefName":"ajax/fix-login","headRefOid":"2222222","mergeable":"MERGEABLE","statusCheckRollup":[{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"x"}]}]"#,
+    )
+}
+
+fn ci_batch_output_for(prs: &[(u64, &str, &str)]) -> CommandOutput {
+    let rows: Vec<String> = prs
+        .iter()
+        .map(|(number, branch, head)| {
+            format!(
+                r#"{{"number":{number},"title":"Test PR","url":"https://example.test/pull/{number}","state":"OPEN","headRefName":"{branch}","headRefOid":"{head}","mergeable":"MERGEABLE","statusCheckRollup":[{{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"x"}}]}}"#
+            )
+        })
+        .collect();
+    output(0, &format!("[{}]", rows.join(",")))
 }
 
 fn expected_ci_discovery_command_for_branch(worktree: &str, branch: &str) -> CommandSpec {
@@ -387,7 +414,7 @@ fn expected_ci_discovery_command_for_branch(worktree: &str, branch: &str) -> Com
 }
 
 fn ci_monitor_live_outputs() -> Vec<CommandOutput> {
-    vec![ci_pr_list_output(), ci_pr_checks_output()]
+    vec![ci_pr_list_output(), ci_batch_output()]
 }
 
 fn ci_pr_list_output_for(number: u64, branch: &str, head_sha: &str) -> CommandOutput {
@@ -397,21 +424,6 @@ fn ci_pr_list_output_for(number: u64, branch: &str, head_sha: &str) -> CommandOu
             r#"[{{"number":{number},"title":"Test PR","url":"https://example.test/pull/{number}","state":"OPEN","headRefName":"{branch}","headRefOid":"{head_sha}"}}]"#
         ),
     )
-}
-
-fn expected_ci_probe_command_for_pr(worktree: &str, number: u64) -> CommandSpec {
-    CommandSpec::new(
-        "gh",
-        [
-            "pr",
-            "checks",
-            &number.to_string(),
-            "--json",
-            "name,state,link",
-        ],
-    )
-    .with_cwd(worktree)
-    .with_timeout(std::time::Duration::from_secs(30))
 }
 
 fn expected_new_task_open_command(session: &str) -> CommandSpec {

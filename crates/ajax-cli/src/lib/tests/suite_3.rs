@@ -316,7 +316,7 @@ fn read_refresh_failure_keeps_task_visible_with_missing_tmux_attention() {
                 ]
             ),
             expected_ci_discovery_command(),
-            expected_ci_probe_command(),
+            expected_ci_batch_command(),
         ]
     );
 }
@@ -559,9 +559,11 @@ fn live_refresh_lists_tmux_windows_once_for_multiple_active_tasks() {
             "worktree /Users/matt/projects/web\nHEAD 1111111\nbranch refs/heads/main\n\nworktree /tmp/worktrees/web-fix-login\nHEAD 2222222\nbranch refs/heads/ajax/fix-login\n\nworktree /tmp/worktrees/web-fix-sidebar\nHEAD 3333333\nbranch refs/heads/ajax/fix-sidebar\n\n",
         ),
         ci_pr_list_output(),
-        ci_pr_checks_output(),
+        ci_batch_output_for(&[
+            (42, "ajax/fix-login", "2222222"),
+            (43, "ajax/fix-sidebar", "3333333"),
+        ]),
         ci_pr_list_output_for(43, "ajax/fix-sidebar", "3333333"),
-        ci_pr_checks_output(),
     ]);
     let changed = crate::cockpit_backend::refresh_live_context(&mut context, &mut runner).unwrap();
     assert!(changed);
@@ -596,12 +598,11 @@ fn live_refresh_lists_tmux_windows_once_for_multiple_active_tasks() {
                 ],
             ),
             expected_ci_discovery_command(),
-            expected_ci_probe_command(),
+            expected_ci_batch_command(),
             expected_ci_discovery_command_for_branch(
                 "/tmp/worktrees/web-fix-sidebar",
                 "ajax/fix-sidebar",
             ),
-            expected_ci_probe_command_for_pr("/tmp/worktrees/web-fix-sidebar", 43),
         ]
     );
     let _ = std::fs::remove_dir_all(cache_dir);
@@ -622,7 +623,7 @@ fn live_refresh_nonzero_window_listing_preserves_evidence_and_stops_before_pane_
             "ajax-web-fix-login\ttask\t/tmp/worktrees/web-fix-login\n",
         ),
         ci_pr_list_output(),
-        ci_pr_checks_output(),
+        ci_batch_output(),
     ]);
     let changed = crate::cockpit_backend::refresh_live_context(&mut context, &mut runner).unwrap();
     let task = context.registry.get_task(&TaskId::new("task-1")).unwrap();
@@ -634,7 +635,7 @@ fn live_refresh_nonzero_window_listing_preserves_evidence_and_stops_before_pane_
             expected_commands[0].clone(),
             expected_commands[1].clone(),
             expected_ci_discovery_command(),
-            expected_ci_probe_command(),
+            expected_ci_batch_command(),
         ]
     );
     assert!(!task.has_side_flag(SideFlag::TaskWindowMissing));

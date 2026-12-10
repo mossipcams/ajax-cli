@@ -44,34 +44,17 @@ pub struct CiChecksReport {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OpenPrStatus {
+    pub pr: PullRequestRef,
+    pub report: CiChecksReport,
+    pub mergeable: PrMergeability,
+}
+
 impl GithubChecksAdapter {
     pub fn new(program: impl Into<String>) -> Self {
         Self {
             program: program.into(),
-        }
-    }
-
-    pub fn pr_checks_for_pr(&self, worktree_path: &str, number: u64) -> CommandSpec {
-        CommandSpec::new(
-            &self.program,
-            [
-                "pr",
-                "checks",
-                &number.to_string(),
-                "--json",
-                "name,state,link",
-            ],
-        )
-        .with_cwd(worktree_path)
-        .with_timeout(GH_PR_CHECKS_TIMEOUT)
-    }
-
-    pub fn parse_pr_checks_report(
-        result: &Result<CommandOutput, CommandRunError>,
-    ) -> CiChecksReport {
-        match result {
-            Err(error) => unobservable_report(error.to_string()),
-            Ok(output) => parse_report_stdout_or_stderr(output),
         }
     }
 
@@ -114,35 +97,62 @@ impl GithubChecksAdapter {
         Ok(rows.into_iter().map(map_pr_row).collect())
     }
 
-    pub fn pr_mergeable(&self, worktree_path: &str, number: u64) -> CommandSpec {
+    pub fn open_pr_statuses(&self, worktree_path: &str) -> CommandSpec {
         CommandSpec::new(
             &self.program,
-            ["pr", "view", &number.to_string(), "--json", "mergeable"],
+            [
+                "pr",
+                "list",
+                "--state",
+                "open",
+                "--limit",
+                "200",
+                "--json",
+                "number,title,url,state,headRefName,headRefOid,mergeable,statusCheckRollup",
+            ],
         )
         .with_cwd(worktree_path)
         .with_timeout(GH_PR_CHECKS_TIMEOUT)
     }
 
-    pub fn parse_pr_mergeable(result: &Result<CommandOutput, CommandRunError>) -> PrMergeability {
-        #[derive(Deserialize)]
-        struct MergeableRow {
-            mergeable: String,
-        }
-
-        let Ok(output) = result else {
-            return PrMergeability::Unknown;
+    pub fn parse_open_pr_statuses(
+        result: &Result<CommandOutput, CommandRunError>,
+    ) -> Result<Vec<OpenPrStatus>, String> {
+        let output = match result {
+            Err(error) => return Err(error.to_string()),
+            Ok(output) => output,
         };
         if output.status_code != 0 {
-            return PrMergeability::Unknown;
+            return Err(if output.stderr.is_empty() {
+                format!("gh pr list failed with status {}", output.status_code)
+            } else {
+                output.stderr.clone()
+            });
         }
-        match serde_json::from_str::<MergeableRow>(&output.stdout)
-            .map(|row| row.mergeable.to_ascii_uppercase())
-            .as_deref()
-        {
-            Ok("MERGEABLE") => PrMergeability::Mergeable,
-            Ok("CONFLICTING") => PrMergeability::Conflicting,
-            _ => PrMergeability::Unknown,
-        }
+
+        let rows: Vec<OpenPrRow> = serde_json::from_str(&output.stdout)
+            .map_err(|error| format!("unparsable gh pr list output: {error}"))?;
+
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                let checks = row
+                    .checks
+                    .iter()
+                    .map(map_rollup_check)
+                    .collect::<Vec<CheckRow>>();
+                let report = if checks.is_empty() {
+                    unobservable_report("no checks reported for pull request".to_string())
+                } else {
+                    classify_report_rows(&checks)
+                };
+                OpenPrStatus {
+                    pr: map_pr_row(row.pr),
+                    report,
+                    mergeable: mergeability(&row.mergeable),
+                }
+            })
+            .collect())
     }
 
     pub fn pr_diff(&self, worktree_path: &str, number: u64) -> CommandSpec {
@@ -168,11 +178,9 @@ impl GithubChecksAdapter {
     }
 }
 
-#[derive(Deserialize)]
 struct CheckRow {
     name: String,
     state: String,
-    #[serde(default)]
     link: Option<String>,
 }
 
@@ -205,18 +213,60 @@ fn map_pr_row(row: PrListRow) -> PullRequestRef {
     }
 }
 
-fn parse_report_stdout_or_stderr(output: &CommandOutput) -> CiChecksReport {
-    let rows = match serde_json::from_str::<Vec<CheckRow>>(&output.stdout) {
-        Ok(rows) if !rows.is_empty() => rows,
-        Ok(_) => return unobservable_report("no checks reported for pull request".to_string()),
-        Err(_) => {
-            return match classify_stderr(&output.stderr) {
-                CiChecksObservation::Unobservable { reason } => unobservable_report(reason),
-                _ => unreachable!("stderr classification is always unobservable"),
-            };
-        }
+#[derive(Deserialize)]
+struct OpenPrRow {
+    #[serde(flatten)]
+    pr: PrListRow,
+    #[serde(default)]
+    mergeable: String,
+    #[serde(default, rename = "statusCheckRollup")]
+    checks: Vec<RollupCheck>,
+}
+
+#[derive(Deserialize)]
+struct RollupCheck {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    context: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default, rename = "detailsUrl")]
+    details_url: Option<String>,
+    #[serde(default, rename = "targetUrl")]
+    target_url: Option<String>,
+}
+
+fn map_rollup_check(check: &RollupCheck) -> CheckRow {
+    let name = check
+        .name
+        .clone()
+        .or_else(|| check.context.clone())
+        .unwrap_or_default();
+    let state = match &check.state {
+        Some(state) => state.clone(),
+        None => match &check.status {
+            Some(status) if !status.eq_ignore_ascii_case("COMPLETED") => status.clone(),
+            _ => check.conclusion.clone().unwrap_or_default(),
+        },
     };
-    classify_report_rows(&rows)
+    let link = check
+        .details_url
+        .clone()
+        .or_else(|| check.target_url.clone());
+    CheckRow { name, state, link }
+}
+
+fn mergeability(value: &str) -> PrMergeability {
+    match value.to_ascii_uppercase().as_str() {
+        "MERGEABLE" => PrMergeability::Mergeable,
+        "CONFLICTING" => PrMergeability::Conflicting,
+        _ => PrMergeability::Unknown,
+    }
 }
 
 fn unobservable_report(reason: String) -> CiChecksReport {
@@ -292,23 +342,6 @@ fn check_identity(link: &str) -> Option<String> {
     })
 }
 
-fn classify_stderr(stderr: &str) -> CiChecksObservation {
-    let trimmed = stderr.trim();
-    if trimmed.is_empty() {
-        return CiChecksObservation::Unobservable {
-            reason: "unparsable gh pr checks output".to_string(),
-        };
-    }
-
-    let reason = if trimmed.contains("no pull requests found") {
-        format!("no pull request for branch: {trimmed}")
-    } else {
-        trimmed.to_string()
-    };
-
-    CiChecksObservation::Unobservable { reason }
-}
-
 fn is_failure_state(state: &str) -> bool {
     matches!(
         state.to_ascii_uppercase().as_str(),
@@ -334,9 +367,18 @@ fn is_pending_state(state: &str) -> bool {
 mod tests {
     use super::{
         CiChecksObservation, CiChecksReport, CiChecksState, CommandOutput, CommandRunError,
-        CommandSpec, GithubChecksAdapter, PrMergeability, GH_PR_CHECKS_TIMEOUT,
-        GH_PR_MERGE_TIMEOUT,
+        CommandSpec, GithubChecksAdapter, OpenPrStatus, PrMergeability, PullRequestState,
+        GH_PR_CHECKS_TIMEOUT, GH_PR_MERGE_TIMEOUT,
     };
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct OldCheckRow {
+        name: String,
+        state: String,
+        #[serde(default)]
+        link: Option<String>,
+    }
 
     fn observation_from_report(report: CiChecksReport) -> CiChecksObservation {
         match report.state {
@@ -365,8 +407,50 @@ mod tests {
         }
     }
 
+    fn wrap_old_style_checks_as_open_pr(stdout: &str) -> Option<String> {
+        let rows: Vec<OldCheckRow> = serde_json::from_str(stdout).ok()?;
+        let rollup: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|row| {
+                let mut context = serde_json::json!({
+                    "__typename": "StatusContext",
+                    "context": row.name,
+                    "state": row.state,
+                });
+                if let Some(link) = row.link.as_ref().filter(|link| !link.is_empty()) {
+                    context["targetUrl"] = serde_json::Value::String(link.clone());
+                }
+                context
+            })
+            .collect();
+        let batch = serde_json::json!([{
+            "number": 42,
+            "title": "Fix",
+            "url": "https://github.test/pull/42",
+            "state": "OPEN",
+            "headRefName": "ajax/fix-login",
+            "headRefOid": "aaa",
+            "mergeable": "UNKNOWN",
+            "statusCheckRollup": rollup,
+        }]);
+        Some(batch.to_string())
+    }
+
     fn parse(result: &Result<CommandOutput, CommandRunError>) -> CiChecksObservation {
-        observation_from_report(GithubChecksAdapter::parse_pr_checks_report(result))
+        let adapted = match result {
+            Ok(output) => {
+                if let Some(wrapped) = wrap_old_style_checks_as_open_pr(&output.stdout) {
+                    Ok(ok_output(0, &wrapped, &output.stderr))
+                } else {
+                    result.clone()
+                }
+            }
+            Err(_) => result.clone(),
+        };
+        match GithubChecksAdapter::parse_open_pr_statuses(&adapted) {
+            Ok(rows) => observation_from_report(rows[0].report.clone()),
+            Err(reason) => CiChecksObservation::Unobservable { reason },
+        }
     }
 
     #[test]
@@ -464,8 +548,8 @@ mod tests {
         match parse(&result) {
             CiChecksObservation::Unobservable { reason } => {
                 assert!(
-                    reason.contains("no pull request"),
-                    "reason should mention no PR, got: {reason}"
+                    reason.contains("no pull requests found"),
+                    "reason should mention no PRs found, got: {reason}"
                 );
             }
             other => panic!("expected unobservable, got {other:?}"),
@@ -644,60 +728,32 @@ mod tests {
     }
 
     #[test]
-    fn pr_mergeable_plans_gh_view_in_worktree_with_timeout() {
-        let adapter = GithubChecksAdapter::new("gh");
-
-        let spec = adapter.pr_mergeable("/worktrees/ajax-fix-login", 42);
-
-        assert_eq!(
-            spec,
-            CommandSpec::new("gh", ["pr", "view", "42", "--json", "mergeable"])
-                .with_cwd("/worktrees/ajax-fix-login")
-                .with_timeout(GH_PR_CHECKS_TIMEOUT)
-        );
-    }
-
-    #[test]
-    fn parse_pr_mergeable_maps_github_states() {
-        let parse =
-            |stdout: &str| GithubChecksAdapter::parse_pr_mergeable(&Ok(ok_output(0, stdout, "")));
-
-        assert_eq!(
-            parse(r#"{"mergeable":"MERGEABLE"}"#),
-            PrMergeability::Mergeable
-        );
-        assert_eq!(
-            parse(r#"{"mergeable":"CONFLICTING"}"#),
-            PrMergeability::Conflicting
-        );
-        assert_eq!(parse(r#"{"mergeable":"UNKNOWN"}"#), PrMergeability::Unknown);
-    }
-
-    #[test]
-    fn parse_pr_mergeable_failures_are_unknown() {
-        let parse = |result: Result<CommandOutput, CommandRunError>| {
-            GithubChecksAdapter::parse_pr_mergeable(&result)
+    fn open_pr_statuses_map_mergeability_values() {
+        let mergeable_for = |mergeable: &str| {
+            let stdout = format!(
+                r#"[{{
+                    "number":1,
+                    "title":"T",
+                    "url":"https://example.test/1",
+                    "state":"OPEN",
+                    "headRefName":"feature",
+                    "headRefOid":"abc",
+                    "mergeable":"{mergeable}",
+                    "statusCheckRollup":[
+                        {{"__typename":"StatusContext","context":"ci","state":"SUCCESS","targetUrl":"x"}}
+                    ]
+                }}]"#
+            );
+            let result = Ok(ok_output(0, &stdout, ""));
+            GithubChecksAdapter::parse_open_pr_statuses(&result).expect("parse should succeed")[0]
+                .mergeable
         };
 
-        assert_eq!(
-            parse(Ok(ok_output(1, r#"{"mergeable":"CONFLICTING"}"#, ""))),
-            PrMergeability::Unknown
-        );
-        assert_eq!(
-            parse(Ok(ok_output(0, "not json", ""))),
-            PrMergeability::Unknown
-        );
-        assert_eq!(
-            parse(Ok(ok_output(0, r#"[{"name":"CI","state":"SUCCESS"}]"#, ""))),
-            PrMergeability::Unknown
-        );
-        assert_eq!(
-            parse(Err(CommandRunError::TimedOut {
-                program: "gh".to_string(),
-                timeout: GH_PR_CHECKS_TIMEOUT,
-            })),
-            PrMergeability::Unknown
-        );
+        assert_eq!(mergeable_for("MERGEABLE"), PrMergeability::Mergeable);
+        assert_eq!(mergeable_for("CONFLICTING"), PrMergeability::Conflicting);
+        assert_eq!(mergeable_for("UNKNOWN"), PrMergeability::Unknown);
+        assert_eq!(mergeable_for("mergeable"), PrMergeability::Mergeable);
+        assert_eq!(mergeable_for(""), PrMergeability::Unknown);
     }
 
     #[test]
@@ -739,6 +795,152 @@ mod tests {
             CommandSpec::new("git", ["diff", "origin/main...HEAD"])
                 .with_cwd("/worktrees/ajax-fix-login")
                 .with_timeout(GH_PR_CHECKS_TIMEOUT)
+        );
+    }
+
+    #[test]
+    fn open_pr_statuses_plans_one_repo_wide_gh_list_with_timeout() {
+        let adapter = GithubChecksAdapter::new("gh");
+
+        let spec = adapter.open_pr_statuses("/tmp/wt");
+
+        assert_eq!(
+            spec,
+            CommandSpec::new(
+                "gh",
+                [
+                    "pr",
+                    "list",
+                    "--state",
+                    "open",
+                    "--limit",
+                    "200",
+                    "--json",
+                    "number,title,url,state,headRefName,headRefOid,mergeable,statusCheckRollup",
+                ]
+            )
+            .with_cwd("/tmp/wt")
+            .with_timeout(GH_PR_CHECKS_TIMEOUT)
+        );
+    }
+
+    #[test]
+    fn open_pr_statuses_map_check_runs_status_contexts_and_mergeability() {
+        let stdout = r#"[
+            {
+                "number":42,
+                "title":"Fix login",
+                "url":"https://github.com/o/r/pull/42",
+                "state":"OPEN",
+                "headRefName":"ajax/fix-login",
+                "headRefOid":"aaa",
+                "mergeable":"CONFLICTING",
+                "statusCheckRollup":[
+                    {"__typename":"CheckRun","name":"Rust Test","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.com/o/r/actions/runs/11/job/22"},
+                    {"__typename":"CheckRun","name":"Web","status":"IN_PROGRESS","conclusion":"","detailsUrl":"https://github.com/o/r/actions/runs/12/job/23"}
+                ]
+            },
+            {
+                "number":43,
+                "title":"Other",
+                "url":"https://github.com/o/r/pull/43",
+                "state":"OPEN",
+                "headRefName":"ajax/other",
+                "headRefOid":"bbb",
+                "mergeable":"MERGEABLE",
+                "statusCheckRollup":[
+                    {"__typename":"StatusContext","context":"ci/legacy","state":"SUCCESS","targetUrl":"https://ci.test/1"},
+                    {"__typename":"CheckRun","name":"Lint","status":"COMPLETED","conclusion":"SKIPPED","detailsUrl":"https://github.com/o/r/actions/runs/13/job/24"}
+                ]
+            }
+        ]"#;
+        let result = Ok(ok_output(0, stdout, ""));
+
+        let statuses =
+            GithubChecksAdapter::parse_open_pr_statuses(&result).expect("parse should succeed");
+
+        assert_eq!(statuses.len(), 2);
+        let first = &statuses[0];
+        assert_eq!(first.report.state, CiChecksState::Failed);
+        assert_eq!(first.report.failed_checks[0].name, "Rust Test");
+        assert_eq!(
+            first.report.failed_checks[0].identity.as_deref(),
+            Some("run:11/job:22")
+        );
+        assert!(first.report.has_pending);
+        assert_eq!(first.mergeable, PrMergeability::Conflicting);
+        assert_eq!(first.pr.head_sha.as_deref(), Some("aaa"));
+        assert_eq!(first.pr.state, PullRequestState::Open);
+        let second = &statuses[1];
+        assert_eq!(second.report.state, CiChecksState::Healthy);
+        assert_eq!(second.mergeable, PrMergeability::Mergeable);
+    }
+
+    #[test]
+    fn open_pr_statuses_status_context_failure_and_empty_rollup() {
+        let stdout = r#"[
+            {
+                "number":1,
+                "title":"Legacy",
+                "url":"https://github.com/o/r/pull/1",
+                "state":"OPEN",
+                "headRefName":"ajax/legacy",
+                "headRefOid":"ccc",
+                "mergeable":"CONFLICTING",
+                "statusCheckRollup":[
+                    {"context":"ci/legacy","state":"FAILURE","targetUrl":"https://ci.test/2"}
+                ]
+            },
+            {
+                "number":2,
+                "title":"Quiet",
+                "url":"https://github.com/o/r/pull/2",
+                "state":"OPEN",
+                "headRefName":"ajax/quiet",
+                "headRefOid":"ddd",
+                "mergeable":"UNKNOWN",
+                "statusCheckRollup":[]
+            }
+        ]"#;
+        let result = Ok(ok_output(0, stdout, ""));
+
+        let statuses: Vec<OpenPrStatus> =
+            GithubChecksAdapter::parse_open_pr_statuses(&result).expect("parse should succeed");
+
+        let first = &statuses[0];
+        assert_eq!(first.report.state, CiChecksState::Failed);
+        assert_eq!(first.report.failed_checks[0].name, "ci/legacy");
+        assert_eq!(
+            first.report.failed_checks[0].link.as_deref(),
+            Some("https://ci.test/2")
+        );
+        let second = &statuses[1];
+        assert_eq!(second.report.state, CiChecksState::Unobservable);
+        assert_eq!(second.mergeable, PrMergeability::Unknown);
+    }
+
+    #[test]
+    fn open_pr_statuses_failures_are_errors() {
+        let auth_failure = Ok(ok_output(1, "", "HTTP 401"));
+        let error = GithubChecksAdapter::parse_open_pr_statuses(&auth_failure)
+            .expect_err("nonzero exit should err");
+        assert!(
+            error.contains("HTTP 401"),
+            "error should carry stderr: {error}"
+        );
+
+        let runner_error: Result<CommandOutput, CommandRunError> = Err(CommandRunError::TimedOut {
+            program: "gh".to_string(),
+            timeout: GH_PR_CHECKS_TIMEOUT,
+        });
+        assert!(GithubChecksAdapter::parse_open_pr_statuses(&runner_error).is_err());
+
+        let not_json = Ok(ok_output(0, "not json", ""));
+        let error = GithubChecksAdapter::parse_open_pr_statuses(&not_json)
+            .expect_err("unparsable stdout should err");
+        assert!(
+            error.starts_with("unparsable gh pr list output"),
+            "error should mark unparsable output: {error}"
         );
     }
 }

@@ -2,7 +2,6 @@ use super::super::*;
 use super::*;
 
 use crate::adapters::CiChecksObservation::{Failed, Healthy, Pending, Unobservable};
-use crate::adapters::CiChecksState;
 use rstest::rstest;
 use RefreshTier::{Full, Live};
 
@@ -125,7 +124,7 @@ fn orphan_recovery_reuses_registry_snapshot_while_recovering_worktree_tasks() {
 #[test]
 fn failed_ci_projects_error_and_actionable_attention() {
     let mut context = context_with_active_task();
-    let mut runner = CiChecksRunner::with_gh(&ci_failed_stdout("lint"), "", 1);
+    let mut runner = CiChecksRunner::with_gh(&ci_failed_stdout("lint"), "", 0);
     let changed = refresh_runtime_context(&mut context, &mut runner).unwrap();
     let task = context.registry.get_task(&TaskId::new(TASK_ID)).unwrap();
     assert!(changed);
@@ -232,11 +231,11 @@ fn retired_ci_evidence_no_longer_changes_operator_status() {
 
 #[test]
 fn unavailable_ci_probe_does_not_invent_operator_error() {
-    for (stderr, reason) in [
+    for (stderr, expected_substr) in [
         ("HTTP 401: gh auth failed", "HTTP 401"),
         (
             "no pull requests found for branch ajax/fix-login",
-            "no pull request for branch",
+            "no pull requests found",
         ),
     ] {
         let output = Ok(CommandOutput {
@@ -244,13 +243,9 @@ fn unavailable_ci_probe_does_not_invent_operator_error() {
             stdout: String::new(),
             stderr: stderr.to_string(),
         });
-        let report = GithubChecksAdapter::parse_pr_checks_report(&output);
-        assert_eq!(report.state, CiChecksState::Unobservable);
-        let observation = Unobservable {
-            reason: report
-                .error
-                .unwrap_or_else(|| "CI checks unobservable".to_string()),
-        };
+        let reason = GithubChecksAdapter::parse_open_pr_statuses(&output)
+            .expect_err("nonzero gh pr list should err");
+        let observation = Unobservable { reason };
         let mut task = task_with_live(CI_FAILED.0, CI_FAILED.1);
         let previous_projection = task.runtime_projection.clone();
         apply_github_checks_observation(&mut task, observation, SystemTime::now());
@@ -263,7 +258,7 @@ fn unavailable_ci_probe_does_not_invent_operator_error() {
         assert!(task
             .metadata
             .get("ci_probe_error")
-            .is_some_and(|error| error.contains(reason)));
+            .is_some_and(|error| error.contains(expected_substr)));
         assert!(task.metadata.contains_key("ci_checks_probed_at"));
     }
 }
@@ -290,7 +285,7 @@ fn ci_probe_interval_depends_on_tier_and_previous_ci_state(
         task.metadata
             .insert("ci_checks_probed_at".to_string(), (now - age).to_string());
     }
-    let mut runner = CiChecksRunner::with_gh(&ci_failed_stdout("ci"), "", 1);
+    let mut runner = CiChecksRunner::with_gh(&ci_failed_stdout("ci"), "", 0);
     refresh_with(&mut context, &mut runner, &NoAgentStatusSource, tier);
     assert_eq!(runner.gh_command_count(), expected_gh_calls);
 }

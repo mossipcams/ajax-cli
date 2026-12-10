@@ -217,3 +217,63 @@ fn chat_task_create_pr_submits_one_brief_on_chat_queue() {
     });
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn follow_up_is_retained_while_the_turn_is_busy() {
+    let dir = scratch_dir("ci-delivery-follow-up");
+    let handle = "web/ci-delivery-follow-up";
+    let task = Task::new(
+        TaskId::new("task-1"),
+        "web",
+        "ci-delivery-follow-up",
+        "CI",
+        "ajax/ci",
+        "main",
+        &dir,
+        "web-ci",
+        "task",
+        AgentClient::Cursor,
+    );
+    let notify = |pr| AgentNotification::CiFailed {
+        episode_id: format!("ci-failed:task-1:{pr}:abc:1"),
+        task_id: task.id.clone(),
+        pr_number: pr,
+        head_sha: "abc".to_string(),
+        failed_checks: vec![CiFailedCheck {
+            name: "CI".to_string(),
+            link: Some("https://github.test/actions/runs/1".to_string()),
+            identity: Some("run:1".to_string()),
+        }],
+    };
+    let script = fake_acp_fixture();
+
+    with_test_acp_program(&script, || {
+        with_test_acp_extra_args(&["--hold-prompt"], || {
+            let directory = BlockingSessionDirectory::new(dir.clone());
+            let deliver = |notification| {
+                directory.runtime_handle().block_on(super::deliver(
+                    directory.inner(),
+                    &task,
+                    notification,
+                ))
+            };
+            let first_notification = notify(41);
+            assert_eq!(
+                deliver(&first_notification).unwrap(),
+                AgentNotificationDeliveryStatus::Accepted
+            );
+            let follow_up = AgentNotification::FollowUp {
+                episode_id: "ci-failed:task-1:42:abc:1:follow-up-1".to_string(),
+                attempt: 1,
+                original: Box::new(notify(42)),
+            };
+            let error = deliver(&follow_up).unwrap_err();
+            assert!(
+                error.contains("follow-up retained"),
+                "unexpected error: {error}"
+            );
+            directory.cancel(handle, true).unwrap();
+        })
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}

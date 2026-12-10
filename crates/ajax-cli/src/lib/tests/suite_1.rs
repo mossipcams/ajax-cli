@@ -460,7 +460,7 @@ fn watch_refresh_outputs() -> Vec<CommandOutput> {
     let mut cycle = tmux_live_outputs();
     cycle.push(git_live_outputs()[0].clone());
     cycle.push(ci_pr_list_output());
-    cycle.push(ci_pr_checks_output());
+    cycle.push(ci_batch_output());
     [cycle.clone(), cycle].concat()
 }
 struct AgentStatusMutatingRunner {
@@ -489,11 +489,14 @@ impl AgentStatusMutatingRunner {
 impl CommandRunner for AgentStatusMutatingRunner {
     fn run(&mut self, command: &CommandSpec) -> Result<CommandOutput, CommandRunError> {
         let result = self.inner.run(command)?;
-        if command.program == "gh"
-            && self.value_index + 1 < self.values.len()
+        let is_ci_batch = command.program == "gh"
             && command.args.first().is_some_and(|arg| arg == "pr")
-            && command.args.get(1).is_some_and(|arg| arg == "checks")
-        {
+            && command.args.get(1).is_some_and(|arg| arg == "list")
+            && command
+                .args
+                .windows(2)
+                .any(|window| window[0] == "--state" && window[1] == "open");
+        if is_ci_batch && self.value_index + 1 < self.values.len() {
             self.value_index += 1;
             let value = self.values[self.value_index];
             write_agent_status_event(&self.cache_dir, &self.task_id, value);

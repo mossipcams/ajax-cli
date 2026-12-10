@@ -1,7 +1,7 @@
 use crate::{
     adapters::{
-        github::PrMergeability, CiChecksObservation, CiChecksReport, CiChecksState, CommandRunner,
-        GithubChecksAdapter,
+        github::{OpenPrStatus, PrMergeability},
+        CiChecksObservation, CiChecksReport, CiChecksState, CommandRunner, GithubChecksAdapter,
     },
     agent_notification::{
         AgentNotification, AgentNotificationDelivery, CiFailedCheck, CI_MONITOR_STATE_KEY,
@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 
 const ACTIVE_CHECK_INTERVAL_SECS: u64 = 10;
 const DISCOVERY_INTERVAL_SECS: u64 = 300;
-
+pub(crate) const FOLLOW_UP_AFTER_SECS: u64 = 900;
+pub(crate) const MAX_AUTO_PROMPTS: u32 = 4;
+const FOLLOW_UP_MARKER: &str = ":follow-up-";
+type RepoStatuses = std::collections::BTreeMap<String, Vec<OpenPrStatus>>;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CiAttemptStatus {
@@ -37,13 +40,14 @@ pub(crate) struct CiMonitorState {
     pub has_pending: bool,
     pub last_pr_discovery_at: Option<u64>,
     pub last_check_probe_at: Option<u64>,
-    pub last_mergeable_probe_at: Option<u64>,
     pub episode_id: Option<String>,
     pub last_failure_identities: Vec<String>,
     pub saw_pending_after_failure: bool,
     pub last_notified_failure: Option<String>,
     pub delivery: Option<AgentNotificationDelivery>,
     pub merge_conflict: bool,
+    pub prompted_at: Option<u64>,
+    pub prompt_streak: u32,
 }
 
 pub(crate) fn load_state(task: &Task) -> CiMonitorState {
@@ -91,6 +95,7 @@ pub(super) fn refresh_ci_monitor<R: Registry>(
     changed: &mut bool,
 ) {
     let github = GithubChecksAdapter::new("gh");
+    let mut statuses = RepoStatuses::new();
     for snapshot in task_snapshots {
         let Some(mut task) = context
             .registry
@@ -100,7 +105,7 @@ pub(super) fn refresh_ci_monitor<R: Registry>(
             continue;
         };
         let previous = task.clone();
-        refresh_task(&mut task, runner, &github, now);
+        refresh_task(&mut task, runner, &github, now, &mut statuses);
         if task != previous {
             if let Some(stored) = context.registry.get_task_mut(&snapshot.id) {
                 *stored = task;
@@ -115,6 +120,7 @@ fn refresh_task(
     runner: &mut impl CommandRunner,
     github: &GithubChecksAdapter,
     now: u64,
+    statuses: &mut RepoStatuses,
 ) {
     if super::github_checks::github_probe_is_retired(task) {
         retire(task);
@@ -128,7 +134,7 @@ fn refresh_task(
         store_state(task, &state);
         return;
     };
-    refresh_open_pr(task, runner, github, now, &pr, state);
+    refresh_open_pr(task, runner, github, now, &pr, state, statuses);
 }
 
 fn discover_open_pr(
@@ -175,6 +181,7 @@ fn refresh_open_pr(
     now: u64,
     pr: &PullRequestRef,
     state: CiMonitorState,
+    statuses: &mut RepoStatuses,
 ) {
     let Some(_) = pr.head_sha.as_deref().filter(|sha| !sha.trim().is_empty()) else {
         store_state(task, &state);
@@ -184,37 +191,63 @@ fn refresh_open_pr(
         store_state(task, &state);
         return;
     }
-    let command = github.pr_checks_for_pr(&task.worktree_path.display().to_string(), pr.number);
-    let report = GithubChecksAdapter::parse_pr_checks_report(&runner.run(&command));
-    let _ = reduce_report(task, pr, report, now);
-    refresh_merge_conflict(task, runner, github, pr, now);
-}
-
-fn refresh_merge_conflict(
-    task: &mut Task,
-    runner: &mut impl CommandRunner,
-    github: &GithubChecksAdapter,
-    pr: &PullRequestRef,
-    now: u64,
-) {
-    let mut state = load_state(task);
-    let Some(last_probe_at) = state.last_mergeable_probe_at else {
-        state.last_mergeable_probe_at = Some(now);
+    let rows = match repo_statuses(task, runner, github, statuses) {
+        Ok(rows) => rows,
+        Err(error) => {
+            let report = CiChecksReport {
+                state: CiChecksState::Unobservable,
+                failed_checks: Vec::new(),
+                check_identities: Vec::new(),
+                has_pending: false,
+                error: Some(error),
+            };
+            let _ = reduce_report(task, pr, report, now);
+            return;
+        }
+    };
+    let Some(status) = rows
+        .iter()
+        .find(|status| status.pr.number == pr.number)
+        .cloned()
+    else {
+        // The PR left the open list (merged or closed): rediscover on the next tick.
+        let mut state = load_state(task);
+        state.last_pr_discovery_at = None;
+        state.last_check_probe_at = None;
+        task.metadata.remove("ci_checks_probed_at");
         store_state(task, &state);
         return;
     };
-    if now.saturating_sub(last_probe_at) < DISCOVERY_INTERVAL_SECS {
-        return;
+    let _ = reduce_report(task, &status.pr, status.report, now);
+    apply_mergeability(task, status.mergeable);
+}
+
+fn repo_statuses<'a>(
+    task: &Task,
+    runner: &mut impl CommandRunner,
+    github: &GithubChecksAdapter,
+    statuses: &'a mut RepoStatuses,
+) -> Result<&'a [OpenPrStatus], String> {
+    if !statuses.contains_key(&task.repo) {
+        let command = github.open_pr_statuses(&task.worktree_path.display().to_string());
+        let rows = GithubChecksAdapter::parse_open_pr_statuses(&runner.run(&command))?;
+        statuses.insert(task.repo.clone(), rows);
     }
-    state.last_mergeable_probe_at = Some(now);
-    store_state(task, &state);
-    let command = github.pr_mergeable(&task.worktree_path.display().to_string(), pr.number);
-    let merge_conflict = match GithubChecksAdapter::parse_pr_mergeable(&runner.run(&command)) {
-        PrMergeability::Conflicting => true,
-        PrMergeability::Mergeable => false,
+    Ok(statuses.get(&task.repo).map_or(&[], Vec::as_slice))
+}
+
+fn apply_mergeability(task: &mut Task, mergeable: PrMergeability) {
+    let mut state = load_state(task);
+    match mergeable {
+        PrMergeability::Conflicting => state.merge_conflict = true,
+        PrMergeability::Mergeable => {
+            state.merge_conflict = false;
+            if state.status == CiAttemptStatus::Passed {
+                state.prompt_streak = 0;
+            }
+        }
         PrMergeability::Unknown => return,
-    };
-    state.merge_conflict = merge_conflict;
+    }
     store_state(task, &state);
 }
 
@@ -263,10 +296,16 @@ pub(crate) fn reduce_report(
         state.pr_number != Some(pr.number) || state.head_sha.as_deref() != Some(head_sha.as_str());
     if new_attempt {
         let discovery = state.last_pr_discovery_at;
+        let prompt_streak = if state.pr_number == Some(pr.number) {
+            state.prompt_streak
+        } else {
+            0
+        };
         state = CiMonitorState {
             pr_number: Some(pr.number),
             head_sha: Some(head_sha),
             last_pr_discovery_at: discovery,
+            prompt_streak,
             ..CiMonitorState::default()
         };
     }
@@ -441,38 +480,62 @@ fn apply_observation(
 }
 
 pub fn pending_notification(task: &Task) -> Option<AgentNotification> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    pending_notification_at(task, now)
+}
+
+pub(crate) fn pending_notification_at(task: &Task, now: u64) -> Option<AgentNotification> {
     let state = load_state(task);
+    if state.prompt_streak >= MAX_AUTO_PROMPTS {
+        return None;
+    }
+    let notification = current_problem(task, &state)?;
+    let notified = state.last_notified_failure.as_deref().map(notified_episode);
+    if notified != Some(notification.id()) {
+        return Some(notification);
+    }
+    let due = state
+        .prompted_at
+        .is_some_and(|at| now.saturating_sub(at) >= FOLLOW_UP_AFTER_SECS);
+    due.then(|| AgentNotification::FollowUp {
+        episode_id: format!(
+            "{}{FOLLOW_UP_MARKER}{}",
+            notification.id(),
+            state.prompt_streak
+        ),
+        attempt: state.prompt_streak,
+        original: Box::new(notification),
+    })
+}
+
+fn notified_episode(id: &str) -> &str {
+    id.split_once(FOLLOW_UP_MARKER)
+        .map_or(id, |(episode, _)| episode)
+}
+
+fn current_problem(task: &Task, state: &CiMonitorState) -> Option<AgentNotification> {
     if state.merge_conflict {
-        return pending_merge_conflict(task, &state);
+        let pr_number = state.pr_number?;
+        let head_sha = state.head_sha.clone()?;
+        return Some(AgentNotification::MergeConflict {
+            episode_id: format!("merge-conflict:{}:{pr_number}:{head_sha}", task.id.as_str()),
+            task_id: task.id.clone(),
+            pr_number,
+            head_sha,
+        });
     }
     let episode_id = state.episode_id.clone()?;
-    if state.status != CiAttemptStatus::Failed
-        || state.last_notified_failure.as_deref() == Some(&episode_id)
-        || checks_in_flight(&state)
-    {
+    if state.status != CiAttemptStatus::Failed || checks_in_flight(state) {
         return None;
     }
     Some(AgentNotification::CiFailed {
         episode_id,
         task_id: task.id.clone(),
         pr_number: state.pr_number?,
-        head_sha: state.head_sha?,
-        failed_checks: state.failed_checks,
-    })
-}
-
-fn pending_merge_conflict(task: &Task, state: &CiMonitorState) -> Option<AgentNotification> {
-    let pr_number = state.pr_number?;
-    let head_sha = state.head_sha.clone()?;
-    let episode_id = format!("merge-conflict:{}:{pr_number}:{head_sha}", task.id.as_str());
-    if state.last_notified_failure.as_deref() == Some(&episode_id) {
-        return None;
-    }
-    Some(AgentNotification::MergeConflict {
-        episode_id,
-        task_id: task.id.clone(),
-        pr_number,
-        head_sha,
+        head_sha: state.head_sha.clone()?,
+        failed_checks: state.failed_checks.clone(),
     })
 }
 

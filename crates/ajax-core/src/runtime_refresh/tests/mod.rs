@@ -551,7 +551,9 @@ impl CommandRunner for CiChecksRunner {
 }
 
 fn ci_failed_stdout(check_name: &str) -> String {
-    format!(r#"[{{"name":"{check_name}","state":"FAILURE","link":"x"}}]"#)
+    format!(
+        r#"[{{"number":42,"title":"Fix login","url":"https://example.test/pull/42","state":"OPEN","headRefName":"{TASK_BRANCH}","headRefOid":"2222222","mergeable":"UNKNOWN","statusCheckRollup":[{{"__typename":"CheckRun","name":"{check_name}","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"x"}}]}}]"#
+    )
 }
 
 fn unix_seconds_for_test(time: SystemTime) -> u64 {

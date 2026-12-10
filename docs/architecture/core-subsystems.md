@@ -122,20 +122,26 @@ mutating operation persisted to disk.
 `refresh_runtime_context_with_tier` also observes GitHub PRs and checks through
 `CommandRunner` and `adapters::github::GithubChecksAdapter`. The existing
 `ajax_pull_requests` / `PullRequestRef` metadata is the only task-to-PR
-association. Full refresh discovers the open branch PR every 300 seconds and
-runs `gh pr checks <number> --json name,state,link` only for that associated
-open PR when `checks_due` allows: a minimum 10-second gap while pending or
-failed, and every 300 seconds after a stable pass. Probes run on
+association. Full refresh discovers each task's branch PR every 300 seconds
+with `gh pr list --state all --head <branch>`. When `checks_due` allows (a
+minimum 10-second gap while pending or failed, every 300 seconds after a stable
+pass), the task reads its open PR from one repo-wide batch:
+`gh pr list --state open --limit 200 --json
+number,title,url,state,headRefName,headRefOid,mergeable,statusCheckRollup`.
+The batch runs at most once per repo per refresh and is shared by every due
+task in that repo; a failed batch is not cached, so the next due task retries
+from its own worktree. `statusCheckRollup` CheckRun and StatusContext entries
+reduce through the same check classifier. Probes run on
 `RefreshTier::Full` only; web `/api/cockpit` never probes. The web background tick
 runs Full refresh (including CI probes) and attention delivery every 30 seconds
-on the same tick before notifying. A changed head SHA starts a new attempt;
-closed or merged PRs retire the attempt.
-The mergeability probe, `gh pr view <number> --json mergeable`, runs on the
-300 second cadence, starting 300 seconds after a head's first checks probe,
-because GitHub computes mergeability lazily. A
+on the same tick before notifying. A changed head SHA, read from the batch
+row, starts a new attempt. An open PR missing from the batch forces
+rediscovery on the next tick, and closed or merged PRs retire the attempt.
+Mergeability comes from the same batch row on every checks probe. A
 `CONFLICTING` result sets `merge_conflict` in the CI monitor state, and
-`MERGEABLE` clears it; `UNKNOWN` or a failed probe leaves it unchanged. While
-set, the monitor auto-prompts the agent once per head SHA with
+`MERGEABLE` clears it; `UNKNOWN` (GitHub computes mergeability lazily) or a
+failed batch leaves it unchanged. While
+set, the monitor auto-prompts the agent once per head SHA (plus follow-ups, below) with
 `AgentNotification::MergeConflict`, which asks it to update from the base
 branch, resolve conflicts, verify, commit, and push. Operator-run remediations
 (`fix-ci`, `resolve-merge-conflicts`) on the task card remain available
@@ -153,9 +159,25 @@ never project the task to Error. The CI attempt reducer stores all failed check
 names, links, and available run/check identities in deterministic order. It
 starts a failed episode and exposes transport-neutral `AgentNotification::CiFailed`
 as soon as at least one check is terminally failed, even while sibling checks on
-the same attempt are still pending. It emits once per failed episode. A rerun can
+the same attempt are still pending. It emits once per failed episode, plus follow-ups. A rerun can
 emit once more only after a pending transition and a distinct available identity;
 incremental completion within one episode does not re-fire.
+
+Each notification Ajax accepts or queues stamps `prompted_at` and increments
+`prompt_streak` in the CI monitor state. If the delivered episode is still the
+current problem 900 seconds later (same head, checks still failed and settled,
+or the conflict still set), the monitor emits `AgentNotification::FollowUp`
+(id `<episode>:follow-up-<streak>`), which wraps the original prompt and asks
+the agent to finish instead of ending its turn on a plan. Chat delivery holds
+a follow-up while the chat turn is busy and retries it on a later tick; first
+prompts still queue behind a busy turn. `prompt_streak` survives new heads on
+the same PR and resets when a probe sees passed checks and `MERGEABLE`, or when
+the PR changes. Once it reaches 4, the monitor stops auto-prompting for that PR
+and the CI-failed or conflict attention is left for the operator. The CI
+prompt's goal is a green, mergeable PR: fix failures the branch caused, rerun
+flaky jobs once with `gh run rerun <run-id> --failed`, make the smallest fix
+for breakage from outside the branch, and stop with evidence only when no
+reasonable fix exists.
 
 ### Live Status
 
