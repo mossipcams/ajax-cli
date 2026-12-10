@@ -40,33 +40,23 @@ pub fn take_attention_transition_at(
     let operator_status = derive_operator_status(task);
     match operator_status.status {
         TaskStatus::Waiting | TaskStatus::Error => {
-            if !is_actionable_attention(&operator_status) {
-                clear_notify_candidate(task);
-                return None;
-            }
-            if should_suppress_error_attention(task, &operator_status) {
+            if !operator_status.actionable
+                || should_suppress_error_attention(task, &operator_status)
+            {
                 clear_notify_candidate(task);
                 return None;
             }
             task.metadata.remove(NOTIFY_QUIET_SINCE_KEY);
-            let stamp = episode_stamp(&operator_status);
-            if task
-                .metadata
-                .get(LAST_NOTIFIED_STATUS_KEY)
-                .is_some_and(|last| last == &stamp)
-            {
+            let stamp = operator_status.status.as_str().to_string();
+            if task.metadata.get(LAST_NOTIFIED_STATUS_KEY) == Some(&stamp) {
                 clear_notify_candidate(task);
                 return None;
             }
             if !confirm_notify_candidate(task, now) {
                 return None;
             }
-            task.metadata
-                .insert(LAST_NOTIFIED_STATUS_KEY.to_string(), stamp);
-            task.metadata.insert(
-                LAST_NOTIFIED_AT_KEY.to_string(),
-                unix_seconds(now).to_string(),
-            );
+            set_stamp(task, LAST_NOTIFIED_STATUS_KEY, stamp);
+            set_stamp(task, LAST_NOTIFIED_AT_KEY, unix_seconds(now).to_string());
             Some(AttentionTransition {
                 repo: task.repo.clone(),
                 handle: task.handle.clone(),
@@ -85,27 +75,23 @@ pub fn take_attention_transition_at(
 
 pub fn silence_notify_episode(task: &mut Task, now: std::time::SystemTime) {
     let operator_status = derive_operator_status(task);
-    if !is_actionable_attention(&operator_status) {
+    if !operator_status.actionable {
         return;
     }
-    task.metadata.insert(
-        LAST_NOTIFIED_STATUS_KEY.to_string(),
-        episode_stamp(&operator_status),
-    );
-    task.metadata.insert(
-        LAST_NOTIFIED_AT_KEY.to_string(),
-        unix_seconds(now).to_string(),
-    );
+    let stamp = operator_status.status.as_str().to_string();
+    set_stamp(task, LAST_NOTIFIED_STATUS_KEY, stamp);
+    set_stamp(task, LAST_NOTIFIED_AT_KEY, unix_seconds(now).to_string());
     task.metadata.remove(NOTIFY_QUIET_SINCE_KEY);
     clear_notify_candidate(task);
 }
 
-fn episode_stamp(status: &crate::ui_state::OperatorStatus) -> String {
-    status.status.as_str().to_string()
+fn set_stamp(task: &mut Task, key: &str, value: String) {
+    task.metadata.insert(key.to_string(), value);
 }
 
-fn is_actionable_attention(status: &crate::ui_state::OperatorStatus) -> bool {
-    status.actionable
+fn metadata_secs(task: &Task, key: &str) -> Option<u64> {
+    let value = task.metadata.get(key)?;
+    value.parse::<u64>().ok()
 }
 
 fn should_suppress_error_attention(
@@ -136,10 +122,7 @@ fn merge_conflict_unconfirmed(task: &Task) -> bool {
     if !live_merge {
         return false;
     }
-    match task.git_status.as_ref() {
-        Some(git) => !git.conflicted,
-        None => true,
-    }
+    task.git_status.as_ref().is_none_or(|git| !git.conflicted)
 }
 
 fn github_ci_failure(task: &Task) -> bool {
@@ -161,22 +144,15 @@ fn clear_notify_candidate(task: &mut Task) {
 
 fn confirm_notify_candidate(task: &mut Task, now: std::time::SystemTime) -> bool {
     let now_secs = unix_seconds(now);
-    let candidate_since = task
-        .metadata
-        .get(NOTIFY_CANDIDATE_SINCE_KEY)
-        .and_then(|value| value.parse::<u64>().ok());
-    match candidate_since {
-        Some(since) if now_secs >= since + NOTIFY_CONFIRMATION_DWELL.as_secs() => {
-            clear_notify_candidate(task);
-            true
-        }
-        Some(_) => false,
-        None => {
-            task.metadata
-                .insert(NOTIFY_CANDIDATE_SINCE_KEY.to_string(), now_secs.to_string());
-            false
-        }
+    let Some(since) = metadata_secs(task, NOTIFY_CANDIDATE_SINCE_KEY) else {
+        set_stamp(task, NOTIFY_CANDIDATE_SINCE_KEY, now_secs.to_string());
+        return false;
+    };
+    if now_secs < since + NOTIFY_CONFIRMATION_DWELL.as_secs() {
+        return false;
     }
+    clear_notify_candidate(task);
+    true
 }
 
 fn clear_notify_episode_if_quiet(task: &mut Task, now: std::time::SystemTime) {
@@ -185,21 +161,14 @@ fn clear_notify_episode_if_quiet(task: &mut Task, now: std::time::SystemTime) {
         return;
     }
     let now_secs = unix_seconds(now);
-    let quiet_since = task
-        .metadata
-        .get(NOTIFY_QUIET_SINCE_KEY)
-        .and_then(|value| value.parse::<u64>().ok());
-    match quiet_since {
-        Some(since) if now_secs >= since + EPISODE_CLEAR_DWELL.as_secs() => {
-            task.metadata.remove(LAST_NOTIFIED_STATUS_KEY);
-            task.metadata.remove(LAST_NOTIFIED_AT_KEY);
-            task.metadata.remove(NOTIFY_QUIET_SINCE_KEY);
-        }
-        Some(_) => {}
-        None => {
-            task.metadata
-                .insert(NOTIFY_QUIET_SINCE_KEY.to_string(), now_secs.to_string());
-        }
+    let Some(since) = metadata_secs(task, NOTIFY_QUIET_SINCE_KEY) else {
+        set_stamp(task, NOTIFY_QUIET_SINCE_KEY, now_secs.to_string());
+        return;
+    };
+    if now_secs >= since + EPISODE_CLEAR_DWELL.as_secs() {
+        task.metadata.remove(LAST_NOTIFIED_STATUS_KEY);
+        task.metadata.remove(LAST_NOTIFIED_AT_KEY);
+        task.metadata.remove(NOTIFY_QUIET_SINCE_KEY);
     }
 }
 
@@ -210,14 +179,11 @@ fn unix_seconds(time: std::time::SystemTime) -> u64 {
 }
 
 pub fn annotate(task: &Task) -> Vec<Annotation> {
-    let mut annotations = Vec::new();
     let operator_status = derive_operator_status(task);
+    let mut candidates = Vec::new();
 
     if task.runtime_projection.observation_error.is_some() {
-        push_collapsed_annotation(
-            &mut annotations,
-            Annotation::new(AnnotationKind::Broken, Evidence::RuntimeObservationFailed),
-        );
+        candidates.push((AnnotationKind::Broken, Evidence::RuntimeObservationFailed));
     }
 
     if operator_status.status == TaskStatus::Waiting
@@ -229,22 +195,16 @@ pub fn annotate(task: &Task) -> Vec<Annotation> {
             operator_status.explanation.as_deref().unwrap_or(""),
         )
     {
-        push_collapsed_annotation(
-            &mut annotations,
-            Annotation::new(
-                AnnotationKind::NeedsMe,
-                Evidence::AgentStatus(task.agent_status),
-            ),
-        );
+        candidates.push((
+            AnnotationKind::NeedsMe,
+            Evidence::AgentStatus(task.agent_status),
+        ));
     }
 
     if let Some(live_status) = task.live_status.as_ref() {
         if !crate::agent_status::is_delegated_waiting_summary(&live_status.summary) {
             if let Some(kind) = annotation_kind_for_live_status(live_status.kind) {
-                push_collapsed_annotation(
-                    &mut annotations,
-                    Annotation::new(kind, Evidence::LiveStatus(live_status.kind)),
-                );
+                candidates.push((kind, Evidence::LiveStatus(live_status.kind)));
             }
         }
     }
@@ -254,55 +214,41 @@ pub fn annotate(task: &Task) -> Vec<Annotation> {
             let evidence = substrate_gap_for_side_flag(flag)
                 .map(Evidence::Substrate)
                 .unwrap_or(Evidence::SideFlag(flag));
-            push_collapsed_annotation(&mut annotations, Annotation::new(kind, evidence));
+            candidates.push((kind, evidence));
         }
     }
 
     if let Some(gap) = substrate_gap_for_runtime_health(task.runtime_projection.health) {
-        push_collapsed_annotation(
-            &mut annotations,
-            Annotation::new(AnnotationKind::Broken, Evidence::Substrate(gap)),
-        );
+        candidates.push((AnnotationKind::Broken, Evidence::Substrate(gap)));
     }
 
     if !task.has_missing_substrate()
         && (task.has_checkout_mismatch()
             || task.runtime_projection.health == RuntimeHealth::CheckoutMismatch)
     {
-        push_collapsed_annotation(
-            &mut annotations,
-            Annotation::new(AnnotationKind::Broken, Evidence::CheckoutMismatch),
-        );
+        candidates.push((AnnotationKind::Broken, Evidence::CheckoutMismatch));
     }
 
     if let Some(kind) = annotation_kind_for_agent_status(task.agent_status) {
-        push_collapsed_annotation(
-            &mut annotations,
-            Annotation::new(kind, Evidence::Lifecycle(task.lifecycle_status)),
-        );
+        candidates.push((kind, Evidence::Lifecycle(task.lifecycle_status)));
     }
 
     if let Some(kind) = annotation_kind_for_lifecycle(task.lifecycle_status) {
-        push_collapsed_annotation(
-            &mut annotations,
-            Annotation::new(kind, Evidence::Lifecycle(task.lifecycle_status)),
-        );
+        candidates.push((kind, Evidence::Lifecycle(task.lifecycle_status)));
     }
 
     if operator_status.status == TaskStatus::Error
-        && !annotations
+        && !candidates
             .iter()
-            .any(|annotation| annotation.kind == AnnotationKind::Broken)
+            .any(|(kind, _)| *kind == AnnotationKind::Broken)
     {
-        push_collapsed_annotation(
-            &mut annotations,
-            Annotation::new(
-                AnnotationKind::Broken,
-                Evidence::Lifecycle(task.lifecycle_status),
-            ),
-        );
+        candidates.push((
+            AnnotationKind::Broken,
+            Evidence::Lifecycle(task.lifecycle_status),
+        ));
     }
 
+    let mut annotations = collapse_annotations(candidates);
     annotations.retain(|annotation| match annotation.kind {
         AnnotationKind::NeedsMe => operator_status.status == TaskStatus::Waiting,
         AnnotationKind::Broken => operator_status.status == TaskStatus::Error,
@@ -313,19 +259,13 @@ pub fn annotate(task: &Task) -> Vec<Annotation> {
     annotations
 }
 
-fn push_collapsed_annotation(annotations: &mut Vec<Annotation>, annotation: Annotation) {
-    if let Some(existing) = annotations
-        .iter_mut()
-        .find(|existing| existing.kind == annotation.kind)
-    {
-        if evidence_preference(annotation.kind, &annotation.evidence)
-            < evidence_preference(existing.kind, &existing.evidence)
-        {
-            *existing = annotation;
-        }
-    } else {
-        annotations.push(annotation);
-    }
+fn collapse_annotations(mut candidates: Vec<(AnnotationKind, Evidence)>) -> Vec<Annotation> {
+    candidates.sort_by_key(|(kind, evidence)| (*kind, evidence_preference(*kind, evidence)));
+    candidates.dedup_by_key(|(kind, _)| *kind);
+    candidates
+        .into_iter()
+        .map(|(kind, evidence)| Annotation::new(kind, evidence))
+        .collect()
 }
 
 fn evidence_preference(kind: AnnotationKind, evidence: &Evidence) -> u32 {
@@ -373,13 +313,13 @@ fn annotation_kind_for_live_status(status: LiveStatusKind) -> Option<AnnotationK
 fn annotation_kind_for_side_flag(flag: SideFlag) -> Option<AnnotationKind> {
     match flag {
         SideFlag::NeedsInput => Some(AnnotationKind::NeedsMe),
-        SideFlag::AgentDead => Some(AnnotationKind::Broken),
-        SideFlag::TmuxMissing
+        SideFlag::AgentDead
+        | SideFlag::TmuxMissing
         | SideFlag::WorktreeMissing
         | SideFlag::TaskWindowMissing
         | SideFlag::BranchMissing
-        | SideFlag::Conflicted => Some(AnnotationKind::Broken),
-        SideFlag::TestsFailed => Some(AnnotationKind::Broken),
+        | SideFlag::Conflicted
+        | SideFlag::TestsFailed => Some(AnnotationKind::Broken),
         SideFlag::Dirty | SideFlag::AgentRunning | SideFlag::Stale | SideFlag::Unpushed => None,
     }
 }

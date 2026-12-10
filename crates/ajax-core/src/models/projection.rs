@@ -115,34 +115,28 @@ impl RuntimeProjection {
         observation_error: impl Into<String>,
     ) -> Self {
         Self {
-            health,
-            observed_at,
-            source,
             observation_error: Some(observation_error.into()),
+            ..Self::new(health, observed_at, source)
         }
     }
 
     pub fn requires_refresh(&self, now: SystemTime, max_age: Duration) -> bool {
-        if self.source == RuntimeObservationSource::Unknown || self.observation_error.is_some() {
-            return true;
-        }
-        if self.health == RuntimeHealth::Unobservable {
-            return true;
-        }
-
-        now.duration_since(self.observed_at)
-            .is_ok_and(|age| age > max_age)
+        self.source == RuntimeObservationSource::Unknown
+            || self.observation_error.is_some()
+            || self.health == RuntimeHealth::Unobservable
+            || now
+                .duration_since(self.observed_at)
+                .is_ok_and(|age| age > max_age)
     }
 }
 
 impl Default for RuntimeProjection {
     fn default() -> Self {
-        Self {
-            health: RuntimeHealth::Unobservable,
-            observed_at: SystemTime::UNIX_EPOCH,
-            source: RuntimeObservationSource::Unknown,
-            observation_error: None,
-        }
+        Self::new(
+            RuntimeHealth::Unobservable,
+            SystemTime::UNIX_EPOCH,
+            RuntimeObservationSource::Unknown,
+        )
     }
 }
 
@@ -219,40 +213,29 @@ pub enum AnnotationKind {
 }
 
 impl AnnotationKind {
-    pub const fn severity(self) -> u32 {
+    const fn meta(self) -> (u32, OperatorAction, char, &'static str) {
         match self {
-            Self::NeedsMe => 1,
-            Self::Broken => 2,
-            Self::Reviewable => 3,
-            Self::Cleanable => 4,
+            Self::NeedsMe => (1, OperatorAction::Resume, '?', "needs you"),
+            Self::Broken => (2, OperatorAction::Repair, '!', "broken"),
+            Self::Reviewable => (3, OperatorAction::Review, 'R', "reviewable"),
+            Self::Cleanable => (4, OperatorAction::Drop, '~', "cleanable"),
         }
+    }
+
+    pub const fn severity(self) -> u32 {
+        self.meta().0
     }
 
     pub const fn suggests(self) -> OperatorAction {
-        match self {
-            Self::NeedsMe => OperatorAction::Resume,
-            Self::Broken => OperatorAction::Repair,
-            Self::Reviewable => OperatorAction::Review,
-            Self::Cleanable => OperatorAction::Drop,
-        }
+        self.meta().1
     }
 
     pub const fn glyph(self) -> char {
-        match self {
-            Self::NeedsMe => '?',
-            Self::Broken => '!',
-            Self::Reviewable => 'R',
-            Self::Cleanable => '~',
-        }
+        self.meta().2
     }
 
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::NeedsMe => "needs you",
-            Self::Broken => "broken",
-            Self::Reviewable => "reviewable",
-            Self::Cleanable => "cleanable",
-        }
+        self.meta().3
     }
 }
 

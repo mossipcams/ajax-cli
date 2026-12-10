@@ -74,6 +74,11 @@ pub(super) fn delete_runs_for_task_in(
     Ok(deleted as u64)
 }
 
+fn row_u64(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u64> {
+    let value = row.get::<_, i64>(index)?;
+    u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
+}
+
 fn run_record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
     Ok(RunRecord {
         run_id: row.get(0)?,
@@ -85,17 +90,16 @@ fn run_record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
         child: row.get::<_, Option<i64>>(6)?.zip(row.get(7)?),
         owner_boot_id: row.get(8)?,
         schema_version: row.get(9)?,
-        next_event_seq: {
-            let seq = row.get::<_, i64>(10)?;
-            u64::try_from(seq).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(10, seq))?
-        },
-        unreadable_history_rows: {
-            let value = row.get::<_, i64>(11)?;
-            u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(11, value))?
-        },
+        next_event_seq: row_u64(row, 10)?,
+        unreadable_history_rows: row_u64(row, 11)?,
         child_started: row.get(12)?,
     })
 }
+
+const RUN_COLUMNS: &str = "SELECT run_id, task_id, harness, model, native_session_id, \
+     capabilities_json, child_pid, child_pgid, owner_boot_id, schema_version, next_event_seq, \
+     unreadable_history_rows, child_started FROM agent_runs";
+
 impl SqliteRegistryStore {
     pub fn list_run_task_ids(&self) -> Result<Vec<String>, RegistrySnapshotError> {
         let connection = self.open()?;
@@ -120,12 +124,11 @@ impl SqliteRegistryStore {
         let mut rows = statement.query([run_id]).map_err(database_error)?;
         let mut prompts = Vec::new();
         while let Some(row) = rows.next().map_err(database_error)? {
-            let state_text: String = row.get(3).map_err(database_error)?;
             prompts.push(RunPrompt {
                 idempotency_key: row.get(0).map_err(database_error)?,
                 task_exec_id: row.get(1).map_err(database_error)?,
                 content_json: row.get(2).map_err(database_error)?,
-                state: parse_state(&state_text)?,
+                state: parse_state(&row.get::<_, String>(3).map_err(database_error)?)?,
             });
         }
         Ok(prompts)
@@ -136,29 +139,17 @@ impl SqliteRegistryStore {
         task_id: &str,
     ) -> Result<Option<RunRecord>, RegistrySnapshotError> {
         let connection = self.open()?;
+        let sql = format!("{RUN_COLUMNS} WHERE task_id = ?1 ORDER BY rowid DESC LIMIT 1");
         connection
-            .query_row(
-                "SELECT run_id, task_id, harness, model, native_session_id, capabilities_json, \
-             child_pid, child_pgid, owner_boot_id, schema_version, next_event_seq, \
-             unreadable_history_rows, child_started \
-             FROM agent_runs WHERE task_id = ?1 ORDER BY rowid DESC LIMIT 1",
-                [task_id],
-                run_record_from_row,
-            )
+            .query_row(&sql, [task_id], run_record_from_row)
             .optional()
             .map_err(database_error)
     }
 
     pub fn runs_with_children(&self) -> Result<Vec<RunRecord>, RegistrySnapshotError> {
         let connection = self.open()?;
-        let mut statement = connection
-            .prepare(
-                "SELECT run_id, task_id, harness, model, native_session_id, capabilities_json, \
-             child_pid, child_pgid, owner_boot_id, schema_version, next_event_seq, \
-             unreadable_history_rows, child_started \
-             FROM agent_runs WHERE child_pid IS NOT NULL ORDER BY rowid",
-            )
-            .map_err(database_error)?;
+        let sql = format!("{RUN_COLUMNS} WHERE child_pid IS NOT NULL ORDER BY rowid");
+        let mut statement = connection.prepare(&sql).map_err(database_error)?;
         let rows = statement
             .query_map([], run_record_from_row)
             .map_err(database_error)?;
@@ -232,16 +223,14 @@ impl SqliteRegistryStore {
         let mut rows = statement.query([]).map_err(database_error)?;
         let mut tasks = Vec::new();
         while let Some(row) = rows.next().map_err(database_error)? {
-            let operation: Option<String> = row.get(8).map_err(database_error)?;
-            let checkpoint = if let Some(operation) = operation {
-                Some(UnfinishedCheckpoint {
+            let checkpoint = match row.get::<_, Option<String>>(8).map_err(database_error)? {
+                Some(operation) => Some(UnfinishedCheckpoint {
                     operation: Operation::parse(&operation),
                     policy: ReplayPolicy::parse(&row.get::<_, String>(9).map_err(database_error)?),
                     schema_version: row.get(10).map_err(database_error)?,
                     has_result: row.get(11).map_err(database_error)?,
-                })
-            } else {
-                None
+                }),
+                None => None,
             };
             tasks.push(UnfinishedExecution {
                 task_exec_id: row.get(0).map_err(database_error)?,
@@ -297,22 +286,17 @@ impl SqliteRegistryStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(database_error)?;
-        let owner = transaction
+        let owner: Option<(String, i64, i64)> = transaction
             .query_row(
                 "SELECT boot_id, pid, heartbeat_unix_ms FROM execution_owner WHERE id = 1",
                 [],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                    ))
-                },
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
             .map_err(database_error)?;
-        let previous = match owner {
-            Some((old_boot, _, _)) if old_boot == boot_id => {
+        let mut previous = None;
+        if let Some((old_boot, old_pid, heartbeat)) = owner {
+            if old_boot == boot_id {
                 transaction
                     .execute(
                         "UPDATE execution_owner SET heartbeat_unix_ms = ?1 WHERE id = 1",
@@ -322,17 +306,14 @@ impl SqliteRegistryStore {
                 transaction.commit().map_err(database_error)?;
                 return Ok(OwnerClaim::Acquired { previous: None });
             }
-            Some((old_boot, old_pid, heartbeat)) => {
-                if i128::from(heartbeat) >= i128::from(now_unix_ms) - i128::from(stale_after_ms) {
-                    return Ok(OwnerClaim::HeldBy {
-                        boot_id: old_boot,
-                        pid: old_pid,
-                    });
-                }
-                Some((old_boot, old_pid))
+            if i128::from(heartbeat) >= i128::from(now_unix_ms) - i128::from(stale_after_ms) {
+                return Ok(OwnerClaim::HeldBy {
+                    boot_id: old_boot,
+                    pid: old_pid,
+                });
             }
-            None => None,
-        };
+            previous = Some((old_boot, old_pid));
+        }
         transaction.execute(
             "INSERT INTO execution_owner (id, boot_id, pid, heartbeat_unix_ms) VALUES (1, ?1, ?2, ?3) \
              ON CONFLICT(id) DO UPDATE SET boot_id = excluded.boot_id, pid = excluded.pid, \
