@@ -1300,7 +1300,10 @@ the same target.
 `GET /api/health/status` (browser-session protected) returns the report:
 `healthy`, per-stage stats (count, last/p50/p95 ms, failures, worst sample,
 reason), and per-group API stats (count, p50/p95 ms, 5xx errors). A stage is
-unhealthy when any failed or over-budget sample sits in the last 30 minutes;
+unhealthy when any sample in the last 30 minutes failed or the nearest-rank p95
+of those samples is over budget, so a lone slow open among many fast ones does
+not trip it (with fewer than 20 samples p95 is the maximum, so one slow create
+still does);
 an API group is unhealthy when it has at least 5 samples in the last 5 minutes
 whose p95 is over the 2 s budget, or at least 3 5xx responses in that window.
 `healthy` is false while any stage or group is unhealthy and clears on its own
