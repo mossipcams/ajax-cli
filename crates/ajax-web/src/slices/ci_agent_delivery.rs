@@ -23,6 +23,7 @@ pub(crate) async fn deliver(
         task,
         notification.id().to_string(),
         notification.prompt(),
+        matches!(notification, AgentNotification::FollowUp { .. }),
     )
     .await
 }
@@ -42,7 +43,7 @@ pub(crate) async fn deliver_remediation(
         task.qualified_handle(),
         unix_nanos()
     );
-    let status = submit_chat_prompt(directory, &task, client_message_id, brief)
+    let status = submit_chat_prompt(directory, &task, client_message_id, brief, false)
         .await
         .map_err(submit_error)?;
     let delivery = match status {
@@ -60,6 +61,7 @@ async fn submit_chat_prompt(
     task: &Task,
     client_message_id: String,
     text: String,
+    wait_for_idle: bool,
 ) -> Result<AgentNotificationDeliveryStatus, String> {
     let handle = task.qualified_handle();
     let model = task.session_model().unwrap_or("auto");
@@ -72,6 +74,10 @@ async fn submit_chat_prompt(
         .snapshot
         .turn_state
         == "busy";
+    if busy && wait_for_idle {
+        directory.release(&handle).await;
+        return Err("agent turn in progress; follow-up retained until it ends".to_string());
+    }
     let result = directory
         .submit_prompt_with_id(&handle, client_message_id, text, Vec::new())
         .await;

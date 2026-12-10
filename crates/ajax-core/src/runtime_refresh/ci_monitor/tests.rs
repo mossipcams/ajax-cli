@@ -1,4 +1,7 @@
-use super::{load_state, pending_notification, reduce_report, refresh_ci_monitor, CiAttemptStatus};
+use super::{
+    load_state, pending_notification, pending_notification_at, reduce_report, refresh_ci_monitor,
+    store_state, CiAttemptStatus, FOLLOW_UP_AFTER_SECS, MAX_AUTO_PROMPTS,
+};
 use crate::runtime_refresh::tests::{context_with_active_task, task_fixture, TASK_BRANCH};
 use crate::{
     adapters::{
@@ -17,61 +20,103 @@ use crate::{
 };
 use rstest::rstest;
 
-const SUCCESS_CHECKS: &str =
-    r#"[{"name":"CI","state":"SUCCESS","link":"https://github.test/actions/runs/1"}]"#;
-const FAILURE_CHECKS: &str =
-    r#"[{"name":"CI","state":"FAILURE","link":"https://github.test/actions/runs/1"}]"#;
-const IN_PROGRESS_CHECKS: &str =
-    r#"[{"name":"CI","state":"IN_PROGRESS","link":"https://github.test/actions/runs/1"}]"#;
-const OPEN_PR_JSON_PREFIX: &str =
-    r#"[{"number":42,"title":"Fix","url":"https://github.test/pull/42","state":"OPEN","#;
-const OPEN_PR_JSON_HEAD: &str = r#""headRefName":"ajax/fix-login","headRefOid":""#;
+const SUCCESS_CHECKS: &str = r#"[{"__typename":"CheckRun","name":"CI","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://github.test/actions/runs/1"}]"#;
+const FAILURE_CHECKS: &str = r#"[{"__typename":"CheckRun","name":"CI","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.test/actions/runs/1"}]"#;
+const IN_PROGRESS_CHECKS: &str = r#"[{"__typename":"CheckRun","name":"CI","status":"IN_PROGRESS","conclusion":"","detailsUrl":"https://github.test/actions/runs/1"}]"#;
 
 struct CiRunner {
-    prs: String,
+    head: String,
     checks: String,
     mergeable: String,
+    batch: Option<CommandOutput>,
     commands: Vec<CommandSpec>,
+}
+
+impl CiRunner {
+    fn output(&self, stdout: &str) -> CommandOutput {
+        CommandOutput {
+            status_code: 0,
+            stdout: stdout.to_string(),
+            stderr: String::new(),
+        }
+    }
+
+    fn batch_stdout(&self) -> String {
+        format!(
+            "[{},{}]",
+            batch_row(
+                42,
+                "ajax/fix-login",
+                &self.head,
+                &self.mergeable,
+                &self.checks
+            ),
+            batch_row(
+                43,
+                "fix/web/other",
+                &self.head,
+                &self.mergeable,
+                &self.checks
+            )
+        )
+    }
 }
 
 impl CommandRunner for CiRunner {
     fn run(&mut self, command: &CommandSpec) -> Result<CommandOutput, CommandRunError> {
         self.commands.push(command.clone());
-        let stdout = match command.args.get(1).map(String::as_str) {
-            Some("list") => self.prs.clone(),
-            Some("view") => self.mergeable.clone(),
-            _ => self.checks.clone(),
+        let is_pr_list = command.program == "gh"
+            && command.args.get(1).is_some_and(|arg| arg == "list")
+            && command.args.iter().any(|arg| arg == "all" || arg == "open");
+        if !is_pr_list {
+            panic!("unexpected gh command: {:?}", command.args);
+        }
+        if command.args.iter().any(|arg| arg == "open") {
+            return Ok(match self.batch.clone() {
+                Some(batch) => batch,
+                None => self.output(&self.batch_stdout()),
+            });
+        }
+        if self.head.is_empty() {
+            return Ok(self.output("[]"));
+        }
+        let (number, head_ref) = if command.args.iter().any(|arg| arg == "fix/web/other") {
+            (43, "fix/web/other")
+        } else {
+            (42, TASK_BRANCH)
         };
-        Ok(CommandOutput {
-            status_code: 0,
-            stdout,
-            stderr: String::new(),
-        })
+        Ok(self.output(&discovery_pr_json(number, head_ref, &self.head)))
     }
 }
 
-fn pr_list_json(head: &str) -> String {
-    format!("{OPEN_PR_JSON_PREFIX}{OPEN_PR_JSON_HEAD}{head}\"}}]")
+fn discovery_pr_json(number: u64, head_ref: &str, head: &str) -> String {
+    format!(
+        r#"[{{"number":{number},"title":"Fix","url":"https://github.test/pull/{number}","state":"OPEN","headRefName":"{head_ref}","headRefOid":"{head}"}}]"#
+    )
 }
 
-fn mergeable_json(state: &str) -> String {
-    format!(r#"{{"mergeable":"{state}"}}"#)
+fn batch_row(number: u64, head_ref: &str, head: &str, mergeable: &str, checks: &str) -> String {
+    format!(
+        r#"{{"number":{number},"title":"Fix","url":"https://github.test/pull/{number}","state":"OPEN","headRefName":"{head_ref}","headRefOid":"{head}","mergeable":"{mergeable}","statusCheckRollup":{checks}}}"#
+    )
 }
 
-fn ci_runner(prs: String, checks: &str) -> CiRunner {
+fn ci_runner(head: &str, checks: &str) -> CiRunner {
     CiRunner {
-        prs,
+        head: head.to_string(),
         checks: checks.to_string(),
-        mergeable: mergeable_json("UNKNOWN"),
+        mergeable: "UNKNOWN".to_string(),
+        batch: None,
         commands: Vec::new(),
     }
 }
 
 fn merge_runner(checks: &str, mergeable: &str) -> CiRunner {
     CiRunner {
-        prs: pr_list_json("aaa"),
+        head: "aaa".to_string(),
         checks: checks.to_string(),
-        mergeable: mergeable_json(mergeable),
+        mergeable: mergeable.to_string(),
+        batch: None,
         commands: Vec::new(),
     }
 }
@@ -148,6 +193,10 @@ fn task0<R: Registry>(registry: &R) -> Task {
     registry.list_tasks()[0].clone()
 }
 
+fn task_by_id<R: Registry>(registry: &R, id: &str) -> Task {
+    registry.get_task(&TaskId::new(id)).cloned().expect("task")
+}
+
 fn set_task(ctx: &mut CommandContext<InMemoryRegistry>) -> &mut Task {
     ctx.registry.get_task_mut(&TaskId::new("task-1")).unwrap()
 }
@@ -172,19 +221,36 @@ fn gh_command_count(runner: &CiRunner) -> usize {
     runner.commands.iter().filter(|c| c.program == "gh").count()
 }
 
-fn pr_view_count(runner: &CiRunner) -> usize {
+fn batch_count(runner: &CiRunner) -> usize {
     runner
         .commands
         .iter()
-        .filter(|c| c.program == "gh" && c.args.get(1).is_some_and(|arg| arg == "view"))
+        .filter(|c| {
+            c.program == "gh"
+                && c.args.get(1).is_some_and(|arg| arg == "list")
+                && c.args.iter().any(|arg| arg == "open")
+        })
+        .count()
+}
+
+fn discovery_count(runner: &CiRunner) -> usize {
+    runner
+        .commands
+        .iter()
+        .filter(|c| {
+            c.program == "gh"
+                && c.args.get(1).is_some_and(|arg| arg == "list")
+                && c.args.iter().any(|arg| arg == "--head")
+        })
         .count()
 }
 
 fn pr_list_head(runner: &CiRunner) -> Option<String> {
-    let command = runner
-        .commands
-        .iter()
-        .find(|c| c.program == "gh" && c.args.get(1).is_some_and(|arg| arg == "list"))?;
+    let command = runner.commands.iter().find(|c| {
+        c.program == "gh"
+            && c.args.get(1).is_some_and(|arg| arg == "list")
+            && c.args.iter().any(|arg| arg == "--head")
+    })?;
     let head = command.args.iter().position(|arg| arg == "--head")?;
     command.args.get(head + 1).cloned()
 }
@@ -273,7 +339,7 @@ fn failure_episode_rules_cover_dedupe_rerun_and_incremental_completion() {
 #[test]
 fn refresh_polls_active_checks_and_records_pass() {
     let mut ctx = active_ctx();
-    let mut runner = ci_runner(pr_list_json("aaa"), IN_PROGRESS_CHECKS);
+    let mut runner = ci_runner("aaa", IN_PROGRESS_CHECKS);
     refresh_ci(&mut ctx, &mut runner, 1000);
     refresh_ci(&mut ctx, &mut runner, 1009);
     assert_eq!(
@@ -296,7 +362,7 @@ fn refresh_polls_active_checks_and_records_pass() {
 fn reviewable_ctx_with_green_runner() -> (CommandContext<InMemoryRegistry>, CiRunner) {
     let mut ctx = active_ctx();
     set_task(&mut ctx).lifecycle_status = LifecycleStatus::Reviewable;
-    (ctx, ci_runner(pr_list_json("aaa"), SUCCESS_CHECKS))
+    (ctx, ci_runner("aaa", SUCCESS_CHECKS))
 }
 
 #[test]
@@ -358,7 +424,7 @@ fn pr_discovery_queries_the_worktree_branch_or_task_branch_never_the_base_branch
     let mut ctx = active_ctx();
     let task = set_task(&mut ctx);
     task.git_status.as_mut().unwrap().current_branch = current_branch.map(str::to_string);
-    let mut runner = ci_runner("[]".into(), SUCCESS_CHECKS);
+    let mut runner = ci_runner("", SUCCESS_CHECKS);
     refresh_ci(&mut ctx, &mut runner, 1000);
     assert_eq!(pr_list_head(&runner).as_deref(), Some(expected_head));
 }
@@ -368,7 +434,7 @@ fn retiring_a_task_without_ci_state_leaves_it_unchanged() {
     let mut ctx = active_ctx();
     set_task(&mut ctx).lifecycle_status = LifecycleStatus::Cleanable;
     let before = task0(&ctx.registry);
-    let mut runner = ci_runner("[]".into(), "[]");
+    let mut runner = ci_runner("", "[]");
     assert!(
         !refresh_ci(&mut ctx, &mut runner, 1000),
         "must not report a change"
@@ -382,7 +448,6 @@ fn conflicted_ctx(checks: &str) -> (CommandContext<InMemoryRegistry>, CiRunner) 
     let mut ctx = active_ctx();
     let mut runner = merge_runner(checks, "CONFLICTING");
     refresh_ci(&mut ctx, &mut runner, 1000);
-    refresh_ci(&mut ctx, &mut runner, 1400);
     (ctx, runner)
 }
 
@@ -406,19 +471,15 @@ fn merge_conflict_notifies_once_until_delivery_is_queued() {
 
 #[test]
 fn merge_conflict_on_new_head_notifies_again() {
-    let (mut ctx, mut runner) = conflicted_ctx(SUCCESS_CHECKS);
+    let (mut ctx, mut runner) = conflicted_ctx(FAILURE_CHECKS);
     deliver(
         set_task(&mut ctx),
         AgentNotificationDeliveryStatus::Accepted,
     );
     assert!(pending_notification(&task0(&ctx.registry)).is_none());
 
-    runner.prs = pr_list_json("bbb");
-    refresh_ci(&mut ctx, &mut runner, 1800);
-    assert_eq!(pr_view_count(&runner), 1);
-    assert!(!load_state(&task0(&ctx.registry)).merge_conflict);
-    assert!(pending_notification(&task0(&ctx.registry)).is_none());
-    refresh_ci(&mut ctx, &mut runner, 2200);
+    runner.head = "bbb".into();
+    refresh_ci(&mut ctx, &mut runner, 1010);
     let notification = pending_notification(&task0(&ctx.registry)).expect("new head notification");
     assert_eq!(notification.id(), "merge-conflict:task-1:42:bbb");
 }
@@ -433,18 +494,26 @@ fn mergeability_probe_outcome_decides_conflict_and_notification(
 ) {
     let (mut ctx, mut runner) = conflicted_ctx(SUCCESS_CHECKS);
     assert!(load_state(&task0(&ctx.registry)).merge_conflict);
+    let batches_before = batch_count(&runner);
 
-    runner.mergeable = mergeable_json(probe);
-    refresh_ci(&mut ctx, &mut runner, 1800);
+    runner.mergeable = probe.to_string();
+    refresh_ci(&mut ctx, &mut runner, 1300);
     let task = task0(&ctx.registry);
     assert_eq!(load_state(&task).merge_conflict, conflict);
-    assert_eq!(load_state(&task).last_mergeable_probe_at, Some(1800));
-    assert_eq!(pr_view_count(&runner), 2);
+    assert_eq!(
+        batch_count(&runner),
+        batches_before + 1,
+        "one batch per due refresh"
+    );
     let notified = pending_notification(&task).map(|n| n.id().to_string());
     assert_eq!(notified, notification_id.map(str::to_string));
 
-    refresh_ci(&mut ctx, &mut runner, 1810);
-    assert_eq!(pr_view_count(&runner), 2);
+    refresh_ci(&mut ctx, &mut runner, 1400);
+    assert_eq!(
+        batch_count(&runner),
+        batches_before + 1,
+        "not due within the 300s passed cadence"
+    );
 }
 
 #[test]
@@ -461,47 +530,199 @@ fn failing_ci_on_conflicted_head_yields_merge_conflict_not_ci_failed() {
 }
 
 #[test]
-fn mergeability_probe_uses_discovery_cadence_while_checks_are_active() {
+fn mergeability_rides_on_every_checks_probe() {
     let mut ctx = active_ctx();
     let mut runner = merge_runner(FAILURE_CHECKS, "CONFLICTING");
     refresh_ci(&mut ctx, &mut runner, 1000);
-    assert_eq!(pr_view_count(&runner), 0);
-    assert_eq!(runner.commands.len(), 2);
+    assert!(load_state(&task0(&ctx.registry)).merge_conflict);
+    assert_eq!(batch_count(&runner), 1);
+    assert_eq!(gh_command_count(&runner), 2);
+
+    refresh_ci(&mut ctx, &mut runner, 1005);
+    assert_eq!(batch_count(&runner), 1);
+    assert_eq!(gh_command_count(&runner), 2);
 
     refresh_ci(&mut ctx, &mut runner, 1010);
-    assert_eq!(pr_view_count(&runner), 0);
-    assert_eq!(runner.commands.len(), 3);
-
-    refresh_ci(&mut ctx, &mut runner, 1290);
-    assert_eq!(pr_view_count(&runner), 0);
-    refresh_ci(&mut ctx, &mut runner, 1300);
-    assert_eq!(pr_view_count(&runner), 1);
-
-    refresh_ci(&mut ctx, &mut runner, 1310);
-    assert_eq!(pr_view_count(&runner), 1);
-    refresh_ci(&mut ctx, &mut runner, 1600);
-    assert_eq!(pr_view_count(&runner), 2);
+    assert_eq!(batch_count(&runner), 2);
+    assert_eq!(gh_command_count(&runner), 3);
 }
 
 #[test]
 fn unknown_mergeable_keeps_prior_merge_conflict() {
     let (mut ctx, mut runner) = conflicted_ctx(SUCCESS_CHECKS);
-    runner.mergeable = mergeable_json("UNKNOWN");
+    runner.mergeable = "UNKNOWN".to_string();
     runner.checks = FAILURE_CHECKS.into();
     refresh_ci(&mut ctx, &mut runner, 1800);
     assert!(ci_state(&ctx).merge_conflict);
-    assert_eq!(ci_state(&ctx).last_mergeable_probe_at, Some(1800));
-    assert_eq!(pr_view_count(&runner), 2);
-    refresh_ci(&mut ctx, &mut runner, 1810);
-    assert_eq!(pr_view_count(&runner), 2);
+    assert_eq!(batch_count(&runner), 2);
+    refresh_ci(&mut ctx, &mut runner, 1805);
+    assert!(ci_state(&ctx).merge_conflict);
+    assert_eq!(batch_count(&runner), 2, "failed checks cadence is 10s");
 }
 
 #[test]
-fn mergeability_probe_skipped_on_first_head_probe_then_runs_once_when_due() {
+fn first_checks_probe_reports_conflict() {
     let mut ctx = active_ctx();
     let mut runner = merge_runner(SUCCESS_CHECKS, "CONFLICTING");
     refresh_ci(&mut ctx, &mut runner, 1000);
-    assert_eq!(pr_view_count(&runner), 0);
+    assert_eq!(batch_count(&runner), 1);
+    assert!(load_state(&task0(&ctx.registry)).merge_conflict);
+}
+
+#[test]
+fn one_batch_serves_every_due_task_in_a_repo() {
+    let mut ctx = active_ctx();
+    let mut second = task0(&ctx.registry);
+    second.id = TaskId::new("task-2");
+    second.handle = "other".to_string();
+    second.branch = "fix/web/other".to_string();
+    if let Some(git_status) = second.git_status.as_mut() {
+        git_status.current_branch = Some("fix/web/other".to_string());
+    }
+    second.metadata.remove(CI_MONITOR_STATE_KEY);
+    ctx.registry.create_task(second).unwrap();
+
+    let mut runner = ci_runner("aaa", FAILURE_CHECKS);
+    refresh_ci(&mut ctx, &mut runner, 1000);
+    assert_eq!(batch_count(&runner), 1, "one batch serves every due task");
+
+    let first = ci_state(&ctx);
+    assert_eq!(first.status, CiAttemptStatus::Failed);
+    assert_eq!(first.pr_number, Some(42));
+
+    let second_state = load_state(&task_by_id(&ctx.registry, "task-2"));
+    assert_eq!(second_state.status, CiAttemptStatus::Failed);
+    assert_eq!(second_state.pr_number, Some(43));
+}
+
+#[test]
+fn open_pr_missing_from_batch_forces_rediscovery() {
+    let mut ctx = active_ctx();
+    let mut runner = ci_runner("aaa", IN_PROGRESS_CHECKS);
+    refresh_ci(&mut ctx, &mut runner, 1000);
+    assert_eq!(ci_state(&ctx).last_pr_discovery_at, Some(1000));
+
+    runner.batch = Some(CommandOutput {
+        status_code: 0,
+        stdout: "[]".to_string(),
+        stderr: String::new(),
+    });
+    refresh_ci(&mut ctx, &mut runner, 1010);
+    assert_eq!(
+        ci_state(&ctx).last_pr_discovery_at,
+        None,
+        "a PR missing from the batch must force rediscovery"
+    );
+
+    let before = discovery_count(&runner);
+    refresh_ci(&mut ctx, &mut runner, 1011);
+    assert_eq!(discovery_count(&runner), before + 1);
+}
+
+#[test]
+fn batch_failure_records_probe_error() {
+    let mut ctx = active_ctx();
+    let mut runner = ci_runner("aaa", SUCCESS_CHECKS);
+    runner.batch = Some(CommandOutput {
+        status_code: 1,
+        stdout: String::new(),
+        stderr: "HTTP 502".to_string(),
+    });
+    refresh_ci(&mut ctx, &mut runner, 1000);
+    let error = task0(&ctx.registry)
+        .metadata
+        .get("ci_probe_error")
+        .cloned()
+        .expect("probe error recorded");
+    assert!(
+        error.contains("HTTP 502"),
+        "probe error must carry stderr: {error}"
+    );
+}
+
+#[test]
+fn follow_up_fires_after_delay_when_the_same_problem_remains() {
+    let mut task = task_fixture();
+    assert!(fail_run_1(&mut task));
+    accept(&mut task);
+    let at = load_state(&task).prompted_at.expect("prompted_at");
+    assert!(pending_notification_at(&task, at + FOLLOW_UP_AFTER_SECS - 1).is_none());
+
+    let follow_up =
+        pending_notification_at(&task, at + FOLLOW_UP_AFTER_SECS).expect("follow-up after delay");
+    assert!(matches!(
+        follow_up,
+        AgentNotification::FollowUp { attempt: 1, .. }
+    ));
+    assert!(follow_up.id().ends_with(":follow-up-1"));
+    assert!(follow_up.prompt().contains("PR #42"));
+
+    let notification_id = follow_up.id().to_string();
+    record_delivery(
+        &mut task,
+        AgentNotificationDelivery {
+            notification_id,
+            status: AgentNotificationDeliveryStatus::Accepted,
+            detail: None,
+        },
+    );
+    assert_eq!(load_state(&task).prompt_streak, 2);
+    let new_prompted_at = load_state(&task).prompted_at.expect("prompted_at again");
+    assert!(pending_notification_at(&task, new_prompted_at + 1).is_none());
+}
+
+#[test]
+fn auto_prompts_stop_at_the_cap() {
+    let mut task = task_fixture();
+    assert!(fail_run_1(&mut task));
+    accept(&mut task);
+    loop {
+        let at = load_state(&task).prompted_at.expect("prompted_at");
+        let Some(notification) = pending_notification_at(&task, at + FOLLOW_UP_AFTER_SECS) else {
+            break;
+        };
+        record_delivery(
+            &mut task,
+            AgentNotificationDelivery {
+                notification_id: notification.id().to_string(),
+                status: AgentNotificationDeliveryStatus::Accepted,
+                detail: None,
+            },
+        );
+    }
+    assert_eq!(load_state(&task).prompt_streak, MAX_AUTO_PROMPTS);
+    assert!(pending_notification_at(&task, u64::MAX).is_none());
+}
+
+#[test]
+fn new_head_on_same_pr_keeps_streak_and_prompts_fresh() {
+    let mut task = task_fixture();
+    assert!(fail_run_1(&mut task));
+    accept(&mut task);
+    assert!(reduce_on_head(
+        &mut task,
+        "bbb",
+        failed_report(&["run-2"], false),
+        200
+    ));
+    assert_eq!(load_state(&task).prompt_streak, 1);
+    let notification = pending_notification(&task).expect("fresh notification on new head");
+    assert!(matches!(notification, AgentNotification::CiFailed { .. }));
+    match notification {
+        AgentNotification::CiFailed { head_sha, .. } => assert_eq!(head_sha, "bbb"),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn passed_and_mergeable_probe_resets_streak() {
+    let mut ctx = active_ctx();
+    let mut runner = merge_runner(SUCCESS_CHECKS, "MERGEABLE");
+    refresh_ci(&mut ctx, &mut runner, 1000);
+    let task = set_task(&mut ctx);
+    let mut state = load_state(task);
+    state.prompt_streak = 3;
+    store_state(task, &state);
     refresh_ci(&mut ctx, &mut runner, 1300);
-    assert_eq!(pr_view_count(&runner), 1);
+    assert_eq!(ci_state(&ctx).prompt_streak, 0);
 }
