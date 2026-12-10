@@ -125,7 +125,10 @@ fn adapter_contract_start_dispatch_executes_core_command_plan() {
             "/Users/matt/projects/web__worktrees/ajax-fix-logout",
             None,
         ),
-        CommandSpec::new("tmux", ["select-window", "-t", "=ajax-web-fix-logout:=task"]),
+        CommandSpec::new(
+            "tmux",
+            ["select-window", "-t", "=ajax-web-fix-logout:=task"],
+        ),
         expected_new_task_open_command("ajax-web-fix-logout"),
     ]);
     assert_eq!(runner.commands(), expected_commands.as_slice());
@@ -141,73 +144,61 @@ fn native_cockpit_projects_core_task_and_attention() {
     let frame = crate::cockpit_backend::render_cockpit_frame(&context);
     assert_eq!(frame.matches("Ajax Cockpit").count(), 1);
 }
+fn cockpit_context_with_side_flag(flag: SideFlag) -> CommandContext<InMemoryRegistry> {
+    let mut context = sample_context();
+    let task = task_mut(&mut context, "task-1");
+    task.remove_side_flag(SideFlag::NeedsInput);
+    task.add_side_flag(flag);
+    context
+}
 #[test]
-fn native_cockpit_hides_stale_tasks_and_projects_missing_substrate_as_error() {
-    let mut stale_context = sample_context();
-    let stale_task = stale_context
-        .registry
-        .get_task_mut(&TaskId::new("task-1"))
-        .unwrap();
-    stale_task.remove_side_flag(SideFlag::NeedsInput);
-    stale_task.add_side_flag(SideFlag::Stale);
-    let stale_snapshot = crate::cockpit_backend::build_cockpit_snapshot(&stale_context);
-    assert!(stale_snapshot.cards.is_empty());
-    assert!(stale_snapshot.inbox.items.is_empty());
-    let mut broken_context = sample_context();
-    let broken_task = broken_context
-        .registry
-        .get_task_mut(&TaskId::new("task-1"))
-        .unwrap();
-    broken_task.remove_side_flag(SideFlag::NeedsInput);
-    broken_task.add_side_flag(SideFlag::WorktreeMissing);
-    let broken_snapshot = crate::cockpit_backend::build_cockpit_snapshot(&broken_context);
-    assert_eq!(broken_snapshot.cards.len(), 1);
-    assert_eq!(broken_snapshot.cards[0].qualified_handle, "web/fix-login");
+fn native_cockpit_hides_stale_tasks() {
+    let context = cockpit_context_with_side_flag(SideFlag::Stale);
+    let snapshot = crate::cockpit_backend::build_cockpit_snapshot(&context);
+    assert!(snapshot.cards.is_empty());
+    assert!(snapshot.inbox.items.is_empty());
+}
+#[test]
+fn native_cockpit_projects_missing_worktree_as_error() {
+    let context = cockpit_context_with_side_flag(SideFlag::WorktreeMissing);
+    let snapshot = crate::cockpit_backend::build_cockpit_snapshot(&context);
+    assert_eq!(snapshot.cards.len(), 1);
+    assert_eq!(snapshot.cards[0].qualified_handle, "web/fix-login");
     assert_eq!(
-        broken_snapshot.cards[0].status,
+        snapshot.cards[0].status,
         ajax_core::ui_state::TaskStatus::Error
     );
     assert_eq!(
-        broken_snapshot.cards[0].attention,
+        snapshot.cards[0].attention,
         ajax_core::ui_state::AttentionBand::NeedsYou
     );
-    assert_eq!(broken_snapshot.inbox.items.len(), 1);
-    assert_eq!(broken_snapshot.inbox.items[0].task_handle, "web/fix-login");
+    assert_eq!(snapshot.inbox.items.len(), 1);
+    assert_eq!(snapshot.inbox.items[0].task_handle, "web/fix-login");
 }
 #[test]
 fn open_mode_uses_switch_client_only_inside_tmux() {
-    assert_eq!(open_mode_from_tmux_env(None), OpenMode::Attach);
-    assert_eq!(
-        open_mode_from_tmux_env(Some(std::ffi::OsStr::new(""))),
-        OpenMode::Attach
-    );
-    assert_eq!(
-        open_mode_from_tmux_env(Some(std::ffi::OsStr::new("/tmp/tmux-501/default,1,0"))),
-        OpenMode::SwitchClient
-    );
+    for (tmux, expected) in [
+        (None, OpenMode::Attach),
+        (Some(""), OpenMode::Attach),
+        (Some("/tmp/tmux-501/default,1,0"), OpenMode::SwitchClient),
+    ] {
+        assert_eq!(
+            open_mode_from_tmux_env(tmux.map(std::ffi::OsStr::new)),
+            expected
+        );
+    }
 }
-fn safe_merge_context() -> CommandContext<InMemoryRegistry> {
-    let mut context = sample_context();
+fn task_mut<'a>(context: &'a mut CommandContext<InMemoryRegistry>, task_id: &str) -> &'a mut Task {
     context
         .registry
-        .get_task_mut(&TaskId::new("task-1"))
+        .get_task_mut(&TaskId::new(task_id))
         .unwrap()
-        .remove_side_flag(SideFlag::NeedsInput);
-    context
 }
-fn cleanable_context() -> CommandContext<InMemoryRegistry> {
-    let mut context = sample_context();
-    let task = context
-        .registry
-        .get_task(&TaskId::new("task-1"))
-        .cloned()
-        .unwrap();
-    let mut cleanable = task;
-    cleanable.lifecycle_status = LifecycleStatus::Cleanable;
-    cleanable.git_status = Some(GitStatus {
+fn merged_git_status(branch: &str) -> Option<GitStatus> {
+    Some(GitStatus {
         worktree_exists: true,
         branch_exists: true,
-        current_branch: Some("ajax/fix-login".to_string()),
+        current_branch: Some(branch.to_string()),
         dirty: false,
         ahead: 0,
         behind: 0,
@@ -216,13 +207,9 @@ fn cleanable_context() -> CommandContext<InMemoryRegistry> {
         unpushed_commits: 0,
         conflicted: false,
         last_commit: None,
-    });
-    context.registry = InMemoryRegistry::default();
-    context.registry.create_task(cleanable).unwrap();
-    context
+    })
 }
-fn two_cleanable_tasks_context() -> CommandContext<InMemoryRegistry> {
-    let mut context = cleanable_context();
+fn sidebar_task(lifecycle_status: LifecycleStatus, git_status: Option<GitStatus>) -> Task {
     let mut task = Task::new(
         TaskId::new("task-2"),
         "web",
@@ -235,48 +222,43 @@ fn two_cleanable_tasks_context() -> CommandContext<InMemoryRegistry> {
         "task",
         AgentClient::Codex,
     );
+    task.lifecycle_status = lifecycle_status;
+    task.git_status = git_status;
+    task
+}
+fn safe_merge_context() -> CommandContext<InMemoryRegistry> {
+    let mut context = sample_context();
+    task_mut(&mut context, "task-1").remove_side_flag(SideFlag::NeedsInput);
+    context
+}
+fn cleanable_context() -> CommandContext<InMemoryRegistry> {
+    let mut context = sample_context();
+    let mut task = context
+        .registry
+        .get_task(&TaskId::new("task-1"))
+        .cloned()
+        .unwrap();
     task.lifecycle_status = LifecycleStatus::Cleanable;
-    task.git_status = Some(GitStatus {
-        worktree_exists: true,
-        branch_exists: true,
-        current_branch: Some("ajax/fix-sidebar".to_string()),
-        dirty: false,
-        ahead: 0,
-        behind: 0,
-        merged: true,
-        untracked_files: 0,
-        unpushed_commits: 0,
-        conflicted: false,
-        last_commit: None,
-    });
+    task.git_status = merged_git_status("ajax/fix-login");
+    context.registry = InMemoryRegistry::default();
+    context.registry.create_task(task).unwrap();
+    context
+}
+fn two_cleanable_tasks_context() -> CommandContext<InMemoryRegistry> {
+    let mut context = cleanable_context();
+    let task = sidebar_task(
+        LifecycleStatus::Cleanable,
+        merged_git_status("ajax/fix-sidebar"),
+    );
     context.registry.create_task(task).unwrap();
     context
 }
 fn two_active_tasks_context() -> CommandContext<InMemoryRegistry> {
     let mut context = sample_context();
-    context
-        .registry
-        .get_task_mut(&TaskId::new("task-1"))
-        .unwrap()
-        .lifecycle_status = LifecycleStatus::Active;
-    context
-        .registry
-        .get_task_mut(&TaskId::new("task-1"))
-        .unwrap()
-        .remove_side_flag(SideFlag::NeedsInput);
-    let mut task = Task::new(
-        TaskId::new("task-2"),
-        "web",
-        "fix-sidebar",
-        "Fix sidebar",
-        "ajax/fix-sidebar",
-        "main",
-        "/tmp/worktrees/web-fix-sidebar",
-        "ajax-web-fix-sidebar",
-        "task",
-        AgentClient::Codex,
-    );
+    let task = task_mut(&mut context, "task-1");
     task.lifecycle_status = LifecycleStatus::Active;
+    task.remove_side_flag(SideFlag::NeedsInput);
+    let mut task = sidebar_task(LifecycleStatus::Active, None);
     associate_task_with_pr(&mut task, 43, "3333333");
     context.registry.create_task(task).unwrap();
     context
@@ -469,34 +451,17 @@ fn prepare_active_task_agent_status(
     let cache_dir = test_agent_cache_directory(value);
     context.runtime_paths.cache_dir = cache_dir.clone();
     write_agent_status_event(&cache_dir, task_id, value);
-    let task = context
-        .registry
-        .get_task_mut(&TaskId::new(task_id))
-        .unwrap();
+    let task = task_mut(context, task_id);
     task.lifecycle_status = LifecycleStatus::Active;
     task.remove_side_flag(SideFlag::NeedsInput);
     cache_dir
 }
 fn watch_refresh_outputs() -> Vec<CommandOutput> {
-    let git_worktree = output(
-        0,
-        "worktree /Users/matt/projects/web\nHEAD 1111111\nbranch refs/heads/main\n\nworktree /tmp/worktrees/web-fix-login\nHEAD 2222222\nbranch refs/heads/ajax/fix-login\n\n",
-    );
-    let ci_discovery = ci_pr_list_output();
-    let ci_checks = ci_pr_checks_output();
-    let tmux = tmux_live_outputs();
-    vec![
-        tmux[0].clone(),
-        tmux[1].clone(),
-        git_worktree.clone(),
-        ci_discovery.clone(),
-        ci_checks.clone(),
-        tmux[0].clone(),
-        tmux[1].clone(),
-        git_worktree,
-        ci_discovery,
-        ci_checks,
-    ]
+    let mut cycle = tmux_live_outputs();
+    cycle.push(git_live_outputs()[0].clone());
+    cycle.push(ci_pr_list_output());
+    cycle.push(ci_pr_checks_output());
+    [cycle.clone(), cycle].concat()
 }
 struct AgentStatusMutatingRunner {
     inner: QueuedRunner,
@@ -520,9 +485,6 @@ impl AgentStatusMutatingRunner {
             value_index: 0,
         }
     }
-    fn update_agent_status(&self, value: &str) {
-        write_agent_status_event(&self.cache_dir, &self.task_id, value);
-    }
 }
 impl CommandRunner for AgentStatusMutatingRunner {
     fn run(&mut self, command: &CommandSpec) -> Result<CommandOutput, CommandRunError> {
@@ -533,7 +495,8 @@ impl CommandRunner for AgentStatusMutatingRunner {
             && command.args.get(1).is_some_and(|arg| arg == "checks")
         {
             self.value_index += 1;
-            self.update_agent_status(self.values[self.value_index]);
+            let value = self.values[self.value_index];
+            write_agent_status_event(&self.cache_dir, &self.task_id, value);
         }
         Ok(result)
     }

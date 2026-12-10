@@ -7,14 +7,19 @@ use super::{
     install_with_unload_timeout, run_web_service_action, start, uninstall, ServiceConfig,
 };
 
-#[test]
-fn plist_runs_profile_web_server_at_login_and_respawns_after_any_exit() {
-    let plist = service_config().render_plist();
+const DOMAIN: &str = "gui/501";
+const TARGET: &str = "gui/501/com.ajax.web.dev";
+const SCRIPT_KEY: &str = "AJAX_WEB_RESTART_SCRIPT";
+const PROFILE_KEY: &str = "AJAX_WEB_RESTART_PROFILE";
+const PORT_KEY: &str = "AJAX_WEB_RESTART_PORT";
+const ROUTER: &str = "/Users/matt/Projects/ajax-model-router";
+const DEV_ARGUMENTS: &str = "/usr/local/bin/ajax --profile dev web --host 0.0.0.0 --port 8787";
+const RELOCATED_ARGUMENTS: &str =
+    "/usr/local/bin/ajax --home /tmp/ajax-dev --profile dev web --host 0.0.0.0 --port 8787";
 
-    assert_eq!(
-        service_config().program_arguments().join(" "),
-        "/usr/local/bin/ajax --profile dev web --host 0.0.0.0 --port 8787"
-    );
+#[test]
+fn rendered_plist_and_program_arguments_describe_the_installed_job() {
+    let plist = service_config().render_plist();
     assert!(plist.contains("<key>Label</key>\n<string>com.ajax.web.dev</string>"));
     assert!(plist.contains("<string>--profile</string>\n<string>dev</string>"));
     assert!(plist.contains("<key>RunAtLoad</key>\n<true/>"));
@@ -23,6 +28,39 @@ fn plist_runs_profile_web_server_at_login_and_respawns_after_any_exit() {
     assert!(plist.contains("<key>AJAX_WEB_SUPERVISOR</key>\n<string>launchd</string>"));
     assert!(plist.contains("<key>ThrottleInterval</key>\n<integer>10</integer>"));
     assert!(plist.contains("<string>/Users/matt/Library/Logs/ajax-web-dev.log</string>"));
+    assert_eq!(
+        service_config().program_arguments().join(" "),
+        DEV_ARGUMENTS
+    );
+    let mut escaped = service_config();
+    escaped.ajax_executable = PathBuf::from("/opt/a&b/<ajax>");
+    escaped.working_dir = PathBuf::from("/Users/matt/Desktop/Projects/ajax-cli");
+    escaped.env = vec![("PATH".to_string(), "/usr/bin:\"x\"".to_string())];
+    let escaped = escaped.render_plist();
+    assert!(escaped.contains("<string>/opt/a&amp;b/&lt;ajax&gt;</string>"));
+    assert!(escaped.contains(concat!(
+        "<key>EnvironmentVariables</key>\n<dict>\n<key>PATH</key>",
+        "\n<string>/usr/bin:&quot;x&quot;</string>",
+        "\n<key>AJAX_WEB_SUPERVISOR</key>\n<string>launchd</string>\n</dict>",
+    )));
+    let at = "\n<string>/Users/matt/Desktop/Projects/ajax-cli</string>";
+    assert!(escaped.contains(&format!("<key>WorkingDirectory</key>{at}")));
+    let mut relocated = service_config();
+    relocated.global_args = vec!["--home".to_string(), "/tmp/ajax-dev".to_string()];
+    assert_eq!(relocated.program_arguments().join(" "), RELOCATED_ARGUMENTS);
+    let mut restarted = service_config();
+    restarted.port = "8788".to_string();
+    restarted.env = forwarded_env(
+        "dev",
+        "8788",
+        env_from(&[(PROFILE_KEY, "stable"), (PORT_KEY, "9999")]),
+    );
+    let restarted = restarted.render_plist();
+    assert!(restarted.contains("<key>AJAX_WEB_RESTART_PROFILE</key>\n<string>dev</string>"));
+    assert!(restarted.contains(&format!("<key>{PORT_KEY}</key>\n<string>8788</string>")));
+    assert_eq!(restarted.matches(PROFILE_KEY).count(), 1);
+    assert!(!restarted.contains("<string>stable</string>"));
+    assert!(!restarted.contains("9999"));
 }
 
 #[test]
@@ -33,102 +71,44 @@ fn issue_1782_plist_runs_interactive_so_launchd_does_not_throttle_agent_spawns()
 }
 
 #[test]
-fn plist_embeds_path_and_escapes_values() {
-    let config = ServiceConfig {
-        ajax_executable: PathBuf::from("/opt/a&b/<ajax>"),
-        env: vec![("PATH".to_string(), "/usr/bin:\"x\"".to_string())],
-        ..service_config()
-    };
-
-    let plist = config.render_plist();
-
-    assert!(plist.contains("<string>/opt/a&amp;b/&lt;ajax&gt;</string>"));
-    assert!(plist.contains(
-        "<key>EnvironmentVariables</key>\n<dict>\n<key>PATH</key>\n<string>/usr/bin:&quot;x&quot;</string>\n<key>AJAX_WEB_SUPERVISOR</key>\n<string>launchd</string>\n</dict>"
-    ));
-}
-
-#[test]
-fn plist_restart_profile_and_port_always_describe_the_installed_job() {
-    let env = forwarded_env(
-        "dev",
-        "8788",
-        env_from(&[
-            ("AJAX_WEB_RESTART_PROFILE", "stable"),
-            ("AJAX_WEB_RESTART_PORT", "9999"),
-        ]),
-    );
-    let config = ServiceConfig {
-        port: "8788".to_string(),
-        env,
-        ..service_config()
-    };
-
-    let plist = config.render_plist();
-
-    assert!(plist.contains("<key>AJAX_WEB_RESTART_PROFILE</key>\n<string>dev</string>"));
-    assert!(plist.contains("<key>AJAX_WEB_RESTART_PORT</key>\n<string>8788</string>"));
-    assert_eq!(plist.matches("AJAX_WEB_RESTART_PROFILE").count(), 1);
-    assert!(!plist.contains("<string>stable</string>"));
-    assert!(!plist.contains("9999"));
-}
-
-#[test]
-fn restart_script_is_forwarded_only_when_it_is_an_existing_file() {
-    let existing = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("Cargo.toml")
-        .display()
-        .to_string();
-
-    let forwarded = forwarded_env(
-        "dev",
-        "8788",
-        env_from(&[("AJAX_WEB_RESTART_SCRIPT", existing.as_str())]),
-    );
-    let missing = forwarded_env(
-        "dev",
-        "8788",
-        env_from(&[("AJAX_WEB_RESTART_SCRIPT", "/nonexistent/restart.sh")]),
-    );
-
-    assert!(forwarded.contains(&("AJAX_WEB_RESTART_SCRIPT".to_string(), existing)));
-    assert!(!missing
-        .iter()
-        .any(|(key, _)| key == "AJAX_WEB_RESTART_SCRIPT"));
-}
-
-#[test]
-fn stable_service_never_restarts_through_the_source_build_script() {
-    let existing = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("Cargo.toml")
-        .display()
-        .to_string();
-
-    let env = forwarded_env(
-        "stable",
-        "8787",
-        env_from(&[("AJAX_WEB_RESTART_SCRIPT", existing.as_str())]),
-    );
-
-    assert!(!env.iter().any(|(key, _)| key == "AJAX_WEB_RESTART_SCRIPT"));
-}
-
-#[test]
-fn forwarded_env_includes_locale_and_shell_when_present() {
-    let env = forwarded_env(
-        "dev",
-        "8788",
-        env_from(&[
-            ("PATH", "/usr/bin"),
-            ("LANG", "en_US.UTF-8"),
-            ("SHELL", "/bin/zsh"),
-        ]),
-    );
-
+fn forwarded_env_keeps_allowlisted_values_and_gates_the_restart_script() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    let allowlist = [
+        ("PATH", "/usr/bin"),
+        ("LANG", "en_US.UTF-8"),
+        ("SHELL", "/bin/zsh"),
+        ("AJAX_MODEL_ROUTER", ROUTER),
+        (SCRIPT_KEY, "/nonexistent/restart.sh"),
+    ];
+    let env = forwarded_env("dev", "8788", env_from(&allowlist));
     assert!(env.contains(&("PATH".to_string(), "/usr/bin".to_string())));
     assert!(env.contains(&("LANG".to_string(), "en_US.UTF-8".to_string())));
     assert!(env.contains(&("SHELL".to_string(), "/bin/zsh".to_string())));
+    assert!(env.contains(&("AJAX_MODEL_ROUTER".to_string(), ROUTER.to_string())));
     assert!(!env.iter().any(|(key, _)| key == "LC_ALL"));
+    assert!(!env.iter().any(|(key, _)| key == SCRIPT_KEY));
+    let gated = [(SCRIPT_KEY, script)];
+    let dev = forwarded_env("dev", "8788", env_from(&gated));
+    let stable = forwarded_env("stable", "8787", env_from(&gated));
+    assert!(dev.contains(&(SCRIPT_KEY.to_string(), script.to_string())));
+    assert!(!stable.iter().any(|(key, _)| key == SCRIPT_KEY));
+}
+
+#[test]
+fn forwarded_env_includes_model_router_override() {
+    let env = forwarded_env(
+        "stable",
+        "8787",
+        env_from(&[(
+            "AJAX_MODEL_ROUTER",
+            "/Users/matt/Projects/ajax-model-router",
+        )]),
+    );
+
+    assert!(env.contains(&(
+        "AJAX_MODEL_ROUTER".to_string(),
+        "/Users/matt/Projects/ajax-model-router".to_string()
+    )));
 }
 
 #[test]
@@ -139,324 +119,153 @@ fn default_port_is_profile_aware() {
 }
 
 #[test]
-fn working_directory_is_the_install_time_cwd() {
-    let config = ServiceConfig {
-        working_dir: PathBuf::from("/Users/matt/Desktop/Projects/ajax-cli"),
-        ..service_config()
-    };
-
-    assert!(config.render_plist().contains(
-        "<key>WorkingDirectory</key>\n<string>/Users/matt/Desktop/Projects/ajax-cli</string>"
-    ));
-}
-
-#[test]
-fn explicit_global_flags_are_passed_before_web() {
-    let config = ServiceConfig {
-        global_args: vec!["--home".to_string(), "/tmp/ajax-dev".to_string()],
-        ..service_config()
-    };
-
-    assert_eq!(
-        config.program_arguments().join(" "),
-        "/usr/local/bin/ajax --home /tmp/ajax-dev --profile dev web --host 0.0.0.0 --port 8787"
-    );
-}
-
-#[test]
-fn only_path_flags_typed_on_the_command_line_are_forwarded() {
-    let matches = crate::build_cli()
-        .try_get_matches_from([
-            "ajax",
-            "--home",
-            "/tmp/ajax-dev",
-            "web",
-            "service",
-            "status",
-        ])
-        .unwrap();
-    assert_eq!(
-        explicit_path_args(&matches),
-        vec!["--home".to_string(), "/tmp/ajax-dev".to_string()]
-    );
-
-    let matches = crate::build_cli()
-        .try_get_matches_from(["ajax", "web", "service", "status"])
-        .unwrap();
+fn explicit_path_args_returns_only_flags_typed_on_the_command_line() {
+    let home = "/tmp/ajax-dev";
+    let argv = ["ajax", "--home", home, "web", "service", "status"];
+    let matches = crate::build_cli().try_get_matches_from(argv).unwrap();
+    let expected = ["--home".to_string(), home.to_string()];
+    assert_eq!(explicit_path_args(&matches), expected);
+    let argv = ["ajax", "web", "service", "status"];
+    let matches = crate::build_cli().try_get_matches_from(argv).unwrap();
     assert!(explicit_path_args(&matches).is_empty());
 }
 
 #[test]
-fn install_writes_plist_then_boots_out_and_bootstraps() {
-    let config = temp_config("install-order");
-    let mut runner = FakeLaunchctl::default();
-
-    let output = install(&config, "gui/501", &mut runner).unwrap();
-
-    let plist = config.plist_path().display().to_string();
-    assert!(std::fs::read_to_string(&plist)
-        .unwrap()
-        .contains("com.ajax.web.dev"));
-    assert_eq!(
-        runner.commands,
-        vec![
-            command(["bootout", "gui/501/com.ajax.web.dev"]),
-            command(["print", "gui/501/com.ajax.web.dev"]),
-            command(["bootstrap", "gui/501", &plist]),
-        ]
-    );
-    assert!(output.contains("installed com.ajax.web.dev"));
+fn web_service_flags_parse_and_install_port_has_no_clap_default() {
+    let argv = ["ajax", "web", "--port", "8788"];
+    let matches = crate::build_cli().try_get_matches_from(argv).unwrap();
+    let web = matches.subcommand_matches("web").unwrap();
+    assert_eq!(web.get_one::<String>("port").unwrap(), "8788");
+    assert!(super::service_subcommand(&matches).is_none());
+    let argv = ["ajax", "web", "service", "install", "--port", "9999"];
+    let matches = crate::build_cli().try_get_matches_from(argv).unwrap();
+    let service = super::service_subcommand(&matches).unwrap();
+    let install = service.subcommand_matches("install").unwrap();
+    assert_eq!(install.get_one::<String>("port").unwrap(), "9999");
+    let argv = ["ajax", "web", "service", "install"];
+    let matches = crate::build_cli().try_get_matches_from(argv).unwrap();
+    let service = super::service_subcommand(&matches).unwrap();
+    let install = service.subcommand_matches("install").unwrap();
+    assert!(install.get_one::<String>("port").is_none());
 }
 
 #[test]
-fn install_polls_print_until_unloaded_then_bootstraps() {
-    let config = temp_config("install-polls");
-    let mut runner = FakeLaunchctl {
-        loaded_prints: 3,
-        ..FakeLaunchctl::default()
-    };
+fn install_bootstraps_after_polling_until_unloaded_or_reports_failure() {
+    let config = temp_config("install");
     let plist = config.plist_path().display().to_string();
-    let print = command(["print", "gui/501/com.ajax.web.dev"]);
-
-    install(&config, "gui/501", &mut runner).unwrap();
-
-    assert_eq!(
-        runner.commands,
-        vec![
-            command(["bootout", "gui/501/com.ajax.web.dev"]),
-            print.clone(),
-            print.clone(),
-            print.clone(),
-            print,
-            command(["bootstrap", "gui/501", &plist]),
-        ]
-    );
+    for loaded_prints in [0, 3] {
+        let mut runner = fake(None, loaded_prints);
+        let output = install(&config, DOMAIN, &mut runner).unwrap();
+        let mut expected = vec![command(["bootout", TARGET])];
+        expected.extend(vec![command(["print", TARGET]); loaded_prints + 1]);
+        expected.push(command(["bootstrap", DOMAIN, &plist]));
+        assert_eq!(runner.commands, expected);
+        assert!(output.contains("installed com.ajax.web.dev"));
+        let written = std::fs::read_to_string(&plist).unwrap();
+        assert!(written.contains("com.ajax.web.dev"));
+    }
+    let mut failing = fake(Some("bootstrap"), 0);
+    assert!(install(&config, DOMAIN, &mut failing).is_err());
 }
 
 #[test]
 fn install_errors_when_launchd_keeps_the_old_job_loaded() {
     let config = temp_config("install-stays-loaded");
-    let mut runner = FakeLaunchctl {
-        loaded_prints: usize::MAX,
-        ..FakeLaunchctl::default()
-    };
-
+    let mut runner = fake(None, usize::MAX);
     let error =
-        install_with_unload_timeout(&config, "gui/501", &mut runner, Duration::ZERO).unwrap_err();
-
-    assert!(error
-        .to_string()
-        .contains("still has gui/501/com.ajax.web.dev loaded"));
-    assert_eq!(
-        runner.commands,
-        vec![
-            command(["bootout", "gui/501/com.ajax.web.dev"]),
-            command(["print", "gui/501/com.ajax.web.dev"]),
-        ]
-    );
+        install_with_unload_timeout(&config, DOMAIN, &mut runner, Duration::ZERO).unwrap_err();
+    let message = "still has gui/501/com.ajax.web.dev loaded";
+    assert!(error.to_string().contains(message));
+    let polls = command(["print", TARGET]);
+    assert_eq!(runner.commands, vec![command(["bootout", TARGET]), polls]);
 }
 
 #[test]
-fn install_rejects_invalid_port_before_writing_or_running_launchctl() {
-    for port in ["abc", "0", "70000"] {
-        let config = ServiceConfig {
-            port: port.to_string(),
-            ..temp_config(&format!("invalid-port-{port}"))
-        };
+fn install_rejects_invalid_bind_before_writing_or_running_launchctl() {
+    let cases = [
+        ("0.0.0.0", "abc", "invalid --port value: abc"),
+        ("0.0.0.0", "0", "invalid --port value: 0"),
+        ("0.0.0.0", "70000", "invalid --port value: 70000"),
+        (" ", "8787", "invalid --host value: must not be empty"),
+    ];
+    for (host, port, expected) in cases {
+        let mut config = temp_config(&format!("invalid-bind-{port}"));
+        config.host = host.to_string();
+        config.port = port.to_string();
         let mut runner = FakeLaunchctl::default();
-
-        let error = install(&config, "gui/501", &mut runner).unwrap_err();
-
-        assert!(error
-            .to_string()
-            .contains(&format!("invalid --port value: {port}")));
+        let error = install(&config, DOMAIN, &mut runner).unwrap_err();
+        assert!(error.to_string().contains(expected));
         assert!(!config.plist_path().exists());
         assert!(runner.commands.is_empty());
     }
 }
 
 #[test]
-fn install_rejects_empty_host_before_writing_or_running_launchctl() {
-    let config = ServiceConfig {
-        host: " ".to_string(),
-        ..temp_config("invalid-host")
-    };
-    let mut runner = FakeLaunchctl::default();
-
-    assert!(install(&config, "gui/501", &mut runner).is_err());
-    assert!(!config.plist_path().exists());
-    assert!(runner.commands.is_empty());
-}
-
-#[test]
-fn install_fails_when_bootstrap_exits_non_zero() {
-    let config = temp_config("install-bootstrap-fails");
-    let mut runner = FakeLaunchctl {
-        failing_verb: Some("bootstrap"),
-        ..FakeLaunchctl::default()
-    };
-
-    assert!(install(&config, "gui/501", &mut runner).is_err());
-}
-
-#[test]
 fn uninstall_removes_plist_and_tolerates_not_loaded() {
     let config = temp_config("uninstall-removes");
-    install(&config, "gui/501", &mut FakeLaunchctl::default()).unwrap();
-    let mut runner = FakeLaunchctl {
-        failing_verb: Some("bootout"),
-        ..FakeLaunchctl::default()
-    };
-
-    uninstall(&config, "gui/501", &mut runner).unwrap();
-
+    install(&config, DOMAIN, &mut FakeLaunchctl::default()).unwrap();
+    let mut runner = fake(Some("bootout"), 0);
+    uninstall(&config, DOMAIN, &mut runner).unwrap();
     assert!(!config.plist_path().exists());
-    assert_eq!(
-        runner.commands,
-        vec![command(["bootout", "gui/501/com.ajax.web.dev"])]
-    );
+    assert_eq!(runner.commands, vec![command(["bootout", TARGET])]);
 }
 
 #[test]
 fn start_errors_when_not_installed() {
-    let config = temp_config("start-not-installed");
     let mut runner = FakeLaunchctl::default();
-
-    let error = start(&config, "gui/501", &mut runner).unwrap_err();
-
+    let error = start(&temp_config("start-not-installed"), DOMAIN, &mut runner).unwrap_err();
     assert!(error.to_string().contains("ajax web service install"));
     assert!(runner.commands.is_empty());
 }
 
 #[test]
-fn start_kickstarts_a_loaded_job_without_bootstrapping() {
-    let config = temp_config("start-loaded");
-    install(&config, "gui/501", &mut FakeLaunchctl::default()).unwrap();
-    let mut runner = FakeLaunchctl {
-        loaded_prints: 1,
-        ..FakeLaunchctl::default()
-    };
-
-    start(&config, "gui/501", &mut runner).unwrap();
-
-    assert_eq!(
-        runner.commands,
-        vec![
-            command(["print", "gui/501/com.ajax.web.dev"]),
-            command(["kickstart", "gui/501/com.ajax.web.dev"]),
-        ]
-    );
-}
-
-#[test]
-fn start_bootstraps_an_unloaded_job() {
-    let config = temp_config("start-not-loaded");
-    install(&config, "gui/501", &mut FakeLaunchctl::default()).unwrap();
-    let mut runner = FakeLaunchctl::default();
+fn start_kickstarts_loaded_job_bootstraps_unloaded_and_surfaces_stderr() {
+    let config = temp_config("start");
+    install(&config, DOMAIN, &mut FakeLaunchctl::default()).unwrap();
     let plist = config.plist_path().display().to_string();
-
-    start(&config, "gui/501", &mut runner).unwrap();
-
-    assert_eq!(
-        runner.commands,
-        vec![
-            command(["print", "gui/501/com.ajax.web.dev"]),
-            command(["bootstrap", "gui/501", &plist]),
-        ]
-    );
-}
-
-#[test]
-fn start_surfaces_bootstrap_stderr_when_not_loaded() {
-    let config = temp_config("start-bootstrap-fails");
-    install(&config, "gui/501", &mut FakeLaunchctl::default()).unwrap();
-    let mut runner = FakeLaunchctl {
-        failing_verb: Some("bootstrap"),
-        ..FakeLaunchctl::default()
-    };
-
-    let error = start(&config, "gui/501", &mut runner).unwrap_err();
-
+    let print = command(["print", TARGET]);
+    let cases = [
+        (1, vec![print.clone(), command(["kickstart", TARGET])]),
+        (0, vec![print, command(["bootstrap", DOMAIN, &plist])]),
+    ];
+    for (loaded_prints, expected) in cases {
+        let mut runner = fake(None, loaded_prints);
+        start(&config, DOMAIN, &mut runner).unwrap();
+        assert_eq!(runner.commands, expected);
+    }
+    let mut failing = fake(Some("bootstrap"), 0);
+    let error = start(&config, DOMAIN, &mut failing).unwrap_err();
     assert!(error.to_string().contains("boom"));
 }
 
 #[test]
 fn stop_boots_out_job_so_keepalive_does_not_respawn() {
     let mut runner = FakeLaunchctl::default();
-
     let output = run("stop", &service_config(), &mut runner);
-
-    assert_eq!(
-        runner.commands,
-        vec![command(["bootout", "gui/501/com.ajax.web.dev"])]
-    );
+    assert_eq!(runner.commands, vec![command(["bootout", TARGET])]);
     assert!(output.contains("stopped com.ajax.web.dev"));
 }
 
 #[test]
-fn status_reports_not_loaded_without_error() {
-    let mut runner = FakeLaunchctl {
-        failing_verb: Some("print"),
-        ..FakeLaunchctl::default()
-    };
-
-    let output = run("status", &temp_config("status-not-loaded"), &mut runner);
-
+fn status_reports_installed_loaded_state_and_pid() {
+    let config = temp_config("status");
+    let installed = "label: com.ajax.web.dev\ninstalled: no\nloaded: ";
+    let stopped = run("status", &config, &mut fake(Some("print"), 0));
+    assert_eq!(stopped, format!("{installed}no\n"));
+    let mut running = fake(None, usize::MAX);
+    running.stdout = "\tstate = running\n\tpid = 4242\n".to_string();
+    let runtime = "state = running\npid = 4242\n";
     assert_eq!(
-        output,
-        "label: com.ajax.web.dev\ninstalled: no\nloaded: no\n"
+        run("status", &config, &mut running),
+        format!("{installed}yes\n{runtime}")
     );
-}
-
-#[test]
-fn status_reports_state_and_pid_when_loaded() {
-    let mut runner = FakeLaunchctl {
-        stdout: "\tstate = running\n\tpid = 4242\n".to_string(),
-        loaded_prints: usize::MAX,
-        ..FakeLaunchctl::default()
-    };
-
-    let output = run("status", &service_config(), &mut runner);
-
-    assert!(output.ends_with("loaded: yes\nstate = running\npid = 4242\n"));
 }
 
 #[test]
 fn launchd_domain_comes_from_id_through_the_runner() {
     let mut runner = FakeLaunchctl::default();
-
     assert_eq!(current_launchd_domain(&mut runner).unwrap(), "gui/501");
     assert_eq!(runner.commands, vec![CommandSpec::new("id", ["-u"])]);
-}
-
-#[test]
-fn web_service_and_plain_web_command_both_parse() {
-    let matches = crate::build_cli()
-        .try_get_matches_from(["ajax", "web", "service", "install", "--port", "9999"])
-        .unwrap();
-    let install = super::service_subcommand(&matches)
-        .and_then(|service| service.subcommand_matches("install"))
-        .unwrap();
-    assert_eq!(install.get_one::<String>("port").unwrap(), "9999");
-
-    let matches = crate::build_cli()
-        .try_get_matches_from(["ajax", "web", "--port", "8788"])
-        .unwrap();
-    let web = matches.subcommand_matches("web").unwrap();
-    assert_eq!(web.get_one::<String>("port").unwrap(), "8788");
-    assert!(super::service_subcommand(&matches).is_none());
-}
-
-#[test]
-fn install_port_has_no_clap_default_so_the_profile_default_applies() {
-    let matches = crate::build_cli()
-        .try_get_matches_from(["ajax", "web", "service", "install"])
-        .unwrap();
-    let install = super::service_subcommand(&matches)
-        .and_then(|service| service.subcommand_matches("install"))
-        .unwrap();
-
-    assert!(install.get_one::<String>("port").is_none());
 }
 
 #[derive(Default)]
@@ -482,6 +291,14 @@ impl CommandRunner for FakeLaunchctl {
             return Ok(output(113, "", "boom"));
         }
         Ok(output(0, "", ""))
+    }
+}
+
+fn fake(failing_verb: Option<&'static str>, loaded_prints: usize) -> FakeLaunchctl {
+    FakeLaunchctl {
+        failing_verb,
+        loaded_prints,
+        ..FakeLaunchctl::default()
     }
 }
 
@@ -516,11 +333,10 @@ fn service_config() -> ServiceConfig {
 }
 
 fn run(name: &str, config: &ServiceConfig, runner: &mut FakeLaunchctl) -> String {
-    let matches = crate::build_cli()
-        .try_get_matches_from(["ajax", "web", "service", name])
-        .unwrap();
+    let argv = ["ajax", "web", "service", name];
+    let matches = crate::build_cli().try_get_matches_from(argv).unwrap();
     let service = super::service_subcommand(&matches).unwrap();
-    run_web_service_action(service, config, "gui/501", runner).unwrap()
+    run_web_service_action(service, config, DOMAIN, runner).unwrap()
 }
 
 fn command<const N: usize>(args: [&str; N]) -> CommandSpec {
@@ -528,29 +344,13 @@ fn command<const N: usize>(args: [&str; N]) -> CommandSpec {
 }
 
 fn temp_config(name: &str) -> ServiceConfig {
-    let home = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/ajax-web-service-tests")
-        .join(format!("{name}-{}", std::process::id()));
+    let home = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../target/ajax-web-service-tests/{name}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&home);
     ServiceConfig {
         home_dir: home,
         ..service_config()
     }
-}
-
-#[test]
-fn forwarded_env_includes_model_router_override() {
-    let env = forwarded_env(
-        "stable",
-        "8787",
-        env_from(&[(
-            "AJAX_MODEL_ROUTER",
-            "/Users/matt/Projects/ajax-model-router",
-        )]),
-    );
-
-    assert!(env.contains(&(
-        "AJAX_MODEL_ROUTER".to_string(),
-        "/Users/matt/Projects/ajax-model-router".to_string()
-    )));
 }

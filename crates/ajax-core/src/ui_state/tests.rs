@@ -1,6 +1,9 @@
+use std::time::{Duration, UNIX_EPOCH};
+
 use super::{
-    attention_band, derive_operator_status, AttentionBand, TaskStatus, AGENT_PROCESS_ALIVE_KEY,
-    SUMMARY_BACKGROUND_WORK_RUNNING,
+    attention_band, canonical_error_explanation, canonical_running_explanation,
+    canonical_waiting_explanation, derive_operator_status, AttentionBand, AttentionBand as Band,
+    TaskStatus, AGENT_PROCESS_ALIVE_KEY, SUMMARY_BACKGROUND_WORK_RUNNING,
 };
 use crate::{
     lifecycle::{
@@ -8,10 +11,14 @@ use crate::{
         mark_reviewable,
     },
     models::{
-        AgentClient, AgentRuntimeStatus, GitStatus, LiveObservation, LiveStatusKind,
-        RuntimeObservationSource, SideFlag, Task, TaskId,
+        AgentClient, AgentRuntimeStatus, GitStatus, LifecycleStatus, LiveObservation,
+        LiveStatusClass, LiveStatusKind, RuntimeHealth, RuntimeObservationSource, SideFlag, Task,
+        TaskId,
     },
 };
+use LiveStatusKind::*;
+use Step::*;
+use TaskStatus::{Error, Idle, Running, Unknown, Waiting};
 
 fn base_task() -> Task {
     Task::new(
@@ -28,11 +35,454 @@ fn base_task() -> Task {
     )
 }
 
+fn active_task() -> Task {
+    let mut task = base_task();
+    mark_active(&mut task).unwrap();
+    task
+}
+
 fn claude_active_task() -> Task {
     let mut task = base_task();
     task.selected_agent = AgentClient::Claude;
-    task.lifecycle_status = crate::models::LifecycleStatus::Active;
+    mark_active(&mut task).unwrap();
     task
+}
+
+fn clean_git_status() -> GitStatus {
+    GitStatus {
+        worktree_exists: true,
+        branch_exists: true,
+        current_branch: Some("ajax/fix-login".to_string()),
+        dirty: false,
+        ahead: 0,
+        behind: 0,
+        merged: true,
+        untracked_files: 0,
+        unpushed_commits: 0,
+        conflicted: false,
+        last_commit: Some("abc123".to_string()),
+    }
+}
+
+#[derive(Debug)]
+enum Step {
+    Active,
+    Reviewable,
+    Mergeable,
+    Merged,
+    Cleanable,
+    Removed,
+    Failed,
+    NeedsInput,
+    Conflicted,
+    Dirty,
+    WaitingAgent,
+    AgentStatusRunning,
+    RunningAgent,
+    MissingWorktree,
+    CleanGit,
+    DirtyGit,
+    UnmergedGit,
+    RateLimit,
+    ApprovalWaiting,
+    TestsRunningLive,
+    ConflictLive,
+    Acknowledged,
+    AcknowledgedWaiting,
+}
+
+fn run(task: &mut Task, steps: &[Step]) {
+    for step in steps {
+        match step {
+            Step::Active => mark_active(task).unwrap(),
+            Step::Reviewable => mark_reviewable(task).unwrap(),
+            Step::Mergeable => mark_mergeable(task).unwrap(),
+            Step::Merged => mark_merged(task).unwrap(),
+            Step::Cleanable => mark_cleanable(task).unwrap(),
+            Step::Removed => mark_removed(task).unwrap(),
+            Step::Failed => mark_error(task).unwrap(),
+            Step::NeedsInput => task.add_side_flag(SideFlag::NeedsInput),
+            Step::Conflicted => task.add_side_flag(SideFlag::Conflicted),
+            Step::Dirty => task.add_side_flag(SideFlag::Dirty),
+            Step::WaitingAgent => task.agent_status = AgentRuntimeStatus::Waiting,
+            Step::AgentStatusRunning => task.agent_status = AgentRuntimeStatus::Running,
+            Step::RunningAgent => {
+                task.agent_status = AgentRuntimeStatus::Running;
+                task.add_side_flag(SideFlag::AgentRunning);
+            }
+            Step::MissingWorktree => task.mark_resource_missing(SideFlag::WorktreeMissing),
+            Step::CleanGit => task.git_status = Some(clean_git_status()),
+            Step::DirtyGit => {
+                let mut git = clean_git_status();
+                git.dirty = true;
+                task.git_status = Some(git);
+            }
+            Step::UnmergedGit => {
+                let mut git = clean_git_status();
+                git.merged = false;
+                task.git_status = Some(git);
+            }
+            Step::RateLimit => crate::live::apply_observation(
+                task,
+                LiveObservation::new(RateLimited, "rate limited"),
+            ),
+            Step::ApprovalWaiting => crate::live::apply_observation(
+                task,
+                LiveObservation::new(WaitingForApproval, "waiting for approval"),
+            ),
+            Step::TestsRunningLive => {
+                task.live_status = Some(LiveObservation::new(TestsRunning, "tests"));
+            }
+            Step::ConflictLive => {
+                task.live_status = Some(LiveObservation::new(MergeConflict, "conflict"));
+            }
+            Step::Acknowledged => {
+                let at = task.last_activity_at + Duration::from_secs(1);
+                crate::live::acknowledge_attention(task, at);
+            }
+            Step::AcknowledgedWaiting => {
+                crate::live::apply_observation_at(
+                    task,
+                    LiveObservation::new(WaitingForInput, "waiting"),
+                    UNIX_EPOCH + Duration::from_secs(100),
+                );
+                let at = task.last_activity_at + Duration::from_secs(1);
+                crate::live::acknowledge_attention(task, at);
+            }
+        }
+    }
+}
+
+const LIVE_EVIDENCE_CASES: [(LiveStatusKind, TaskStatus, &str, bool); 13] = [
+    (AgentRunning, Running, "Agent working", false),
+    (CommandRunning, Running, "Running command", false),
+    (TestsRunning, Running, "Running tests", false),
+    (WaitingForApproval, Waiting, "Waiting for approval", true),
+    (WaitingForInput, Waiting, "Waiting for input", true),
+    (AuthRequired, Waiting, "Authentication required", false),
+    (RateLimited, Waiting, "Rate limited", false),
+    (ContextLimit, Waiting, "Context limit reached", false),
+    (Done, Waiting, "Response ready", false),
+    (CommandFailed, Error, "Command failed", true),
+    (CiFailed, Error, "CI failed", true),
+    (MergeConflict, Error, "Merge conflict", true),
+    (Blocked, Error, "Agent blocked", true),
+];
+
+#[test]
+fn canonical_status_maps_live_evidence() {
+    for (kind, expected_status, explanation, actionable) in LIVE_EVIDENCE_CASES {
+        let mut task = active_task();
+        crate::live::apply_observation_at(
+            &mut task,
+            LiveObservation::new(kind, "raw summary"),
+            UNIX_EPOCH + Duration::from_secs(100),
+        );
+
+        let status = derive_operator_status(&task);
+
+        assert_eq!(status.status, expected_status, "{kind:?}");
+        assert_eq!(status.explanation.as_deref(), Some(explanation), "{kind:?}");
+        assert_eq!(status.actionable, actionable, "{kind:?}");
+    }
+}
+
+const STATUS_CASES: [(&[Step], TaskStatus); 18] = [
+    (&[Active], Unknown),
+    (&[Active, NeedsInput], Waiting),
+    (&[Active, WaitingAgent], Waiting),
+    (&[Active, RunningAgent], Running),
+    (&[Active, Reviewable, RunningAgent], Running),
+    (&[Active, Reviewable], Waiting),
+    (&[Active, Reviewable, Conflicted], Error),
+    (&[Active, Reviewable, Mergeable], Waiting),
+    (&[Active, Reviewable, Mergeable, Conflicted], Error),
+    (&[Active, Reviewable, Merged, Cleanable], Idle),
+    (&[Active, Reviewable, Merged, CleanGit], Idle),
+    (&[Active, Reviewable, Merged, DirtyGit, Dirty], Idle),
+    (&[Active, Reviewable, UnmergedGit], Waiting),
+    (&[Active, MissingWorktree], Error),
+    (&[Active, TestsRunningLive], Running),
+    (&[Active, ConflictLive], Error),
+    (&[Failed], Error),
+    (
+        &[Active, Reviewable, Merged, Removed, NeedsInput, Dirty],
+        Idle,
+    ),
+];
+
+#[test]
+fn operator_status_reflects_task_evidence() {
+    for (steps, expected) in STATUS_CASES {
+        let mut task = base_task();
+        run(&mut task, steps);
+        assert_eq!(derive_operator_status(&task).status, expected, "{steps:?}");
+    }
+}
+
+const BAND_CASES: [(&[Step], TaskStatus, bool, Band); 7] = [
+    (&[Failed], Error, true, Band::NeedsYou),
+    (&[Active, WaitingAgent], Waiting, true, Band::NeedsYou),
+    (&[Active, RateLimit], Waiting, false, Band::Active),
+    (
+        &[Active, Reviewable, Acknowledged],
+        Idle,
+        false,
+        Band::Review,
+    ),
+    (
+        &[Active, Reviewable, ApprovalWaiting],
+        Waiting,
+        true,
+        Band::NeedsYou,
+    ),
+    (&[Active, AgentStatusRunning], Running, false, Band::Active),
+    (&[Active, AcknowledgedWaiting], Idle, false, Band::Idle),
+];
+
+#[test]
+fn attention_band_follows_status_actionability_and_lifecycle() {
+    for (steps, expected_status, actionable, expected_band) in BAND_CASES {
+        let mut task = base_task();
+        run(&mut task, steps);
+
+        let status = derive_operator_status(&task);
+
+        assert_eq!(status.status, expected_status, "{steps:?}");
+        assert_eq!(status.actionable, actionable, "{steps:?}");
+        assert_eq!(
+            attention_band(&status, task.lifecycle_status),
+            expected_band
+        );
+    }
+}
+
+#[test]
+fn new_waiting_after_acknowledgment_projects_needs_input() {
+    let mut task = claude_active_task();
+    let observed_at = UNIX_EPOCH + Duration::from_secs(400);
+    crate::live::apply_observation_at(
+        &mut task,
+        LiveObservation::new(WaitingForInput, "waiting for input"),
+        observed_at,
+    );
+    crate::live::acknowledge_attention(&mut task, observed_at + Duration::from_secs(100));
+    crate::live::apply_observation_at(
+        &mut task,
+        LiveObservation::new(WaitingForInput, "waiting for input"),
+        observed_at + Duration::from_secs(200),
+    );
+
+    let status = derive_operator_status(&task);
+
+    assert_eq!(status.status, Waiting);
+    assert_eq!(status.explanation.as_deref(), Some("Waiting for input"));
+}
+
+#[test]
+fn acknowledgment_does_not_hide_failure_or_missing_substrate() {
+    for status in [CommandFailed, TmuxMissing] {
+        let mut task = claude_active_task();
+        crate::live::apply_observation(&mut task, LiveObservation::new(status, "evidence"));
+        let before = derive_operator_status(&task);
+
+        crate::live::acknowledge_attention(&mut task, UNIX_EPOCH + Duration::from_secs(500));
+        let after = derive_operator_status(&task);
+
+        assert_eq!(after, before, "{status:?}");
+        assert_ne!(after.status, Idle, "{status:?}");
+    }
+}
+
+#[test]
+fn runtime_probe_failure_is_failed_without_changing_lifecycle() {
+    let mut task = active_task();
+    task.record_runtime_probe_failure(
+        RuntimeObservationSource::TmuxProbe,
+        "tmux server unavailable",
+    );
+
+    assert_eq!(derive_operator_status(&task).status, Error);
+    assert_eq!(task.lifecycle_status, LifecycleStatus::Active);
+}
+
+#[test]
+fn acknowledged_waiting_evidence_projects_idle_without_deleting_evidence() {
+    let mut task = claude_active_task();
+    let observed_at = UNIX_EPOCH + Duration::from_secs(100);
+    crate::live::apply_observation_at(
+        &mut task,
+        LiveObservation::new(WaitingForInput, "waiting"),
+        observed_at,
+    );
+    crate::live::acknowledge_attention(&mut task, observed_at + Duration::from_secs(1));
+
+    let status = derive_operator_status(&task);
+
+    assert_eq!(status.status, Idle);
+    assert_eq!(status.explanation, None);
+    assert_eq!(task.lifecycle_status, LifecycleStatus::Active);
+    assert_eq!(
+        task.live_status.as_ref().map(|live| live.kind),
+        Some(WaitingForInput)
+    );
+}
+
+#[test]
+fn reviewable_lifecycle_is_soft_waiting_until_acknowledged() {
+    let mut task = active_task();
+    run(&mut task, &[Reviewable]);
+
+    let before = derive_operator_status(&task);
+    assert_eq!(before.status, Waiting);
+    assert_eq!(before.explanation.as_deref(), Some("Ready for review"));
+    assert!(!before.actionable);
+
+    run(&mut task, &[Acknowledged]);
+    let after = derive_operator_status(&task);
+    assert_eq!(after.status, Idle);
+    assert_eq!(after.explanation, None);
+}
+
+#[test]
+fn background_work_observation_keeps_its_running_explanation() {
+    let mut task = active_task();
+    crate::live::apply_observation_at(
+        &mut task,
+        LiveObservation::new(AgentRunning, SUMMARY_BACKGROUND_WORK_RUNNING),
+        UNIX_EPOCH + Duration::from_secs(100),
+    );
+
+    let status = derive_operator_status(&task);
+
+    assert_eq!(status.status, Running);
+    assert_eq!(
+        status.explanation.as_deref(),
+        Some(SUMMARY_BACKGROUND_WORK_RUNNING)
+    );
+}
+
+#[test]
+fn live_process_without_native_events_is_idle_not_unknown() {
+    let mut task = active_task();
+    assert_eq!(
+        derive_operator_status(&task).status,
+        Unknown,
+        "no evidence at all is still Unknown"
+    );
+
+    task.metadata.insert(
+        AGENT_PROCESS_ALIVE_KEY.to_string(),
+        "1700000000".to_string(),
+    );
+
+    let projected = derive_operator_status(&task);
+    assert_eq!(projected.status, Idle);
+    assert_ne!(projected.status, Running);
+    assert!(!projected.actionable);
+
+    task.metadata.remove(AGENT_PROCESS_ALIVE_KEY);
+    assert_eq!(derive_operator_status(&task).status, Unknown);
+}
+
+#[test]
+fn live_status_class_matches_canonical_explanations() {
+    let all = [
+        WorktreeMissing,
+        TmuxMissing,
+        TaskWindowMissing,
+        ShellIdle,
+        CommandRunning,
+        TestsRunning,
+        AgentRunning,
+        WaitingForApproval,
+        WaitingForInput,
+        Blocked,
+        RateLimited,
+        AuthRequired,
+        MergeConflict,
+        CiFailed,
+        ContextLimit,
+        CommandFailed,
+        Done,
+        LiveStatusKind::Unknown,
+    ];
+    for kind in all {
+        let explained = [
+            (
+                canonical_waiting_explanation(kind).is_some(),
+                LiveStatusClass::Waiting,
+            ),
+            (
+                canonical_error_explanation(kind).is_some(),
+                LiveStatusClass::Error,
+            ),
+            (
+                canonical_running_explanation(kind).is_some(),
+                LiveStatusClass::Running,
+            ),
+        ];
+        for (present, class) in explained {
+            assert_eq!(present, kind.class() == class, "{kind:?}");
+        }
+    }
+}
+
+#[test]
+fn stale_checkout_mismatch_health_defers_to_missing_worktree_status() {
+    let mut task = active_task();
+    let mut git = clean_git_status();
+    git.worktree_exists = false;
+    git.current_branch = Some("fix/pane-stuck".to_string());
+    task.git_status = Some(git);
+    task.mark_resource_missing(SideFlag::WorktreeMissing);
+    task.runtime_projection.health = RuntimeHealth::CheckoutMismatch;
+
+    let status = derive_operator_status(&task);
+
+    assert_eq!(status.status, Error);
+    assert_eq!(status.explanation.as_deref(), Some("Worktree missing"));
+    assert!(!status.explanation.unwrap_or_default().contains("expected"));
+    assert!(task.has_missing_substrate());
+}
+
+const CHECKOUT_CASES: [(Option<&str>, Option<RuntimeHealth>, &str); 2] = [
+    (
+        Some("fix/pane-stuck"),
+        Some(RuntimeHealth::CheckoutMismatch),
+        "Worktree on fix/pane-stuck; expected ajax/fix-login",
+    ),
+    (None, None, "Worktree detached; expected ajax/fix-login"),
+];
+
+#[test]
+fn checkout_mismatch_status_names_observed_and_expected_checkout() {
+    for (current_branch, health, expected_explanation) in CHECKOUT_CASES {
+        let mut task = active_task();
+        let mut git = clean_git_status();
+        git.current_branch = current_branch.map(str::to_string);
+        task.git_status = Some(git);
+        if let Some(health) = health {
+            task.runtime_projection.health = health;
+        }
+
+        let status = derive_operator_status(&task);
+
+        assert_eq!(status.status, Error);
+        assert_eq!(status.explanation.as_deref(), Some(expected_explanation));
+        assert!(!status.explanation.unwrap_or_default().contains("missing"));
+        assert!(!task.has_missing_substrate());
+    }
+}
+
+#[test]
+fn canonical_status_labels_are_stable_and_unique() {
+    let labels = [Running, Waiting, Idle, Error].map(TaskStatus::as_str);
+
+    let mut sorted = labels.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), labels.len());
 }
 
 #[test]
@@ -52,142 +502,6 @@ fn acknowledged_claude_waiting_projects_idle() {
 
     assert_eq!(status.status, TaskStatus::Idle);
     assert_eq!(status.explanation, None);
-    assert_eq!(
-        task.lifecycle_status,
-        crate::models::LifecycleStatus::Active
-    );
-}
-
-#[test]
-fn new_claude_waiting_after_acknowledgment_projects_needs_input() {
-    let mut task = claude_active_task();
-    crate::live::apply_observation_at(
-        &mut task,
-        LiveObservation::new(LiveStatusKind::WaitingForInput, "waiting for input"),
-        std::time::UNIX_EPOCH + std::time::Duration::from_secs(400),
-    );
-    crate::live::acknowledge_attention(
-        &mut task,
-        std::time::UNIX_EPOCH + std::time::Duration::from_secs(500),
-    );
-    crate::live::apply_observation_at(
-        &mut task,
-        LiveObservation::new(LiveStatusKind::WaitingForInput, "waiting for input"),
-        std::time::UNIX_EPOCH + std::time::Duration::from_secs(600),
-    );
-
-    let status = super::derive_operator_status(&task);
-
-    assert_eq!(status.status, TaskStatus::Waiting);
-    assert_eq!(status.explanation.as_deref(), Some("Waiting for input"));
-}
-
-#[test]
-fn acknowledgment_does_not_hide_failure_or_missing_substrate() {
-    for status in [LiveStatusKind::CommandFailed, LiveStatusKind::TmuxMissing] {
-        let mut task = claude_active_task();
-        crate::live::apply_observation(&mut task, LiveObservation::new(status, "evidence"));
-        let before = super::derive_operator_status(&task);
-
-        crate::live::acknowledge_attention(
-            &mut task,
-            std::time::UNIX_EPOCH + std::time::Duration::from_secs(500),
-        );
-        let after = super::derive_operator_status(&task);
-
-        assert_eq!(after, before, "{status:?}");
-        assert_ne!(after.status, TaskStatus::Idle, "{status:?}");
-    }
-}
-
-fn clean_git_status() -> GitStatus {
-    GitStatus {
-        worktree_exists: true,
-        branch_exists: true,
-        current_branch: Some("ajax/fix-login".to_string()),
-        dirty: false,
-        ahead: 0,
-        behind: 0,
-        merged: true,
-        untracked_files: 0,
-        unpushed_commits: 0,
-        conflicted: false,
-        last_commit: Some("abc123".to_string()),
-    }
-}
-
-#[test]
-fn removed_lifecycle_becomes_archived_regardless_of_other_signals() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    mark_reviewable(&mut task).unwrap();
-    mark_merged(&mut task).unwrap();
-    mark_removed(&mut task).unwrap();
-    task.add_side_flag(SideFlag::NeedsInput);
-    task.add_side_flag(SideFlag::Dirty);
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Idle);
-}
-
-#[test]
-fn needs_input_dominates_active_lifecycle() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    task.add_side_flag(SideFlag::NeedsInput);
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Waiting);
-}
-
-#[test]
-fn blocker_signals_outrank_review_ready_lifecycle() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    mark_reviewable(&mut task).unwrap();
-    task.add_side_flag(SideFlag::Conflicted);
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Error);
-}
-
-#[test]
-fn waiting_agent_status_needs_input() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    task.agent_status = AgentRuntimeStatus::Waiting;
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Waiting);
-}
-
-#[test]
-fn merge_conflict_live_status_is_blocked() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    task.live_status = Some(LiveObservation::new(
-        LiveStatusKind::MergeConflict,
-        "conflict",
-    ));
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Error);
-}
-
-#[test]
-fn missing_substrate_is_failed_even_with_otherwise_clean_lifecycle() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    task.mark_resource_missing(SideFlag::WorktreeMissing);
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Error);
-}
-
-#[test]
-fn runtime_probe_failure_is_failed_without_changing_lifecycle() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    task.record_runtime_probe_failure(
-        RuntimeObservationSource::TmuxProbe,
-        "tmux server unavailable",
-    );
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Error);
     assert_eq!(
         task.lifecycle_status,
         crate::models::LifecycleStatus::Active
@@ -249,144 +563,6 @@ fn failure_live_statuses_project_error_and_operator_boundaries_project_waiting()
 }
 
 #[test]
-fn error_lifecycle_without_blocker_is_failed() {
-    let mut task = base_task();
-    mark_error(&mut task).unwrap();
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Error);
-}
-
-#[test]
-fn mergeable_lifecycle_is_safe_merge() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    mark_reviewable(&mut task).unwrap();
-    mark_mergeable(&mut task).unwrap();
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Waiting);
-}
-
-#[test]
-fn mergeable_lifecycle_with_blocker_is_blocked() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    mark_reviewable(&mut task).unwrap();
-    mark_mergeable(&mut task).unwrap();
-    task.add_side_flag(SideFlag::Conflicted);
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Error);
-}
-
-#[test]
-fn cleanable_lifecycle_is_cleanable() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    mark_reviewable(&mut task).unwrap();
-    mark_merged(&mut task).unwrap();
-    mark_cleanable(&mut task).unwrap();
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Idle);
-}
-
-#[test]
-fn merged_lifecycle_with_clean_git_is_cleanable() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    mark_reviewable(&mut task).unwrap();
-    mark_merged(&mut task).unwrap();
-    task.git_status = Some(clean_git_status());
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Idle);
-}
-
-#[test]
-fn merged_lifecycle_with_dirty_git_falls_back_to_idle() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    mark_reviewable(&mut task).unwrap();
-    mark_merged(&mut task).unwrap();
-    let mut git = clean_git_status();
-    git.dirty = true;
-    task.git_status = Some(git);
-    task.add_side_flag(SideFlag::Dirty);
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Idle);
-}
-
-#[test]
-fn reviewable_lifecycle_with_safe_merge_promotes_to_safe_merge() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    mark_reviewable(&mut task).unwrap();
-    let mut git = clean_git_status();
-    git.merged = false;
-    task.git_status = Some(git);
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Waiting);
-}
-
-#[test]
-fn reviewable_lifecycle_without_blocker_is_review_ready() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    mark_reviewable(&mut task).unwrap();
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Waiting);
-}
-
-#[test]
-fn running_evidence_outranks_reviewable_lifecycle() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    mark_reviewable(&mut task).unwrap();
-    task.agent_status = AgentRuntimeStatus::Running;
-    task.add_side_flag(SideFlag::AgentRunning);
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Running);
-}
-
-#[test]
-fn active_lifecycle_with_agent_running_is_running() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    task.agent_status = AgentRuntimeStatus::Running;
-    task.add_side_flag(SideFlag::AgentRunning);
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Running);
-}
-
-#[test]
-fn active_lifecycle_with_tests_running_live_status_is_running() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    task.live_status = Some(LiveObservation::new(LiveStatusKind::TestsRunning, "tests"));
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Running);
-}
-
-#[test]
-fn background_work_observation_keeps_its_running_explanation() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    crate::live::apply_observation_at(
-        &mut task,
-        LiveObservation::new(
-            LiveStatusKind::AgentRunning,
-            SUMMARY_BACKGROUND_WORK_RUNNING,
-        ),
-        std::time::UNIX_EPOCH + std::time::Duration::from_secs(100),
-    );
-
-    let status = derive_operator_status(&task);
-
-    assert_eq!(status.status, TaskStatus::Running);
-    assert_eq!(
-        status.explanation.as_deref(),
-        Some(SUMMARY_BACKGROUND_WORK_RUNNING)
-    );
-}
-
-#[test]
 fn plain_agent_running_observation_keeps_agent_working_explanation() {
     let mut task = base_task();
     mark_active(&mut task).unwrap();
@@ -400,38 +576,6 @@ fn plain_agent_running_observation_keeps_agent_working_explanation() {
 
     assert_eq!(status.status, TaskStatus::Running);
     assert_eq!(status.explanation.as_deref(), Some("Agent working"));
-}
-
-#[test]
-fn active_lifecycle_without_signals_is_unknown() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Unknown);
-}
-
-#[test]
-fn live_process_without_native_events_is_idle_not_unknown() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    assert_eq!(
-        derive_operator_status(&task).status,
-        TaskStatus::Unknown,
-        "no evidence at all is still Unknown"
-    );
-
-    task.metadata.insert(
-        AGENT_PROCESS_ALIVE_KEY.to_string(),
-        "1700000000".to_string(),
-    );
-
-    let projected = derive_operator_status(&task);
-    assert_eq!(projected.status, TaskStatus::Idle);
-    assert_ne!(projected.status, TaskStatus::Running);
-    assert!(!projected.actionable);
-
-    task.metadata.remove(AGENT_PROCESS_ALIVE_KEY);
-    assert_eq!(derive_operator_status(&task).status, TaskStatus::Unknown);
 }
 
 #[test]
@@ -489,242 +633,6 @@ fn actionable_flag_is_set_structurally_per_evidence() {
     assert!(!derive_operator_status(&running).actionable);
 }
 
-#[rstest::rstest]
-#[case(
-    LiveStatusKind::AgentRunning,
-    TaskStatus::Running,
-    Some("Agent working")
-)]
-#[case(
-    LiveStatusKind::CommandRunning,
-    TaskStatus::Running,
-    Some("Running command")
-)]
-#[case(
-    LiveStatusKind::TestsRunning,
-    TaskStatus::Running,
-    Some("Running tests")
-)]
-#[case(
-    LiveStatusKind::WaitingForApproval,
-    TaskStatus::Waiting,
-    Some("Waiting for approval")
-)]
-#[case(
-    LiveStatusKind::WaitingForInput,
-    TaskStatus::Waiting,
-    Some("Waiting for input")
-)]
-#[case(LiveStatusKind::Done, TaskStatus::Waiting, Some("Response ready"))]
-#[case(
-    LiveStatusKind::CommandFailed,
-    TaskStatus::Error,
-    Some("Command failed")
-)]
-#[case(LiveStatusKind::CiFailed, TaskStatus::Error, Some("CI failed"))]
-#[case(
-    LiveStatusKind::MergeConflict,
-    TaskStatus::Error,
-    Some("Merge conflict")
-)]
-fn canonical_status_maps_live_evidence(
-    #[case] live_kind: LiveStatusKind,
-    #[case] expected_status: TaskStatus,
-    #[case] expected_explanation: Option<&str>,
-) {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    crate::live::apply_observation_at(
-        &mut task,
-        LiveObservation::new(live_kind, "raw summary"),
-        std::time::UNIX_EPOCH + std::time::Duration::from_secs(100),
-    );
-
-    let status = super::derive_operator_status(&task);
-
-    assert_eq!(status.status, expected_status);
-    assert_eq!(status.explanation.as_deref(), expected_explanation);
-}
-
-#[test]
-fn acknowledged_waiting_evidence_projects_idle_without_deleting_evidence() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    let observed_at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(100);
-    crate::live::apply_observation_at(
-        &mut task,
-        LiveObservation::new(LiveStatusKind::WaitingForInput, "waiting"),
-        observed_at,
-    );
-    crate::live::acknowledge_attention(&mut task, observed_at + std::time::Duration::from_secs(1));
-
-    let status = super::derive_operator_status(&task);
-
-    assert_eq!(status.status, TaskStatus::Idle);
-    assert_eq!(status.explanation, None);
-    assert_eq!(
-        task.live_status.as_ref().map(|live| live.kind),
-        Some(LiveStatusKind::WaitingForInput)
-    );
-}
-
-#[test]
-fn reviewable_lifecycle_is_waiting_until_acknowledged() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    mark_reviewable(&mut task).unwrap();
-
-    let before = super::derive_operator_status(&task);
-    assert_eq!(before.status, TaskStatus::Waiting);
-    assert_eq!(before.explanation.as_deref(), Some("Ready for review"));
-
-    let acknowledged_at = task.last_activity_at + std::time::Duration::from_secs(1);
-    crate::live::acknowledge_attention(&mut task, acknowledged_at);
-    let after = super::derive_operator_status(&task);
-    assert_eq!(after.status, TaskStatus::Idle);
-    assert_eq!(after.explanation, None);
-}
-
-#[test]
-fn live_status_class_matches_canonical_explanations() {
-    use crate::models::{LiveStatusClass, LiveStatusKind};
-    let all = [
-        LiveStatusKind::WorktreeMissing,
-        LiveStatusKind::TmuxMissing,
-        LiveStatusKind::TaskWindowMissing,
-        LiveStatusKind::ShellIdle,
-        LiveStatusKind::CommandRunning,
-        LiveStatusKind::TestsRunning,
-        LiveStatusKind::AgentRunning,
-        LiveStatusKind::WaitingForApproval,
-        LiveStatusKind::WaitingForInput,
-        LiveStatusKind::Blocked,
-        LiveStatusKind::RateLimited,
-        LiveStatusKind::AuthRequired,
-        LiveStatusKind::MergeConflict,
-        LiveStatusKind::CiFailed,
-        LiveStatusKind::ContextLimit,
-        LiveStatusKind::CommandFailed,
-        LiveStatusKind::Done,
-        LiveStatusKind::Unknown,
-    ];
-    for kind in all {
-        assert_eq!(
-            super::canonical_waiting_explanation(kind).is_some(),
-            kind.class() == LiveStatusClass::Waiting,
-            "waiting membership diverged for {kind:?}"
-        );
-        assert_eq!(
-            super::canonical_error_explanation(kind).is_some(),
-            kind.class() == LiveStatusClass::Error,
-            "error membership diverged for {kind:?}"
-        );
-        assert_eq!(
-            super::canonical_running_explanation(kind).is_some(),
-            kind.class() == LiveStatusClass::Running,
-            "running membership diverged for {kind:?}"
-        );
-    }
-}
-
-#[test]
-fn stale_checkout_mismatch_health_defers_to_missing_worktree_status() {
-    use crate::lifecycle::mark_active;
-    use crate::models::RuntimeHealth;
-
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    let mut git = clean_git_status();
-    git.worktree_exists = false;
-    git.current_branch = Some("fix/pane-stuck".to_string());
-    task.git_status = Some(git);
-    task.mark_resource_missing(SideFlag::WorktreeMissing);
-    task.runtime_projection.health = RuntimeHealth::CheckoutMismatch;
-
-    let status = derive_operator_status(&task);
-
-    assert_eq!(status.status, TaskStatus::Error);
-    assert_eq!(status.explanation.as_deref(), Some("Worktree missing"));
-    assert!(!status
-        .explanation
-        .as_deref()
-        .is_some_and(|explanation| explanation.contains("expected")));
-    assert!(task.has_missing_substrate());
-}
-
-#[test]
-fn checkout_mismatch_status_names_observed_and_expected_checkout() {
-    use crate::lifecycle::mark_active;
-    use crate::models::RuntimeHealth;
-
-    let mut named_branch = base_task();
-    mark_active(&mut named_branch).unwrap();
-    let mut git = clean_git_status();
-    git.current_branch = Some("fix/pane-stuck".to_string());
-    named_branch.git_status = Some(git);
-    named_branch.runtime_projection.health = RuntimeHealth::CheckoutMismatch;
-
-    let named_status = derive_operator_status(&named_branch);
-    assert_eq!(named_status.status, TaskStatus::Error);
-    assert_eq!(
-        named_status.explanation.as_deref(),
-        Some("Worktree on fix/pane-stuck; expected ajax/fix-login")
-    );
-    assert!(!named_status
-        .explanation
-        .as_deref()
-        .is_some_and(|explanation| explanation.contains("missing")));
-    assert!(!named_branch.has_missing_substrate());
-
-    let mut detached = base_task();
-    mark_active(&mut detached).unwrap();
-    let mut detached_git = clean_git_status();
-    detached_git.current_branch = None;
-    detached.git_status = Some(detached_git);
-
-    let detached_status = derive_operator_status(&detached);
-    assert_eq!(detached_status.status, TaskStatus::Error);
-    assert_eq!(
-        detached_status.explanation.as_deref(),
-        Some("Worktree detached; expected ajax/fix-login")
-    );
-    assert!(!detached_status
-        .explanation
-        .as_deref()
-        .is_some_and(|explanation| explanation.contains("missing")));
-    assert!(!detached.has_missing_substrate());
-}
-
-#[test]
-fn error_status_bands_as_needs_you() {
-    let mut task = base_task();
-    mark_error(&mut task).unwrap();
-
-    let status = derive_operator_status(&task);
-
-    assert_eq!(status.status, TaskStatus::Error);
-    assert_eq!(
-        attention_band(&status, task.lifecycle_status),
-        AttentionBand::NeedsYou
-    );
-}
-
-#[test]
-fn actionable_waiting_bands_as_needs_you() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    task.agent_status = AgentRuntimeStatus::Waiting;
-
-    let status = derive_operator_status(&task);
-
-    assert_eq!(status.status, TaskStatus::Waiting);
-    assert!(status.actionable);
-    assert_eq!(
-        attention_band(&status, task.lifecycle_status),
-        AttentionBand::NeedsYou
-    );
-}
-
 #[test]
 fn soft_waiting_bands_as_active() {
     let mut task = base_task();
@@ -738,60 +646,6 @@ fn soft_waiting_bands_as_active() {
 
     assert_eq!(status.status, TaskStatus::Waiting);
     assert!(!status.actionable);
-    assert_eq!(
-        attention_band(&status, task.lifecycle_status),
-        AttentionBand::Active
-    );
-}
-
-#[test]
-fn acknowledged_reviewable_still_bands_as_review() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    mark_reviewable(&mut task).unwrap();
-    let acknowledged_at = task.last_activity_at + std::time::Duration::from_secs(1);
-    crate::live::acknowledge_attention(&mut task, acknowledged_at);
-
-    let status = derive_operator_status(&task);
-
-    assert_eq!(status.status, TaskStatus::Idle);
-    assert_eq!(
-        attention_band(&status, task.lifecycle_status),
-        AttentionBand::Review,
-        "an acknowledged reviewable status sinks to Idle, but the band must read lifecycle and stay Review"
-    );
-}
-
-#[test]
-fn actionable_waiting_outranks_review_boundary() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    mark_reviewable(&mut task).unwrap();
-    crate::live::apply_observation(
-        &mut task,
-        LiveObservation::new(LiveStatusKind::WaitingForApproval, "waiting for approval"),
-    );
-
-    let status = derive_operator_status(&task);
-
-    assert_eq!(status.status, TaskStatus::Waiting);
-    assert!(status.actionable);
-    assert_eq!(
-        attention_band(&status, task.lifecycle_status),
-        AttentionBand::NeedsYou,
-        "an actionable approval gate must outrank the review boundary"
-    );
-}
-
-#[test]
-fn running_bands_as_active() {
-    let mut task = base_task();
-    mark_active(&mut task).unwrap();
-    task.agent_status = AgentRuntimeStatus::Running;
-
-    let status = derive_operator_status(&task);
-
-    assert_eq!(status.status, TaskStatus::Running);
     assert_eq!(
         attention_band(&status, task.lifecycle_status),
         AttentionBand::Active
@@ -817,20 +671,4 @@ fn resting_task_bands_as_idle() {
         attention_band(&status, task.lifecycle_status),
         AttentionBand::Idle
     );
-}
-
-#[test]
-fn canonical_status_labels_are_stable_and_unique() {
-    let labels = [
-        TaskStatus::Running,
-        TaskStatus::Waiting,
-        TaskStatus::Idle,
-        TaskStatus::Error,
-    ]
-    .map(TaskStatus::as_str);
-
-    let mut sorted = labels.to_vec();
-    sorted.sort();
-    sorted.dedup();
-    assert_eq!(sorted.len(), labels.len());
 }

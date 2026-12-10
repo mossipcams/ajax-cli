@@ -1,22 +1,73 @@
 use super::super::*;
 use super::*;
 
+fn temp_store(name: &str) -> (std::path::PathBuf, SqliteRegistryStore) {
+    let file = format!("ajax-registry-store-{}-{name}.db", std::process::id());
+    let path = std::env::temp_dir().join(file);
+    let store = SqliteRegistryStore::new(&path);
+    (path, store)
+}
+
+fn round_trip(registry: &InMemoryRegistry, name: &str) -> InMemoryRegistry {
+    let (path, store) = temp_store(name);
+    store.save(registry).unwrap();
+    let restored = store.load().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    restored
+}
+
+fn registry_with_task(task: Task) -> InMemoryRegistry {
+    let mut registry = InMemoryRegistry::default();
+    registry.create_task(task).unwrap();
+    registry
+}
+
+fn scalar_i64(path: &std::path::Path, sql: &str) -> i64 {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+fn count_task_rows(path: &std::path::Path, table: &str, task_id: &str) -> i64 {
+    let sql = format!("SELECT count(*) FROM {table} WHERE task_id = '{task_id}'");
+    scalar_i64(path, &sql)
+}
+
+fn ts(secs: u64, nanos: u32) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::new(secs, nanos)
+}
+
+fn dirty_git_status() -> GitStatus {
+    GitStatus {
+        worktree_exists: true,
+        branch_exists: true,
+        current_branch: Some("ajax/fix-login".to_string()),
+        dirty: true,
+        ahead: 1,
+        behind: 0,
+        merged: false,
+        untracked_files: 1,
+        unpushed_commits: 1,
+        conflicted: false,
+        last_commit: Some("abc123".to_string()),
+    }
+}
+
+fn codex_attempt(finished_at: Option<SystemTime>, status: AgentRuntimeStatus) -> AgentAttempt {
+    AgentAttempt {
+        agent: AgentClient::Codex,
+        launch_target: "tmux:%1".to_string(),
+        started_at: ts(1_700_000_010, 789),
+        finished_at,
+        status,
+    }
+}
+
 #[test]
 fn sqlite_registry_store_normalizes_legacy_unknown_to_not_observed() {
-    let mut registry = InMemoryRegistry::default();
     let mut legacy_task = task("task-1", "web", "fix-login");
     legacy_task.agent_status = AgentRuntimeStatus::Unknown;
     legacy_task.live_status = Some(LiveObservation::new(LiveStatusKind::Unknown, "unknown"));
-    registry.create_task(legacy_task).unwrap();
-    let path = std::env::temp_dir().join(format!(
-        "ajax-registry-store-{}-legacy-unknown.db",
-        std::process::id()
-    ));
-    let store = SqliteRegistryStore::new(&path);
-
-    store.save(&registry).unwrap();
-    let restored = store.load().unwrap();
-    std::fs::remove_file(&path).unwrap();
+    let restored = round_trip(&registry_with_task(legacy_task), "legacy-unknown");
     let restored_task = restored.get_task(&TaskId::new("task-1")).unwrap();
 
     assert_eq!(restored_task.agent_status, AgentRuntimeStatus::NotStarted);
@@ -32,22 +83,13 @@ fn sqlite_registry_store_normalizes_legacy_unknown_to_not_observed() {
 
 #[test]
 fn sqlite_registry_store_rejects_incomplete_agent_attempt_finished_timestamp() {
-    let mut registry = InMemoryRegistry::default();
-    let mut task = task("task-1", "web", "fix-login");
-    task.agent_attempts.push(AgentAttempt {
-        agent: AgentClient::Codex,
-        launch_target: "tmux:%1".to_string(),
-        started_at: SystemTime::UNIX_EPOCH + Duration::new(1_700_000_010, 789),
-        finished_at: Some(SystemTime::UNIX_EPOCH + Duration::new(1_700_000_020, 987)),
-        status: AgentRuntimeStatus::Dead,
-    });
-    registry.create_task(task).unwrap();
-    let path = std::env::temp_dir().join(format!(
-        "ajax-registry-store-{}-{}.db",
-        std::process::id(),
-        "incomplete-agent-attempt"
+    let mut stored = task("task-1", "web", "fix-login");
+    stored.agent_attempts.push(codex_attempt(
+        Some(ts(1_700_000_020, 987)),
+        AgentRuntimeStatus::Dead,
     ));
-    let store = SqliteRegistryStore::new(&path);
+    let registry = registry_with_task(stored);
+    let (path, store) = temp_store("incomplete-agent-attempt");
     store.save(&registry).unwrap();
     let connection = rusqlite::Connection::open(&path).unwrap();
     connection
@@ -70,28 +112,13 @@ fn sqlite_registry_store_rejects_incomplete_agent_attempt_finished_timestamp() {
 
 #[test]
 fn sqlite_registry_store_round_trips_unfinished_agent_attempt() {
-    let mut registry = InMemoryRegistry::default();
-    let mut task = task("task-1", "web", "fix-login");
-    task.agent_attempts.push(AgentAttempt {
-        agent: AgentClient::Codex,
-        launch_target: "tmux:%1".to_string(),
-        started_at: SystemTime::UNIX_EPOCH + Duration::new(1_700_000_010, 789),
-        finished_at: None,
-        status: AgentRuntimeStatus::Running,
-    });
-    registry.create_task(task).unwrap();
-    let path = std::env::temp_dir().join(format!(
-        "ajax-registry-store-{}-{}.db",
-        std::process::id(),
-        "unfinished-agent-attempt"
-    ));
-    let store = SqliteRegistryStore::new(&path);
-
-    store.save(&registry).unwrap();
-    let restored = store.load().unwrap();
-    std::fs::remove_file(&path).unwrap();
-
+    let mut stored = task("task-1", "web", "fix-login");
+    stored
+        .agent_attempts
+        .push(codex_attempt(None, AgentRuntimeStatus::Running));
+    let restored = round_trip(&registry_with_task(stored), "unfinished-agent-attempt");
     let restored_task = restored.get_task(&TaskId::new("task-1")).unwrap();
+
     assert_eq!(restored_task.agent_attempts.len(), 1);
     assert_eq!(restored_task.agent_attempts[0].finished_at, None);
     assert_eq!(
@@ -102,30 +129,21 @@ fn sqlite_registry_store_round_trips_unfinished_agent_attempt() {
 
 #[test]
 fn sqlite_registry_store_round_trips_typed_event_rows_in_order() {
-    let mut registry = InMemoryRegistry::default();
-    registry
-        .create_task(task("task-1", "web", "fix-login"))
-        .unwrap();
+    let mut registry = registry_with_task(task("task-1", "web", "fix-login"));
     registry.events.clear();
     registry.events.push(RegistryEvent {
         task_id: TaskId::new("task-1"),
         kind: RegistryEventKind::UserNote,
         message: "first".to_string(),
-        occurred_at: SystemTime::UNIX_EPOCH + Duration::new(1_700_000_030, 111),
+        occurred_at: ts(1_700_000_030, 111),
     });
     registry.events.push(RegistryEvent {
         task_id: TaskId::new("task-1"),
         kind: RegistryEventKind::LifecycleChanged,
         message: "second".to_string(),
-        occurred_at: SystemTime::UNIX_EPOCH + Duration::new(1_700_000_040, 222),
+        occurred_at: ts(1_700_000_040, 222),
     });
-    let path = std::env::temp_dir().join(format!(
-        "ajax-registry-store-{}-{}.db",
-        std::process::id(),
-        "event-round-trip"
-    ));
-    let store = SqliteRegistryStore::new(&path);
-
+    let (path, store) = temp_store("event-round-trip");
     store.save(&registry).unwrap();
     let connection = rusqlite::Connection::open(&path).unwrap();
     let payload_columns = table_columns(&connection, "registry_events")
@@ -140,57 +158,25 @@ fn sqlite_registry_store_round_trips_typed_event_rows_in_order() {
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].kind, RegistryEventKind::UserNote);
     assert_eq!(events[0].message, "first");
-    assert_eq!(
-        events[0].occurred_at,
-        SystemTime::UNIX_EPOCH + Duration::new(1_700_000_030, 111)
-    );
+    assert_eq!(events[0].occurred_at, ts(1_700_000_030, 111));
     assert_eq!(events[1].kind, RegistryEventKind::LifecycleChanged);
     assert_eq!(events[1].message, "second");
-    assert_eq!(
-        events[1].occurred_at,
-        SystemTime::UNIX_EPOCH + Duration::new(1_700_000_040, 222)
-    );
+    assert_eq!(events[1].occurred_at, ts(1_700_000_040, 222));
 }
 
 #[test]
 fn sqlite_registry_store_round_trips_substrate_events_and_evidence() {
-    let mut registry = InMemoryRegistry::default();
+    let mut registry = registry_with_task(task("task-1", "web", "fix-login"));
     registry
-        .create_task(task("task-1", "web", "fix-login"))
+        .update_git_status(&TaskId::new("task-1"), dirty_git_status())
         .unwrap();
-    registry
-        .update_git_status(
-            &TaskId::new("task-1"),
-            GitStatus {
-                worktree_exists: true,
-                branch_exists: true,
-                current_branch: Some("ajax/fix-login".to_string()),
-                dirty: true,
-                ahead: 1,
-                behind: 0,
-                merged: false,
-                untracked_files: 1,
-                unpushed_commits: 1,
-                conflicted: false,
-                last_commit: Some("abc123".to_string()),
-            },
-        )
-        .unwrap();
-    let path = std::env::temp_dir().join(format!(
-        "ajax-registry-store-{}-{}.db",
-        std::process::id(),
-        "substrate-event-round-trip"
-    ));
-    let store = SqliteRegistryStore::new(&path);
-
-    store.save(&registry).unwrap();
-    let restored = store.load().unwrap();
-    std::fs::remove_file(&path).unwrap();
-    let task = restored.get_task(&TaskId::new("task-1")).unwrap();
+    let restored = round_trip(&registry, "substrate-event-round-trip");
+    let restored_task = restored.get_task(&TaskId::new("task-1")).unwrap();
     let events = restored.events_for_task(&TaskId::new("task-1"));
 
     assert_eq!(
-        task.git_status
+        restored_task
+            .git_status
             .as_ref()
             .and_then(|status| status.last_commit.as_deref()),
         Some("abc123")
@@ -202,110 +188,37 @@ fn sqlite_registry_store_round_trips_substrate_events_and_evidence() {
 
 #[test]
 fn sqlite_registry_store_round_trips_substrate_evidence_tables() {
-    let mut registry = InMemoryRegistry::default();
     let mut seeded = task("task-1", "web", "fix-login");
     seeded.lifecycle_status = LifecycleStatus::Active;
-    seeded.git_status = Some(GitStatus {
-        worktree_exists: true,
-        branch_exists: true,
-        current_branch: Some("ajax/fix-login".to_string()),
-        dirty: true,
-        ahead: 1,
-        behind: 0,
-        merged: false,
-        untracked_files: 1,
-        unpushed_commits: 1,
-        conflicted: false,
-        last_commit: Some("abc123".to_string()),
-    });
+    seeded.git_status = Some(dirty_git_status());
     seeded.tmux_status = Some(TmuxStatus::present("ajax-web-fix-login"));
     seeded.task_window_status = Some(TaskWindowStatus::present("task", "/tmp/web"));
-    registry.create_task(seeded).unwrap();
+    let mut registry = registry_with_task(seeded);
     let mut absent = task("task-2", "web", "no-evidence");
     absent.lifecycle_status = LifecycleStatus::Active;
     registry.create_task(absent).unwrap();
-    let path = std::env::temp_dir().join(format!(
-        "ajax-registry-store-{}-{}.db",
-        std::process::id(),
-        "substrate-evidence-tables"
-    ));
-    let store = SqliteRegistryStore::new(&path);
-
+    let (path, store) = temp_store("substrate-evidence-tables");
     store.save(&registry).unwrap();
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    let git_rows: i64 = connection
-        .query_row(
-            "SELECT count(*) FROM registry_task_git_evidence WHERE task_id = 'task-1'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let tmux_rows: i64 = connection
-        .query_row(
-            "SELECT count(*) FROM registry_task_tmux_evidence WHERE task_id = 'task-1'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let task_rows: i64 = connection
-        .query_row(
-            "SELECT count(*) FROM registry_task_window_evidence WHERE task_id = 'task-1'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let absent_git_rows: i64 = connection
-        .query_row(
-            "SELECT count(*) FROM registry_task_git_evidence WHERE task_id = 'task-2'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let absent_tmux_rows: i64 = connection
-        .query_row(
-            "SELECT count(*) FROM registry_task_tmux_evidence WHERE task_id = 'task-2'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let absent_task_rows: i64 = connection
-        .query_row(
-            "SELECT count(*) FROM registry_task_window_evidence WHERE task_id = 'task-2'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+
+    for table in [
+        "registry_task_git_evidence",
+        "registry_task_tmux_evidence",
+        "registry_task_window_evidence",
+    ] {
+        assert_eq!(count_task_rows(&path, table, "task-1"), 1, "{table}");
+        assert_eq!(count_task_rows(&path, table, "task-2"), 0, "{table}");
+    }
     let restored = store.load().unwrap();
     std::fs::remove_file(&path).unwrap();
+    let saved_task = registry.get_task(&TaskId::new("task-1")).unwrap();
     let restored_task = restored.get_task(&TaskId::new("task-1")).unwrap();
     let absent_task = restored.get_task(&TaskId::new("task-2")).unwrap();
 
-    assert_eq!(git_rows, 1);
-    assert_eq!(tmux_rows, 1);
-    assert_eq!(task_rows, 1);
-    assert_eq!(absent_git_rows, 0);
-    assert_eq!(absent_tmux_rows, 0);
-    assert_eq!(absent_task_rows, 0);
-    assert_eq!(
-        restored_task.git_status,
-        registry
-            .get_task(&TaskId::new("task-1"))
-            .unwrap()
-            .git_status
-    );
-    assert_eq!(
-        restored_task.tmux_status,
-        registry
-            .get_task(&TaskId::new("task-1"))
-            .unwrap()
-            .tmux_status
-    );
+    assert_eq!(restored_task.git_status, saved_task.git_status);
+    assert_eq!(restored_task.tmux_status, saved_task.tmux_status);
     assert_eq!(
         restored_task.task_window_status,
-        registry
-            .get_task(&TaskId::new("task-1"))
-            .unwrap()
-            .task_window_status
+        saved_task.task_window_status
     );
     assert!(absent_task.git_status.is_none());
     assert!(absent_task.tmux_status.is_none());
@@ -313,44 +226,13 @@ fn sqlite_registry_store_round_trips_substrate_evidence_tables() {
 }
 
 #[test]
-fn sqlite_registry_store_records_current_schema_version() {
-    let path = std::env::temp_dir().join(format!(
-        "ajax-registry-store-{}-{}.db",
-        std::process::id(),
-        "sqlite-schema-version"
-    ));
-    let store = SqliteRegistryStore::new(&path);
-
-    store.save(&InMemoryRegistry::default()).unwrap();
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    let version: i64 = connection
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .unwrap();
-    std::fs::remove_file(&path).unwrap();
-
-    assert_eq!(version, 10);
-}
-
-#[test]
-fn sqlite_registry_store_creates_normalized_task_tables() {
-    let path = std::env::temp_dir().join(format!(
-        "ajax-registry-store-{}-{}.db",
-        std::process::id(),
-        "sqlite-normalized-schema"
-    ));
-    let store = SqliteRegistryStore::new(&path);
-
+fn sqlite_registry_store_creates_normalized_task_tables_at_current_schema_version() {
+    let (path, store) = temp_store("sqlite-normalized-schema");
     store.save(&InMemoryRegistry::default()).unwrap();
     let connection = rusqlite::Connection::open(&path).unwrap();
     let task_columns = table_columns(&connection, "registry_tasks");
-    let workflow_columns = table_columns(&connection, "registry_task_workflow");
-    let live_columns = table_columns(&connection, "registry_task_live_status");
-    let runtime_columns = table_columns(&connection, "registry_task_runtime_projection");
-    let git_columns = table_columns(&connection, "registry_task_git_evidence");
-    let tmux_columns = table_columns(&connection, "registry_task_tmux_evidence");
-    let task_window_columns = table_columns(&connection, "registry_task_window_evidence");
-    std::fs::remove_file(&path).unwrap();
 
+    assert_eq!(scalar_i64(&path, "PRAGMA user_version"), 10);
     for required in [
         "task_id",
         "repo",
@@ -365,27 +247,127 @@ fn sqlite_registry_store_creates_normalized_task_tables() {
     ] {
         assert!(task_columns.contains(&required.to_string()), "{required}");
     }
-    for forbidden in [
-        "lifecycle_status",
-        "agent_status",
-        "live_status_kind",
-        "runtime_health",
-        "git_worktree_exists",
-        "tmux_exists",
-        "task_window_exists",
+    for (table, column) in [
+        ("registry_task_workflow", "lifecycle_status"),
+        ("registry_task_workflow", "agent_status"),
+        ("registry_task_live_status", "live_status_kind"),
+        ("registry_task_runtime_projection", "runtime_health"),
+        ("registry_task_git_evidence", "git_worktree_exists"),
+        ("registry_task_tmux_evidence", "tmux_exists"),
+        ("registry_task_window_evidence", "task_window_exists"),
     ] {
-        assert!(
-            !task_columns.contains(&forbidden.to_string()),
-            "{forbidden}"
-        );
+        assert!(!task_columns.contains(&column.to_string()), "{column}");
+        let columns = table_columns(&connection, table);
+        assert!(columns.contains(&column.to_string()), "{column}");
     }
-    assert!(workflow_columns.contains(&"lifecycle_status".to_string()));
-    assert!(workflow_columns.contains(&"agent_status".to_string()));
-    assert!(live_columns.contains(&"live_status_kind".to_string()));
-    assert!(runtime_columns.contains(&"runtime_health".to_string()));
-    assert!(git_columns.contains(&"git_worktree_exists".to_string()));
-    assert!(tmux_columns.contains(&"tmux_exists".to_string()));
-    assert!(task_window_columns.contains(&"task_window_exists".to_string()));
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn sqlite_registry_store_ignores_existing_removed_task_tombstones_on_load() {
+    let (path, store) = temp_store("sqlite-load-skips-removed");
+    let mut live = task("task-1", "web", "fix-login");
+    live.lifecycle_status = LifecycleStatus::Active;
+    let mut registry = registry_with_task(live);
+    let mut removed = task("task-2", "web", "old-task");
+    removed.lifecycle_status = LifecycleStatus::Removed;
+    registry.create_task(removed).unwrap();
+    store.save(&registry).unwrap();
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection
+        .execute(
+            "UPDATE registry_task_workflow SET lifecycle_status = 'Removed' WHERE task_id = 'task-1'",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+
+    let restored = store.load().unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    assert!(restored.get_task(&TaskId::new("task-1")).is_none());
+    assert!(restored.get_task(&TaskId::new("task-2")).is_none());
+}
+
+#[test]
+fn sqlite_registry_store_round_trips_removed_tasks_with_remaining_git_substrate() {
+    let mut removed = task("task-1", "web", "fix-login");
+    removed.lifecycle_status = LifecycleStatus::Removed;
+    removed.git_status = Some(GitStatus {
+        worktree_exists: true,
+        branch_exists: true,
+        current_branch: Some("ajax/fix-login".to_string()),
+        dirty: false,
+        ahead: 0,
+        behind: 0,
+        merged: false,
+        untracked_files: 0,
+        unpushed_commits: 0,
+        conflicted: false,
+        last_commit: None,
+    });
+    let restored = round_trip(&registry_with_task(removed), "removed-with-substrate");
+
+    let restored_task = restored
+        .get_task(&TaskId::new("task-1"))
+        .expect("Removed tasks with remaining git substrate must survive SQLite reload");
+    assert_eq!(restored_task.lifecycle_status, LifecycleStatus::Removed);
+    assert_eq!(
+        restored_task
+            .git_status
+            .as_ref()
+            .map(|status| status.worktree_exists),
+        Some(true)
+    );
+}
+
+#[test]
+fn sqlite_registry_store_preserves_side_tables_with_normalized_schema() {
+    let mut kept = task("task-1", "web", "fix-login");
+    kept.lifecycle_status = LifecycleStatus::Active;
+    kept.add_side_flag(SideFlag::NeedsInput);
+    kept.metadata
+        .insert("review".to_string(), "requested".to_string());
+    kept.agent_attempts
+        .push(codex_attempt(None, AgentRuntimeStatus::Running));
+    let mut registry = registry_with_task(kept);
+    registry
+        .record_event(TaskId::new("task-1"), RegistryEventKind::UserNote, "ready")
+        .unwrap();
+    registry
+        .record_step_receipt(StepReceipt::succeeded(
+            TaskId::new("task-1"),
+            TaskOperationKind::Drop,
+            "tmux_session_absent",
+            "ajax-web-fix-login",
+            r#"{"program":"tmux"}"#,
+        ))
+        .unwrap();
+    let mut pruned = task("task-2", "web", "old-task");
+    pruned.lifecycle_status = LifecycleStatus::Removed;
+    pruned.add_side_flag(SideFlag::Stale);
+    registry.create_task(pruned).unwrap();
+    let (path, store) = temp_store("sqlite-side-table-cleanup");
+
+    store.save(&registry).unwrap();
+    for table in [
+        "registry_tasks",
+        "registry_task_workflow",
+        "registry_task_side_flags",
+        "registry_task_metadata",
+        "registry_agent_attempts",
+        "registry_events",
+        "step_receipts",
+    ] {
+        assert_eq!(count_task_rows(&path, table, "task-2"), 0, "{table}");
+    }
+    let revision_sql = "SELECT value FROM registry_meta WHERE key = 'revision'";
+    assert_eq!(scalar_i64(&path, revision_sql), 1);
+    let restored = store.load().unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    assert!(restored.get_task(&TaskId::new("task-1")).is_some());
+    assert!(restored.get_task(&TaskId::new("task-2")).is_none());
 }
 
 #[test]
@@ -429,200 +411,6 @@ fn sqlite_registry_store_does_not_persist_removed_task_tombstones() {
 
     assert_eq!(removed_count, 0);
     assert_eq!(removed_event_count, 0);
-    assert!(restored.get_task(&TaskId::new("task-1")).is_some());
-    assert!(restored.get_task(&TaskId::new("task-2")).is_none());
-}
-
-#[test]
-fn sqlite_registry_store_ignores_existing_removed_task_tombstones_on_load() {
-    let path = std::env::temp_dir().join(format!(
-        "ajax-registry-store-{}-{}.db",
-        std::process::id(),
-        "sqlite-load-skips-removed"
-    ));
-    let mut registry = InMemoryRegistry::default();
-    let mut live = task("task-1", "web", "fix-login");
-    live.lifecycle_status = LifecycleStatus::Active;
-    registry.create_task(live).unwrap();
-    let mut removed = task("task-2", "web", "old-task");
-    removed.lifecycle_status = LifecycleStatus::Removed;
-    registry.create_task(removed).unwrap();
-    registry
-        .get_task_mut(&TaskId::new("task-2"))
-        .unwrap()
-        .lifecycle_status = LifecycleStatus::Removed;
-    let store = SqliteRegistryStore::new(&path);
-    store.save(&registry).unwrap();
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    connection
-        .execute(
-            "UPDATE registry_task_workflow SET lifecycle_status = 'Removed' WHERE task_id = 'task-1'",
-            [],
-        )
-        .unwrap();
-    drop(connection);
-
-    let restored = store.load().unwrap();
-    std::fs::remove_file(&path).unwrap();
-
-    assert!(restored.get_task(&TaskId::new("task-1")).is_none());
-    assert!(restored.get_task(&TaskId::new("task-2")).is_none());
-}
-
-#[test]
-fn sqlite_registry_store_round_trips_removed_tasks_with_remaining_git_substrate() {
-    let path = std::env::temp_dir().join(format!(
-        "ajax-registry-store-{}-{}.db",
-        std::process::id(),
-        "sqlite-removed-with-substrate"
-    ));
-    let mut registry = InMemoryRegistry::default();
-    let mut removed = task("task-1", "web", "fix-login");
-    removed.lifecycle_status = LifecycleStatus::Removed;
-    removed.git_status = Some(GitStatus {
-        worktree_exists: true,
-        branch_exists: true,
-        current_branch: Some("ajax/fix-login".to_string()),
-        dirty: false,
-        ahead: 0,
-        behind: 0,
-        merged: false,
-        untracked_files: 0,
-        unpushed_commits: 0,
-        conflicted: false,
-        last_commit: None,
-    });
-    registry.create_task(removed).unwrap();
-    let store = SqliteRegistryStore::new(&path);
-
-    store.save(&registry).unwrap();
-    let restored = store.load().unwrap();
-    std::fs::remove_file(&path).unwrap();
-
-    let task = restored
-        .get_task(&TaskId::new("task-1"))
-        .expect("Removed tasks with remaining git substrate must survive SQLite reload");
-    assert_eq!(task.lifecycle_status, LifecycleStatus::Removed);
-    assert_eq!(
-        task.git_status
-            .as_ref()
-            .map(|status| status.worktree_exists),
-        Some(true)
-    );
-}
-
-#[test]
-fn sqlite_registry_store_preserves_side_tables_with_normalized_schema() {
-    let path = std::env::temp_dir().join(format!(
-        "ajax-registry-store-{}-{}.db",
-        std::process::id(),
-        "sqlite-side-table-cleanup"
-    ));
-    let mut registry = InMemoryRegistry::default();
-    let mut kept = task("task-1", "web", "fix-login");
-    kept.lifecycle_status = LifecycleStatus::Active;
-    kept.add_side_flag(SideFlag::NeedsInput);
-    kept.metadata
-        .insert("review".to_string(), "requested".to_string());
-    kept.agent_attempts.push(AgentAttempt {
-        agent: AgentClient::Codex,
-        launch_target: "tmux:%1".to_string(),
-        started_at: SystemTime::UNIX_EPOCH + Duration::new(1_700_000_010, 789),
-        finished_at: None,
-        status: AgentRuntimeStatus::Running,
-    });
-    registry.create_task(kept).unwrap();
-    registry
-        .record_event(TaskId::new("task-1"), RegistryEventKind::UserNote, "ready")
-        .unwrap();
-    registry
-        .record_step_receipt(StepReceipt::succeeded(
-            TaskId::new("task-1"),
-            TaskOperationKind::Drop,
-            "tmux_session_absent",
-            "ajax-web-fix-login",
-            r#"{"program":"tmux"}"#,
-        ))
-        .unwrap();
-
-    let mut pruned = task("task-2", "web", "old-task");
-    pruned.lifecycle_status = LifecycleStatus::Removed;
-    pruned.add_side_flag(SideFlag::Stale);
-    registry.create_task(pruned).unwrap();
-
-    let store = SqliteRegistryStore::new(&path);
-    store.save(&registry).unwrap();
-
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    let task_rows: i64 = connection
-        .query_row(
-            "SELECT count(*) FROM registry_tasks WHERE task_id = 'task-2'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let workflow_rows: i64 = connection
-        .query_row(
-            "SELECT count(*) FROM registry_task_workflow WHERE task_id = 'task-2'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let flag_rows: i64 = connection
-        .query_row(
-            "SELECT count(*) FROM registry_task_side_flags WHERE task_id = 'task-2'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let metadata_rows: i64 = connection
-        .query_row(
-            "SELECT count(*) FROM registry_task_metadata WHERE task_id = 'task-2'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let attempt_rows: i64 = connection
-        .query_row(
-            "SELECT count(*) FROM registry_agent_attempts WHERE task_id = 'task-2'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let event_rows: i64 = connection
-        .query_row(
-            "SELECT count(*) FROM registry_events WHERE task_id = 'task-2'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let receipt_rows: i64 = connection
-        .query_row(
-            "SELECT count(*) FROM step_receipts WHERE task_id = 'task-2'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let revision: i64 = connection
-        .query_row(
-            "SELECT value FROM registry_meta WHERE key = 'revision'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    drop(connection);
-
-    let restored = store.load().unwrap();
-    std::fs::remove_file(&path).unwrap();
-
-    assert_eq!(task_rows, 0);
-    assert_eq!(workflow_rows, 0);
-    assert_eq!(flag_rows, 0);
-    assert_eq!(metadata_rows, 0);
-    assert_eq!(attempt_rows, 0);
-    assert_eq!(event_rows, 0);
-    assert_eq!(receipt_rows, 0);
-    assert_eq!(revision, 1);
     assert!(restored.get_task(&TaskId::new("task-1")).is_some());
     assert!(restored.get_task(&TaskId::new("task-2")).is_none());
 }

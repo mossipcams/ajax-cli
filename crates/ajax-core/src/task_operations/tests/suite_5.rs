@@ -1,138 +1,69 @@
 use super::*;
 
-fn run_git(args: &[&str]) -> std::process::Output {
-    std::process::Command::new("git")
+struct BlockedWorktree {
+    root: std::path::PathBuf,
+    repo: String,
+}
+
+fn git(repo: &str, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .args(["-C", repo])
         .args(args)
         .env_clear()
         .envs([("PATH", "/usr/bin:/bin"), ("HOME", "/tmp")])
         .output()
-        .expect("git failed to spawn in test")
+        .expect("git failed to spawn in test");
+    assert!(output.status.success(), "git {args:?} failed");
+}
+
+fn blocked_worktree() -> BlockedWorktree {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("ajax-drop-1260-{}-{nanos}", std::process::id()));
+    let repo_path = root.join("web");
+    std::fs::create_dir_all(&repo_path).unwrap();
+    let repo = repo_path.to_str().unwrap().to_owned();
+    git(root.to_str().unwrap(), &["init", "--bare", "origin.git"]);
+    git(&repo, &["init"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["config", "user.name", "test"]);
+    git(&repo, &["remote", "add", "origin", "../origin.git"]);
+    std::fs::write(repo_path.join("README.md"), "init\n").unwrap();
+    git(&repo, &["add", "README.md"]);
+    git(&repo, &["commit", "-m", "init"]);
+    let worktree = root.join("blocked-checkout");
+    let worktree = worktree.to_str().unwrap();
+    let branch = "ajax/fix-login";
+    let add = ["worktree", "add", "-b", branch, worktree, "HEAD"];
+    git(&repo, &add);
+    BlockedWorktree { root, repo }
 }
 
 #[test]
 fn drop_delete_branch_step_reports_git_stdout_diagnostics_when_deletion_is_blocked() {
-    let root = std::env::temp_dir().join(format!(
-        "ajax-drop-1260-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let repo_path = root.join("web");
-    let blocked_checkout = root.join("blocked-checkout");
-    std::fs::create_dir_all(&repo_path).unwrap();
-    let repo_str = repo_path.to_str().unwrap();
-
-    assert!(
-        run_git(&["-C", repo_str, "init"]).status.success(),
-        "git init failed"
-    );
-    assert!(
-        run_git(&["-C", repo_str, "config", "user.email", "test@example.com"])
-            .status
-            .success()
-    );
-    assert!(run_git(&["-C", repo_str, "config", "user.name", "test"])
-        .status
-        .success());
-    std::fs::write(repo_path.join("README.md"), "init\n").unwrap();
-    assert!(run_git(&["-C", repo_str, "add", "README.md"])
-        .status
-        .success());
-    assert!(
-        run_git(&["-C", repo_str, "commit", "-m", "init"])
-            .status
-            .success(),
-        "git commit failed"
-    );
-
-    let origin_path = root.join("origin.git");
-    assert!(
-        run_git(&["init", "--bare", origin_path.to_str().unwrap()])
-            .status
-            .success(),
-        "git init --bare failed"
-    );
-    assert!(run_git(&[
-        "-C",
-        repo_str,
-        "remote",
-        "add",
-        "origin",
-        origin_path.to_str().unwrap()
-    ])
-    .status
-    .success());
-
-    let blocked_str = blocked_checkout.to_str().unwrap();
-    assert!(
-        run_git(&[
-            "-C",
-            repo_str,
-            "worktree",
-            "add",
-            "-b",
-            "ajax/fix-login",
-            blocked_str,
-            "HEAD"
-        ])
-        .status
-        .success(),
-        "git worktree add failed"
-    );
-
-    let mut context = CommandContext::new(
-        Config {
-            repos: vec![ManagedRepo::new("web", repo_str, "main")],
-            ..Config::default()
-        },
-        InMemoryRegistry::default(),
-    );
-    context
-        .registry
-        .create_task(Task::new(
-            TaskId::new("web/fix-login"),
-            "web",
-            "fix-login",
-            "Fix login",
-            "ajax/fix-login",
-            "main",
-            blocked_str,
-            "ajax-web-fix-login",
-            "task",
-            AgentClient::Codex,
-        ))
-        .unwrap();
-
+    let fixture = blocked_worktree();
+    let mut context = context_with_cleanable_task();
+    context.config.repos = vec![ManagedRepo::new("web", &fixture.repo, "main")];
     let decision =
         drop_op_execution_decision(&context, "web/fix-login", DropOp::EnsureBranchAbsent, true)
             .unwrap();
     let DropExecutionDecision::Command(command) = decision else {
         panic!("expected delete-branch command, got {decision:?}");
     };
-    assert_eq!(
-        command.args.get(2).map(String::as_str),
-        Some("ajax-delete-branch")
-    );
-
+    assert_eq!(command.args[2], "ajax-delete-branch");
     let mut runner = crate::adapters::ProcessCommandRunner;
     let output = runner.run(&command).unwrap();
-    let _ = std::fs::remove_dir_all(root);
-
+    let _ = std::fs::remove_dir_all(&fixture.root);
     assert_eq!(
         output.status_code, 1,
-        "blocked branch deletion must fail the step; stdout: {} stderr: {}",
+        "blocked branch deletion must fail; stdout: {} stderr: {}",
         output.stdout, output.stderr
     );
     assert!(
-        !output.stderr.trim().is_empty(),
-        "blocked local branch deletion must surface git diagnostics on stderr (issue #1260); stdout was: {}",
-        output.stdout
-    );
-    assert!(
         output.stderr.contains("cannot delete branch"),
-        "expected git's 'cannot delete branch' diagnostic; stderr: {} stdout: {}",
+        "git diagnostics (issue #1260); stderr: {} stdout: {}",
         output.stderr,
         output.stdout
     );
@@ -141,8 +72,6 @@ fn drop_delete_branch_step_reports_git_stdout_diagnostics_when_deletion_is_block
 #[test]
 fn failed_delete_branch_step_persists_stdout_detail_when_stderr_is_empty() {
     let mut context = context_with_cleanable_task();
-    let task_id = TaskId::new("web/fix-login");
-
     let mut outputs = present_drop_observation_outputs();
     outputs.push(output(0, "", ""));
     outputs.push(output(
@@ -153,23 +82,16 @@ fn failed_delete_branch_step_persists_stdout_detail_when_stderr_is_empty() {
     outputs.extend(absent_drop_observation_outputs());
     let mut runner = RecordingQueuedRunner::new(outputs);
     let operation = plan_drop_task_operation(&mut context, "web/fix-login", &mut runner).unwrap();
-
     execute_drop_task_operation(&mut context, "web/fix-login", operation, true, &mut runner)
         .unwrap_err();
-
+    let task_id = TaskId::new("web/fix-login");
     let task = context.registry.get_task(&task_id).unwrap();
     assert_eq!(task.lifecycle_status, LifecycleStatus::TeardownIncomplete);
-    assert_eq!(
-        task.metadata
-            .get("drop_failed_step_key")
-            .map(String::as_str),
-        Some("branch_absent")
-    );
-    let detail = task
-        .metadata
-        .get("drop_failed_detail")
-        .cloned()
-        .expect("drop failure detail must be recorded");
+    let metadata = &task.metadata;
+    let step_key = metadata.get("drop_failed_step_key").map(String::as_str);
+    assert_eq!(step_key, Some("branch_absent"));
+    let detail = metadata.get("drop_failed_detail").cloned();
+    let detail = detail.expect("drop failure detail must be recorded");
     assert!(
         detail.contains("cannot delete branch"),
         "delete-branch failure detail must carry the stdout diagnostic, got: {detail:?}"

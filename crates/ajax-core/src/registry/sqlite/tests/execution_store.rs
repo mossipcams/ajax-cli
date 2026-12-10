@@ -3,8 +3,9 @@ use crate::execution::{
     ExecutionState as State, Operation, ReplayPolicy, CHECKPOINT_SCHEMA_VERSION,
 };
 use crate::registry::{
-    CheckpointIntent, CheckpointResult, EventRewrite, ExecutionCommit, ExecutionCommitError,
-    NewExecutionTask, NewPrompt, NewRun, RunUpdate, SqliteRegistryStore, TaskTransition,
+    CheckpointIntent, CheckpointResult, CommitReceipt, EventRewrite, ExecutionCommit,
+    ExecutionCommitError as CommitError, NewExecutionTask, NewPrompt, NewRun, RunUpdate,
+    SqliteRegistryStore, TaskTransition,
 };
 use rusqlite::{types::Value, Connection};
 
@@ -16,6 +17,38 @@ const EXECUTION_TABLES: [&str; 6] = [
     "execution_events",
     "execution_owner",
 ];
+
+const SEQ: &str = "SELECT next_event_seq FROM agent_runs";
+const HARNESS: &str = "SELECT harness FROM agent_runs";
+const PROMPTS: &str = "SELECT count(*) FROM prompt_submissions";
+const SCHEMA: &str = "SELECT schema_version FROM agent_runs";
+const TASKS: &str = "SELECT count(*) FROM execution_tasks";
+const OUTCOME: &str = "SELECT outcome_json FROM execution_tasks WHERE task_exec_id = 'parent'";
+const CHECKPOINTS: &str = "SELECT version, result_json FROM execution_checkpoints ORDER BY version";
+const CHECKPOINT_ROWS: &str = "SELECT version, operation, replay_policy, external_operation_id, \
+                                schema_version, intent_json, result_json FROM execution_checkpoints";
+const RUN_UPDATE_COLUMNS: &str = "SELECT native_session_id, capabilities_json, model, child_pid, \
+                                  child_pgid, owner_boot_id FROM agent_runs";
+
+const FAIL_SEQUENCE: &str = r#"
+    CREATE TRIGGER fail_sequence BEFORE UPDATE OF next_event_seq ON agent_runs
+    BEGIN SELECT RAISE(ABORT, 'injected failure'); END;
+"#;
+
+const V9_SCHEMA: &str = r#"
+    CREATE TABLE registry_tasks (
+        task_id TEXT PRIMARY KEY NOT NULL, repo TEXT NOT NULL, handle TEXT NOT NULL,
+        title TEXT NOT NULL, branch TEXT NOT NULL, base_branch TEXT NOT NULL,
+        worktree_path TEXT NOT NULL, tmux_session TEXT NOT NULL,
+        task_window TEXT NOT NULL, selected_agent TEXT NOT NULL
+    );
+    INSERT INTO registry_tasks VALUES (
+        'old', 'repo', 'handle', 'title', 'branch', 'main', '/tmp/worktree', 'session', 'task', 'codex'
+    );
+    CREATE TABLE registry_meta (key TEXT PRIMARY KEY NOT NULL, value INTEGER NOT NULL);
+    INSERT INTO registry_meta VALUES ('revision', 37);
+    PRAGMA user_version = 9;
+"#;
 
 fn new_run(run_id: &str) -> NewRun {
     NewRun {
@@ -32,10 +65,8 @@ fn temp_path() -> std::path::PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    std::env::temp_dir().join(format!(
-        "ajax-execution-{}-{nonce}.sqlite",
-        std::process::id()
-    ))
+    let name = format!("ajax-execution-{}-{nonce}.sqlite", std::process::id());
+    std::env::temp_dir().join(name)
 }
 
 fn store() -> SqliteRegistryStore {
@@ -49,6 +80,20 @@ fn commit() -> ExecutionCommit {
         run_id: "run".into(),
         ..Default::default()
     }
+}
+
+fn change(edit: impl FnOnce(&mut ExecutionCommit)) -> ExecutionCommit {
+    let mut commit = commit();
+    edit(&mut commit);
+    commit
+}
+
+fn apply(store: &SqliteRegistryStore, change: ExecutionCommit) -> CommitReceipt {
+    store.commit_execution(&change).unwrap()
+}
+
+fn rejected(store: &SqliteRegistryStore, change: ExecutionCommit) -> CommitError {
+    store.commit_execution(&change).unwrap_err()
 }
 
 fn new_task(id: &str, parent: Option<&str>) -> NewExecutionTask {
@@ -92,11 +137,35 @@ fn result(id: &str) -> CheckpointResult {
     }
 }
 
+fn rewrite(seq: u64, payload: &str) -> EventRewrite {
+    EventRewrite {
+        seq,
+        payload: payload.into(),
+    }
+}
+
+fn admission(id: &str, event: &str) -> ExecutionCommit {
+    change(|commit| {
+        commit.new_tasks = vec![new_task(id, None)];
+        commit.prompts = vec![prompt(id)];
+        commit.events = vec![event.into()];
+    })
+}
+
+fn with_events(payloads: &[&str]) -> ExecutionCommit {
+    let payloads = payloads.iter().map(|payload| (*payload).into()).collect();
+    change(|commit| commit.events = payloads)
+}
+
 fn state(store: &SqliteRegistryStore, id: &str) -> Option<State> {
     store.execution_task_state(id).unwrap()
 }
 
-fn number(store: &SqliteRegistryStore, sql: &str) -> i64 {
+fn recorded(store: &SqliteRegistryStore) -> Vec<(u64, String)> {
+    store.execution_events_since("run", 0).unwrap()
+}
+
+fn cell(store: &SqliteRegistryStore, sql: &str) -> i64 {
     store
         .open()
         .unwrap()
@@ -104,333 +173,264 @@ fn number(store: &SqliteRegistryStore, sql: &str) -> i64 {
         .unwrap()
 }
 
-fn rows(connection: &Connection, sql: &str) -> Vec<Vec<Value>> {
+fn text(store: &SqliteRegistryStore, sql: &str) -> String {
+    store
+        .open()
+        .unwrap()
+        .query_row(sql, [], |row| row.get(0))
+        .unwrap()
+}
+
+fn rows_via(connection: &Connection, sql: &str) -> Vec<Vec<Value>> {
     let mut statement = connection.prepare(sql).unwrap();
     let columns = statement.column_count();
     statement
-        .query_map([], |row| (0..columns).map(|i| row.get(i)).collect())
+        .query_map([], |row| (0..columns).map(|index| row.get(index)).collect())
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap()
 }
 
+fn rows(store: &SqliteRegistryStore, sql: &str) -> Vec<Vec<Value>> {
+    rows_via(&store.open().unwrap(), sql)
+}
+
+fn snapshot(store: &SqliteRegistryStore, tables: &[&str]) -> Vec<Vec<Vec<Value>>> {
+    tables
+        .iter()
+        .map(|table| rows(store, &format!("SELECT * FROM {table}")))
+        .collect()
+}
+
 #[test]
 fn prompt_admission_creates_task_prompt_and_event_atomically() {
     let store = store();
-    let apply = |change| store.commit_execution(&change).unwrap();
-    let receipt = apply(ExecutionCommit {
-        new_tasks: vec![new_task("task", None)],
-        prompts: vec![prompt("task")],
-        events: vec!["{\"admitted\":true}".into()],
-        ..commit()
-    });
+    let receipt = apply(&store, admission("task", "{\"admitted\":true}"));
     assert_eq!(receipt.event_seqs, vec![1]);
     assert!(receipt.duplicate_prompts.is_empty());
     assert_eq!(state(&store, "task"), Some(State::Pending));
     assert_eq!(state(&store, "unknown"), None);
-    assert_eq!(number(&store, "SELECT count(*) FROM prompt_submissions"), 1);
-    assert_eq!(
-        number(&store, "SELECT schema_version FROM agent_runs"),
-        i64::from(CHECKPOINT_SCHEMA_VERSION)
-    );
-    assert_eq!(
-        store.execution_events_since("run", 0).unwrap(),
-        vec![(1, "{\"admitted\":true}".into())]
-    );
+    assert_eq!(cell(&store, PROMPTS), 1);
+    assert_eq!(cell(&store, SCHEMA), i64::from(CHECKPOINT_SCHEMA_VERSION));
+    assert_eq!(recorded(&store), vec![(1, "{\"admitted\":true}".into())]);
 }
 
 #[test]
 fn duplicate_idempotency_key_makes_the_entire_commit_a_no_op() {
     let store = store();
-    let apply = |change| store.commit_execution(&change).unwrap();
-    let admission = ExecutionCommit {
-        new_tasks: vec![new_task("task", None)],
-        prompts: vec![prompt("task")],
-        events: vec!["{}".into()],
-        ..commit()
-    };
-    store.commit_execution(&admission).unwrap();
-    let retry = store.commit_execution(&admission).unwrap();
+    let admission = admission("task", "{}");
+    apply(&store, admission.clone());
+    let retry = apply(&store, admission);
     assert_eq!(retry.duplicate_prompts, vec!["key"]);
     assert!(retry.event_seqs.is_empty());
-    let receipt = apply(ExecutionCommit {
-        new_tasks: vec![new_task("retry", None), new_task("other", None)],
-        prompts: vec![prompt("retry")],
-        transitions: vec![to("task", State::Running)],
-        events: vec!["{}".into()],
-        ..commit()
+    let mixed = change(|commit| {
+        commit.new_tasks = vec![new_task("retry", None), new_task("other", None)];
+        commit.prompts = vec![prompt("retry")];
+        commit.transitions = vec![to("task", State::Running)];
+        commit.events = vec!["{}".into()];
     });
+    let receipt = apply(&store, mixed);
     assert_eq!(receipt.duplicate_prompts, vec!["key"]);
     assert!(receipt.event_seqs.is_empty());
     assert_eq!(state(&store, "retry"), None);
     assert_eq!(state(&store, "other"), None);
     assert_eq!(state(&store, "task"), Some(State::Pending));
-    assert_eq!(number(&store, "SELECT count(*) FROM prompt_submissions"), 1);
-    let events = store.execution_events_since("run", 0).unwrap();
-    assert_eq!(events, vec![(1, "{}".into())]);
-    assert_eq!(number(&store, "SELECT next_event_seq FROM agent_runs"), 2);
+    assert_eq!(cell(&store, PROMPTS), 1);
+    assert_eq!(recorded(&store), vec![(1, "{}".into())]);
+    assert_eq!(cell(&store, SEQ), 2);
 }
 
 #[test]
 fn duplicate_keys_within_one_commit_make_the_entire_commit_a_no_op() {
     let store = store();
-    let apply = |change| store.commit_execution(&change).unwrap();
-    let receipt = apply(ExecutionCommit {
-        new_tasks: vec![new_task("task", None), new_task("retry", None)],
-        prompts: vec![prompt("task"), prompt("task"), prompt("retry")],
-        events: vec!["{}".into()],
-        ..commit()
+    let duplicated = change(|commit| {
+        commit.new_tasks = vec![new_task("task", None), new_task("retry", None)];
+        commit.prompts = vec![prompt("task"), prompt("task"), prompt("retry")];
+        commit.events = vec!["{}".into()];
     });
+    let receipt = apply(&store, duplicated);
     assert_eq!(receipt.duplicate_prompts, vec!["key", "key"]);
     assert!(receipt.event_seqs.is_empty());
     assert_eq!(state(&store, "task"), None);
     assert_eq!(state(&store, "retry"), None);
-    assert_eq!(number(&store, "SELECT count(*) FROM prompt_submissions"), 0);
-    assert!(store.execution_events_since("run", 0).unwrap().is_empty());
-    assert_eq!(number(&store, "SELECT next_event_seq FROM agent_runs"), 1);
+    assert_eq!(cell(&store, PROMPTS), 0);
+    assert!(recorded(&store).is_empty());
+    assert_eq!(cell(&store, SEQ), 1);
 }
 
 #[test]
 fn event_sequences_are_consecutive_across_commits_and_independent_per_run() {
     let store = store();
-    let apply = |change| store.commit_execution(&change).unwrap();
-    assert_eq!(
-        apply(ExecutionCommit {
-            events: vec!["1".into(), "2".into()],
-            ..commit()
-        })
-        .event_seqs,
-        vec![1, 2]
-    );
-    store.commit_execution(&commit()).unwrap();
-    assert_eq!(
-        apply(ExecutionCommit {
-            events: vec!["3".into()],
-            ..commit()
-        })
-        .event_seqs,
-        vec![3]
-    );
-    assert_eq!(
-        store.execution_events_since("run", 1).unwrap(),
-        vec![(2, "2".into()), (3, "3".into())]
-    );
-    assert!(store
-        .execution_events_since("run", u64::MAX)
-        .unwrap()
-        .is_empty());
-    assert_eq!(number(&store, "SELECT next_event_seq FROM agent_runs"), 4);
+    let first = apply(&store, with_events(&["1", "2"]));
+    assert_eq!(first.event_seqs, vec![1, 2]);
+    apply(&store, commit());
+    let third = apply(&store, with_events(&["3"]));
+    assert_eq!(third.event_seqs, vec![3]);
+    let since = store.execution_events_since("run", 1).unwrap();
+    assert_eq!(since, vec![(2, "2".into()), (3, "3".into())]);
+    let exhausted = store.execution_events_since("run", u64::MAX).unwrap();
+    assert!(exhausted.is_empty());
+    assert_eq!(cell(&store, SEQ), 4);
     store.create_run(&new_run("other")).unwrap();
-    assert_eq!(
-        apply(ExecutionCommit {
-            run_id: "other".into(),
-            events: vec!["0".into()],
-            ..Default::default()
-        })
-        .event_seqs,
-        vec![1]
-    );
+    let other = ExecutionCommit {
+        run_id: "other".into(),
+        ..with_events(&["0"])
+    };
+    assert_eq!(apply(&store, other).event_seqs, vec![1]);
 }
 
 #[test]
 fn effect_sandwich_records_result_before_transition_and_next_intent() {
     let store = store();
-    let apply = |change| store.commit_execution(&change).unwrap();
-    apply(ExecutionCommit {
-        new_tasks: vec![new_task("task", None)],
-        transitions: vec![to("task", State::Running)],
-        checkpoint_intents: vec![intent("task")],
-        ..commit()
+    let running = change(|commit| {
+        commit.new_tasks = vec![new_task("task", None)];
+        commit.transitions = vec![to("task", State::Running)];
+        commit.checkpoint_intents = vec![intent("task")];
     });
-    let connection = store.open().unwrap();
-    let first = rows(&connection, "SELECT version, operation, replay_policy, external_operation_id, schema_version, intent_json, result_json FROM execution_checkpoints");
-    assert_eq!(
-        first,
-        vec![vec![
-            Value::Integer(1),
-            Value::Text("prompt_dispatch".into()),
-            Value::Text("reconcile".into()),
-            Value::Text("external".into()),
-            Value::Integer(i64::from(CHECKPOINT_SCHEMA_VERSION)),
-            Value::Text("{\"prompt\":1}".into()),
-            Value::Null,
-        ]]
-    );
-    apply(ExecutionCommit {
-        checkpoint_results: vec![result("task")],
-        transitions: vec![to("task", State::Waiting)],
-        checkpoint_intents: vec![intent("task")],
-        ..commit()
+    apply(&store, running);
+    let recorded_intent = vec![vec![
+        Value::Integer(1),
+        Value::Text("prompt_dispatch".into()),
+        Value::Text("reconcile".into()),
+        Value::Text("external".into()),
+        Value::Integer(i64::from(CHECKPOINT_SCHEMA_VERSION)),
+        Value::Text("{\"prompt\":1}".into()),
+        Value::Null,
+    ]];
+    assert_eq!(rows(&store, CHECKPOINT_ROWS), recorded_intent);
+    let waiting = change(|commit| {
+        commit.checkpoint_results = vec![result("task")];
+        commit.transitions = vec![to("task", State::Waiting)];
+        commit.checkpoint_intents = vec![intent("task")];
     });
-    assert_eq!(
-        rows(
-            &connection,
-            "SELECT version, result_json FROM execution_checkpoints ORDER BY version"
-        ),
-        vec![
-            vec![Value::Integer(1), Value::Text("{\"ok\":true}".into())],
-            vec![Value::Integer(2), Value::Null],
-        ]
-    );
+    apply(&store, waiting);
+    let open = vec![
+        vec![Value::Integer(1), Value::Text("{\"ok\":true}".into())],
+        vec![Value::Integer(2), Value::Null],
+    ];
+    assert_eq!(rows(&store, CHECKPOINTS), open);
     assert_eq!(state(&store, "task"), Some(State::Waiting));
 }
 
 #[test]
 fn invalid_transition_rolls_back_new_rows_and_sequence() {
     let store = store();
-    let error = store
-        .commit_execution(&ExecutionCommit {
-            new_tasks: vec![new_task("task", None)],
-            prompts: vec![prompt("task")],
-            transitions: vec![to("task", State::Completed)],
-            checkpoint_intents: vec![intent("task")],
-            events: vec!["{}".into()],
-            ..commit()
-        })
-        .unwrap_err();
-    assert!(matches!(error, ExecutionCommitError::InvalidTransition {
+    let invalid = change(|commit| {
+        commit.new_tasks = vec![new_task("task", None)];
+        commit.prompts = vec![prompt("task")];
+        commit.transitions = vec![to("task", State::Completed)];
+        commit.checkpoint_intents = vec![intent("task")];
+        commit.events = vec!["{}".into()];
+    });
+    let error = rejected(&store, invalid);
+    assert!(matches!(error, CommitError::InvalidTransition {
         task_exec_id, from: State::Pending, to: State::Completed
     } if task_exec_id == "task"));
     for table in &EXECUTION_TABLES[1..5] {
-        assert_eq!(number(&store, &format!("SELECT count(*) FROM {table}")), 0);
+        assert_eq!(cell(&store, &format!("SELECT count(*) FROM {table}")), 0);
     }
-    assert_eq!(number(&store, "SELECT next_event_seq FROM agent_runs"), 1);
+    assert_eq!(cell(&store, SEQ), 1);
 }
 
 #[test]
 fn parent_completion_observes_children_inside_the_transaction() {
     let store = store();
-    let apply = |change| store.commit_execution(&change).unwrap();
-    apply(ExecutionCommit {
-        new_tasks: vec![new_task("parent", None), new_task("child", Some("parent"))],
-        transitions: vec![to("parent", State::Running), to("child", State::Running)],
-        ..commit()
+    let parents = change(|commit| {
+        commit.new_tasks = vec![new_task("parent", None), new_task("child", Some("parent"))];
+        commit.transitions = vec![to("parent", State::Running), to("child", State::Running)];
     });
-    assert!(matches!(store.commit_execution(&ExecutionCommit {
-        transitions: vec![to("parent", State::Completing)], ..commit()
-    }), Err(ExecutionCommitError::ChildrenNotTerminal { task_exec_id }) if task_exec_id == "parent"));
-    apply(ExecutionCommit {
-        transitions: vec![
+    apply(&store, parents);
+    let completing = change(|commit| commit.transitions = vec![to("parent", State::Completing)]);
+    let early = rejected(&store, completing);
+    let CommitError::ChildrenNotTerminal { task_exec_id } = early else {
+        panic!("{early:?}")
+    };
+    assert_eq!(task_exec_id, "parent");
+    let children = change(|commit| {
+        commit.transitions = vec![
             to("child", State::Completing),
             to("child", State::Completed),
             to("parent", State::Completing),
-        ],
-        ..commit()
+        ];
     });
+    apply(&store, children);
     assert_eq!(state(&store, "parent"), Some(State::Completing));
-    assert!(matches!(
-        store.commit_execution(&ExecutionCommit {
-            new_tasks: vec![new_task("new-child", Some("parent"))],
-            transitions: vec![to("parent", State::Completed)],
-            ..commit()
-        }),
-        Err(ExecutionCommitError::ChildrenNotTerminal { .. })
-    ));
+    let adding_child = change(|commit| {
+        commit.new_tasks = vec![new_task("new-child", Some("parent"))];
+        commit.transitions = vec![to("parent", State::Completed)];
+    });
+    let error = rejected(&store, adding_child);
+    assert!(matches!(error, CommitError::ChildrenNotTerminal { .. }));
     assert_eq!(state(&store, "new-child"), None);
-    apply(ExecutionCommit {
-        transitions: vec![TaskTransition {
+    let finished = change(|commit| {
+        commit.transitions = vec![TaskTransition {
             outcome_json: Some("{\"done\":true}".into()),
             ..to("parent", State::Completed)
-        }],
-        ..commit()
+        }];
     });
+    apply(&store, finished);
     assert_eq!(state(&store, "parent"), Some(State::Completed));
-    assert_eq!(
-        rows(
-            &store.open().unwrap(),
-            "SELECT outcome_json FROM execution_tasks WHERE task_exec_id = 'parent'"
-        ),
-        vec![vec![Value::Text("{\"done\":true}".into())]]
-    );
+    assert_eq!(text(&store, OUTCOME), "{\"done\":true}");
 }
 
 #[test]
 fn unknown_run_and_tasks_are_errors() {
     let store = store();
-    assert!(matches!(store.commit_execution(&ExecutionCommit {
-        run_id: "missing".into(), new_tasks: vec![new_task("task", None)], events: vec!["{}".into()],
+    let unknown_run = ExecutionCommit {
+        run_id: "missing".into(),
+        new_tasks: vec![new_task("task", None)],
+        events: vec!["{}".into()],
         ..Default::default()
-    }), Err(ExecutionCommitError::UnknownRun(id)) if id == "missing"));
-    for change in [
-        ExecutionCommit {
-            prompts: vec![prompt("missing")],
-            ..commit()
-        },
-        ExecutionCommit {
-            transitions: vec![to("missing", State::Running)],
-            ..commit()
-        },
-        ExecutionCommit {
-            checkpoint_intents: vec![intent("missing")],
-            ..commit()
-        },
-        ExecutionCommit {
-            checkpoint_results: vec![result("missing")],
-            ..commit()
-        },
+    };
+    let error = rejected(&store, unknown_run);
+    assert!(matches!(error, CommitError::UnknownRun(id) if id == "missing"));
+    for unknown_task in [
+        change(|commit| commit.prompts = vec![prompt("missing")]),
+        change(|commit| commit.transitions = vec![to("missing", State::Running)]),
+        change(|commit| commit.checkpoint_intents = vec![intent("missing")]),
+        change(|commit| commit.checkpoint_results = vec![result("missing")]),
     ] {
-        assert!(
-            matches!(store.commit_execution(&change), Err(ExecutionCommitError::UnknownTask(id)) if id == "missing")
-        );
+        let error = rejected(&store, unknown_task);
+        assert!(matches!(error, CommitError::UnknownTask(id) if id == "missing"));
     }
-    assert_eq!(number(&store, "SELECT count(*) FROM execution_tasks"), 0);
-    assert_eq!(number(&store, "SELECT next_event_seq FROM agent_runs"), 1);
+    assert_eq!(cell(&store, TASKS), 0);
+    assert_eq!(cell(&store, SEQ), 1);
 }
 
 #[test]
 fn checkpoint_result_requires_the_latest_checkpoint_to_be_open() {
     let store = store();
-    let apply = |change| store.commit_execution(&change).unwrap();
-    apply(ExecutionCommit {
-        new_tasks: vec![new_task("task", None)],
-        ..commit()
-    });
-    let completion = ExecutionCommit {
-        checkpoint_results: vec![result("task")],
-        ..commit()
-    };
-    assert!(matches!(
-        store.commit_execution(&completion),
-        Err(ExecutionCommitError::NoOpenCheckpoint { .. })
-    ));
-    apply(ExecutionCommit {
-        checkpoint_intents: vec![intent("task"), intent("task")],
-        ..commit()
-    });
-    store.commit_execution(&completion).unwrap();
-    assert!(matches!(
-        store.commit_execution(&completion),
-        Err(ExecutionCommitError::NoOpenCheckpoint { .. })
-    ));
-    assert_eq!(
-        rows(
-            &store.open().unwrap(),
-            "SELECT version, result_json FROM execution_checkpoints ORDER BY version"
-        ),
-        vec![
-            vec![Value::Integer(1), Value::Null],
-            vec![Value::Integer(2), Value::Text("{\"ok\":true}".into())],
-        ]
-    );
+    let admitted = change(|commit| commit.new_tasks = vec![new_task("task", None)]);
+    apply(&store, admitted);
+    let completion = change(|commit| commit.checkpoint_results = vec![result("task")]);
+    let error = rejected(&store, completion.clone());
+    assert!(matches!(error, CommitError::NoOpenCheckpoint { .. }));
+    let opened = change(|commit| commit.checkpoint_intents = vec![intent("task"), intent("task")]);
+    apply(&store, opened);
+    apply(&store, completion.clone());
+    let error = rejected(&store, completion);
+    assert!(matches!(error, CommitError::NoOpenCheckpoint { .. }));
+    let open = vec![
+        vec![Value::Integer(1), Value::Null],
+        vec![Value::Integer(2), Value::Text("{\"ok\":true}".into())],
+    ];
+    assert_eq!(rows(&store, CHECKPOINTS), open);
 }
 
 #[test]
 fn run_updates_preserve_unset_fields_and_clear_nullable_fields() {
     let store = store();
-    let apply = |change| store.commit_execution(&change).unwrap();
-    apply(ExecutionCommit {
-        run_update: Some(RunUpdate {
-            harness: None,
+    let started = change(|commit| {
+        commit.run_update = Some(RunUpdate {
             native_session_id: Some(Some("session".into())),
             capabilities_json: Some("{\"resume\":true}".into()),
             model: Some("new-model".into()),
             child: Some(Some((42, 43))),
-            child_started: None,
             owner_boot_id: Some(Some("boot".into())),
-        }),
-        ..commit()
+            ..Default::default()
+        });
     });
-    let sql = "SELECT native_session_id, capabilities_json, model, child_pid, child_pgid, owner_boot_id FROM agent_runs";
+    apply(&store, started);
     let expected = vec![vec![
         Value::Text("session".into()),
         Value::Text("{\"resume\":true}".into()),
@@ -439,52 +439,47 @@ fn run_updates_preserve_unset_fields_and_clear_nullable_fields() {
         Value::Integer(43),
         Value::Text("boot".into()),
     ]];
-    assert_eq!(rows(&store.open().unwrap(), sql), expected);
-    apply(ExecutionCommit {
-        run_update: Some(RunUpdate::default()),
-        ..commit()
-    });
-    assert_eq!(rows(&store.open().unwrap(), sql), expected);
-    apply(ExecutionCommit {
-        run_update: Some(RunUpdate {
+    assert_eq!(rows(&store, RUN_UPDATE_COLUMNS), expected);
+    let untouched = change(|commit| commit.run_update = Some(RunUpdate::default()));
+    apply(&store, untouched);
+    assert_eq!(rows(&store, RUN_UPDATE_COLUMNS), expected);
+    let cleared = change(|commit| {
+        commit.run_update = Some(RunUpdate {
             native_session_id: Some(None),
             child: Some(None),
             owner_boot_id: Some(None),
             ..Default::default()
-        }),
-        ..commit()
+        });
     });
-    let mut cleared = expected;
+    apply(&store, cleared);
+    let mut nulled = expected;
     for column in [0, 3, 4, 5] {
-        cleared[0][column] = Value::Null;
+        nulled[0][column] = Value::Null;
     }
-    assert_eq!(rows(&store.open().unwrap(), sql), cleared);
+    assert_eq!(rows(&store, RUN_UPDATE_COLUMNS), nulled);
 }
+
 #[test]
 fn run_update_commits_harness_when_provided() {
     let store = store();
     assert_eq!(
-        rows(&store.open().unwrap(), "SELECT harness FROM agent_runs"),
+        rows(&store, HARNESS),
         vec![vec![Value::Text("codex".into())]]
     );
-
-    store
-        .commit_execution(&ExecutionCommit {
-            run_update: Some(RunUpdate {
-                harness: Some("claude".into()),
-                ..Default::default()
-            }),
-            ..commit()
-        })
-        .unwrap();
+    let switched = change(|commit| {
+        commit.run_update = Some(RunUpdate {
+            harness: Some("claude".into()),
+            ..Default::default()
+        });
+    });
+    apply(&store, switched);
     assert_eq!(
-        rows(&store.open().unwrap(), "SELECT harness FROM agent_runs"),
+        rows(&store, HARNESS),
         vec![vec![Value::Text("claude".into())]]
     );
-
-    store.commit_execution(&commit()).unwrap();
+    apply(&store, commit());
     assert_eq!(
-        rows(&store.open().unwrap(), "SELECT harness FROM agent_runs"),
+        rows(&store, HARNESS),
         vec![vec![Value::Text("claude".into())]]
     );
 }
@@ -492,125 +487,73 @@ fn run_update_commits_harness_when_provided() {
 #[test]
 fn late_store_error_rolls_back_every_section() {
     let store = store();
-    let apply = |change| store.commit_execution(&change).unwrap();
-    apply(ExecutionCommit {
-        new_tasks: vec![new_task("task", None)],
-        checkpoint_intents: vec![intent("task")],
-        ..commit()
+    let queued = change(|commit| {
+        commit.new_tasks = vec![new_task("task", None)];
+        commit.checkpoint_intents = vec![intent("task")];
     });
-    let connection = store.open().unwrap();
-    connection
-        .execute_batch(
-            r#"
-        CREATE TRIGGER fail_sequence BEFORE UPDATE OF next_event_seq ON agent_runs
-        BEGIN SELECT RAISE(ABORT, 'injected failure'); END;
-    "#,
-        )
-        .unwrap();
+    apply(&store, queued);
     let tables = &EXECUTION_TABLES[..5];
-    let before: Vec<_> = tables
-        .iter()
-        .map(|table| rows(&connection, &format!("SELECT * FROM {table}")))
-        .collect();
-    assert!(matches!(
-        store.commit_execution(&ExecutionCommit {
-            new_tasks: vec![new_task("new", None)],
-            prompts: vec![prompt("new")],
-            checkpoint_results: vec![result("task")],
-            transitions: vec![to("task", State::Running)],
-            checkpoint_intents: vec![intent("task")],
-            events: vec!["{}".into()],
-            run_update: Some(RunUpdate {
-                model: Some("changed".into()),
-                ..Default::default()
-            }),
-            ..commit()
-        }),
-        Err(ExecutionCommitError::Store(_))
-    ));
-    for (table, expected) in tables.iter().zip(before) {
-        assert_eq!(
-            rows(&connection, &format!("SELECT * FROM {table}")),
-            expected,
-            "{table}"
-        );
-    }
+    let before = snapshot(&store, tables);
+    let connection = store.open().unwrap();
+    connection.execute_batch(FAIL_SEQUENCE).unwrap();
+    let failing = change(|commit| {
+        commit.new_tasks = vec![new_task("new", None)];
+        commit.prompts = vec![prompt("new")];
+        commit.checkpoint_results = vec![result("task")];
+        commit.transitions = vec![to("task", State::Running)];
+        commit.checkpoint_intents = vec![intent("task")];
+        commit.events = vec!["{}".into()];
+        commit.run_update = Some(RunUpdate {
+            model: Some("changed".into()),
+            ..Default::default()
+        });
+    });
+    let error = rejected(&store, failing);
+    assert!(matches!(error, CommitError::Store(_)));
+    assert_eq!(snapshot(&store, tables), before);
     connection
         .execute_batch("DROP TRIGGER fail_sequence")
         .unwrap();
-    assert_eq!(
-        store
-            .commit_execution(&ExecutionCommit {
-                events: vec!["{}".into()],
-                ..commit()
-            })
-            .unwrap()
-            .event_seqs,
-        vec![1]
-    );
+    assert_eq!(apply(&store, with_events(&["{}"])).event_seqs, vec![1]);
 }
 
 #[test]
 fn v9_migration_preserves_registry_row_and_adds_six_execution_tables() {
     let path = temp_path();
     let connection = Connection::open(&path).unwrap();
-    connection.execute_batch(r#"
-        CREATE TABLE registry_tasks (
-            task_id TEXT PRIMARY KEY NOT NULL, repo TEXT NOT NULL, handle TEXT NOT NULL,
-            title TEXT NOT NULL, branch TEXT NOT NULL, base_branch TEXT NOT NULL,
-            worktree_path TEXT NOT NULL, tmux_session TEXT NOT NULL,
-            task_window TEXT NOT NULL, selected_agent TEXT NOT NULL
-        );
-        INSERT INTO registry_tasks VALUES (
-            'old', 'repo', 'handle', 'title', 'branch', 'main', '/tmp/worktree', 'session', 'task', 'codex'
-        );
-        CREATE TABLE registry_meta (key TEXT PRIMARY KEY NOT NULL, value INTEGER NOT NULL);
-        INSERT INTO registry_meta VALUES ('revision', 37);
-        PRAGMA user_version = 9;
-    "#).unwrap();
-    let before = rows(&connection, "SELECT * FROM registry_tasks");
+    connection.execute_batch(V9_SCHEMA).unwrap();
+    let before = rows_via(&connection, "SELECT * FROM registry_tasks");
     let store = SqliteRegistryStore::new(path);
     assert_eq!(store.current_revision().unwrap(), 37);
-    assert_eq!(number(&store, "PRAGMA user_version"), 10);
-    assert_eq!(rows(&connection, "SELECT * FROM registry_tasks"), before);
+    assert_eq!(cell(&store, "PRAGMA user_version"), 10);
+    assert_eq!(
+        rows_via(&connection, "SELECT * FROM registry_tasks"),
+        before
+    );
+    let exists = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = '{table}'";
     for table in EXECUTION_TABLES {
-        assert_eq!(
-            number(
-                &store,
-                &format!(
-                    "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = '{table}'"
-                )
-            ),
-            1
-        );
+        assert_eq!(cell(&store, &exists.replace("{table}", table)), 1);
     }
     store.create_run(&new_run("run")).unwrap();
-    assert_eq!(rows(&connection, "SELECT * FROM registry_tasks"), before);
+    assert_eq!(
+        rows_via(&connection, "SELECT * FROM registry_tasks"),
+        before
+    );
 }
 
 #[test]
 fn registry_save_preserves_execution_rows() {
     let store = store();
-    let apply = |change| store.commit_execution(&change).unwrap();
-    apply(ExecutionCommit {
-        new_tasks: vec![new_task("task", None)],
-        prompts: vec![prompt("task")],
-        checkpoint_intents: vec![intent("task")],
-        events: vec!["{}".into()],
-        ..commit()
+    let admitted = change(|commit| {
+        commit.new_tasks = vec![new_task("task", None)];
+        commit.prompts = vec![prompt("task")];
+        commit.checkpoint_intents = vec![intent("task")];
+        commit.events = vec!["{}".into()];
     });
-    let connection = store.open().unwrap();
-    connection
-        .execute(
-            "INSERT INTO execution_owner VALUES (1, 'boot', 42, 1234)",
-            [],
-        )
-        .unwrap();
-    let tables = EXECUTION_TABLES;
-    let before: Vec<_> = tables
-        .iter()
-        .map(|table| rows(&connection, &format!("SELECT * FROM {table}")))
-        .collect();
+    apply(&store, admitted);
+    let owner = "INSERT INTO execution_owner VALUES (1, 'boot', 42, 1234)";
+    store.open().unwrap().execute(owner, []).unwrap();
+    let before = snapshot(&store, &EXECUTION_TABLES);
     let task = task("registry-task", "repo", "handle");
     let registry = InMemoryRegistry {
         tasks: [(task.id.clone(), task)].into_iter().collect(),
@@ -619,98 +562,56 @@ fn registry_save_preserves_execution_rows() {
     };
     store.save(&registry).unwrap();
     store.save(&registry).unwrap();
-    assert_eq!(number(&store, "SELECT count(*) FROM registry_tasks"), 1);
-    for (table, expected) in tables.iter().zip(before) {
-        assert_eq!(
-            rows(&connection, &format!("SELECT * FROM {table}")),
-            expected,
-            "{table}"
-        );
-    }
+    assert_eq!(cell(&store, "SELECT count(*) FROM registry_tasks"), 1);
+    assert_eq!(snapshot(&store, &EXECUTION_TABLES), before);
 }
 
 #[test]
 fn event_rewrites_replace_existing_event_payloads_in_the_same_commit() {
     let store = store();
-    let apply = |change| store.commit_execution(&change).unwrap();
-    apply(ExecutionCommit {
-        events: vec!["1".into(), "2".into()],
-        ..commit()
+    apply(&store, with_events(&["1", "2"]));
+    let rewritten = change(|commit| {
+        commit.events = vec!["3".into()];
+        commit.event_rewrites = vec![rewrite(1, "1-replaced")];
     });
-    let receipt = apply(ExecutionCommit {
-        events: vec!["3".into()],
-        event_rewrites: vec![EventRewrite {
-            seq: 1,
-            payload: "1-replaced".into(),
-        }],
-        ..commit()
-    });
+    let receipt = apply(&store, rewritten);
     assert_eq!(receipt.event_seqs, vec![3]);
-    assert_eq!(
-        store.execution_events_since("run", 0).unwrap(),
-        vec![(1, "1-replaced".into()), (2, "2".into()), (3, "3".into())]
-    );
-    assert_eq!(number(&store, "SELECT next_event_seq FROM agent_runs"), 4);
+    let replaced = vec![(1, "1-replaced".into()), (2, "2".into()), (3, "3".into())];
+    assert_eq!(recorded(&store), replaced);
+    assert_eq!(cell(&store, SEQ), 4);
 }
 
 #[test]
 fn event_rewrite_for_a_missing_seq_is_a_no_op() {
     let store = store();
-    let receipt = store
-        .commit_execution(&ExecutionCommit {
-            events: vec!["1".into()],
-            event_rewrites: vec![EventRewrite {
-                seq: 99,
-                payload: "gone".into(),
-            }],
-            ..commit()
-        })
-        .unwrap();
+    let missing = change(|commit| {
+        commit.events = vec!["1".into()];
+        commit.event_rewrites = vec![rewrite(99, "gone")];
+    });
+    let receipt = apply(&store, missing);
     assert_eq!(receipt.event_seqs, vec![1]);
-    assert_eq!(
-        store.execution_events_since("run", 0).unwrap(),
-        vec![(1, "1".into())]
-    );
-    assert_eq!(number(&store, "SELECT next_event_seq FROM agent_runs"), 2);
+    assert_eq!(recorded(&store), vec![(1, "1".into())]);
+    assert_eq!(cell(&store, SEQ), 2);
 }
 
 #[test]
 fn fenced_and_duplicate_commits_do_not_apply_event_rewrites() {
     let store = store();
-    let apply = |change| store.commit_execution(&change).unwrap();
-    apply(ExecutionCommit {
-        new_tasks: vec![new_task("task", None)],
-        prompts: vec![prompt("task")],
-        events: vec!["{}".into()],
-        ..commit()
+    apply(&store, admission("task", "{}"));
+    let fenced = change(|commit| {
+        commit.owner_fence = Some("other-boot".into());
+        commit.event_rewrites = vec![rewrite(1, "rewritten")];
     });
-
-    assert!(matches!(
-        store.commit_execution(&ExecutionCommit {
-            owner_fence: Some("other-boot".into()),
-            event_rewrites: vec![EventRewrite {
-                seq: 1,
-                payload: "rewritten".into()
-            }],
-            ..commit()
-        }),
-        Err(ExecutionCommitError::Fenced)
-    ));
-
-    let retry = apply(ExecutionCommit {
-        prompts: vec![prompt("task")],
-        events: vec!["{}".into()],
-        event_rewrites: vec![EventRewrite {
-            seq: 1,
-            payload: "rewritten".into(),
-        }],
-        ..commit()
+    let error = rejected(&store, fenced);
+    assert!(matches!(error, CommitError::Fenced));
+    let duplicate = change(|commit| {
+        commit.prompts = vec![prompt("task")];
+        commit.events = vec!["{}".into()];
+        commit.event_rewrites = vec![rewrite(1, "rewritten")];
     });
+    let retry = apply(&store, duplicate);
     assert_eq!(retry.duplicate_prompts, vec!["key"]);
     assert!(retry.event_seqs.is_empty());
-    assert_eq!(
-        store.execution_events_since("run", 0).unwrap(),
-        vec![(1, "{}".into())]
-    );
-    assert_eq!(number(&store, "SELECT next_event_seq FROM agent_runs"), 2);
+    assert_eq!(recorded(&store), vec![(1, "{}".into())]);
+    assert_eq!(cell(&store, SEQ), 2);
 }
