@@ -3,7 +3,7 @@ use crate::{
     adapters::{
         acp_launch_for_agent, agent_launch_spec, AgentLaunch, CommandSpec, GitAdapter, TmuxAdapter,
     },
-    config::WorktreePlacement,
+    config::{ManagedRepo, WorktreePlacement},
     lifecycle::mark_provisioning,
     models::{
         sync_open_attempts, AgentAttempt, AgentClient, GitStatus, LifecycleStatus,
@@ -64,14 +64,7 @@ pub fn new_task_plan_with_observation<R: Registry>(
     observation: &StartPlanObservation,
 ) -> Result<CommandPlan, CommandError> {
     validate_managed_repo_name(&request.repo)?;
-    let Some(repo) = context
-        .config
-        .repos
-        .iter()
-        .find(|repo| repo.name == request.repo)
-    else {
-        return Err(CommandError::RepoNotFound(request.repo));
-    };
+    let repo = managed_repo(&context.config.repos, &request.repo)?;
 
     let handle = slugify_title(&request.title);
     let qualified_handle = format!("{}/{}", request.repo, handle);
@@ -197,14 +190,7 @@ pub fn task_from_new_request<R: Registry>(
     request: &NewTaskRequest,
 ) -> Result<Task, CommandError> {
     validate_managed_repo_name(&request.repo)?;
-    let Some(repo) = context
-        .config
-        .repos
-        .iter()
-        .find(|repo| repo.name == request.repo)
-    else {
-        return Err(CommandError::RepoNotFound(request.repo.clone()));
-    };
+    let repo = managed_repo(&context.config.repos, &request.repo)?;
     let handle = slugify_title(&request.title);
     let task_id = TaskId::new(format!("{}/{}", request.repo, handle));
     let branch = format!("ajax/{handle}");
@@ -440,10 +426,7 @@ pub fn is_router_symlinks_seed_command(command: &CommandSpec) -> bool {
 
 fn is_task_bootstrap_script(bootstrap: Option<&str>) -> bool {
     bootstrap.is_some_and(|bootstrap| {
-        Path::new(bootstrap)
-            .file_name()
-            .and_then(|name| name.to_str())
-            == Some("task-bootstrap.sh")
+        Path::new(bootstrap).file_name() == Some(std::ffi::OsStr::new("task-bootstrap.sh"))
     })
 }
 
@@ -541,10 +524,8 @@ fn agent_runtime_command(
 }
 
 fn fold_setup_into_agent_launch(bootstrap: Option<&str>, agent_line: &str) -> String {
-    match bootstrap {
-        Some(bootstrap) => format!("{HUSKY_GUARD}; {bootstrap} && {agent_line}"),
-        None => format!("{HUSKY_GUARD}; {agent_line}"),
-    }
+    let setup = bootstrap.map(|bootstrap| format!("{bootstrap} && "));
+    format!("{HUSKY_GUARD}; {}{agent_line}", setup.unwrap_or_default())
 }
 
 fn shell_quote(value: &str) -> String {
@@ -564,15 +545,12 @@ fn shell_quote(value: &str) -> String {
 
 fn slugify_title(title: &str) -> String {
     let mut slug = String::new();
-    let mut previous_was_dash = false;
 
     for character in title.chars().flat_map(char::to_lowercase) {
         if character.is_ascii_alphanumeric() {
             slug.push(character);
-            previous_was_dash = false;
-        } else if !previous_was_dash && !slug.is_empty() {
+        } else if !slug.ends_with('-') && !slug.is_empty() {
             slug.push('-');
-            previous_was_dash = true;
         }
     }
 
@@ -604,6 +582,13 @@ fn validate_managed_repo_name(repo: &str) -> Result<(), CommandError> {
         )]));
     }
     Ok(())
+}
+
+fn managed_repo<'a>(repos: &'a [ManagedRepo], name: &str) -> Result<&'a ManagedRepo, CommandError> {
+    repos
+        .iter()
+        .find(|repo| repo.name == name)
+        .ok_or_else(|| CommandError::RepoNotFound(name.to_string()))
 }
 
 #[cfg(test)]

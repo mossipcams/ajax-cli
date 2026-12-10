@@ -206,24 +206,10 @@ fn children_allow_completion_for(
     let mut statement =
         connection.prepare("SELECT state FROM execution_tasks WHERE parent_id = ?1")?;
     let rows = statement.query_map(params![task_exec_id], |row| row.get::<_, String>(0))?;
-    let mut states = Vec::new();
-    for text in rows {
-        states.push(parse_state(&text?)?);
-    }
+    let states = rows
+        .map(|text| Ok(parse_state(&text?)?))
+        .collect::<Result<Vec<_>, ExecutionCommitError>>()?;
     Ok(children_allow_completion(&states))
-}
-
-fn delete_events_after(
-    transaction: &rusqlite::Transaction<'_>,
-    run_id: &str,
-    keep_through: i64,
-) -> Result<usize, RegistrySnapshotError> {
-    transaction
-        .execute(
-            "DELETE FROM execution_events WHERE run_id = ?1 AND seq > ?2",
-            params![run_id, keep_through],
-        )
-        .map_err(database_error)
 }
 
 impl SqliteRegistryStore {
@@ -251,8 +237,7 @@ impl SqliteRegistryStore {
         let mut connection = self.open()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        let fence = commit.owner_fence.as_ref().or(self.owner_fence.as_ref());
-        if let Some(fence) = fence {
+        if let Some(fence) = commit.owner_fence.as_ref().or(self.owner_fence.as_ref()) {
             let owner: Option<String> = transaction
                 .query_row(
                     "SELECT boot_id FROM execution_owner WHERE id = 1",
@@ -271,19 +256,19 @@ impl SqliteRegistryStore {
                 params![commit.run_id],
                 |row| row.get(0),
             )
-            .map_err(|error| match error {
-                rusqlite::Error::QueryReturnedNoRows => {
-                    ExecutionCommitError::UnknownRun(commit.run_id.clone())
-                }
-                other => ExecutionCommitError::Store(database_error(other)),
-            })?;
+            .optional()?
+            .ok_or_else(|| ExecutionCommitError::UnknownRun(commit.run_id.clone()))?;
 
         let mut duplicate_prompts = Vec::new();
         let mut keys_in_commit = HashSet::new();
         for prompt in &commit.prompts {
-            let already_present =
-                self.prompt_key_present(&transaction, &commit.run_id, &prompt.idempotency_key)?;
-            if already_present || !keys_in_commit.insert(&prompt.idempotency_key) {
+            let present: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM prompt_submissions \
+                 WHERE run_id = ?1 AND idempotency_key = ?2)",
+                params![commit.run_id, prompt.idempotency_key],
+                |row| row.get(0),
+            )?;
+            if present || !keys_in_commit.insert(&prompt.idempotency_key) {
                 duplicate_prompts.push(prompt.idempotency_key.clone());
             }
         }
@@ -432,32 +417,27 @@ impl SqliteRegistryStore {
             )?;
         }
 
-        if let Some(run_update) = &commit.run_update {
-            if let Some(harness) = &run_update.harness {
-                transaction.execute(
-                    "UPDATE agent_runs SET harness = ?2 WHERE run_id = ?1",
-                    params![commit.run_id, harness],
-                )?;
-            }
-            if let Some(native_session_id) = &run_update.native_session_id {
-                transaction.execute(
-                    "UPDATE agent_runs SET native_session_id = ?2 WHERE run_id = ?1",
-                    params![commit.run_id, native_session_id],
-                )?;
-            }
-            if let Some(capabilities_json) = &run_update.capabilities_json {
-                transaction.execute(
-                    "UPDATE agent_runs SET capabilities_json = ?2 WHERE run_id = ?1",
-                    params![commit.run_id, capabilities_json],
-                )?;
-            }
-            if let Some(model) = &run_update.model {
-                transaction.execute(
-                    "UPDATE agent_runs SET model = ?2 WHERE run_id = ?1",
-                    params![commit.run_id, model],
-                )?;
-            }
-            if let Some(child) = &run_update.child {
+        if let Some(run) = &commit.run_update {
+            let set_column = |column: &str, value: Option<Option<&str>>| {
+                if let Some(value) = value {
+                    transaction.execute(
+                        &format!("UPDATE agent_runs SET {column} = ?2 WHERE run_id = ?1"),
+                        params![commit.run_id, value],
+                    )?;
+                }
+                Ok::<(), ExecutionCommitError>(())
+            };
+            let native_session_id = run.native_session_id.as_ref().map(Option::as_deref);
+            let child_started = run.child_started.as_ref().map(Option::as_deref);
+            let owner_boot_id = run.owner_boot_id.as_ref().map(Option::as_deref);
+            let harness = run.harness.as_deref().map(Some);
+            let capabilities_json = run.capabilities_json.as_deref().map(Some);
+            let model = run.model.as_deref().map(Some);
+            set_column("harness", harness)?;
+            set_column("native_session_id", native_session_id)?;
+            set_column("capabilities_json", capabilities_json)?;
+            set_column("model", model)?;
+            if let Some(child) = &run.child {
                 transaction.execute(
                     "UPDATE agent_runs SET child_pid = ?2, child_pgid = ?3 WHERE run_id = ?1",
                     params![
@@ -467,19 +447,8 @@ impl SqliteRegistryStore {
                     ],
                 )?;
             }
-
-            if let Some(child_started) = &run_update.child_started {
-                transaction.execute(
-                    "UPDATE agent_runs SET child_started = ?2 WHERE run_id = ?1",
-                    params![commit.run_id, child_started],
-                )?;
-            }
-            if let Some(owner_boot_id) = &run_update.owner_boot_id {
-                transaction.execute(
-                    "UPDATE agent_runs SET owner_boot_id = ?2 WHERE run_id = ?1",
-                    params![commit.run_id, owner_boot_id],
-                )?;
-            }
+            set_column("child_started", child_started)?;
+            set_column("owner_boot_id", owner_boot_id)?;
         }
 
         let mut event_seqs = Vec::with_capacity(commit.events.len());
@@ -494,9 +463,7 @@ impl SqliteRegistryStore {
                 params![commit.run_id, seq, payload],
             )?;
             event_seqs.push(u64::try_from(seq).map_err(|_| {
-                ExecutionCommitError::Store(RegistrySnapshotError::Decode(format!(
-                    "event seq {seq} does not fit in u64"
-                )))
+                RegistrySnapshotError::Decode(format!("event seq {seq} does not fit in u64"))
             })?);
         }
         transaction.execute(
@@ -514,9 +481,7 @@ impl SqliteRegistryStore {
             )?;
         }
 
-        transaction
-            .commit()
-            .map_err(|error| ExecutionCommitError::Store(database_error(error)))?;
+        transaction.commit()?;
 
         Ok(CommitReceipt {
             event_seqs,
@@ -562,7 +527,12 @@ impl SqliteRegistryStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(database_error)?;
-        delete_events_after(&transaction, run_id, keep_through)?;
+        transaction
+            .execute(
+                "DELETE FROM execution_events WHERE run_id = ?1 AND seq > ?2",
+                params![run_id, keep_through],
+            )
+            .map_err(database_error)?;
         let mut next_seq = keep_through
             .checked_add(1)
             .ok_or_else(|| RegistrySnapshotError::Encode("event sequence overflow".into()))?;
@@ -583,8 +553,7 @@ impl SqliteRegistryStore {
                 params![run_id, next_seq],
             )
             .map_err(database_error)?;
-        transaction.commit().map_err(database_error)?;
-        Ok(())
+        transaction.commit().map_err(database_error)
     }
 
     pub fn execution_task_state(
@@ -601,19 +570,6 @@ impl SqliteRegistryStore {
             .optional()
             .map_err(database_error)?;
         text.as_deref().map(parse_state).transpose()
-    }
-
-    fn prompt_key_present(
-        &self,
-        transaction: &rusqlite::Transaction<'_>,
-        run_id: &str,
-        idempotency_key: &str,
-    ) -> Result<bool, ExecutionCommitError> {
-        Ok(transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM prompt_submissions WHERE run_id = ?1 AND idempotency_key = ?2)",
-            params![run_id, idempotency_key],
-            |row| row.get(0),
-        )?)
     }
 }
 
