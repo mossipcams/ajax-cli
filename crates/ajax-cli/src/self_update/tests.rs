@@ -4,15 +4,19 @@ use ajax_core::{
     models::{AgentClient, LiveObservation, TaskId},
 };
 
+const DEV: UpdateChannel = UpdateChannel::Dev;
+const RELEASE: UpdateChannel = UpdateChannel::Release;
 const OLD_BINARY: &[u8] = b"old-binary";
 const NEW_BINARY: &[u8] = b"new-binary";
+const MESSAGE: &str = "Updated to 0.61.0 (dev 222222222222)";
+const KICKSTART: &str = "launchctl kickstart -k gui/501/com.ajax.web.stable";
 
 struct FakeHost {
     binary: PathBuf,
     checksum: String,
     new_build_healthy: bool,
     latest_release: &'static str,
-    pid: u32,
+    kickstarts: usize,
     calls: Vec<String>,
 }
 
@@ -32,11 +36,18 @@ fn fail() -> CommandOutput {
     }
 }
 
+impl FakeHost {
+    fn called(&self, needle: &str) -> bool {
+        self.calls.iter().any(|call| call.contains(needle))
+    }
+}
+
 impl CommandRunner for FakeHost {
     fn run(&mut self, command: &CommandSpec) -> Result<CommandOutput, CommandRunError> {
         let args = command.args.join(" ");
         self.calls.push(format!("{} {args}", command.program));
         let running_new = std::fs::read(&self.binary).ok().as_deref() == Some(NEW_BINARY);
+        let unhealthy = running_new && !self.new_build_healthy;
         Ok(match command.program.as_str() {
             "plutil" => ok(serde_json::json!({
                 "ProgramArguments": [self.binary, "--profile", "stable", "web", "--port", "8787"],
@@ -44,10 +55,13 @@ impl CommandRunner for FakeHost {
             .to_string()),
             "id" => ok("501\n"),
             "launchctl" if command.args[0] == "kickstart" => {
-                self.pid += 1;
+                self.kickstarts += 1;
                 ok("")
             }
-            "launchctl" => ok(format!("state = running\n\tpid = {}\n", self.pid)),
+            "launchctl" => ok(format!(
+                "state = running\n\tpid = {}\n",
+                100 + self.kickstarts
+            )),
             "curl" if args.contains("/releases/latest") => ok(self.latest_release),
             "curl" if args.contains("-o") => {
                 let path = &command.args[command.args.iter().position(|a| a == "-o").unwrap() + 1];
@@ -55,13 +69,8 @@ impl CommandRunner for FakeHost {
                 ok("")
             }
             "curl" if args.ends_with(".sha256") => ok(self.checksum.clone()),
-            "curl" if args.contains("/api/health") => {
-                if running_new && !self.new_build_healthy {
-                    fail()
-                } else {
-                    ok("{\"ok\":true}")
-                }
-            }
+            "curl" if args.contains("/api/health") && unhealthy => fail(),
+            "curl" if args.contains("/api/health") => ok("{\"ok\":true}"),
             program if program.ends_with(".update") => {
                 ok("ajax-cli 0.61.0 (dev 2222222222222222)\n")
             }
@@ -85,76 +94,59 @@ struct Fixture {
 fn fixture(name: &str) -> Fixture {
     let home = std::env::temp_dir().join(format!("ajax-self-update-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
+    let binary = home.join("bin/ajax-cli");
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::write(&binary, OLD_BINARY).unwrap();
     let plist = shared::service_plist_path(&home, "stable");
     std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
     std::fs::write(&plist, "plist").unwrap();
-    let bin_dir = home.join("bin");
-    std::fs::create_dir_all(&bin_dir).unwrap();
-    let binary = bin_dir.join("ajax-cli");
-    std::fs::write(&binary, OLD_BINARY).unwrap();
     Fixture {
         host: FakeHost {
             binary,
             checksum: format!("{}  {}\n", sha256_of(NEW_BINARY), shared::asset_name()),
             new_build_healthy: true,
             latest_release: "{}",
-            pid: 100,
+            kickstarts: 0,
             calls: Vec::new(),
         },
         home,
     }
 }
 
-fn run(
-    fixture: &mut Fixture,
-    channel: UpdateChannel,
-    active: Vec<String>,
-) -> Result<String, String> {
-    let active_runs = move || Ok(active.clone());
-    let mut env = UpdateEnv {
-        runner: &mut fixture.host,
-        home: fixture.home.clone(),
-        profile: "stable".to_string(),
-        channel,
-        active_runs: &active_runs,
-        health_timeout: Duration::from_millis(50),
-        poll_interval: Duration::from_millis(1),
-    };
-    run_update(&mut env)
-}
+impl Fixture {
+    fn run(&mut self, channel: UpdateChannel, active: Vec<String>) -> Result<String, String> {
+        let active_runs = move || Ok(active.clone());
+        let mut env = UpdateEnv {
+            runner: &mut self.host,
+            home: self.home.clone(),
+            profile: "stable".to_string(),
+            channel,
+            active_runs: &active_runs,
+            health_timeout: Duration::from_millis(50),
+            poll_interval: Duration::from_millis(1),
+        };
+        run_update(&mut env)
+    }
 
-fn status(fixture: &Fixture) -> UpdateStatus {
-    shared::read_status(&shared::status_path(&fixture.home, "stable"))
+    fn status(&self) -> UpdateStatus {
+        shared::read_status(&shared::status_path(&self.home, "stable"))
+    }
 }
 
 #[test]
 fn dev_update_verifies_swaps_restarts_and_keeps_a_backup() {
     let mut fixture = fixture("success");
+    let message = fixture.run(DEV, Vec::new()).expect("update");
+    let prev = std::fs::read(sibling(&fixture.host.binary, ".prev")).unwrap();
 
-    let message = run(&mut fixture, UpdateChannel::Dev, Vec::new()).expect("update");
-
-    assert!(message.contains("2222222222"), "{message}");
+    assert_eq!(message, MESSAGE);
     assert_eq!(std::fs::read(&fixture.host.binary).unwrap(), NEW_BINARY);
-    assert_eq!(
-        std::fs::read(sibling(&fixture.host.binary, ".prev")).unwrap(),
-        OLD_BINARY
-    );
+    assert_eq!(prev, OLD_BINARY);
     assert!(!sibling(&fixture.host.binary, ".update").exists());
-    assert!(fixture
-        .host
-        .calls
-        .iter()
-        .any(|call| call.contains("releases/download/dev/")));
-    assert!(fixture
-        .host
-        .calls
-        .contains(&"launchctl kickstart -k gui/501/com.ajax.web.stable".to_string()));
-    let status = status(&fixture);
-    assert_eq!(status.phase, UpdatePhase::Succeeded);
-    assert_eq!(
-        status.message.as_deref(),
-        Some("Updated to 0.61.0 (dev 222222222222)")
-    );
+    assert!(fixture.host.called("releases/download/dev/"));
+    assert!(fixture.host.calls.iter().any(|call| call == KICKSTART));
+    assert_eq!(fixture.status().phase, UpdatePhase::Succeeded);
+    assert_eq!(fixture.status().message.as_deref(), Some(MESSAGE));
     let _ = std::fs::remove_dir_all(&fixture.home);
 }
 
@@ -162,40 +154,26 @@ fn dev_update_verifies_swaps_restarts_and_keeps_a_backup() {
 fn checksum_mismatch_leaves_the_installed_binary_untouched() {
     let mut fixture = fixture("checksum");
     fixture.host.checksum = format!("{}  asset\n", sha256_of(b"something else"));
-
-    let error = run(&mut fixture, UpdateChannel::Dev, Vec::new()).expect_err("mismatch");
+    let error = fixture.run(DEV, Vec::new()).expect_err("mismatch");
 
     assert!(error.contains("checksum mismatch"), "{error}");
     assert_eq!(std::fs::read(&fixture.host.binary).unwrap(), OLD_BINARY);
     assert!(!sibling(&fixture.host.binary, ".update").exists());
-    assert!(!fixture
-        .host
-        .calls
-        .iter()
-        .any(|call| call.contains("kickstart")));
-    assert_eq!(status(&fixture).phase, UpdatePhase::Failed);
+    assert_eq!(fixture.host.kickstarts, 0);
+    assert_eq!(fixture.status().phase, UpdatePhase::Failed);
     let _ = std::fs::remove_dir_all(&fixture.home);
 }
 
 #[test]
 fn active_agent_runs_block_the_update_before_downloading() {
     let mut fixture = fixture("busy");
-
-    let error = run(
-        &mut fixture,
-        UpdateChannel::Dev,
-        vec!["web/fix-login".to_string()],
-    )
-    .expect_err("busy");
+    let active = vec!["web/fix-login".to_string()];
+    let error = fixture.run(DEV, active).expect_err("busy");
 
     assert!(error.contains("web/fix-login"), "{error}");
-    assert!(!fixture
-        .host
-        .calls
-        .iter()
-        .any(|call| call.starts_with("curl")));
+    assert!(!fixture.host.called("curl"));
     assert_eq!(std::fs::read(&fixture.host.binary).unwrap(), OLD_BINARY);
-    assert_eq!(status(&fixture).phase, UpdatePhase::Failed);
+    assert_eq!(fixture.status().phase, UpdatePhase::Failed);
     let _ = std::fs::remove_dir_all(&fixture.home);
 }
 
@@ -203,22 +181,13 @@ fn active_agent_runs_block_the_update_before_downloading() {
 fn unhealthy_new_build_is_rolled_back_and_restarted() {
     let mut fixture = fixture("rollback");
     fixture.host.new_build_healthy = false;
+    let error = fixture.run(DEV, Vec::new()).expect_err("rollback");
+    let restored = error.contains("restored 0.61.0 (dev 111111111111)");
 
-    let error = run(&mut fixture, UpdateChannel::Dev, Vec::new()).expect_err("rollback");
-
-    assert!(
-        error.contains("restored 0.61.0 (dev 111111111111)"),
-        "{error}"
-    );
+    assert!(restored, "{error}");
     assert_eq!(std::fs::read(&fixture.host.binary).unwrap(), OLD_BINARY);
-    let kickstarts = fixture
-        .host
-        .calls
-        .iter()
-        .filter(|call| call.contains("kickstart"))
-        .count();
-    assert_eq!(kickstarts, 2);
-    assert_eq!(status(&fixture).phase, UpdatePhase::RolledBack);
+    assert_eq!(fixture.host.kickstarts, 2);
+    assert_eq!(fixture.status().phase, UpdatePhase::RolledBack);
     let _ = std::fs::remove_dir_all(&fixture.home);
 }
 
@@ -229,19 +198,12 @@ fn release_channel_skips_when_no_newer_stable_release_exists() {
     let asset = shared::asset_name();
     let release = fixture.host.latest_release.replace("ASSET", &asset);
     fixture.host.latest_release = Box::leak(release.into_boxed_str());
+    let message = fixture.run(RELEASE, Vec::new()).expect("current");
+    let skipped = message.starts_with("Already on the latest release");
 
-    let message = run(&mut fixture, UpdateChannel::Release, Vec::new()).expect("current");
-
-    assert!(
-        message.starts_with("Already on the latest release"),
-        "{message}"
-    );
-    assert!(!fixture
-        .host
-        .calls
-        .iter()
-        .any(|call| call.contains("releases/download")));
-    assert_eq!(status(&fixture).phase, UpdatePhase::Succeeded);
+    assert!(skipped, "{message}");
+    assert!(!fixture.host.called("releases/download"));
+    assert_eq!(fixture.status().phase, UpdatePhase::Succeeded);
     let _ = std::fs::remove_dir_all(&fixture.home);
 }
 
@@ -265,15 +227,11 @@ fn only_running_or_approval_blocked_tasks_count_as_active_runs() {
     let mut running = task("running");
     running.agent_status = AgentRuntimeStatus::Running;
     let mut approval = task("approval");
-    approval.live_status = Some(LiveObservation::new(
-        LiveStatusKind::WaitingForApproval,
-        "approve",
-    ));
+    let ask = LiveObservation::new(LiveStatusKind::WaitingForApproval, "approve");
+    approval.live_status = Some(ask);
     let mut waiting = task("waiting");
-    waiting.live_status = Some(LiveObservation::new(
-        LiveStatusKind::WaitingForInput,
-        "done",
-    ));
+    let input = LiveObservation::new(LiveStatusKind::WaitingForInput, "done");
+    waiting.live_status = Some(input);
 
     assert_eq!(
         active_agent_runs([&idle, &running, &approval, &waiting]),
