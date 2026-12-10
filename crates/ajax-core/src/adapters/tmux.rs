@@ -2,6 +2,8 @@ use super::command::{CommandMode, CommandSpec};
 use std::time::Duration;
 
 const TMUX_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+const WINDOW_PATH_FORMAT: &str = "#{window_name}\t#{pane_current_path}";
+const WINDOW_RECORD_FORMAT: &str = "#{session_name}\t#{window_name}\t#{pane_current_path}";
 use crate::models::{TaskWindowStatus, TmuxStatus};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -16,15 +18,19 @@ impl TmuxAdapter {
         }
     }
 
+    fn command<const N: usize>(&self, args: [&str; N]) -> CommandSpec {
+        CommandSpec::new(&self.program, args)
+    }
+
     pub fn attach_session(&self, session: &str) -> CommandSpec {
         let target = tmux_session_target(session);
-        CommandSpec::new(&self.program, ["attach-session", "-t", &target])
+        self.command(["attach-session", "-t", &target])
             .with_mode(CommandMode::InheritStdio)
     }
 
     pub fn switch_client(&self, session: &str) -> CommandSpec {
         let target = tmux_session_target(session);
-        CommandSpec::new(&self.program, ["switch-client", "-t", &target])
+        self.command(["switch-client", "-t", &target])
             .with_mode(CommandMode::InheritStdio)
     }
 
@@ -34,28 +40,22 @@ impl TmuxAdapter {
         window: &str,
         path: &str,
     ) -> CommandSpec {
-        CommandSpec::new(
-            &self.program,
-            ["new-session", "-d", "-s", session, "-n", window, "-c", path],
-        )
+        self.command(["new-session", "-d", "-s", session, "-n", window, "-c", path])
     }
 
     pub fn ensure_task_window(&self, session: &str, window: &str, path: &str) -> CommandSpec {
         let target = tmux_session_slot_target(session);
-        CommandSpec::new(
-            &self.program,
-            ["new-window", "-t", &target, "-n", window, "-c", path],
-        )
+        self.command(["new-window", "-t", &target, "-n", window, "-c", path])
     }
 
     pub fn kill_window(&self, session: &str, window: &str) -> CommandSpec {
         let target = tmux_window_target(session, window);
-        CommandSpec::new(&self.program, ["kill-window", "-t", &target])
+        self.command(["kill-window", "-t", &target])
     }
 
     pub fn select_window(&self, session: &str, window: &str) -> CommandSpec {
         let target = tmux_window_target(session, window);
-        CommandSpec::new(&self.program, ["select-window", "-t", &target])
+        self.command(["select-window", "-t", &target])
     }
 
     pub fn attach_window(&self, session: &str, _window: &str) -> CommandSpec {
@@ -68,65 +68,40 @@ impl TmuxAdapter {
 
     pub fn send_agent_command(&self, session: &str, window: &str, command: &str) -> CommandSpec {
         let target = tmux_window_target(session, window);
-        CommandSpec::new(
-            &self.program,
-            ["send-keys", "-t", &target, command, "Enter"],
-        )
+        self.command(["send-keys", "-t", &target, command, "Enter"])
     }
 
     pub fn kill_session(&self, session: &str) -> CommandSpec {
         let target = tmux_session_target(session);
-        CommandSpec::new(&self.program, ["kill-session", "-t", &target])
+        self.command(["kill-session", "-t", &target])
     }
 
     pub fn list_sessions(&self) -> CommandSpec {
-        CommandSpec::new(&self.program, ["list-sessions", "-F", "#{session_name}"])
+        self.command(["list-sessions", "-F", "#{session_name}"])
             .with_timeout(TMUX_PROBE_TIMEOUT)
     }
 
     pub fn list_windows(&self, session: &str) -> CommandSpec {
         let target = tmux_session_target(session);
-        CommandSpec::new(
-            &self.program,
-            [
-                "list-windows",
-                "-t",
-                &target,
-                "-F",
-                "#{window_name}\t#{pane_current_path}",
-            ],
-        )
+        self.command(["list-windows", "-t", &target, "-F", WINDOW_PATH_FORMAT])
     }
 
     pub fn list_all_windows(&self) -> CommandSpec {
-        CommandSpec::new(
-            &self.program,
-            [
-                "list-windows",
-                "-a",
-                "-F",
-                "#{session_name}\t#{window_name}\t#{pane_current_path}",
-            ],
-        )
-        .with_timeout(TMUX_PROBE_TIMEOUT)
+        self.list_all("list-windows")
     }
 
     pub fn list_all_panes(&self) -> CommandSpec {
-        CommandSpec::new(
-            &self.program,
-            [
-                "list-panes",
-                "-a",
-                "-F",
-                "#{session_name}\t#{window_name}\t#{pane_current_path}",
-            ],
-        )
-        .with_timeout(TMUX_PROBE_TIMEOUT)
+        self.list_all("list-panes")
+    }
+
+    fn list_all(&self, verb: &str) -> CommandSpec {
+        self.command([verb, "-a", "-F", WINDOW_RECORD_FORMAT])
+            .with_timeout(TMUX_PROBE_TIMEOUT)
     }
 
     pub fn capture_pane(&self, session: &str, window: &str) -> CommandSpec {
         let target = tmux_window_target(session, window);
-        CommandSpec::new(&self.program, ["capture-pane", "-p", "-t", &target])
+        self.command(["capture-pane", "-p", "-t", &target])
             .with_timeout(TMUX_PROBE_TIMEOUT)
     }
 
@@ -145,22 +120,17 @@ impl TmuxAdapter {
         expected_path: &str,
         list_windows_output: &str,
     ) -> TaskWindowStatus {
-        let mut status = TaskWindowStatus::missing(window, "");
-
-        for line in list_windows_output.lines() {
-            let Some((window_name, current_path)) = line.split_once('\t') else {
-                continue;
-            };
-
-            if window_name == window {
-                status.exists = true;
-                status.current_path = current_path.into();
-                status.points_at_expected_path = current_path == expected_path;
-                break;
-            }
+        let current_path = list_windows_output
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find(|(window_name, _)| *window_name == window)
+            .map(|(_, current_path)| current_path);
+        TaskWindowStatus {
+            exists: current_path.is_some(),
+            current_path: current_path.unwrap_or_default().into(),
+            points_at_expected_path: current_path == Some(expected_path),
+            ..TaskWindowStatus::missing(window, "")
         }
-
-        status
     }
 
     pub fn parse_task_window_status_for_session(
@@ -169,33 +139,22 @@ impl TmuxAdapter {
         expected_path: &str,
         list_all_windows_output: &str,
     ) -> TaskWindowStatus {
-        let mut status = TaskWindowStatus::missing(window, "");
-
-        for line in list_all_windows_output.lines() {
-            let mut fields = line.splitn(3, '\t');
-            let Some(session_name) = fields.next() else {
-                continue;
-            };
-            let Some(window_name) = fields.next() else {
-                continue;
-            };
-            let Some(current_path) = fields.next() else {
-                continue;
-            };
-
-            if session_name == session && window_name == window {
-                status.exists = true;
-                status.current_path = current_path.into();
-                status.points_at_expected_path = current_path == expected_path;
-                break;
-            }
+        let current_path = list_all_windows_output
+            .lines()
+            .filter_map(|line| {
+                let (session_name, rest) = line.split_once('\t')?;
+                let (window_name, current_path) = rest.split_once('\t')?;
+                Some((session_name, window_name, current_path))
+            })
+            .find(|record| record.0 == session && record.1 == window)
+            .map(|(_, _, current_path)| current_path);
+        match current_path {
+            Some(current_path) => TaskWindowStatus {
+                points_at_expected_path: current_path == expected_path,
+                ..TaskWindowStatus::present(window, current_path)
+            },
+            None => Self::parse_task_window_status(window, expected_path, list_all_windows_output),
         }
-
-        if !status.exists {
-            status = Self::parse_task_window_status(window, expected_path, list_all_windows_output);
-        }
-
-        status
     }
 }
 

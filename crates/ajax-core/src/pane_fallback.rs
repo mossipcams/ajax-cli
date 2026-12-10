@@ -24,41 +24,30 @@ pub fn recognize_wait_hint(agent: AgentClient, visible_pane: &str) -> Option<Pan
     })
 }
 
-pub fn maybe_pane_wait(agent: AgentClient, visible_pane: &str) -> Option<LiveObservation> {
-    let hint = recognize_wait_hint(agent, visible_pane)?;
-    let profile = profile_for_agent_client(agent);
+fn wait_observation(hint: PaneWaitHint) -> LiveObservation {
     match hint {
-        PaneWaitHint::WaitingPermission
-            if profile.allows_pane_fallback(CapabilityFact::PermissionWait) =>
-        {
-            Some(LiveObservation::new(
-                LiveStatusKind::WaitingForApproval,
-                "waiting for approval",
-            ))
+        PaneWaitHint::WaitingQuestion => {
+            LiveObservation::new(LiveStatusKind::WaitingForInput, "waiting for input")
         }
-        PaneWaitHint::WaitingQuestion
-            if profile.allows_pane_fallback(CapabilityFact::QuestionWait) =>
-        {
-            Some(LiveObservation::new(
-                LiveStatusKind::WaitingForInput,
-                "waiting for input",
-            ))
+        PaneWaitHint::WaitingPermission => {
+            LiveObservation::new(LiveStatusKind::WaitingForApproval, "waiting for approval")
         }
-        _ => None,
     }
 }
 
+pub fn maybe_pane_wait(agent: AgentClient, visible_pane: &str) -> Option<LiveObservation> {
+    let hint = recognize_wait_hint(agent, visible_pane)?;
+    let fact = match hint {
+        PaneWaitHint::WaitingQuestion => CapabilityFact::QuestionWait,
+        PaneWaitHint::WaitingPermission => CapabilityFact::PermissionWait,
+    };
+    profile_for_agent_client(agent)
+        .allows_pane_fallback(fact)
+        .then_some(wait_observation(hint))
+}
+
 pub fn reconcile_wait_from_pane(agent: AgentClient, visible_pane: &str) -> Option<LiveObservation> {
-    match recognize_wait_hint(agent, visible_pane)? {
-        PaneWaitHint::WaitingPermission => Some(LiveObservation::new(
-            LiveStatusKind::WaitingForApproval,
-            "waiting for approval",
-        )),
-        PaneWaitHint::WaitingQuestion => Some(LiveObservation::new(
-            LiveStatusKind::WaitingForInput,
-            "waiting for input",
-        )),
-    }
+    recognize_wait_hint(agent, visible_pane).map(wait_observation)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -84,7 +73,7 @@ fn bottom_lines<'a>(lines: &'a [&'a str], window: usize) -> &'a [&'a str] {
 
 fn recognize_prompt(agent: AgentClient, lines: &[&str]) -> Option<RawPromptHint> {
     match agent {
-        AgentClient::Claude => {
+        AgentClient::Claude | AgentClient::Other => {
             recognize_claude_prompt(lines).or_else(|| recognize_codex_prompt(lines))
         }
         AgentClient::Codex => {
@@ -92,9 +81,6 @@ fn recognize_prompt(agent: AgentClient, lines: &[&str]) -> Option<RawPromptHint>
         }
         AgentClient::Cursor => recognize_cursor_prompt(lines),
         AgentClient::Pi => recognize_pi_prompt(lines),
-        AgentClient::Other => {
-            recognize_claude_prompt(lines).or_else(|| recognize_codex_prompt(lines))
-        }
     }
 }
 
@@ -138,80 +124,57 @@ fn recognize_pi_prompt(lines: &[&str]) -> Option<RawPromptHint> {
 
 fn recognize_claude_prompt(lines: &[&str]) -> Option<RawPromptHint> {
     let bottom = bottom_lines(lines, PROMPT_WINDOW);
-
     if claude_permission_menu(bottom) {
         return Some(RawPromptHint::ApprovalPrompt);
     }
-
-    if lines
+    let last_is_prompt = lines
         .last()
-        .is_some_and(|line| matches!(line.trim(), "❯" | ">"))
-    {
-        return Some(RawPromptHint::IdlePrompt);
-    }
-
+        .is_some_and(|line| matches!(line.trim(), "❯" | ">"));
     let has_bare_prompt = bottom.iter().any(|line| matches!(line.trim(), "❯" | ">"));
     let has_strong_chrome = bottom.iter().any(|line| is_strong_claude_chrome_line(line));
-    if has_bare_prompt && has_strong_chrome {
-        return Some(RawPromptHint::IdlePrompt);
-    }
-
-    None
+    (last_is_prompt || (has_bare_prompt && has_strong_chrome)).then_some(RawPromptHint::IdlePrompt)
 }
 
 fn is_strong_claude_chrome_line(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
-    if lower.contains("bypass permissions") || lower.contains("shift+tab") {
-        return true;
-    }
-
     let trimmed = line.trim();
-    trimmed.contains('│')
-        && (trimmed.contains('%') || trimmed.contains('█') || trimmed.contains('░'))
+    let has_chrome_glyph = trimmed.contains('│')
+        && (trimmed.contains('%') || trimmed.contains('█') || trimmed.contains('░'));
+    lower.contains("bypass permissions") || lower.contains("shift+tab") || has_chrome_glyph
 }
 
 fn claude_permission_menu(bottom: &[&str]) -> bool {
     let has_choice_marker = bottom.iter().any(|line| {
         let trimmed = line.trim_start();
-        if !trimmed.starts_with('❯') {
-            return false;
-        }
-        !trimmed.trim_start_matches('❯').trim().is_empty()
+        trimmed.starts_with('❯') && !trimmed.trim_start_matches('❯').trim().is_empty()
     });
     let has_cue = bottom.iter().any(|line| {
         let lower = line.to_ascii_lowercase();
-        if lower.contains("shift+tab") || lower.contains("bypass permissions") {
-            return false;
-        }
-        contains_any(
-            &lower,
-            &[
-                "run this command?",
-                "do you want",
-                "allow",
-                "approve",
-                "permission",
-                "proceed?",
-                "esc to cancel",
-            ],
-        )
+        !lower.contains("shift+tab")
+            && !lower.contains("bypass permissions")
+            && contains_any(
+                &lower,
+                &[
+                    "run this command?",
+                    "do you want",
+                    "allow",
+                    "approve",
+                    "permission",
+                    "proceed?",
+                    "esc to cancel",
+                ],
+            )
     });
     has_choice_marker && has_cue
 }
 
 fn recognize_codex_prompt(lines: &[&str]) -> Option<RawPromptHint> {
     let bottom = bottom_lines(lines, PROMPT_WINDOW);
-
     let has_composer = bottom.iter().any(|line| line.starts_with('›'));
     let has_model_line = lines
         .last()
         .is_some_and(|line| line.starts_with("gpt-") && line.contains("~/"));
-
-    if has_composer && has_model_line {
-        return Some(RawPromptHint::IdlePrompt);
-    }
-
-    None
+    (has_composer && has_model_line).then_some(RawPromptHint::IdlePrompt)
 }
 
 pub(crate) fn profile_allows_any_pane_wait_fallback(agent: AgentClient) -> bool {

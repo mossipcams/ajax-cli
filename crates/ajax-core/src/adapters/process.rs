@@ -48,13 +48,12 @@ impl CommandRunner for ProcessCommandRunner {
             CommandMode::InheritStdio => run_inherit_stdio(process),
         };
         let elapsed = started.elapsed();
-        let status = outcome.as_ref().map(|output| output.status_code);
 
         tracing::debug!(
             target: "ajax_core",
             program = %command.program,
             elapsed_ms = elapsed.as_millis(),
-            status = ?status,
+            status = ?outcome.as_ref().map(|output| output.status_code),
             "cmd"
         );
 
@@ -66,91 +65,81 @@ impl CommandRunner for ProcessCommandRunner {
     }
 }
 
-fn spawn_pipe_reader<R>(mut reader: R) -> thread::JoinHandle<Vec<u8>>
+fn spawn_pipe_reader<R>(
+    pipe: Option<R>,
+    name: &str,
+) -> Result<thread::JoinHandle<Vec<u8>>, CommandRunError>
 where
     R: Read + Send + 'static,
 {
-    thread::spawn(move || {
+    let mut reader =
+        pipe.ok_or_else(|| CommandRunError::SpawnFailed(format!("missing {name} pipe")))?;
+    Ok(thread::spawn(move || {
         let mut buffer = Vec::new();
         let _ = reader.read_to_end(&mut buffer);
         buffer
-    })
+    }))
 }
 
 fn run_capture(
     mut process: Command,
     command: &CommandSpec,
 ) -> Result<CommandOutput, CommandRunError> {
-    if let Some(timeout) = command.timeout {
-        let mut child = process
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| CommandRunError::SpawnFailed(error.to_string()))?;
-
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| CommandRunError::SpawnFailed("missing stdout pipe".to_string()))?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| CommandRunError::SpawnFailed("missing stderr pipe".to_string()))?;
-        let stdout_reader = spawn_pipe_reader(stdout);
-        let stderr_reader = spawn_pipe_reader(stderr);
-
-        let started = Instant::now();
-        loop {
-            if let Some(status) = child
-                .try_wait()
-                .map_err(|error| CommandRunError::SpawnFailed(error.to_string()))?
-            {
-                let stdout = stdout_reader.join().unwrap_or_default();
-                let stderr = stderr_reader.join().unwrap_or_default();
-                let status_code = status.code().ok_or(CommandRunError::MissingStatusCode)?;
-
-                return Ok(CommandOutput {
-                    status_code,
-                    stdout: String::from_utf8_lossy(&stdout).into_owned(),
-                    stderr: String::from_utf8_lossy(&stderr).into_owned(),
-                });
-            }
-
-            if started.elapsed() >= timeout {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stdout_reader.join();
-                let _ = stderr_reader.join();
-                return Err(CommandRunError::TimedOut {
-                    program: command.program.clone(),
-                    timeout,
-                });
-            }
-
-            let remaining = timeout.saturating_sub(started.elapsed());
-            thread::sleep(remaining.min(Duration::from_millis(5)));
-        }
-    } else {
+    let Some(timeout) = command.timeout else {
         let output = process
             .output()
             .map_err(|error| CommandRunError::SpawnFailed(error.to_string()))?;
-        command_output_from_process_output(output)
-    }
+        return command_output(output.status, &output.stdout, &output.stderr);
+    };
+
+    let mut child = process
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| CommandRunError::SpawnFailed(error.to_string()))?;
+
+    let stdout_reader = spawn_pipe_reader(child.stdout.take(), "stdout")?;
+    let stderr_reader = spawn_pipe_reader(child.stderr.take(), "stderr")?;
+
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|error| CommandRunError::SpawnFailed(error.to_string()))?
+        {
+            break status;
+        }
+
+        if started.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_reader.join();
+            let _ = stderr_reader.join();
+            return Err(CommandRunError::TimedOut {
+                program: command.program.clone(),
+                timeout,
+            });
+        }
+
+        let remaining = timeout.saturating_sub(started.elapsed());
+        thread::sleep(remaining.min(Duration::from_millis(5)));
+    };
+
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    command_output(status, &stdout, &stderr)
 }
 
-fn command_output_from_process_output(
-    output: std::process::Output,
+fn command_output(
+    status: std::process::ExitStatus,
+    stdout: &[u8],
+    stderr: &[u8],
 ) -> Result<CommandOutput, CommandRunError> {
-    let status_code = output
-        .status
-        .code()
-        .ok_or(CommandRunError::MissingStatusCode)?;
-
     Ok(CommandOutput {
-        status_code,
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        status_code: status.code().ok_or(CommandRunError::MissingStatusCode)?,
+        stdout: String::from_utf8_lossy(stdout).into_owned(),
+        stderr: String::from_utf8_lossy(stderr).into_owned(),
     })
 }
 
@@ -161,42 +150,26 @@ fn run_inherit_stdio(mut process: Command) -> Result<CommandOutput, CommandRunEr
         .stderr(Stdio::inherit())
         .status()
         .map_err(|error| CommandRunError::SpawnFailed(error.to_string()))?;
-    let status_code = status.code().ok_or(CommandRunError::MissingStatusCode)?;
-
-    Ok(CommandOutput {
-        status_code,
-        stdout: String::new(),
-        stderr: String::new(),
-    })
+    command_output(status, &[], &[])
 }
 
 fn git_target_dir(command: &CommandSpec) -> PathBuf {
-    let base = command
-        .cwd
-        .clone()
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_default();
-    let target = command
-        .args
-        .iter()
-        .position(|arg| arg == "-C")
-        .and_then(|index| command.args.get(index + 1));
-    match target {
-        Some(dir) => base.join(dir),
-        None => base,
+    let cwd = command.cwd.clone();
+    let base = cwd.or_else(|| std::env::current_dir().ok());
+    let index = command.args.iter().position(|arg| arg == "-C");
+    match index.and_then(|index| command.args.get(index + 1)) {
+        Some(dir) => base.unwrap_or_default().join(dir),
+        None => base.unwrap_or_default(),
     }
 }
 
 fn command_invokes_git(command: &CommandSpec) -> bool {
-    if command.program == "git" {
-        return true;
-    }
-
-    command.program == "sh"
-        && command
-            .args
-            .iter()
-            .any(|arg| arg.contains("git -C") || arg.contains("git -c "))
+    command.program == "git"
+        || (command.program == "sh"
+            && command
+                .args
+                .iter()
+                .any(|arg| arg.contains("git -C") || arg.contains("git -c ")))
 }
 
 fn timing_logging_enabled() -> bool {
@@ -205,24 +178,16 @@ fn timing_logging_enabled() -> bool {
 }
 
 fn timing_log_line(command: &CommandSpec, elapsed: Duration) -> String {
-    let args = command.args.join(" ");
-    let args = if args.len() > 80 {
-        let truncated: String = args.chars().take(80).collect();
-        format!("{truncated}…")
-    } else {
-        args
-    };
-
-    if args.is_empty() {
-        format!("ajax-timing: {} {}ms", command.program, elapsed.as_millis())
-    } else {
-        format!(
-            "ajax-timing: {} {} {}ms",
-            command.program,
-            args,
-            elapsed.as_millis()
-        )
+    let mut args = command.args.join(" ");
+    if args.len() > 80 {
+        args = format!("{}…", args.chars().take(80).collect::<String>());
     }
+
+    let ms = elapsed.as_millis();
+    if !args.is_empty() {
+        args.push(' ');
+    }
+    format!("ajax-timing: {} {args}{ms}ms", command.program)
 }
 
 #[cfg(test)]
