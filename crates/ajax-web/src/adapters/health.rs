@@ -146,10 +146,19 @@ impl HealthStore {
         let queue = &self.stages[stage as usize];
         let budget_ms = stage.budget_ms();
         let window_start = now_unix_ms.saturating_sub(STAGE_WINDOW_MS);
-        let violating = queue.iter().rev().find(|sample| {
-            sample.at_unix_ms >= window_start && (!sample.ok || sample.ms > budget_ms)
-        });
-        let unhealthy = violating.is_some();
+        let in_window: Vec<&StageSample> = queue
+            .iter()
+            .filter(|sample| sample.at_unix_ms >= window_start)
+            .collect();
+        let mut window_times: Vec<u64> = in_window.iter().map(|sample| sample.ms).collect();
+        window_times.sort_unstable();
+        let failed = in_window.iter().any(|sample| !sample.ok);
+        let slow = !window_times.is_empty() && nearest_rank(&window_times, 95) > budget_ms;
+        let unhealthy = failed || slow;
+        let violating = in_window
+            .iter()
+            .rev()
+            .find(|sample| unhealthy && (!sample.ok || sample.ms > budget_ms));
         let reason = violating.map(|sample| {
             let name = sample.handle.as_deref().unwrap_or("a task");
             if sample.ok {
@@ -523,5 +532,25 @@ mod tests {
         assert_eq!(api_latency_group("GET", "/api/health/status", false), None);
         assert_eq!(api_latency_group("GET", "/app.css", false), None);
         assert_eq!(api_latency_group("GET", "/api/", false), None);
+    }
+
+    #[test]
+    fn single_slow_open_among_many_stays_healthy() {
+        let mut store = HealthStore::default();
+        for _ in 0..48 {
+            store.record_stage(Stage::Open, Some("fast"), 100, true, NOW);
+        }
+        for _ in 0..2 {
+            store.record_stage(Stage::Open, Some("slow"), 4_400, true, NOW);
+        }
+        let report = store.report(NOW);
+        assert_eq!(stage(&report, "open")["unhealthy"], false);
+        assert_eq!(report["healthy"], true);
+        store.record_stage(Stage::Open, Some("slow"), 4_400, true, NOW);
+        let report = store.report(NOW);
+        let open = stage(&report, "open");
+        assert_eq!(open["unhealthy"], true);
+        assert_eq!(open["reason"], "slow took 4.4s");
+        assert_eq!(report["healthy"], false);
     }
 }
