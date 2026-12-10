@@ -49,57 +49,36 @@ pub enum MonitorEvent {
 
 pub fn live_observation_from_event(event: &MonitorEvent) -> Option<LiveObservation> {
     match event {
-        MonitorEvent::Agent(AgentEvent::Started { .. })
-        | MonitorEvent::Agent(AgentEvent::Thinking) => Some(LiveObservation::new(
-            LiveStatusKind::AgentRunning,
-            "agent running",
-        )),
-        MonitorEvent::Agent(AgentEvent::Message { .. }) => Some(LiveObservation::new(
-            LiveStatusKind::AgentRunning,
-            "agent running",
-        )),
+        MonitorEvent::Agent(
+            AgentEvent::Started { .. } | AgentEvent::Thinking | AgentEvent::Message { .. },
+        ) => observation(LiveStatusKind::AgentRunning, "agent running"),
         MonitorEvent::Agent(AgentEvent::ToolCall { name }) => Some(tool_call_observation(name)),
-        MonitorEvent::Agent(AgentEvent::WaitingForApproval { .. }) => Some(LiveObservation::new(
-            LiveStatusKind::WaitingForApproval,
-            "waiting for approval",
-        )),
-        MonitorEvent::Agent(AgentEvent::WaitingForInput { .. }) => Some(LiveObservation::new(
-            LiveStatusKind::WaitingForInput,
-            "waiting for input",
-        )),
-        MonitorEvent::Agent(AgentEvent::Completed) => {
-            Some(LiveObservation::new(LiveStatusKind::Done, "done"))
+        MonitorEvent::Agent(AgentEvent::WaitingForApproval { .. }) => {
+            observation(LiveStatusKind::WaitingForApproval, "waiting for approval")
         }
-        MonitorEvent::Agent(AgentEvent::Failed { message }) => Some(LiveObservation::new(
+        MonitorEvent::Agent(AgentEvent::WaitingForInput { .. }) => {
+            observation(LiveStatusKind::WaitingForInput, "waiting for input")
+        }
+        MonitorEvent::Agent(AgentEvent::Completed) => observation(LiveStatusKind::Done, "done"),
+        MonitorEvent::Agent(AgentEvent::Failed { message }) => observation(
             LiveStatusKind::CommandFailed,
             format!("agent failed: {message}"),
-        )),
-        MonitorEvent::Process(ProcessEvent::Started { .. }) => Some(LiveObservation::new(
-            LiveStatusKind::CommandRunning,
-            "process running",
-        )),
-        MonitorEvent::Process(ProcessEvent::Stdout { .. }) => Some(LiveObservation::new(
-            LiveStatusKind::CommandRunning,
-            "process running",
-        )),
-        MonitorEvent::Process(ProcessEvent::Stderr { line }) => Some(LiveObservation::new(
-            LiveStatusKind::CommandRunning,
-            format!("stderr: {line}"),
-        )),
-        MonitorEvent::Process(ProcessEvent::Exited { code }) => {
-            if code == &Some(0) {
-                Some(LiveObservation::new(LiveStatusKind::Done, "done"))
-            } else {
-                Some(LiveObservation::new(
-                    LiveStatusKind::CommandFailed,
-                    "process failed",
-                ))
-            }
+        ),
+        MonitorEvent::Process(ProcessEvent::Started { .. } | ProcessEvent::Stdout { .. }) => {
+            observation(LiveStatusKind::CommandRunning, "process running")
         }
-        MonitorEvent::Process(ProcessEvent::Hung { .. }) => Some(LiveObservation::new(
-            LiveStatusKind::Blocked,
-            "process hung",
-        )),
+        MonitorEvent::Process(ProcessEvent::Stderr { line }) => {
+            observation(LiveStatusKind::CommandRunning, format!("stderr: {line}"))
+        }
+        MonitorEvent::Process(ProcessEvent::Exited { code }) if code == &Some(0) => {
+            observation(LiveStatusKind::Done, "done")
+        }
+        MonitorEvent::Process(ProcessEvent::Exited { .. }) => {
+            observation(LiveStatusKind::CommandFailed, "process failed")
+        }
+        MonitorEvent::Process(ProcessEvent::Hung { .. }) => {
+            observation(LiveStatusKind::Blocked, "process hung")
+        }
         MonitorEvent::Repo(RepoEvent::FileChanged { .. }) => None,
         MonitorEvent::Repo(RepoEvent::GitSnapshot { status, .. }) => status.conflicted.then(|| {
             LiveObservation::new(
@@ -110,10 +89,14 @@ pub fn live_observation_from_event(event: &MonitorEvent) -> Option<LiveObservati
     }
 }
 
+fn observation(kind: LiveStatusKind, summary: impl Into<String>) -> Option<LiveObservation> {
+    Some(LiveObservation::new(kind, summary))
+}
+
 pub fn apply_monitor_event_to_task(task: &mut crate::models::Task, event: &MonitorEvent) -> bool {
     let mut changed = false;
     if let MonitorEvent::Repo(RepoEvent::GitSnapshot { status, .. }) = event {
-        apply_git_snapshot_to_task(task, status.clone());
+        task.apply_git_status(status.clone());
         changed = true;
     }
 
@@ -136,25 +119,20 @@ pub fn apply_monitor_event_to_registry<R: Registry>(
         changed = true;
     }
 
-    if registry.get_task(task_id).is_none() {
-        return Err(RegistryError::TaskNotFound(task_id.clone()));
-    }
+    let previous_lifecycle = registry
+        .get_task(task_id)
+        .ok_or_else(|| RegistryError::TaskNotFound(task_id.clone()))?
+        .lifecycle_status;
     let Some(observation) = live_observation_from_event(event) else {
         return Ok(changed);
     };
 
-    let previous_lifecycle = registry
-        .get_task(task_id)
-        .map(|task| task.lifecycle_status)
+    let task = registry
+        .get_task_mut(task_id)
         .ok_or_else(|| RegistryError::TaskNotFound(task_id.clone()))?;
-    let current_lifecycle = {
-        let task = registry
-            .get_task_mut(task_id)
-            .ok_or_else(|| RegistryError::TaskNotFound(task_id.clone()))?;
-        crate::live::apply_trusted_observation(task, observation);
-        task.annotations = crate::attention::annotate(task);
-        task.lifecycle_status
-    };
+    crate::live::apply_trusted_observation(task, observation);
+    task.annotations = crate::attention::annotate(task);
+    let current_lifecycle = task.lifecycle_status;
     if current_lifecycle != previous_lifecycle {
         registry.record_event(
             task_id.clone(),
@@ -165,22 +143,13 @@ pub fn apply_monitor_event_to_registry<R: Registry>(
     Ok(true)
 }
 
-fn apply_git_snapshot_to_task(task: &mut crate::models::Task, status: GitStatus) {
-    task.apply_git_status(status);
-}
-
 fn tool_call_observation(name: &str) -> LiveObservation {
-    if invokes_test_runner(name) {
-        LiveObservation::new(
-            LiveStatusKind::TestsRunning,
-            format!("tests running: {name}"),
-        )
+    let (kind, action) = if invokes_test_runner(name) {
+        (LiveStatusKind::TestsRunning, "tests running")
     } else {
-        LiveObservation::new(
-            LiveStatusKind::CommandRunning,
-            format!("tool running: {name}"),
-        )
-    }
+        (LiveStatusKind::CommandRunning, "tool running")
+    };
+    LiveObservation::new(kind, format!("{action}: {name}"))
 }
 
 fn invokes_test_runner(invocation: &str) -> bool {
