@@ -153,10 +153,10 @@ repository writes and do not need delegation; host safety rules still apply.
   to assign the next task. A plan or announced intention is not delegation;
   actually dispatch the work.
 - **Separate independent work.** Delegate independent investigations and reviews
-  concurrently when router capacity allows. Follow the router's concurrency
-  limits; do not equate more delegation with more simultaneous model calls.
-  Serialize dependent work, overlapping writes, and GPU jobs. Give each writable
-  path one owner at a time.
+  concurrently through the Ajax Model Router; up to three subagents (delegates)
+  may run at once. Do not equate more delegation with more simultaneous model
+  calls. Serialize dependent work, overlapping writes, and GPU jobs. Give each
+  writable path one owner at a time.
 - **Make assignments concrete.** Specify scope, read/write permissions, expected
   deliverables, acceptance criteria, verification commands, and stop conditions.
   Require file references, actual command results, and unresolved questions.
