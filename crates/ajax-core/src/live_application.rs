@@ -80,11 +80,6 @@ pub fn acknowledge_attention(task: &mut Task, at: SystemTime) {
 }
 
 pub fn retract_stale_agent_running_at(task: &mut Task, _observed_at: SystemTime) {
-    if !task.has_side_flag(SideFlag::AgentRunning)
-        && task.agent_status != AgentRuntimeStatus::Running
-    {
-        return;
-    }
     task.remove_side_flag(SideFlag::AgentRunning);
     if task.agent_status == AgentRuntimeStatus::Running {
         task.agent_status = AgentRuntimeStatus::Unknown;
@@ -212,12 +207,9 @@ fn has_missing_substrate_flag(task: &Task) -> bool {
 }
 
 fn clear_recovered_live_flags(task: &mut Task, kind: LiveStatusKind) {
-    if kind != LiveStatusKind::MergeConflict
-        && !task
-            .git_status
-            .as_ref()
-            .is_some_and(|git_status| git_status.conflicted)
-    {
+    let keeps_conflict = kind == LiveStatusKind::MergeConflict
+        || task.git_status.as_ref().is_some_and(|git| git.conflicted);
+    if !keeps_conflict {
         task.remove_side_flag(SideFlag::Conflicted);
     }
 }

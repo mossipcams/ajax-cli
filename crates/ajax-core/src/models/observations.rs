@@ -73,6 +73,10 @@ impl LiveStatusKind {
             Self::ShellIdle | Self::Unknown => LiveStatusClass::Neutral,
         }
     }
+
+    pub fn is_missing_substrate(self) -> bool {
+        self.class() == LiveStatusClass::MissingSubstrate
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -147,9 +151,7 @@ pub fn sync_open_attempts(task: &mut super::Task, at: SystemTime) {
 
 fn close_open_attempts(task: &mut super::Task, status: AgentRuntimeStatus, at: SystemTime) {
     for attempt in &mut task.agent_attempts {
-        if attempt.is_open() {
-            attempt.close(status, at);
-        }
+        attempt.close(status, at);
     }
 }
 
@@ -157,12 +159,11 @@ fn reopen_last_launch_attempt_if_closed_before_start(task: &mut super::Task) {
     let Some(last) = task.agent_attempts.last_mut() else {
         return;
     };
-    if last.finished_at.is_some() && last.status == AgentRuntimeStatus::NotStarted {
-        last.finished_at = None;
-        last.status = AgentRuntimeStatus::Running;
-    } else if last.is_open() {
-        last.status = AgentRuntimeStatus::Running;
+    if !last.is_open() && last.status != AgentRuntimeStatus::NotStarted {
+        return;
     }
+    last.finished_at = None;
+    last.status = AgentRuntimeStatus::Running;
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -195,17 +196,6 @@ impl SideFlag {
                 | SideFlag::TmuxMissing
                 | SideFlag::WorktreeMissing
                 | SideFlag::BranchMissing
-        )
-    }
-}
-
-impl LiveStatusKind {
-    pub fn is_missing_substrate(self) -> bool {
-        matches!(
-            self,
-            LiveStatusKind::WorktreeMissing
-                | LiveStatusKind::TmuxMissing
-                | LiveStatusKind::TaskWindowMissing
         )
     }
 }

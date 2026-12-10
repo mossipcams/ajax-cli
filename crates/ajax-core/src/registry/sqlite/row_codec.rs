@@ -15,35 +15,37 @@ use crate::models::{
 use super::enums::*;
 
 pub(crate) fn task_from_row(row: &Row<'_>) -> Result<Task, RegistrySnapshotError> {
-    let task_id = TaskId::new(col::<String>(row, "task_id")?);
-    let repo = col::<String>(row, "repo")?;
-    let handle = col::<String>(row, "handle")?;
-    let title = col::<String>(row, "title")?;
-    let branch = col::<String>(row, "branch")?;
-    let base_branch = col::<String>(row, "base_branch")?;
-    let worktree_path = col::<String>(row, "worktree_path")?;
-    let tmux_session = col::<String>(row, "tmux_session")?;
-    let task_window = col::<String>(row, "task_window")?;
-    let selected_agent = parse_agent_client(&col::<String>(row, "selected_agent")?)?;
+    let mut task = Task::new(
+        TaskId::new(col::<String>(row, "task_id")?),
+        col::<String>(row, "repo")?,
+        col::<String>(row, "handle")?,
+        col::<String>(row, "title")?,
+        col::<String>(row, "branch")?,
+        col::<String>(row, "base_branch")?,
+        col::<String>(row, "worktree_path")?,
+        col::<String>(row, "tmux_session")?,
+        col::<String>(row, "task_window")?,
+        parse_agent_client(&col::<String>(row, "selected_agent")?)?,
+    );
     let persisted_lifecycle_status =
         parse_lifecycle_status(&col::<String>(row, "lifecycle_status")?)?;
     let mut agent_status = parse_agent_runtime_status(&col::<String>(row, "agent_status")?)?;
-    let created_at = timestamp_from_row(row, "created_at")?;
-    let last_activity_at = timestamp_from_row(row, "last_activity_at")?;
-    let mut live_status = live_status_from_row(row)?;
-    let mut live_status_observed_at =
+    task.created_at = timestamp_from_row(row, "created_at")?;
+    task.last_activity_at = timestamp_from_row(row, "last_activity_at")?;
+    task.live_status = live_status_from_row(row)?;
+    task.live_status_observed_at =
         optional_timestamp_from_row(row, "live_status_observed_at", "live status observation")?;
-    let git_status = git_status_from_row(row)?;
-    let tmux_status = tmux_status_from_row(row)?;
-    let task_window_status = task_window_status_from_row(row)?;
-    let mut runtime_projection = runtime_projection_from_row(row)?;
+    task.git_status = git_status_from_row(row)?;
+    task.tmux_status = tmux_status_from_row(row)?;
+    task.task_window_status = task_window_status_from_row(row)?;
+    task.runtime_projection = runtime_projection_from_row(row)?;
 
     let lifecycle_status = if persisted_lifecycle_status == LifecycleStatus::Waiting {
         if !matches!(
-            live_status.as_ref().map(|status| status.kind),
+            task.live_status.as_ref().map(|status| status.kind),
             Some(LiveStatusKind::WaitingForApproval | LiveStatusKind::WaitingForInput)
         ) {
-            live_status = Some(LiveObservation::new(
+            task.live_status = Some(LiveObservation::new(
                 LiveStatusKind::WaitingForInput,
                 "waiting for input",
             ));
@@ -55,44 +57,23 @@ pub(crate) fn task_from_row(row: &Row<'_>) -> Result<Task, RegistrySnapshotError
 
     let legacy_agent_unknown = agent_status == AgentRuntimeStatus::Unknown;
     let legacy_live_unknown = matches!(
-        live_status.as_ref().map(|status| status.kind),
+        task.live_status.as_ref().map(|status| status.kind),
         Some(LiveStatusKind::Unknown)
     );
     if legacy_agent_unknown {
         agent_status = AgentRuntimeStatus::NotStarted;
     }
     if legacy_live_unknown {
-        live_status = None;
-        live_status_observed_at = None;
+        task.live_status = None;
+        task.live_status_observed_at = None;
     }
-    if (legacy_agent_unknown || legacy_live_unknown)
-        && runtime_projection.observation_error.is_none()
-    {
-        runtime_projection.observation_error = Some("agent status not observed".to_string());
+    let legacy_observation = legacy_agent_unknown || legacy_live_unknown;
+    if legacy_observation && task.runtime_projection.observation_error.is_none() {
+        task.runtime_projection.observation_error = Some("agent status not observed".to_string());
     }
 
-    let mut task = Task::new(
-        task_id,
-        repo,
-        handle,
-        title,
-        branch,
-        base_branch,
-        worktree_path,
-        tmux_session,
-        task_window,
-        selected_agent,
-    );
     hydrate_lifecycle_status(&mut task, lifecycle_status);
     task.agent_status = agent_status;
-    task.created_at = created_at;
-    task.last_activity_at = last_activity_at;
-    task.live_status = live_status;
-    task.live_status_observed_at = live_status_observed_at;
-    task.git_status = git_status;
-    task.tmux_status = tmux_status;
-    task.task_window_status = task_window_status;
-    task.runtime_projection = runtime_projection;
     task.attention_acknowledged_at =
         optional_timestamp_from_row(row, "attention_acknowledged_at", "attention acknowledgment")?;
 
@@ -105,22 +86,18 @@ fn runtime_projection_from_row(row: &Row<'_>) -> Result<RuntimeProjection, Regis
     let source =
         parse_runtime_observation_source(&col::<String>(row, "runtime_observation_source")?)?;
 
-    let observation_error = col::<Option<String>>(row, "runtime_observation_error")?;
-
-    Ok(match observation_error {
-        Some(error) => {
-            RuntimeProjection::with_observation_error(health, observed_at, source, error)
-        }
-        None => RuntimeProjection::new(health, observed_at, source),
-    })
+    let mut projection = RuntimeProjection::new(health, observed_at, source);
+    if let Some(error) = col::<Option<String>>(row, "runtime_observation_error")? {
+        projection.observation_error = Some(error);
+    }
+    Ok(projection)
 }
 
 fn live_status_from_row(row: &Row<'_>) -> Result<Option<LiveObservation>, RegistrySnapshotError> {
     let Some(kind) = col::<Option<String>>(row, "live_status_kind")? else {
         return Ok(None);
     };
-    let summary = col::<Option<String>>(row, "live_status_summary")?
-        .ok_or_else(|| RegistrySnapshotError::Decode("live status summary missing".to_string()))?;
+    let summary = req::<String>(row, "live_status_summary", "live status summary")?;
 
     Ok(Some(LiveObservation::new(
         parse_live_status_kind(&kind)?,

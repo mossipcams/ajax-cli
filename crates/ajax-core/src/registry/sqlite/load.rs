@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use rusqlite::Connection;
+use rusqlite::{types::FromSql, Connection, Params, Row};
 
 use super::super::{RegistryEvent, RegistrySnapshotError};
 use crate::ghost_task::is_registry_ghost_task;
@@ -9,24 +9,67 @@ use crate::models::{AgentAttempt, StepReceipt, Task, TaskId};
 use super::enums::*;
 use super::row_codec::*;
 
+type Snapshot<T> = Result<T, RegistrySnapshotError>;
+
 pub(crate) fn load_tasks(connection: &Connection) -> Result<Vec<Task>, RegistrySnapshotError> {
     load_matching_tasks(connection, None)
 }
 
-pub(crate) fn load_task(
-    connection: &Connection,
-    task_id: &str,
-) -> Result<Option<Task>, RegistrySnapshotError> {
+pub(crate) fn load_task(connection: &Connection, task_id: &str) -> Snapshot<Option<Task>> {
     Ok(load_matching_tasks(connection, Some(task_id))?.pop())
 }
 
-fn load_matching_tasks(
+fn text(row: &Row<'_>, index: usize) -> Snapshot<String> {
+    number(row, index)
+}
+
+fn number<T: FromSql>(row: &Row<'_>, index: usize) -> Snapshot<T> {
+    row.get(index).map_err(database_error)
+}
+
+fn query_rows<T, P: Params>(
     connection: &Connection,
-    task_id: Option<&str>,
-) -> Result<Vec<Task>, RegistrySnapshotError> {
-    let mut statement = connection
-        .prepare(
-            "SELECT t.task_id, t.repo, t.handle, t.title, t.branch, t.base_branch, \
+    sql: &str,
+    params: P,
+    mut decode: impl FnMut(&Row<'_>) -> Snapshot<T>,
+) -> Snapshot<Vec<T>> {
+    let mut statement = connection.prepare(sql).map_err(database_error)?;
+    let mut rows = statement.query(params).map_err(database_error)?;
+    let mut items = Vec::new();
+    while let Some(row) = rows.next().map_err(database_error)? {
+        items.push(decode(row)?);
+    }
+    Ok(items)
+}
+
+fn task_indexes_by_id(tasks: &[Task]) -> BTreeMap<TaskId, usize> {
+    tasks
+        .iter()
+        .enumerate()
+        .map(|(index, task)| (task.id.clone(), index))
+        .collect()
+}
+
+fn apply_task_rows<T>(
+    connection: &Connection,
+    tasks: &mut [Task],
+    sql: &str,
+    decode: impl FnMut(&Row<'_>) -> Snapshot<(TaskId, T)>,
+    mut apply: impl FnMut(&mut Task, T) -> Snapshot<()>,
+) -> Snapshot<()> {
+    let task_indexes = task_indexes_by_id(tasks);
+    for (task_id, value) in query_rows(connection, sql, [], decode)? {
+        if let Some(index) = task_indexes.get(&task_id).copied() {
+            apply(&mut tasks[index], value)?;
+        }
+    }
+    Ok(())
+}
+
+fn load_matching_tasks(connection: &Connection, task_id: Option<&str>) -> Snapshot<Vec<Task>> {
+    let mut tasks = query_rows(
+        connection,
+        "SELECT t.task_id, t.repo, t.handle, t.title, t.branch, t.base_branch, \
              t.worktree_path, t.tmux_session, t.task_window, t.selected_agent, \
              w.lifecycle_status, w.agent_status, w.created_at_unix_seconds, \
              w.created_at_subsec_nanos, w.last_activity_at_unix_seconds, \
@@ -50,94 +93,40 @@ fn load_matching_tasks(
              LEFT JOIN registry_task_window_evidence wt ON wt.task_id = t.task_id \
              WHERE (?1 IS NULL OR t.task_id = ?1) \
              ORDER BY t.task_id",
-        )
-        .map_err(database_error)?;
-    let mut rows = statement.query([task_id]).map_err(database_error)?;
-    let mut tasks = Vec::new();
-
-    while let Some(row) = rows.next().map_err(database_error)? {
-        tasks.push(task_from_row(row)?);
-    }
-
+        [task_id],
+        task_from_row,
+    )?;
     load_task_side_flags_by_task(connection, &mut tasks)?;
     tasks.retain(|task| !is_registry_ghost_task(task));
     load_task_metadata_by_task(connection, &mut tasks)?;
     load_agent_attempts_by_task(connection, &mut tasks)?;
-
     Ok(tasks)
 }
 
-fn task_indexes_by_id(tasks: &[Task]) -> BTreeMap<TaskId, usize> {
-    tasks
-        .iter()
-        .enumerate()
-        .map(|(index, task)| (task.id.clone(), index))
-        .collect()
+fn load_task_side_flags_by_task(connection: &Connection, tasks: &mut [Task]) -> Snapshot<()> {
+    apply_task_rows(
+        connection,
+        tasks,
+        "SELECT task_id, flag FROM registry_task_side_flags ORDER BY task_id, flag",
+        |row| Ok((TaskId::new(text(row, 0)?), text(row, 1)?)),
+        |task, flag| parse_side_flag(&flag).map(|parsed| task.add_side_flag(parsed)),
+    )
 }
 
-fn load_task_side_flags_by_task(
-    connection: &Connection,
-    tasks: &mut [Task],
-) -> Result<(), RegistrySnapshotError> {
-    let task_indexes = task_indexes_by_id(tasks);
-    let mut statement = connection
-        .prepare("SELECT task_id, flag FROM registry_task_side_flags ORDER BY task_id, flag")
-        .map_err(database_error)?;
-    let flags = statement
-        .query_map([], |row| {
-            Ok((
-                TaskId::new(row.get::<_, String>(0)?),
-                row.get::<_, String>(1)?,
-            ))
-        })
-        .map_err(database_error)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(database_error)?;
-
-    for (task_id, flag) in flags {
-        let Some(index) = task_indexes.get(&task_id).copied() else {
-            continue;
-        };
-        tasks[index].add_side_flag(parse_side_flag(&flag)?);
-    }
-
-    Ok(())
+fn load_task_metadata_by_task(connection: &Connection, tasks: &mut [Task]) -> Snapshot<()> {
+    apply_task_rows(
+        connection,
+        tasks,
+        "SELECT task_id, key, value FROM registry_task_metadata ORDER BY task_id, key",
+        |row| Ok((TaskId::new(text(row, 0)?), (text(row, 1)?, text(row, 2)?))),
+        |task, (key, value)| {
+            task.metadata.insert(key, value);
+            Ok(())
+        },
+    )
 }
 
-fn load_task_metadata_by_task(
-    connection: &Connection,
-    tasks: &mut [Task],
-) -> Result<(), RegistrySnapshotError> {
-    let task_indexes = task_indexes_by_id(tasks);
-    let mut statement = connection
-        .prepare("SELECT task_id, key, value FROM registry_task_metadata ORDER BY task_id, key")
-        .map_err(database_error)?;
-    let entries = statement
-        .query_map([], |row| {
-            Ok((
-                TaskId::new(row.get::<_, String>(0)?),
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })
-        .map_err(database_error)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(database_error)?;
-
-    for (task_id, key, value) in entries {
-        let Some(index) = task_indexes.get(&task_id).copied() else {
-            continue;
-        };
-        tasks[index].metadata.insert(key, value);
-    }
-
-    Ok(())
-}
-
-fn load_agent_attempts_by_task(
-    connection: &Connection,
-    tasks: &mut [Task],
-) -> Result<(), RegistrySnapshotError> {
+fn load_agent_attempts_by_task(connection: &Connection, tasks: &mut [Task]) -> Snapshot<()> {
     let task_indexes = task_indexes_by_id(tasks);
     let mut statement = connection
         .prepare(
@@ -149,19 +138,14 @@ fn load_agent_attempts_by_task(
     let mut rows = statement.query([]).map_err(database_error)?;
 
     while let Some(row) = rows.next().map_err(database_error)? {
-        let task_id = TaskId::new(row.get::<_, String>(0).map_err(database_error)?);
+        let task_id = TaskId::new(text(row, 0)?);
         let Some(index) = task_indexes.get(&task_id).copied() else {
             continue;
         };
-        let agent = parse_agent_client(&row.get::<_, String>(1).map_err(database_error)?)?;
-        let launch_target = row.get::<_, String>(2).map_err(database_error)?;
-        let started_at = unix_parts_to_system_time(
-            row.get::<_, i64>(3).map_err(database_error)?,
-            row.get::<_, u32>(5).map_err(database_error)?,
-        )?;
-        let finished_seconds = row.get::<_, Option<i64>>(4).map_err(database_error)?;
-        let finished_nanos = row.get::<_, Option<u32>>(6).map_err(database_error)?;
-        let finished_at = match (finished_seconds, finished_nanos) {
+        let agent = parse_agent_client(&text(row, 1)?)?;
+        let launch_target = text(row, 2)?;
+        let started_at = unix_parts_to_system_time(number(row, 3)?, number(row, 5)?)?;
+        let finished_at = match (number(row, 4)?, number(row, 6)?) {
             (Some(seconds), Some(nanos)) => Some(unix_parts_to_system_time(seconds, nanos)?),
             (None, None) => None,
             _ => {
@@ -170,7 +154,7 @@ fn load_agent_attempts_by_task(
                 ))
             }
         };
-        let status = parse_agent_runtime_status(&row.get::<_, String>(7).map_err(database_error)?)?;
+        let status = parse_agent_runtime_status(&text(row, 7)?)?;
         tasks[index].agent_attempts.push(AgentAttempt {
             agent,
             launch_target,
@@ -183,63 +167,42 @@ fn load_agent_attempts_by_task(
     Ok(())
 }
 
-pub(crate) fn load_events(
-    connection: &Connection,
-) -> Result<Vec<RegistryEvent>, RegistrySnapshotError> {
-    let mut statement = connection
-        .prepare(
-            "SELECT task_id, kind, message, occurred_at_unix_seconds, occurred_at_subsec_nanos \
+pub(crate) fn load_events(connection: &Connection) -> Snapshot<Vec<RegistryEvent>> {
+    query_rows(
+        connection,
+        "SELECT task_id, kind, message, occurred_at_unix_seconds, occurred_at_subsec_nanos \
              FROM registry_events ORDER BY sequence",
-        )
-        .map_err(database_error)?;
-    let mut rows = statement.query([]).map_err(database_error)?;
-    let mut events = Vec::new();
-
-    while let Some(row) = rows.next().map_err(database_error)? {
-        events.push(RegistryEvent {
-            task_id: TaskId::new(row.get::<_, String>(0).map_err(database_error)?),
-            kind: parse_registry_event_kind(&row.get::<_, String>(1).map_err(database_error)?)?,
-            message: row.get::<_, String>(2).map_err(database_error)?,
-            occurred_at: unix_parts_to_system_time(
-                row.get::<_, i64>(3).map_err(database_error)?,
-                row.get::<_, u32>(4).map_err(database_error)?,
-            )?,
-        });
-    }
-
-    Ok(events)
+        [],
+        |row| {
+            Ok(RegistryEvent {
+                task_id: TaskId::new(text(row, 0)?),
+                kind: parse_registry_event_kind(&text(row, 1)?)?,
+                message: text(row, 2)?,
+                occurred_at: unix_parts_to_system_time(number(row, 3)?, number(row, 4)?)?,
+            })
+        },
+    )
 }
 
-pub(crate) fn load_step_receipts(
-    connection: &Connection,
-) -> Result<Vec<StepReceipt>, RegistrySnapshotError> {
-    let mut statement = connection
-        .prepare(
-            "SELECT task_id, operation, step_key, target, status, receipt_json, \
+pub(crate) fn load_step_receipts(connection: &Connection) -> Snapshot<Vec<StepReceipt>> {
+    query_rows(
+        connection,
+        "SELECT task_id, operation, step_key, target, status, receipt_json, \
              created_at_unix_seconds, created_at_subsec_nanos \
              FROM step_receipts ORDER BY task_id, operation, step_key, target",
-        )
-        .map_err(database_error)?;
-    let mut rows = statement.query([]).map_err(database_error)?;
-    let mut receipts = Vec::new();
-
-    while let Some(row) = rows.next().map_err(database_error)? {
-        let operation =
-            parse_task_operation_kind(&row.get::<_, String>(1).map_err(database_error)?)?;
-        let status = parse_step_receipt_status(&row.get::<_, String>(4).map_err(database_error)?)?;
-        receipts.push(StepReceipt {
-            task_id: TaskId::new(row.get::<_, String>(0).map_err(database_error)?),
-            operation,
-            step_key: row.get::<_, String>(2).map_err(database_error)?,
-            target: row.get::<_, String>(3).map_err(database_error)?,
-            status,
-            receipt_json: row.get::<_, String>(5).map_err(database_error)?,
-            created_at: unix_parts_to_system_time(
-                row.get::<_, i64>(6).map_err(database_error)?,
-                row.get::<_, u32>(7).map_err(database_error)?,
-            )?,
-        });
-    }
-
-    Ok(receipts)
+        [],
+        |row| {
+            let operation = parse_task_operation_kind(&text(row, 1)?)?;
+            let status = parse_step_receipt_status(&text(row, 4)?)?;
+            Ok(StepReceipt {
+                task_id: TaskId::new(text(row, 0)?),
+                operation,
+                step_key: text(row, 2)?,
+                target: text(row, 3)?,
+                status,
+                receipt_json: text(row, 5)?,
+                created_at: unix_parts_to_system_time(number(row, 6)?, number(row, 7)?)?,
+            })
+        },
+    )
 }
