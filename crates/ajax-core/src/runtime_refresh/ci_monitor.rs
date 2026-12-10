@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 const ACTIVE_CHECK_INTERVAL_SECS: u64 = 10;
 const DISCOVERY_INTERVAL_SECS: u64 = 300;
-pub(crate) const FOLLOW_UP_AFTER_SECS: u64 = 900;
-pub(crate) const MAX_AUTO_PROMPTS: u32 = 4;
+const FOLLOW_UP_AFTER_SECS: u64 = 900;
+const MAX_AUTO_PROMPTS: u32 = 4;
 const FOLLOW_UP_MARKER: &str = ":follow-up-";
 type RepoStatuses = std::collections::BTreeMap<String, Vec<OpenPrStatus>>;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -486,7 +486,7 @@ pub fn pending_notification(task: &Task) -> Option<AgentNotification> {
     pending_notification_at(task, now)
 }
 
-pub(crate) fn pending_notification_at(task: &Task, now: u64) -> Option<AgentNotification> {
+fn pending_notification_at(task: &Task, now: u64) -> Option<AgentNotification> {
     let state = load_state(task);
     if state.prompt_streak >= MAX_AUTO_PROMPTS {
         return None;
