@@ -22,36 +22,30 @@ impl GitAdapter {
         }
     }
 
+    fn repo_command(&self, repo_path: &str, args: &[&str]) -> CommandSpec {
+        let mut command = CommandSpec::new(&self.program, ["-C", repo_path]);
+        command.args.extend(args.iter().map(|arg| arg.to_string()));
+        command
+    }
+
     pub fn status(&self, worktree_path: &str) -> CommandSpec {
-        CommandSpec::new(
-            &self.program,
-            ["-C", worktree_path, "status", "--porcelain=v1", "--branch"],
-        )
+        self.repo_command(worktree_path, &["status", "--porcelain=v1", "--branch"])
     }
 
     pub fn list_worktrees(&self, repo_path: &str) -> CommandSpec {
-        CommandSpec::new(
-            &self.program,
-            ["-C", repo_path, "worktree", "list", "--porcelain"],
-        )
+        self.repo_command(repo_path, &["worktree", "list", "--porcelain"])
     }
 
     pub fn list_branches(&self, repo_path: &str) -> CommandSpec {
-        CommandSpec::new(
-            &self.program,
-            ["-C", repo_path, "branch", "--format=%(refname:short)"],
-        )
+        self.repo_command(repo_path, &["branch", "--format=%(refname:short)"])
     }
 
     pub fn list_remote_branches(&self, repo_path: &str) -> CommandSpec {
-        CommandSpec::new(
-            &self.program,
-            ["-C", repo_path, "branch", "-r", "--format=%(refname:short)"],
-        )
+        self.repo_command(repo_path, &["branch", "-r", "--format=%(refname:short)"])
     }
 
     pub fn fetch_origin_branch(&self, repo_path: &str, branch: &str) -> CommandSpec {
-        CommandSpec::new(&self.program, ["-C", repo_path, "fetch", "origin", branch])
+        self.repo_command(repo_path, &["fetch", "origin", branch])
             .with_timeout(GIT_FETCH_TIMEOUT)
     }
 
@@ -62,18 +56,9 @@ impl GitAdapter {
         branch: &str,
         start_point: &str,
     ) -> CommandSpec {
-        CommandSpec::new(
-            &self.program,
-            [
-                "-C",
-                repo_path,
-                "worktree",
-                "add",
-                "-b",
-                branch,
-                worktree_path,
-                start_point,
-            ],
+        self.repo_command(
+            repo_path,
+            &["worktree", "add", "-b", branch, worktree_path, start_point],
         )
     }
 
@@ -83,31 +68,15 @@ impl GitAdapter {
         worktree_path: &str,
         branch: &str,
     ) -> CommandSpec {
-        CommandSpec::new(
-            &self.program,
-            ["-C", repo_path, "worktree", "add", worktree_path, branch],
-        )
+        self.repo_command(repo_path, &["worktree", "add", worktree_path, branch])
     }
 
     pub fn remove_worktree(&self, repo_path: &str, worktree_path: &str) -> CommandSpec {
-        CommandSpec::new(
-            &self.program,
-            ["-C", repo_path, "worktree", "remove", worktree_path],
-        )
+        self.repo_command(repo_path, &["worktree", "remove", worktree_path])
     }
 
     pub fn force_remove_worktree(&self, repo_path: &str, worktree_path: &str) -> CommandSpec {
-        CommandSpec::new(
-            &self.program,
-            [
-                "-C",
-                repo_path,
-                "worktree",
-                "remove",
-                "--force",
-                worktree_path,
-            ],
-        )
+        self.repo_command(repo_path, &["worktree", "remove", "--force", worktree_path])
     }
 
     pub fn delete_branch_substrate(
@@ -143,14 +112,11 @@ impl GitAdapter {
     }
 
     pub fn switch_branch(&self, repo_path: &str, branch: &str) -> CommandSpec {
-        CommandSpec::new(&self.program, ["-C", repo_path, "switch", branch])
+        self.repo_command(repo_path, &["switch", branch])
     }
 
     pub fn merge_branch(&self, repo_path: &str, branch: &str) -> CommandSpec {
-        CommandSpec::new(
-            &self.program,
-            ["-C", repo_path, "merge", "--ff-only", branch],
-        )
+        self.repo_command(repo_path, &["merge", "--ff-only", branch])
     }
 
     pub fn parse_status(porcelain_branch_output: &str, merged: bool) -> GitStatus {
@@ -174,16 +140,10 @@ impl GitAdapter {
                 status.branch_exists =
                     !branch_line.starts_with("No commits yet") && status.current_branch.is_some();
                 apply_branch_divergence(&mut status, branch_line);
-                continue;
-            }
-
-            if line.starts_with("??") {
+            } else if line.starts_with("??") {
                 status.dirty = true;
                 status.untracked_files += 1;
-                continue;
-            }
-
-            if line.len() >= 2 {
+            } else if line.len() >= 2 {
                 status.dirty = true;
                 let code = &line[..2];
                 if matches!(code, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU") {
@@ -224,20 +184,18 @@ impl GitAdapter {
 }
 
 fn parse_worktree_entry(entry: &str) -> Option<GitWorktree> {
-    let mut path = None;
-    let mut branch = None;
-
-    for line in entry.lines() {
-        if let Some(value) = line.strip_prefix("worktree ") {
-            path = Some(value.to_string());
-            continue;
-        }
-        if let Some(value) = line.strip_prefix("branch refs/heads/") {
-            branch = Some(value.to_string());
-        }
-    }
-
-    path.map(|path| GitWorktree { path, branch })
+    let path = entry
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .next_back()?;
+    let branch = entry
+        .lines()
+        .filter_map(|line| line.strip_prefix("branch refs/heads/"))
+        .next_back();
+    Some(GitWorktree {
+        path: path.to_string(),
+        branch: branch.map(str::to_string),
+    })
 }
 
 fn parse_current_branch(branch_line: &str) -> Option<String> {
@@ -263,15 +221,11 @@ fn apply_branch_divergence(status: &mut GitStatus, branch_line: &str) {
     let divergence = &branch_line[open_bracket + 1..open_bracket + close_bracket];
 
     for part in divergence.split(',').map(str::trim) {
-        if let Some(ahead) = part.strip_prefix("ahead ") {
-            if let Ok(value) = ahead.parse::<u32>() {
-                status.ahead = value;
-            }
+        if let Some(ahead) = part.strip_prefix("ahead ").and_then(|v| v.parse().ok()) {
+            status.ahead = ahead;
         }
-        if let Some(behind) = part.strip_prefix("behind ") {
-            if let Ok(value) = behind.parse::<u32>() {
-                status.behind = value;
-            }
+        if let Some(behind) = part.strip_prefix("behind ").and_then(|v| v.parse().ok()) {
+            status.behind = behind;
         }
     }
 }
