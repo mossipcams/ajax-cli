@@ -68,9 +68,13 @@ use projection::{
     InspectResponse, NextResponse, RepoSummary, ReposResponse, TasksResponse,
 };
 use std::collections::BTreeSet;
+
+fn visible_tasks<'a>(tasks: &'a [&'a Task]) -> impl Iterator<Item = &'a Task> + 'a {
+    tasks.iter().copied().filter(|task| is_visible_task(task))
+}
+
 pub fn list_repos<R: Registry>(context: &CommandContext<R>) -> ReposResponse {
-    let all_tasks = context.registry.list_tasks();
-    list_repos_from_tasks(&context.config, all_tasks.as_slice())
+    list_repos_from_tasks(&context.config, context.registry.list_tasks().as_slice())
 }
 
 fn list_repos_from_tasks(config: &Config, all_tasks: &[&Task]) -> ReposResponse {
@@ -78,10 +82,8 @@ fn list_repos_from_tasks(config: &Config, all_tasks: &[&Task]) -> ReposResponse 
         .repos
         .iter()
         .map(|repo| {
-            let repo_tasks: Vec<&Task> = all_tasks
-                .iter()
-                .copied()
-                .filter(|task| task.repo == repo.name && is_visible_task(task))
+            let repo_tasks: Vec<&Task> = visible_tasks(all_tasks)
+                .filter(|task| task.repo == repo.name)
                 .collect();
 
             RepoSummary {
@@ -99,15 +101,11 @@ fn list_repos_from_tasks(config: &Config, all_tasks: &[&Task]) -> ReposResponse 
 }
 
 pub fn list_tasks<R: Registry>(context: &CommandContext<R>, repo: Option<&str>) -> TasksResponse {
-    let all_tasks = context.registry.list_tasks();
-    list_tasks_from_tasks(all_tasks.as_slice(), repo)
+    list_tasks_from_tasks(context.registry.list_tasks().as_slice(), repo)
 }
 
 fn list_tasks_from_tasks(tasks: &[&Task], repo: Option<&str>) -> TasksResponse {
-    let tasks = tasks
-        .iter()
-        .copied()
-        .filter(|task| is_visible_task(task))
+    let tasks = visible_tasks(tasks)
         .filter(|task| repo.is_none_or(|repo_name| task.repo == repo_name))
         .map(task_summary)
         .collect();
@@ -116,15 +114,11 @@ fn list_tasks_from_tasks(tasks: &[&Task], repo: Option<&str>) -> TasksResponse {
 }
 
 pub fn review_queue<R: Registry>(context: &CommandContext<R>) -> TasksResponse {
-    let all_tasks = context.registry.list_tasks();
-    review_queue_from_tasks(all_tasks.as_slice())
+    review_queue_from_tasks(context.registry.list_tasks().as_slice())
 }
 
 fn review_queue_from_tasks(tasks: &[&Task]) -> TasksResponse {
-    let tasks = tasks
-        .iter()
-        .copied()
-        .filter(|task| is_visible_task(task))
+    let tasks = visible_tasks(tasks)
         .filter(|task| {
             matches!(
                 task.lifecycle_status,
@@ -141,14 +135,7 @@ pub fn inspect_task<R: Registry>(
     context: &CommandContext<R>,
     qualified_handle: &str,
 ) -> Result<InspectResponse, CommandError> {
-    let Some(task) = context
-        .registry
-        .list_tasks()
-        .into_iter()
-        .find(|task| task.qualified_handle() == qualified_handle)
-    else {
-        return Err(CommandError::TaskNotFound(qualified_handle.to_string()));
-    };
+    let task = find_task(context, qualified_handle)?;
 
     Ok(InspectResponse {
         task: task_summary(task),
@@ -163,29 +150,17 @@ pub fn inspect_task<R: Registry>(
 }
 
 pub fn inbox<R: Registry>(context: &CommandContext<R>) -> InboxResponse {
-    let tasks = context
-        .registry
-        .list_tasks()
-        .into_iter()
-        .filter(|task| is_visible_task(task))
-        .collect::<Vec<_>>();
-    inbox_from_tasks(tasks.as_slice())
+    inbox_from_tasks(context.registry.list_tasks().as_slice())
 }
 
 fn inbox_from_tasks(tasks: &[&Task]) -> InboxResponse {
-    let cards = tasks
-        .iter()
-        .copied()
-        .filter(|task| is_visible_task(task))
-        .map(task_card)
-        .collect::<Vec<_>>();
+    let cards: Vec<_> = visible_tasks(tasks).map(task_card).collect();
     inbox_from_cards(&cards)
 }
 
 pub fn next<R: Registry>(context: &CommandContext<R>) -> NextResponse {
-    NextResponse {
-        item: inbox(context).items.into_iter().next(),
-    }
+    let item = inbox(context).items.into_iter().next();
+    NextResponse { item }
 }
 
 pub fn status<R: Registry>(context: &CommandContext<R>) -> TasksResponse {
@@ -199,9 +174,8 @@ pub fn cockpit<R: Registry>(context: &CommandContext<R>) -> CockpitResponse {
     let review = review_queue_from_tasks(all_tasks.as_slice());
     let inbox = inbox_from_tasks(all_tasks.as_slice());
     let summary = cockpit_summary(&repos, &tasks, &review);
-    let next = NextResponse {
-        item: inbox.items.first().cloned(),
-    };
+    let item = inbox.items.first().cloned();
+    let next = NextResponse { item };
 
     CockpitResponse {
         summary,
@@ -216,9 +190,7 @@ pub fn cockpit<R: Registry>(context: &CommandContext<R>) -> CockpitResponse {
 pub fn cockpit_view<R: Registry>(context: &CommandContext<R>) -> CockpitView {
     let all_tasks = context.registry.list_tasks();
     let repos = list_repos_from_tasks(&context.config, all_tasks.as_slice());
-    let cockpit_tasks = all_tasks
-        .iter()
-        .copied()
+    let cockpit_tasks = visible_tasks(all_tasks.as_slice())
         .filter(|task| is_cockpit_menu_task(task))
         .collect::<Vec<_>>();
     let tasks_list = list_tasks_from_tasks(cockpit_tasks.as_slice(), None);
@@ -240,27 +212,15 @@ pub fn refresh_git_evidence<R: Registry>(
     merged: bool,
 ) -> Result<(), CommandError> {
     let task = find_task(context, qualified_handle)?.clone();
-    let git = GitAdapter::new("git");
-    let output = runner
-        .run(&git.status(&task.worktree_path.display().to_string()))
-        .map_err(CommandError::CommandRun)?;
-    if output.status_code != 0 {
-        return Err(CommandError::CommandRun(CommandRunError::NonZeroExit {
-            program: "git".to_string(),
-            status_code: output.status_code,
-            stderr: output.stderr,
-            cwd: None,
-        }));
-    }
+    let status = GitAdapter::new("git").status(&task.worktree_path.display().to_string());
+    let stdout = run_successful_command(runner, &status)?;
 
-    let Some(git_status) = interpret_git_status(&output.stdout, task.git_status.as_ref(), merged)
-    else {
-        return Ok(());
-    };
-    context
-        .registry
-        .update_git_status(&task.id, git_status)
-        .map_err(CommandError::Registry)?;
+    if let Some(git_status) = interpret_git_status(&stdout, task.git_status.as_ref(), merged) {
+        context
+            .registry
+            .update_git_status(&task.id, git_status)
+            .map_err(CommandError::Registry)?;
+    }
 
     Ok(())
 }
@@ -285,11 +245,7 @@ fn refresh_git_substrate_by_repo<R: Registry>(
     runner: &mut impl CommandRunner,
     mut unobserved: Option<&mut Vec<(String, CommandError)>>,
 ) -> Result<bool, CommandError> {
-    let tasks = context
-        .registry
-        .list_tasks()
-        .into_iter()
-        .filter(|task| task.lifecycle_status != LifecycleStatus::Removed)
+    let tasks = visible_tasks(context.registry.list_tasks().as_slice())
         .filter(|task| {
             task.git_status.is_some()
                 || task.has_side_flag(crate::models::SideFlag::WorktreeMissing)
@@ -297,19 +253,12 @@ fn refresh_git_substrate_by_repo<R: Registry>(
         })
         .cloned()
         .collect::<Vec<_>>();
-    if tasks.is_empty() {
-        return Ok(false);
-    }
 
     let git = GitAdapter::new("git");
     let mut updates = Vec::new();
 
     for repo in &context.config.repos {
-        let repo_tasks = tasks
-            .iter()
-            .filter(|task| task.repo == repo.name)
-            .collect::<Vec<_>>();
-        if repo_tasks.is_empty() {
+        if !tasks.iter().any(|task| task.repo == repo.name) {
             continue;
         }
 
@@ -336,18 +285,15 @@ fn refresh_git_substrate_by_repo<R: Registry>(
             .into_iter()
             .collect::<BTreeSet<_>>();
 
-        for task in repo_tasks {
+        for task in tasks.iter().filter(|task| task.repo == repo.name) {
             let path_worktree = worktrees.iter().find(|worktree| {
                 worktree_path_matches(&worktree.path, task.worktree_path.as_path())
             });
-            let worktree_exists = path_worktree.is_some();
-            let branch_exists = branches.contains(&task.branch);
-            let current_branch = path_worktree.and_then(|worktree| worktree.branch.clone());
             let git_status = substrate_git_status(
                 task.git_status.as_ref(),
-                worktree_exists,
-                branch_exists,
-                current_branch,
+                path_worktree.is_some(),
+                branches.contains(&task.branch),
+                path_worktree.and_then(|worktree| worktree.branch.clone()),
             );
 
             if task.git_status.as_ref() != Some(&git_status) {
@@ -408,34 +354,20 @@ fn substrate_git_status(
     branch_exists: bool,
     current_branch: Option<String>,
 ) -> GitStatus {
-    let mut status = previous.cloned().unwrap_or(GitStatus {
+    let kept = previous.filter(|_| worktree_exists);
+    GitStatus {
         worktree_exists,
         branch_exists,
-        current_branch: current_branch.clone(),
-        dirty: false,
-        ahead: 0,
-        behind: 0,
-        merged: false,
-        untracked_files: 0,
-        unpushed_commits: 0,
-        conflicted: false,
-        last_commit: None,
-    });
-    status.worktree_exists = worktree_exists;
-    status.branch_exists = branch_exists;
-    status.current_branch = current_branch;
-
-    if !worktree_exists {
-        status.dirty = false;
-        status.ahead = 0;
-        status.behind = 0;
-        status.untracked_files = 0;
-        status.unpushed_commits = 0;
-        status.conflicted = false;
-        status.last_commit = None;
+        current_branch,
+        dirty: kept.is_some_and(|status| status.dirty),
+        ahead: kept.map_or(0, |status| status.ahead),
+        behind: kept.map_or(0, |status| status.behind),
+        merged: previous.is_some_and(|status| status.merged),
+        untracked_files: kept.map_or(0, |status| status.untracked_files),
+        unpushed_commits: kept.map_or(0, |status| status.unpushed_commits),
+        conflicted: kept.is_some_and(|status| status.conflicted),
+        last_commit: kept.and_then(|status| status.last_commit.clone()),
     }
-
-    status
 }
 
 pub fn execute_plan(
