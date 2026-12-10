@@ -5,9 +5,9 @@ import { useChatSpeech } from "./useChatSpeech";
 
 const speechTransports: Array<{
   sessionId: string;
-  cancel: ReturnType<typeof vi.fn>;
   callbacks: {
-    onFinal?: (sequence: number, text: string) => void;
+    onReady?: (p: { pauseGracePeriodMs: number }) => void;
+    onFinal?: (s: number, t: string) => void;
   };
 }> = [];
 let sessionCounter = 0;
@@ -17,43 +17,27 @@ vi.mock("@/shared/lib/speechTransport", async (importOriginal) => {
   return {
     ...actual,
     createBrowserSpeechPlatform: () => ({}),
-    newSessionId: () => {
-      sessionCounter += 1;
-      return `speech-session-${sessionCounter}`;
-    },
+    newSessionId: () => `speech-session-${(sessionCounter += 1)}`,
     createSpeechTransport: (
-      _handle: string,
-      callbacks: {
-        onReady?: (payload: { pauseGracePeriodMs: number }) => void;
-        onFinal?: (sequence: number, text: string) => void;
-      },
-      _platform: unknown,
+      _h: string,
+      callbacks: (typeof speechTransports)[0]["callbacks"],
+      _p: unknown,
       options?: { sessionId?: string },
     ) => {
       const sessionId = options?.sessionId ?? `speech-session-${sessionCounter}`;
-      const cancel = vi.fn();
-      speechTransports.push({ sessionId, cancel, callbacks });
-      return {
-        start: vi.fn(async () => {}),
-        stop: vi.fn(),
-        cancel,
-        sessionId: () => sessionId,
-      };
+      speechTransports.push({ sessionId, callbacks });
+      return { start: vi.fn(async () => {}), stop: vi.fn(), cancel: vi.fn(), sessionId: () => sessionId };
     },
   };
 });
 
 function mountSpeech(initialDraft = "") {
   const draftRef = { current: initialDraft };
-  const setDraft = vi.fn((value: string) => {
-    draftRef.current = value;
+  const setDraft = vi.fn((v: string) => {
+    draftRef.current = v;
   });
   const view = renderHook(() =>
-    useChatSpeech({
-      handle: "web/fix-login",
-      draftRef: draftRef as RefObject<string>,
-      setDraft,
-    }),
+    useChatSpeech({ handle: "web/fix-login", draftRef: draftRef as RefObject<string>, setDraft }),
   );
   return { view, draftRef, setDraft };
 }
@@ -66,47 +50,35 @@ describe("useChatSpeech", () => {
 
   afterEach(() => vi.clearAllMocks());
 
-  it("ignores a second same-turn mic toggle so transport session matches model", async () => {
+  it("ignores a second same-turn mic toggle and inserts finalized transcript into the draft", async () => {
     const { view } = mountSpeech();
-
     await act(async () => {
       view.result.current.toggleMic();
       view.result.current.toggleMic();
     });
-
     expect(speechTransports).toHaveLength(1);
     expect(view.result.current.speechModel.sessionId).toBe(speechTransports[0]?.sessionId);
     expect(view.result.current.speechModel.state).toBe("connecting");
-  });
-
-  it("inserts finalized transcript deltas into the draft with spacing", async () => {
-    const { view, draftRef, setDraft } = mountSpeech("hello");
-
+    const spaced = mountSpeech("hello");
     await act(async () => {
-      view.result.current.toggleMic();
+      spaced.view.result.current.toggleMic();
     });
-
+    const spacedTransport = speechTransports.at(-1);
     await act(async () => {
-      speechTransports[0]?.callbacks.onReady?.({ pauseGracePeriodMs: 9000 });
-      speechTransports[0]?.callbacks.onFinal?.(0, "world");
+      spacedTransport?.callbacks.onReady?.({ pauseGracePeriodMs: 9000 });
+      spacedTransport?.callbacks.onFinal?.(0, "world");
     });
-
-    expect(draftRef.current).toBe("hello world");
-    expect(setDraft).toHaveBeenCalledWith("hello world");
-  });
-
-  it("does not auto-submit finalized speech into the session outbox", async () => {
-    const { view, draftRef } = mountSpeech();
-
+    expect(spaced.draftRef.current).toBe("hello world");
+    expect(spaced.setDraft).toHaveBeenCalledWith("hello world");
+    const plain = mountSpeech();
     await act(async () => {
-      view.result.current.toggleMic();
+      plain.view.result.current.toggleMic();
     });
-
+    const plainTransport = speechTransports.at(-1);
     await act(async () => {
-      speechTransports[0]?.callbacks.onReady?.({ pauseGracePeriodMs: 9000 });
-      speechTransports[0]?.callbacks.onFinal?.(0, "please fix the test");
+      plainTransport?.callbacks.onReady?.({ pauseGracePeriodMs: 9000 });
+      plainTransport?.callbacks.onFinal?.(0, "please fix the test");
     });
-
-    expect(draftRef.current).toBe("please fix the test");
+    expect(plain.draftRef.current).toBe("please fix the test");
   });
 });

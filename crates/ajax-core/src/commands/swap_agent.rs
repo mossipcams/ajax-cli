@@ -1,9 +1,6 @@
+use super::set_session_model::provisioned_task_mut;
 use super::{CommandContext, CommandError};
-use crate::{
-    adapters::acp_launch_for_agent,
-    models::{AgentClient, TaskId},
-    registry::Registry,
-};
+use crate::{adapters::acp_launch_for_agent, models::AgentClient, registry::Registry};
 
 pub fn swap_task_agent<R: Registry>(
     context: &mut CommandContext<R>,
@@ -17,15 +14,11 @@ pub fn swap_task_agent<R: Registry>(
         ]));
     }
 
-    let task_id = TaskId::new(handle.to_string());
-    let Some(task) = context.registry.get_task_mut(&task_id) else {
-        return Err(CommandError::TaskNotFound(handle.to_string()));
-    };
-    if !task.skip_interactive_agent() {
-        return Err(CommandError::PlanBlocked(vec![
-            "swapping harness needs a task Ajax started over ACP".to_string(),
-        ]));
-    }
+    let task = provisioned_task_mut(
+        context,
+        handle,
+        "swapping harness needs a task Ajax started over ACP",
+    )?;
 
     task.selected_agent = agent;
     task.set_session_model(model);
@@ -37,7 +30,7 @@ mod tests {
     use super::*;
     use crate::{
         config::{Config, ManagedRepo},
-        models::{LifecycleStatus, Task},
+        models::{LifecycleStatus, Task, TaskId},
         registry::InMemoryRegistry,
     };
     use std::path::PathBuf;

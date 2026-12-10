@@ -11,316 +11,196 @@ use super::client::{AcpSpawnError, RestoreFailure};
 use super::session_client::SessionClient;
 use super::SessionConfigValue;
 
-const TIMEOUT: Duration = Duration::from_secs(10);
-
-fn manifest_dir() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
-
-fn fake_sdk() -> PathBuf {
-    manifest_dir().join("tests/fixtures/fake_claude_sdk.mjs")
-}
+const T: Duration = Duration::from_secs(10);
 
 fn with_fake<R>(f: impl FnOnce() -> R) -> R {
-    with_test_claude_sdk_module(&fake_sdk(), f)
+    with_test_claude_sdk_module(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_claude_sdk.mjs"),
+        f,
+    )
 }
 
-fn text_blocks(text: &str) -> Vec<ContentBlock> {
-    vec![ContentBlock::Text(TextContent::new(text))]
+fn spawn() -> (SessionClient, super::SessionSpawnReport) {
+    SessionClient::spawn_with_operator_pin(
+        AgentClient::Claude,
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        "default",
+        None,
+    )
+    .expect("spawn")
 }
 
-fn spawn_claude_variant() -> (SessionClient, super::SessionSpawnReport) {
-    SessionClient::spawn_with_operator_pin(AgentClient::Claude, manifest_dir(), "default", None)
-        .expect("fake claude sdk spawn must succeed")
+fn txt(s: &str) -> Vec<ContentBlock> {
+    vec![ContentBlock::Text(TextContent::new(s))]
 }
 
 #[test]
-fn spawn_returns_claude_variant_with_report() {
+fn spawn_resume_prompt_and_image_variants() {
     with_fake(|| {
-        let (client, report) = spawn_claude_variant();
-
-        assert!(
-            !client.session_id().is_empty(),
-            "session id must be non-empty"
-        );
-
+        let (client, report) = spawn();
+        assert!(!client.session_id().is_empty());
         let ids: Vec<&str> = report
             .config_options
             .as_ref()
-            .expect("config options must be advertised")
+            .expect("config")
             .iter()
-            .map(|option| option.id.as_str())
+            .map(|o| o.id.as_str())
             .collect();
-        assert!(ids.contains(&"model"), "model option id: {ids:?}");
-        assert!(ids.contains(&"effort"), "effort option id: {ids:?}");
-    });
-}
-
-#[test]
-fn prompt_flow_streams_through_the_enum() {
-    with_fake(|| {
-        let (mut client, _report) = spawn_claude_variant();
-
-        let id = client
-            .begin_prompt(&text_blocks("hello"))
-            .expect("begin_prompt");
-
-        let mut chunk_seen = false;
-        let mut usage_seen = false;
-        loop {
-            let event = client
-                .wait_event(TIMEOUT)
-                .expect("event before RequestFinished");
-            match &event {
-                AgentEvent::Native(NativeEvent::AgentText(text)) => {
-                    assert_eq!(text, "ok");
-                    chunk_seen = true;
-                }
-                AgentEvent::Native(NativeEvent::Usage { .. }) => usage_seen = true,
-                AgentEvent::Native(NativeEvent::TurnFinished {
-                    request_id: finished_id,
-                    result,
-                    ..
-                }) => {
-                    assert_eq!(*finished_id, id);
-                    let stop_reason = result.as_ref().expect("ok result");
-                    assert_eq!(stop_reason, "end_turn");
-                    break;
-                }
-                _ => {}
-            }
-        }
-
-        assert!(chunk_seen, "a message chunk must arrive");
-        assert!(usage_seen, "a UsageUpdate must arrive");
-    });
-}
-
-#[test]
-fn issue_1272_claude_active_and_idle_cancel_through_the_enum() {
-    with_fake(|| {
-        let (mut client, _report) = spawn_claude_variant();
-
-        let id = client
-            .begin_prompt(&text_blocks("please SLOW down"))
-            .expect("begin_prompt");
-
-        loop {
-            let event = client
-                .wait_event(TIMEOUT)
-                .expect("event during slow prompt");
-            if matches!(&event, AgentEvent::Native(NativeEvent::AgentText(_))) {
-                break;
-            }
-        }
-
-        let outcome = client.cancel().expect("cancel of an in-flight prompt");
-        assert!(outcome.permissions.is_empty());
-        assert!(outcome.elicitations.is_empty());
-
-        loop {
-            let event = client.wait_event(TIMEOUT).expect("event after cancel");
-            if let AgentEvent::Native(NativeEvent::TurnFinished {
-                request_id: finished_id,
-                result,
-                ..
-            }) = &event
-            {
-                assert_eq!(*finished_id, id);
-                let stop_reason = result.as_ref().expect("ok result");
-                assert_eq!(stop_reason, "cancelled");
-                break;
-            }
-        }
-
-        assert!(!client.prompt_in_flight());
-        let outcome = client.cancel().expect("idle cancel must succeed");
-        assert!(outcome.permissions.is_empty());
-        assert!(outcome.elicitations.is_empty());
-        assert!(!client.host_exited());
-    });
-}
-
-#[test]
-fn issue_1272_claude_idle_cancel_yields_empty_success() {
-    with_fake(|| {
-        let (mut client, _) = spawn_claude_variant();
-        assert!(!client.prompt_in_flight());
-        let outcome = client.cancel().expect("idle cancel must succeed");
-        assert!(outcome.permissions.is_empty());
-        assert!(outcome.elicitations.is_empty());
-        assert!(!client.prompt_in_flight());
-        assert!(!client.host_exited());
-    });
-}
-
-#[test]
-fn request_responses_are_rejected_in_claude_mode() {
-    with_fake(|| {
-        let (mut client, _report) = spawn_claude_variant();
-
-        client
-            .respond_client_request(&serde_json::json!(1), serde_json::json!({}))
-            .expect_err("respond_client_request must be rejected");
-        client
-            .respond_elicitation("r-1", "bogus", None)
-            .expect_err("an unknown elicitation action must be rejected");
-        let err = client
-            .respond_elicitation("r-1", "bogus", None)
-            .unwrap_err();
-        assert_eq!(err, "unsupported elicitation action");
-
-        client
-            .respond_elicitation("r-1", "decline", None)
-            .expect("a decline is forwarded to the sidecar");
-    });
-}
-
-#[test]
-fn model_pin_and_config_options_flow_through_the_enum() {
-    with_fake(|| {
-        let (client, _report) = spawn_claude_variant();
-
-        let outcome = client
-            .apply_model_pin("haiku|effort=high")
-            .expect("apply_model_pin");
-        assert!(outcome.error.is_none(), "error: {:?}", outcome.error);
-        assert_eq!(outcome.applied_model, "haiku");
-
-        let effort = SessionConfigValue::Select("low".to_string());
-        let outcome = client
-            .apply_config_option("effort", effort)
-            .expect("apply effort");
-        assert!(outcome.error.is_none(), "error: {:?}", outcome.error);
-        let options = outcome
-            .config_options
-            .as_ref()
-            .expect("config options must be advertised");
-        let option = options
-            .iter()
-            .find(|option| option.id == "effort")
-            .expect("effort option must be advertised");
-        let super::NeutralConfigKind::Select { current_value, .. } = &option.kind else {
-            panic!("effort option must be a select");
-        };
-        assert_eq!(current_value.as_str(), "low");
-
-        let bad_model = SessionConfigValue::Select("not-a-model".to_string());
-        let outcome = client
-            .apply_config_option("model", bad_model)
-            .expect("apply model");
-        assert!(
-            outcome
-                .error
-                .as_ref()
-                .is_some_and(|err| err.contains("unknown model")),
-            "error: {:?}",
-            outcome.error
-        );
-
-        let nope = SessionConfigValue::Select("x".to_string());
-        let outcome = client
-            .apply_config_option("nope", nope)
-            .expect("apply nope");
-        assert!(
-            outcome.error.is_some(),
-            "unsupported option must yield an error"
-        );
-    });
-}
-
-#[test]
-fn resume_missing_session_fails_through_the_enum() {
-    with_fake(|| {
-        let result = SessionClient::spawn_with_operator_pin(
-            AgentClient::Claude,
-            manifest_dir(),
-            "default",
-            Some("missing-1"),
-        );
-        match result {
-            Ok(_) => panic!("resuming a nonexistent session must fail"),
-            Err(AcpSpawnError::Restore(RestoreFailure::Rejected { session_id, .. })) => {
-                assert_eq!(session_id, "missing-1");
-            }
-            Err(other) => panic!("expected a restore rejection, got {other:?}"),
-        }
-    });
-}
-
-#[test]
-fn issue_1273_claude_shutdown_and_detach_return_no_error() {
-    with_fake(|| {
-        for detach in [false, true] {
-            let (mut client, _) = spawn_claude_variant();
-            let session_id = client.session_id().to_string();
-            let error = if detach {
-                client.detach()
-            } else {
-                client.shutdown()
-            };
-            assert_eq!(error, None, "successful teardown must not report an error");
-            assert!(client.host_exited());
-            assert_eq!(client.session_id(), session_id);
-            assert_eq!(client.shutdown(), None);
-            assert_eq!(client.detach(), None);
-            assert!(
-                client.cancel().is_err(),
-                "a shut-down transport is unavailable"
-            );
-        }
-    });
-}
-
-#[test]
-fn other_agents_do_not_take_the_claude_path() {
-    with_fake(|| {
+        assert!(ids.contains(&"model") && ids.contains(&"effort"), "{ids:?}");
         assert!(
             super::session_client::transport_for(AgentClient::Cursor)
                 != HarnessTransport::ClaudeSdk
         );
-    });
-}
+        match SessionClient::spawn_with_operator_pin(
+            AgentClient::Claude,
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            "default",
+            Some("missing-1"),
+        ) {
+            Err(AcpSpawnError::Restore(RestoreFailure::Rejected { session_id, .. })) => {
+                assert_eq!(session_id, "missing-1");
+            }
+            Err(other) => panic!("restore rejection expected, got {other}"),
+            Ok(_) => panic!("restore rejection expected success"),
+        }
 
-#[test]
-fn claude_advertises_images_and_forwards_them_to_the_sdk() {
-    with_fake(|| {
-        let (mut client, report) = spawn_claude_variant();
-        assert!(
-            report.prompt_capabilities.image,
-            "claude spawn report must advertise image support"
-        );
-
-        let blocks = vec![
-            ContentBlock::Text(TextContent::new("look")),
-            ContentBlock::Image(ImageContent::new("AAAA", "image/png")),
-        ];
-        let id = client
-            .begin_prompt(&blocks)
-            .expect("begin_prompt with image");
-
-        let mut saw_image_echo = false;
+        let (mut c, _) = spawn();
+        let id = c.begin_prompt(&txt("hello")).expect("prompt");
+        let mut chunk = false;
+        let mut usage = false;
         loop {
-            let event = client
-                .wait_event(TIMEOUT)
-                .expect("event before RequestFinished");
-            match &event {
-                AgentEvent::Native(NativeEvent::AgentText(text)) => {
-                    if text.contains("images=1:image/png") {
-                        saw_image_echo = true;
-                    }
+            let e = c.wait_event(T).expect("event");
+            match &e {
+                AgentEvent::Native(NativeEvent::AgentText(t)) => {
+                    assert_eq!(t, "ok");
+                    chunk = true;
                 }
+                AgentEvent::Native(NativeEvent::Usage { .. }) => usage = true,
                 AgentEvent::Native(NativeEvent::TurnFinished {
-                    request_id: finished_id,
-                    ..
+                    request_id, result, ..
                 }) => {
-                    assert_eq!(*finished_id, id);
+                    assert_eq!(*request_id, id);
+                    assert_eq!(result.as_ref().expect("ok"), "end_turn");
                     break;
                 }
                 _ => {}
             }
         }
+        assert!(chunk && usage);
 
-        assert!(saw_image_echo, "agent text must echo the forwarded image");
+        let (mut c, report) = spawn();
+        assert!(report.prompt_capabilities.image);
+        let id = c
+            .begin_prompt(&[
+                ContentBlock::Text(TextContent::new("look")),
+                ContentBlock::Image(ImageContent::new("AAAA", "image/png")),
+            ])
+            .expect("image prompt");
+        let mut echo = false;
+        loop {
+            let e = c.wait_event(T).expect("event");
+            match &e {
+                AgentEvent::Native(NativeEvent::AgentText(t))
+                    if t.contains("images=1:image/png") =>
+                {
+                    echo = true;
+                }
+                AgentEvent::Native(NativeEvent::TurnFinished { request_id, .. }) => {
+                    assert_eq!(*request_id, id);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(echo);
+    });
+}
+
+#[test]
+fn issue_1272_config_request_and_issue_1273_teardown_through_the_enum() {
+    with_fake(|| {
+        let (mut c, _) = spawn();
+        assert!(!c.prompt_in_flight());
+        let o = c.cancel().expect("idle cancel");
+        assert!(o.permissions.is_empty() && o.elicitations.is_empty());
+        assert!(!c.prompt_in_flight() && !c.host_exited());
+        let id = c.begin_prompt(&txt("please SLOW down")).expect("prompt");
+        loop {
+            if matches!(
+                c.wait_event(T).expect("event"),
+                AgentEvent::Native(NativeEvent::AgentText(_))
+            ) {
+                break;
+            }
+        }
+        let o = c.cancel().expect("cancel");
+        assert!(o.permissions.is_empty() && o.elicitations.is_empty());
+        loop {
+            if let AgentEvent::Native(NativeEvent::TurnFinished {
+                request_id, result, ..
+            }) = c.wait_event(T).expect("event")
+            {
+                assert_eq!(request_id, id);
+                assert_eq!(result.as_ref().expect("ok"), "cancelled");
+                break;
+            }
+        }
+        assert!(!c.prompt_in_flight());
+        let o = c.cancel().expect("idle cancel");
+        assert!(o.permissions.is_empty() && o.elicitations.is_empty());
+        assert!(!c.host_exited());
+
+        let (mut c, _) = spawn();
+        c.respond_client_request(&serde_json::json!(1), serde_json::json!({}))
+            .expect_err("reject client request");
+        c.respond_elicitation("r-1", "bogus", None)
+            .expect_err("reject bogus");
+        assert_eq!(
+            c.respond_elicitation("r-1", "bogus", None).unwrap_err(),
+            "unsupported elicitation action"
+        );
+        c.respond_elicitation("r-1", "decline", None)
+            .expect("decline");
+
+        let (c, _) = spawn();
+        let o = c.apply_model_pin("haiku|effort=high").expect("pin");
+        assert!(o.error.is_none() && o.applied_model == "haiku");
+        let o = c
+            .apply_config_option("effort", SessionConfigValue::Select("low".into()))
+            .expect("effort");
+        assert!(o.error.is_none());
+        let cur = o
+            .config_options
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|x| x.id == "effort")
+            .expect("effort");
+        let super::NeutralConfigKind::Select { current_value, .. } = &cur.kind else {
+            panic!("select");
+        };
+        assert_eq!(current_value.as_str(), "low");
+        let o = c
+            .apply_config_option("model", SessionConfigValue::Select("not-a-model".into()))
+            .expect("model");
+        assert!(o
+            .error
+            .as_ref()
+            .is_some_and(|e| e.contains("unknown model")));
+        assert!(c
+            .apply_config_option("nope", SessionConfigValue::Select("x".into()))
+            .expect("nope")
+            .error
+            .is_some());
+
+        for detach in [false, true] {
+            let (mut c, _) = spawn();
+            let sid = c.session_id().to_string();
+            assert_eq!(if detach { c.detach() } else { c.shutdown() }, None);
+            assert!(c.host_exited() && c.session_id() == sid);
+            assert_eq!(c.shutdown(), None);
+            assert_eq!(c.detach(), None);
+            assert!(c.cancel().is_err());
+        }
     });
 }

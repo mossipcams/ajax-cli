@@ -11,37 +11,24 @@ function frame(cursor: number) {
   };
 }
 
-function page() {
-  return { protocolVersion: 2, events: [frame(10), frame(12)], from: 10, floor: 3 };
+function page(overrides: Record<string, unknown> = {}) {
+  return { protocolVersion: 2, events: [frame(10), frame(12)], from: 10, floor: 3, ...overrides };
 }
 
-function fetchReturning(body: unknown) {
-  return vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify(body)));
-}
+const fetchReturning = (body: unknown) => vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify(body)));
 
 describe("fetchEarlierTranscript", () => {
-  it("encodes a slash in the handle and omits an unspecified limit", async () => {
+  it.each([
+    ["repo/task", 20, undefined, "/api/tasks/repo%2Ftask/session/transcript?before=20"],
+    ["task", 20, 5, "/api/tasks/task/session/transcript?before=20&limit=5"],
+  ] as const)("encodes handle and limit in URL", async (handle, before, limit, url) => {
     const fetchImpl = fetchReturning(page());
-    await fetchEarlierTranscript("repo/task", 20, { fetchImpl });
-    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
-      "/api/tasks/repo%2Ftask/session/transcript?before=20",
-      { method: "GET", signal: undefined },
-    );
-  });
-
-  it("includes a supplied limit", async () => {
-    const fetchImpl = fetchReturning(page());
-    await fetchEarlierTranscript("task", 20, { limit: 5, fetchImpl });
-    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
-      "/api/tasks/task/session/transcript?before=20&limit=5",
-      { method: "GET", signal: undefined },
-    );
+    await fetchEarlierTranscript(handle, before, { ...(limit ? { limit } : {}), fetchImpl });
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(url, { method: "GET", signal: undefined });
   });
 
   it("parses a valid 200 page into transcript events", async () => {
-    const result: TranscriptPage = await fetchEarlierTranscript("task", 20, {
-      fetchImpl: fetchReturning(page()),
-    });
+    const result: TranscriptPage = await fetchEarlierTranscript("task", 20, { fetchImpl: fetchReturning(page()) });
     expect(result).toEqual({
       events: [
         { cursor: 10, event: { type: "message", role: "assistant", text: "Event 10" } },
@@ -52,21 +39,17 @@ describe("fetchEarlierTranscript", () => {
     });
   });
 
-  it("accepts an empty page at the retention floor", async () => {
-    expect(await fetchEarlierTranscript("task", 20, {
-      fetchImpl: fetchReturning({ protocolVersion: 2, events: [], from: 3, floor: 3 }),
-    })).toEqual({ events: [], from: 3, floor: 3 });
-  });
-
-  it("accepts a lower bound before the first event", async () => {
-    expect(await fetchEarlierTranscript("task", 20, {
-      fetchImpl: fetchReturning({ ...page(), from: 3 }),
-    })).toMatchObject({ from: 3, floor: 3 });
+  it("accepts floor-aligned empty and lower-bound pages", async () => {
+    expect(
+      await fetchEarlierTranscript("task", 20, { fetchImpl: fetchReturning({ protocolVersion: 2, events: [], from: 3, floor: 3 }) }),
+    ).toEqual({ events: [], from: 3, floor: 3 });
+    expect(await fetchEarlierTranscript("task", 20, { fetchImpl: fetchReturning({ ...page(), from: 3 }) })).toMatchObject({ from: 3, floor: 3 });
   });
 
   it("throws an error containing the 404 status", async () => {
-    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 404 }));
-    await expect(fetchEarlierTranscript("task", 20, { fetchImpl })).rejects.toThrow("404");
+    await expect(
+      fetchEarlierTranscript("task", 20, { fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 404 })) }),
+    ).rejects.toThrow("404");
   });
 
   it.each([
@@ -96,42 +79,32 @@ describe("fetchEarlierTranscript", () => {
     ["string floor", { ...page(), floor: "3" }],
   ])("rejects %s as an invalid transcript page", async (_name, body) => {
     expect(parseTranscriptPage(body)).toBeNull();
-    await expect(fetchEarlierTranscript("task", 20, {
-      fetchImpl: fetchReturning(body),
-    })).rejects.toThrow("invalid transcript page");
-  });
-
-  it.each([20, 21])("rejects cursor %s at or above before", async (cursor) => {
-    await expect(fetchEarlierTranscript("task", 20, {
-      fetchImpl: fetchReturning({ ...page(), events: [frame(10), frame(cursor)] }),
-    })).rejects.toThrow("invalid transcript page");
-  });
-
-  it("rejects malformed JSON as an invalid transcript page", async () => {
-    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response("{"));
-    await expect(fetchEarlierTranscript("task", 20, { fetchImpl }))
-      .rejects.toThrow("invalid transcript page");
-  });
-
-  it("passes through the abort signal and propagates a fetch abort", async () => {
-    const controller = new AbortController();
-    controller.abort();
-    const error = new DOMException("Aborted", "AbortError");
-    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(error);
-    await expect(fetchEarlierTranscript("task", 20, {
-      fetchImpl, signal: controller.signal,
-    })).rejects.toBe(error);
-    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
-      "/api/tasks/task/session/transcript?before=20",
-      { method: "GET", signal: controller.signal },
+    await expect(fetchEarlierTranscript("task", 20, { fetchImpl: fetchReturning(body) })).rejects.toThrow(
+      "invalid transcript page",
     );
   });
 
-  it("propagates an abort while reading the response body", async () => {
+  it.each([20, 21])("rejects cursor %s at or above before", async (cursor) => {
+    await expect(
+      fetchEarlierTranscript("task", 20, { fetchImpl: fetchReturning({ ...page(), events: [frame(10), frame(cursor)] }) }),
+    ).rejects.toThrow("invalid transcript page");
+  });
+
+  it("rejects malformed JSON as an invalid transcript page", async () => {
+    await expect(
+      fetchEarlierTranscript("task", 20, { fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(new Response("{")) }),
+    ).rejects.toThrow("invalid transcript page");
+  });
+
+  it("propagates abort through fetch and body read", async () => {
     const error = new DOMException("Aborted", "AbortError");
+    const controller = new AbortController();
+    controller.abort();
+    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(error);
+    await expect(fetchEarlierTranscript("task", 20, { fetchImpl, signal: controller.signal })).rejects.toBe(error);
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith("/api/tasks/task/session/transcript?before=20", { method: "GET", signal: controller.signal });
     const response = new Response();
     vi.spyOn(response, "json").mockRejectedValue(error);
-    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(response);
-    await expect(fetchEarlierTranscript("task", 20, { fetchImpl })).rejects.toBe(error);
+    await expect(fetchEarlierTranscript("task", 20, { fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(response) })).rejects.toBe(error);
   });
 });

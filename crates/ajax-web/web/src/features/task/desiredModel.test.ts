@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   DEFAULT_SESSION_MODEL,
-  SESSION_MODEL_STORAGE_KEY,
   buildCursorDisplayModels,
   composeCursorCatalogId,
   encodeCursorSelection,
@@ -10,8 +9,6 @@ import {
   mergeCursorEffortChoices,
   normalizeSessionAgent,
   parseCursorCatalogId,
-  readSessionModel,
-  writeSessionModel,
 } from "./desiredModel";
 
 describe("desiredModel", () => {
@@ -24,51 +21,35 @@ describe("desiredModel", () => {
     localStorage.clear();
   });
 
-  it("defaults to auto", () => {
-    expect(readSessionModel()).toBe(DEFAULT_SESSION_MODEL);
-  });
-
-  it("persists the chosen model", () => {
-    writeSessionModel("composer-2.5");
-    expect(localStorage.getItem(SESSION_MODEL_STORAGE_KEY)).toBe("composer-2.5");
-    expect(readSessionModel()).toBe("composer-2.5");
-  });
-
-  it("fetches models and the launch default from the session API", async () => {
+  it.each([
+    [
+      "models and launch default",
+      {
+        models: [
+          { id: "auto", label: "Auto" },
+          { id: "composer-2.5", label: "Composer 2.5" },
+        ],
+        default: "cursor-grok-4.6-high",
+      },
+      {
+        models: [
+          { id: "auto", label: "Auto" },
+          { id: "composer-2.5", label: "Composer 2.5" },
+        ],
+        default: "cursor-grok-4.6-high",
+      },
+    ],
+    [
+      "no default when API omits one",
+      { models: [{ id: "composer-2.5", label: "Composer 2.5" }] },
+      { models: [{ id: "composer-2.5", label: "Composer 2.5" }], default: "" },
+    ],
+  ] as const)("fetches %s from the session API", async (_label, payload, expected) => {
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
-          models: [
-            { id: "auto", label: "Auto" },
-            { id: "composer-2.5", label: "Composer 2.5" },
-          ],
-          default: "cursor-grok-4.6-high",
-        }),
-      }),
+      vi.fn().mockResolvedValue({ ok: true, json: async () => payload }),
     );
-    await expect(fetchSessionModels()).resolves.toEqual({
-      models: [
-        { id: "auto", label: "Auto" },
-        { id: "composer-2.5", label: "Composer 2.5" },
-      ],
-      default: "cursor-grok-4.6-high",
-    });
-  });
-
-  it("reports no default when the API omits one", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({ models: [{ id: "composer-2.5", label: "Composer 2.5" }] }),
-      }),
-    );
-    await expect(fetchSessionModels()).resolves.toEqual({
-      models: [{ id: "composer-2.5", label: "Composer 2.5" }],
-      default: "",
-    });
+    await expect(fetchSessionModels()).resolves.toEqual(expected);
   });
 
   it("asks for the normalized harness and rejects when the API cannot answer", async () => {
@@ -115,9 +96,11 @@ describe("desiredModel", () => {
     });
   });
 
-  it("normalizes harness ids for catalog lookup", () => {
-    expect(normalizeSessionAgent("Cursor")).toBe("cursor");
-    expect(normalizeSessionAgent("  ")).toBe("cursor");
+  it.each([
+    ["Cursor", "cursor"],
+    ["  ", "cursor"],
+  ] as const)("normalizes harness ids (%s -> %s)", (input, expected) => {
+    expect(normalizeSessionAgent(input)).toBe(expected);
   });
 
   it("offers Cursor Auto when the harness answers with an empty list", async () => {
@@ -177,21 +160,24 @@ describe("desiredModel", () => {
     ).toBe("gpt-5.6-sol-medium");
   });
 
-  it("decodes Cursor ACP bracket-form snapshot ids (#989)", () => {
-    expect(decodeCursorPipeOrCatalogId("gpt-5.6-sol[fast=false]")).toEqual({
-      base: "gpt-5.6-sol",
-      fast: false,
-    });
-    expect(decodeCursorPipeOrCatalogId("gpt-5.6-sol[effort=high,fast=false]")).toEqual({
-      base: "gpt-5.6-sol",
-      effort: "high",
-      fast: false,
-    });
-    expect(decodeCursorPipeOrCatalogId("gpt-5.6-sol[reasoning=high,fast=false]")).toEqual({
-      base: "gpt-5.6-sol",
-      effort: "high",
-      fast: false,
-    });
+  it.each([
+    [
+      "bracket fast=false",
+      "gpt-5.6-sol[fast=false]",
+      { base: "gpt-5.6-sol", fast: false },
+    ],
+    [
+      "bracket effort and fast (#989)",
+      "gpt-5.6-sol[effort=high,fast=false]",
+      { base: "gpt-5.6-sol", effort: "high", fast: false },
+    ],
+    [
+      "bracket reasoning alias",
+      "gpt-5.6-sol[reasoning=high,fast=false]",
+      { base: "gpt-5.6-sol", effort: "high", fast: false },
+    ],
+  ] as const)("decodes Cursor ACP snapshot id %s", (_label, value, expected) => {
+    expect(decodeCursorPipeOrCatalogId(value)).toEqual(expected);
   });
 
   it("encodes and decodes pipe-form Cursor session_model (#979)", () => {

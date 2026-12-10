@@ -36,6 +36,21 @@ use std::sync::Arc;
 
 use super::sandbox::axum_task_sandbox_post;
 
+fn websocket_upgrade_guard(req: &AxumRequest) -> Option<AxumResponse> {
+    if !req
+        .headers()
+        .get(header::UPGRADE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
+    {
+        return Some(text_axum_response(400, "websocket upgrade required"));
+    }
+    if !websocket_origin_allowed(req.headers()) {
+        return Some(text_axum_response(403, "websocket origin forbidden"));
+    }
+    None
+}
+
 pub(crate) async fn axum_task_terminal<C, B>(
     State(state): State<WebAppState<C, B>>,
     handle: String,
@@ -45,16 +60,8 @@ where
     C: CommandRunner + Clone + Send + Sync + 'static,
     B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
 {
-    if !req
-        .headers()
-        .get(header::UPGRADE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
-    {
-        return text_axum_response(400, "websocket upgrade required");
-    }
-    if !websocket_origin_allowed(req.headers()) {
-        return text_axum_response(403, "websocket origin forbidden");
+    if let Some(response) = websocket_upgrade_guard(&req) {
+        return response;
     }
     state.mark_browser_cockpit_seen();
 
@@ -107,16 +114,8 @@ where
     C: CommandRunner + Clone + Send + Sync + 'static,
     B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
 {
-    if !req
-        .headers()
-        .get(header::UPGRADE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
-    {
-        return text_axum_response(400, "websocket upgrade required");
-    }
-    if !websocket_origin_allowed(req.headers()) {
-        return text_axum_response(403, "websocket origin forbidden");
+    if let Some(response) = websocket_upgrade_guard(&req) {
+        return response;
     }
 
     let task_found = {
@@ -168,16 +167,8 @@ where
     C: CommandRunner + Clone + Send + Sync + 'static,
     B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
 {
-    if !req
-        .headers()
-        .get(header::UPGRADE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
-    {
-        return text_axum_response(400, "websocket upgrade required");
-    }
-    if !websocket_origin_allowed(req.headers()) {
-        return text_axum_response(403, "websocket origin forbidden");
+    if let Some(response) = websocket_upgrade_guard(&req) {
+        return response;
     }
     state.mark_browser_cockpit_seen();
 
@@ -263,13 +254,7 @@ where
     })
 }
 
-pub(crate) fn websocket_origin_allowed(headers: &HeaderMap) -> bool {
-    let Some(origin) = headers
-        .get(header::ORIGIN)
-        .and_then(|value| value.to_str().ok())
-    else {
-        return false;
-    };
+pub(crate) fn origin_host_matches(headers: &HeaderMap, origin: &str) -> bool {
     let Some(host) = headers
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
@@ -277,6 +262,16 @@ pub(crate) fn websocket_origin_allowed(headers: &HeaderMap) -> bool {
         return false;
     };
     origin_authority(origin).is_some_and(|authority| authority.eq_ignore_ascii_case(host))
+}
+
+pub(crate) fn websocket_origin_allowed(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    origin_host_matches(headers, origin)
 }
 
 pub(crate) fn origin_authority(origin: &str) -> Option<&str> {

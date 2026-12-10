@@ -6,11 +6,7 @@ export { default as TaskMetaDetails } from "./TaskMetaDetails";
 export { default as TaskList } from "./TaskList";
 export { useTaskDetailResource } from "./useTaskDetailResource";
 export { default as NewTaskSheet } from "./NewTaskSheet";
-export {
-  DEFAULT_SESSION_MODEL,
-  SESSION_MODEL_STORAGE_KEY,
-  writeSessionModel,
-} from "./desiredModel";
+export { DEFAULT_SESSION_MODEL } from "./desiredModel";
 export { useTaskOperationMutation } from "./useTaskOperationMutation";
 export {
   commitConfirmedAction,

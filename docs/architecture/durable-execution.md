@@ -149,28 +149,17 @@ and carries one of three recovery policies:
 - **`reconcile`** — recovery requires asking the harness what actually
   happened before deciding.
 
-Crash recovery decides each in-flight task's fate through `resolve_recovery`,
-which applies its rules **in this order**:
+Checkpoint policies are persisted with each dispatch, but replay and reconcile
+decisions are not implemented yet. The host does not evaluate checkpoint policy
+to choose replay, reconcile, or interrupt beyond the fixed restart rule below.
 
-1. Newer checkpoint schema than this server understands -> **interrupt**
-   (unsupported schema; do not guess).
-2. A stored result already exists -> **resume from the result**.
-3. Cancel was requested -> **cancel**.
-4. The stored operation is unrecognised -> **interrupt**.
-5. Otherwise, follow the checkpoint's policy:
-   - `safe` -> **replay**,
-   - `reconcile` -> **reconcile with the harness**,
-   - `unsafe` -> **interrupt** (ambiguous; no automatic resend).
-
-**What the host does today.** `resolve_recovery` and the reconcile mapping are implemented and tested as pure functions, and crash-tested against the real kernel store with aborted child processes, but the web host does not yet call them. At restart the chat session applies one fixed rule instead: a prompt that was dispatching becomes interrupted (the transcript shows `Prompt <id> was interrupted by host restart and was not retried.`) and is never resent; queued prompts are kept and dispatched in order. Reconcile and replay are not used for chat yet, because no harness adapter reports that it can reconcile a dispatched prompt.
+**What the host does today.** At restart the chat session applies one fixed rule:
+a prompt that was dispatching becomes interrupted (the transcript shows
+`Prompt <id> was interrupted by host restart and was not retried.`) and is never
+resent; queued prompts are kept and dispatched in order. Reconcile and replay are
+not used for chat, because no harness adapter reports that it can reconcile a
+dispatched prompt.
 **Recovery does not wait for an attach.** The first time a host claims the execution owner lease it applies the same restart rule to every chat run owned by a previous boot, without starting any agent: dispatching prompts become `interrupted` and the transcript gets the `Prompt <id> was interrupted by host restart and was not retried.` note, and the task's reported status is moved off "Agent working" to the failed-turn state. Running chats with no dispatching prompt (background or SDK-started work) get the same failed-turn settle, unless a live actor or a run from this boot owns them by then. Queued prompts are untouched; the per-session acquire path later finds nothing left to interrupt, so the rule is idempotent. Runs whose owner boot id is this host's own are never touched. Queued prompts are then dispatched without a browser: right after that first claim a startup task lists the chats whose queued prompts belong to a previous boot, resolves each to its task, and runs them strictly one chat at a time (concurrency 1) by acquiring the session (which resumes the stored native session and fails closed if the harness cannot resume it), waiting until every prompt of that chat is done or 30 minutes pass, and releasing it. A chat that cannot be resumed keeps its prompts queued for the next attach.
-
-For a `reconcile` task the server queries the harness about the specific
-operation, and maps the answer:
-
-- *executed* -> **adopt** the observed result,
-- *not executed* -> **replay**,
-- *unknown* -> **interrupt**.
 
 Because a dispatched prompt is recorded with an **UNSAFE** checkpoint by
 default, a prompt that was handed to a harness and then crashed becomes

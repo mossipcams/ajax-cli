@@ -91,7 +91,7 @@ describe("TaskMetaDetails", () => {
     expect(screen.getByText("5m ago")).toBeInTheDocument();
   });
 
-  it("lists agent attempts with outcome and duration", () => {
+  it("lists agent attempts with outcome, duration, and spaced relative time", () => {
     const now = Math.floor(Date.now() / 1000);
     render(
       <TaskMetaDetails
@@ -99,22 +99,6 @@ describe("TaskMetaDetails", () => {
           agent_attempts: [
             { started_unix_secs: now - 600, completed_unix_secs: now - 480, outcome: "completed" },
             { started_unix_secs: now - 300, completed_unix_secs: null, outcome: "running" },
-          ],
-        })}
-      />,
-    );
-    const attempts = screen.getByTestId("agent-attempts");
-    expect(attempts.textContent).toContain("completed");
-    expect(attempts.textContent).toContain("2m");
-    expect(attempts.textContent).toContain("running");
-  });
-
-  it("separates attempt outcome from relative time with a space", () => {
-    const now = Math.floor(Date.now() / 1000);
-    render(
-      <TaskMetaDetails
-        detail={detail({
-          agent_attempts: [
             {
               started_unix_secs: now - 2 * 3600,
               completed_unix_secs: null,
@@ -125,8 +109,12 @@ describe("TaskMetaDetails", () => {
       />,
     );
     const attempts = screen.getByTestId("agent-attempts");
+    expect(attempts.textContent).toContain("completed");
+    expect(attempts.textContent).toContain("2m");
+    expect(attempts.textContent).toContain("running");
     expect(attempts.textContent).toMatch(/Running\s+2h ago/);
     expect(attempts.textContent).not.toContain("Running2h");
+    expect(screen.getByRole("heading", { name: /attempts/i })).toBeInTheDocument();
   });
 
   it("lists annotations when the task carries notes", () => {
@@ -168,13 +156,11 @@ describe("TaskMetaDetails", () => {
     expect(screen.queryByTestId("harness-swap")).not.toBeInTheDocument();
   });
 
-  it("uses sentence-case field labels without uppercase dt styling", () => {
+  it("uses sentence-case labels and a shrinkable detail grid", () => {
     const dtBlock = stylesSource.match(/\.detail-grid dt\s*\{([\s\S]*?)\}/);
     expect(dtBlock).not.toBeNull();
     expect(dtBlock![1]).not.toMatch(/text-transform:\s*uppercase/);
-  });
 
-  it("uses a shrinkable value column in the detail grid", () => {
     const gridBlock = stylesSource.match(/\.detail-grid\s*\{([\s\S]*?)\}/);
     expect(gridBlock).not.toBeNull();
     expect(gridBlock![1]).toMatch(/grid-template-columns:\s*[^;]*minmax\s*\(\s*0\s*,/);
@@ -186,20 +172,6 @@ describe("TaskMetaDetails", () => {
     expect(screen.queryAllByText(/^Branch$/)).toHaveLength(1);
     expect(screen.queryByText(/^Agent$/)).toBeNull();
     expect(screen.queryByText(/^Activity$/)).toBeNull();
-  });
-
-  it("renders Attempts as a list heading", () => {
-    const now = Math.floor(Date.now() / 1000);
-    render(
-      <TaskMetaDetails
-        detail={detail({
-          agent_attempts: [
-            { started_unix_secs: now - 600, completed_unix_secs: now - 480, outcome: "completed" },
-          ],
-        })}
-      />,
-    );
-    expect(screen.getByRole("heading", { name: /attempts/i })).toBeInTheDocument();
   });
 
   it("renders embedded task metadata without the footer disclosure wrapper", () => {

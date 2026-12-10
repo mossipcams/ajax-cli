@@ -1,4 +1,3 @@
-import type { PromptContentBlockWire } from "@/shared/lib/promptContent";
 import type { ComposerState } from "./composerState";
 
 function draftKey(handle: string): string {
@@ -89,15 +88,4 @@ export function clearComposerQueue(handle: string): void {
 export function clearComposerPresentationState(handle: string): void {
   clearComposerDraft(handle);
   clearComposerQueue(handle);
-}
-
-export function queueHasAttachmentBytes(
-  contentBlocks?: PromptContentBlockWire[],
-): boolean {
-  if (!contentBlocks?.length) return false;
-  return contentBlocks.some(
-    (block) =>
-      block.type === "image" ||
-      (block.type === "resource" && typeof block.blob === "string" && block.blob.length > 0),
-  );
 }

@@ -41,22 +41,20 @@ describe("attachTerminalAddons", () => {
     webLinksHandler = undefined;
   });
 
-  it("loads fit, web-links, and serialize addons", () => {
+  function attached(onLinkActivate = vi.fn()) {
     const term = { loadAddon } as unknown as Terminal;
-    const onLinkActivate = vi.fn();
+    return { term, onLinkActivate, bundle: attachTerminalAddons(term, { onLinkActivate }) };
+  }
 
-    attachTerminalAddons(term, { onLinkActivate });
-
+  it("loads fit, web-links, and serialize addons", () => {
+    attached();
     expect(loadAddon).toHaveBeenCalledTimes(3);
   });
 
   it("forwards link clicks through the Ajax handler instead of navigating", () => {
-    const term = { loadAddon } as unknown as Terminal;
-    const onLinkActivate = vi.fn();
+    const { onLinkActivate } = attached();
     const open = vi.fn();
     vi.stubGlobal("open", open);
-
-    attachTerminalAddons(term, { onLinkActivate });
     expect(webLinksHandler).toBeTypeOf("function");
 
     const event = {
@@ -75,10 +73,7 @@ describe("attachTerminalAddons", () => {
   });
 
   it("dispose cleans up every addon and link service", () => {
-    const term = { loadAddon } as unknown as Terminal;
-    const onLinkActivate = vi.fn();
-    const bundle = attachTerminalAddons(term, { onLinkActivate });
-
+    const { onLinkActivate, bundle } = attached();
     bundle.dispose();
 
     expect(fitDispose).toHaveBeenCalled();

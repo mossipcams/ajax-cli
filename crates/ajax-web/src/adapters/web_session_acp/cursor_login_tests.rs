@@ -106,8 +106,6 @@ export const Cursor = {
 export function sdkVersion() { return "0.0.0-fake-hang"; }
 "#;
 
-const FAKE_SDK_LEAK_EXIT: &str = FAKE_SDK;
-
 fn fresh_dir(label: &str) -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "ajax-cursor-login-test-{}-{}",
@@ -117,6 +115,16 @@ fn fresh_dir(label: &str) -> (PathBuf, PathBuf) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
     (dir.clone(), dir.join("fake_cursor_sdk.mjs"))
+}
+
+fn assert_observed_no_key_leak(observed: &[serde_json::Value]) {
+    for value in observed {
+        let text = value.to_string();
+        assert!(
+            !text.contains(FAKE_KEY),
+            "serialized phase leaks the key: {text}"
+        );
+    }
 }
 
 fn poll_until(
@@ -149,15 +157,53 @@ fn poll_status(
     status
 }
 
+fn with_fake_sdk<F>(label: &str, sdk: &str, run: F)
+where
+    F: FnOnce(&PathBuf),
+{
+    let (dir, sdk_path) = fresh_dir(label);
+    std::fs::write(&sdk_path, sdk).expect("write fake SDK");
+    with_test_cursor_sdk_module(&sdk_path, || run(&dir));
+}
+
+fn wait_for_waiting(
+    login: &CursorLogin,
+    observed: &mut Vec<serde_json::Value>,
+) -> CursorLoginPhase {
+    poll_until(
+        login,
+        |p| matches!(p, CursorLoginPhase::Waiting { .. }),
+        Duration::from_secs(10),
+        observed,
+    )
+}
+
+fn complete_login_with_release(
+    login: &CursorLogin,
+    release: &PathBuf,
+    observed: &mut Vec<serde_json::Value>,
+) -> CursorLoginPhase {
+    std::fs::write(release, "go").expect("create release file");
+    poll_until(
+        login,
+        |p| matches!(p, CursorLoginPhase::Succeeded { .. }),
+        Duration::from_secs(10),
+        observed,
+    )
+}
+
 #[test]
-fn start_returns_fast_and_reaches_succeeded_after_release() {
-    let (dir, sdk) = fresh_dir("success");
-    std::fs::write(&sdk, FAKE_SDK).expect("write fake SDK");
-    with_test_cursor_sdk_module(&sdk, || {
+fn cursor_login_success_phase_status_and_leak_checks() {
+    with_fake_sdk("success", FAKE_SDK, |dir| {
         let store = dir.join("auth.json");
         let release = dir.join("release");
         let login = CursorLogin::new(Some(store.clone()), Duration::from_secs(30));
         let mut observed: Vec<serde_json::Value> = Vec::new();
+
+        assert!(!poll_status(&login, &mut observed).present);
+        assert!(!serde_json::to_string(&login.phase())
+            .unwrap()
+            .contains(FAKE_KEY));
 
         let started = Instant::now();
         login.start();
@@ -166,13 +212,8 @@ fn start_returns_fast_and_reaches_succeeded_after_release() {
             "start() blocked"
         );
 
-        let phase = poll_until(
-            &login,
-            |p| matches!(p, CursorLoginPhase::Waiting { .. }),
-            Duration::from_secs(10),
-            &mut observed,
-        );
-        match phase {
+        let waiting = wait_for_waiting(&login, &mut observed);
+        match &waiting {
             CursorLoginPhase::Waiting { url } => assert_eq!(url, LOGIN_URL),
             other => panic!("expected Waiting, got {other:?}"),
         }
@@ -180,14 +221,13 @@ fn start_returns_fast_and_reaches_succeeded_after_release() {
             !release.exists(),
             "release file must not predate the Waiting assertion"
         );
-
-        std::fs::write(&release, "go").expect("create release file");
-        let phase = poll_until(
-            &login,
-            |p| matches!(p, CursorLoginPhase::Succeeded { .. }),
-            Duration::from_secs(10),
-            &mut observed,
+        let again = login.start();
+        assert_eq!(
+            again, waiting,
+            "second start must return the live Waiting phase"
         );
+
+        let phase = complete_login_with_release(&login, &release, &mut observed);
         match phase {
             CursorLoginPhase::Succeeded {
                 email,
@@ -199,69 +239,39 @@ fn start_returns_fast_and_reaches_succeeded_after_release() {
             other => panic!("expected Succeeded, got {other:?}"),
         }
         assert!(store.exists(), "store file missing after success");
+        assert!(std::fs::read_to_string(&store)
+            .expect("store exists")
+            .contains(FAKE_KEY));
 
+        let present = poll_status(&login, &mut observed);
+        assert!(present.present);
+        assert_eq!(present.valid, Some(true));
+        assert_eq!(present.error.as_deref(), None);
         for value in &observed {
-            let text = value.to_string();
+            let text = serde_json::to_string(value).expect("value serializes");
             assert!(
                 !text.contains(FAKE_KEY),
-                "serialized phase leaks the key: {text}"
+                "serialization leaks the key: {text}"
             );
         }
     });
 }
 
 #[test]
-fn second_start_while_waiting_returns_same_phase() {
-    let (dir, sdk) = fresh_dir("second-start");
-    std::fs::write(&sdk, FAKE_SDK).expect("write fake SDK");
-    with_test_cursor_sdk_module(&sdk, || {
-        let login = CursorLogin::new(Some(dir.join("auth.json")), Duration::from_secs(30));
-        let mut observed: Vec<serde_json::Value> = Vec::new();
-
-        login.start();
-        let first = poll_until(
-            &login,
-            |p| matches!(p, CursorLoginPhase::Waiting { .. }),
-            Duration::from_secs(10),
-            &mut observed,
-        );
-        let again = login.start();
-        assert_eq!(
-            again, first,
-            "second start must return the live Waiting phase"
-        );
-
-        for value in &observed {
-            assert!(!value.to_string().contains(FAKE_KEY));
-        }
-    });
-}
-
-#[test]
-fn cancel_while_waiting_fails_and_never_writes_store() {
-    let (dir, sdk) = fresh_dir("cancel");
-    std::fs::write(&sdk, FAKE_SDK).expect("write fake SDK");
-    with_test_cursor_sdk_module(&sdk, || {
+fn cursor_login_cancel_and_timeout_failures() {
+    with_fake_sdk("cancel", FAKE_SDK, |dir| {
         let store = dir.join("auth.json");
         let login = CursorLogin::new(Some(store.clone()), Duration::from_secs(30));
         let mut observed: Vec<serde_json::Value> = Vec::new();
-
         login.start();
-        poll_until(
-            &login,
-            |p| matches!(p, CursorLoginPhase::Waiting { .. }),
-            Duration::from_secs(10),
-            &mut observed,
-        );
-
+        wait_for_waiting(&login, &mut observed);
         login.cancel();
-        let phase = poll_until(
+        match poll_until(
             &login,
             |p| matches!(p, CursorLoginPhase::Failed { .. }),
             Duration::from_secs(10),
             &mut observed,
-        );
-        match phase {
+        ) {
             CursorLoginPhase::Failed { message } => assert_eq!(message, "cancelled"),
             other => panic!("expected Failed, got {other:?}"),
         }
@@ -269,29 +279,19 @@ fn cancel_while_waiting_fails_and_never_writes_store() {
             !store.exists(),
             "cancelled login must not create the store file"
         );
-
-        for value in &observed {
-            assert!(!value.to_string().contains(FAKE_KEY));
-        }
+        assert_observed_no_key_leak(&observed);
     });
-}
 
-#[test]
-fn timeout_without_release_fails_with_timed_out() {
-    let (dir, sdk) = fresh_dir("timeout");
-    std::fs::write(&sdk, FAKE_SDK).expect("write fake SDK");
-    with_test_cursor_sdk_module(&sdk, || {
+    with_fake_sdk("timeout", FAKE_SDK, |dir| {
         let login = CursorLogin::new(Some(dir.join("auth.json")), Duration::from_millis(500));
         let mut observed: Vec<serde_json::Value> = Vec::new();
-
         login.start();
-        let phase = poll_until(
+        match poll_until(
             &login,
             |p| matches!(p, CursorLoginPhase::Failed { .. }),
             Duration::from_secs(10),
             &mut observed,
-        );
-        match phase {
+        ) {
             CursorLoginPhase::Failed { message } => {
                 assert!(
                     message.contains("timed out"),
@@ -300,128 +300,30 @@ fn timeout_without_release_fails_with_timed_out() {
             }
             other => panic!("expected Failed, got {other:?}"),
         }
-
-        for value in &observed {
-            assert!(!value.to_string().contains(FAKE_KEY));
-        }
-    });
-}
-
-#[test]
-fn status_reports_absent_then_valid_creds() {
-    let (dir, sdk) = fresh_dir("status");
-    std::fs::write(&sdk, FAKE_SDK).expect("write fake SDK");
-    with_test_cursor_sdk_module(&sdk, || {
-        let store = dir.join("auth.json");
-        assert!(!store.exists());
-        let login = CursorLogin::new(Some(store.clone()), Duration::from_secs(30));
-        let mut observed: Vec<serde_json::Value> = Vec::new();
-
-        let absent = poll_status(&login, &mut observed);
-        assert!(!absent.present, "no store file means present:false");
-
-        let release = dir.join("release");
-        login.start();
-        poll_until(
-            &login,
-            |p| matches!(p, CursorLoginPhase::Waiting { .. }),
-            Duration::from_secs(10),
-            &mut observed,
-        );
-        std::fs::write(&release, "go").expect("create release file");
-        poll_until(
-            &login,
-            |p| matches!(p, CursorLoginPhase::Succeeded { .. }),
-            Duration::from_secs(10),
-            &mut observed,
-        );
-
-        let present = poll_status(&login, &mut observed);
-        assert!(present.present);
-        assert_eq!(present.valid, Some(true));
-        assert_eq!(present.error.as_deref(), None);
-
-        for value in &observed {
-            assert!(!value.to_string().contains(FAKE_KEY));
-        }
-    });
-}
-
-#[test]
-fn serialized_phases_and_status_never_contain_api_key() {
-    let (dir, sdk) = fresh_dir("no-leak");
-    std::fs::write(&sdk, FAKE_SDK).expect("write fake SDK");
-    with_test_cursor_sdk_module(&sdk, || {
-        let store = dir.join("auth.json");
-        let login = CursorLogin::new(Some(store.clone()), Duration::from_secs(30));
-        let mut observed: Vec<serde_json::Value> = Vec::new();
-
-        assert!(!serde_json::to_string(&login.phase())
-            .unwrap()
-            .contains(FAKE_KEY));
-        login.start();
-        poll_until(
-            &login,
-            |p| matches!(p, CursorLoginPhase::Waiting { .. }),
-            Duration::from_secs(10),
-            &mut observed,
-        );
-
-        let release = dir.join("release");
-        std::fs::write(&release, "go").expect("create release file");
-        poll_until(
-            &login,
-            |p| matches!(p, CursorLoginPhase::Succeeded { .. }),
-            Duration::from_secs(10),
-            &mut observed,
-        );
-        let status = poll_status(&login, &mut observed);
-
-        assert!(std::fs::read_to_string(&store)
-            .expect("store exists")
-            .contains(FAKE_KEY));
-        for value in &observed {
-            let text = serde_json::to_string(value).expect("value serializes");
-            assert!(
-                !text.contains(FAKE_KEY),
-                "serialization leaks the key: {text}"
-            );
-        }
-        assert_eq!(status.valid, Some(true));
+        assert_observed_no_key_leak(&observed);
     });
 }
 
 #[test]
 fn cancel_with_unresponsive_sidecar_times_out_and_allows_restart() {
-    let (dir, sdk) = fresh_dir("hang-cancel");
-    std::fs::write(&sdk, FAKE_SDK_HANG).expect("write hanging fake SDK");
-    with_test_cursor_sdk_module(&sdk, || {
+    with_fake_sdk("hang-cancel", FAKE_SDK_HANG, |dir| {
         let login = CursorLogin::new(Some(dir.join("auth.json")), Duration::from_millis(800));
         let mut observed: Vec<serde_json::Value> = Vec::new();
-
         login.start();
-        poll_until(
-            &login,
-            |p| matches!(p, CursorLoginPhase::Waiting { .. }),
-            Duration::from_secs(10),
-            &mut observed,
-        );
-
+        wait_for_waiting(&login, &mut observed);
         login.cancel();
-        let phase = poll_until(
+        match poll_until(
             &login,
             |p| matches!(p, CursorLoginPhase::Failed { .. }),
             Duration::from_secs(10),
             &mut observed,
-        );
-        match phase {
+        ) {
             CursorLoginPhase::Failed { message } => assert!(
                 message.contains("timed out"),
                 "expected a timeout failure, got: {message}"
             ),
             other => panic!("expected Failed after cancel, got {other:?}"),
         }
-
         let restarted = login.start();
         assert!(
             matches!(
@@ -432,21 +334,15 @@ fn cancel_with_unresponsive_sidecar_times_out_and_allows_restart() {
             ),
             "start() after a timed-out flow returned an unexpected phase: {restarted:?}"
         );
-
-        for value in &observed {
-            assert!(!value.to_string().contains(FAKE_KEY));
-        }
+        assert_observed_no_key_leak(&observed);
     });
 }
 
 #[test]
 fn leaked_stderr_on_exit_never_reaches_failed_phase_message() {
-    let (dir, sdk) = fresh_dir("leak-exit");
-    std::fs::write(&sdk, FAKE_SDK_LEAK_EXIT).expect("write leaking fake SDK");
-    with_test_cursor_sdk_module(&sdk, || {
+    with_fake_sdk("leak-exit", FAKE_SDK, |dir| {
         let login = CursorLogin::new(Some(dir.join("auth.json")), Duration::from_secs(30));
         let mut observed: Vec<serde_json::Value> = Vec::new();
-
         login.start();
         let phase = poll_until(
             &login,
@@ -460,15 +356,12 @@ fn leaked_stderr_on_exit_never_reaches_failed_phase_message() {
             }
             other => panic!("expected Failed, got {other:?}"),
         }
-
         let text = serde_json::to_string(&phase).expect("phase serializes");
         assert!(
             !text.contains(FAKE_KEY),
             "serialized phase leaks the key: {text}"
         );
-        for value in &observed {
-            assert!(!value.to_string().contains(FAKE_KEY));
-        }
+        assert_observed_no_key_leak(&observed);
     });
 }
 
@@ -477,9 +370,7 @@ fn hung_sidecar_exits_after_parent_closes_stdin() {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
 
-    let (dir, sdk) = fresh_dir("hang-orphan");
-    std::fs::write(&sdk, FAKE_SDK_HANG).expect("write hanging fake SDK");
-    with_test_cursor_sdk_module(&sdk, || {
+    with_fake_sdk("hang-orphan", FAKE_SDK_HANG, |dir| {
         let store = dir.join("auth.json");
         let (program, args) =
             super::cursor_sdk_spawn::cursor_login_launch("login", Some(store.as_path()))

@@ -12,67 +12,32 @@ function pasteData(parts: Record<string, string>): DataTransfer {
 }
 
 describe("readPasteText", () => {
-  it("returns a plain http(s) URL unchanged", () => {
-    expect(readPasteText(pasteData({ "text/plain": "https://example.com/c" }))).toBe(
-      "https://example.com/c",
-    );
-  });
-
-  it("reads uri-list-only paste as the URL", () => {
-    expect(
-      readPasteText(pasteData({ "text/uri-list": "https://example.com/a", "text/plain": "" })),
-    ).toBe("https://example.com/a");
-  });
-
-  it("reads html-href-only paste as the href URL", () => {
-    expect(
-      readPasteText(
-        pasteData({
-          "text/html": '<a href="https://example.com/b">label</a>',
-          "text/plain": "",
-        }),
-      ),
-    ).toBe("https://example.com/b");
-  });
-
-  it("reads unquoted html href attributes", () => {
-    expect(
-      readPasteText(
-        pasteData({
-          "text/html": "<a href=https://example.com/unquoted>label</a>",
-          "text/plain": "",
-        }),
-      ),
-    ).toBe("https://example.com/unquoted");
-  });
-
-  it("prefers an http(s) href when plain text is only a link title", () => {
-    expect(
-      readPasteText(
-        pasteData({
-          "text/plain": "Click here",
-          "text/html": '<a href="https://example.com/d">Click here</a>',
-        }),
-      ),
-    ).toBe("https://example.com/d");
-  });
-
-  it("keeps plain text that starts with a URL plus trailing words", () => {
-    expect(
-      readPasteText(pasteData({ "text/plain": "https://example.com/c see also" })),
-    ).toBe("https://example.com/c see also");
-  });
-
-  it("does not paste raw HTML when no href is present", () => {
-    expect(
-      readPasteText(pasteData({ "text/html": "<b>not a link</b>", "text/plain": "" })),
-    ).toBe("");
-  });
-
-  it("reads plain text from the text/ alias used by some WebKit builds", () => {
-    expect(readPasteText(pasteData({ text: "https://example.com/text" }))).toBe(
-      "https://example.com/text",
-    );
+  it.each([
+    [{ "text/plain": "https://example.com/c" }, "https://example.com/c"],
+    [
+      { "text/uri-list": "https://example.com/a", "text/plain": "" },
+      "https://example.com/a",
+    ],
+    [
+      { "text/html": '<a href="https://example.com/b">label</a>', "text/plain": "" },
+      "https://example.com/b",
+    ],
+    [
+      { "text/html": "<a href=https://example.com/unquoted>label</a>", "text/plain": "" },
+      "https://example.com/unquoted",
+    ],
+    [
+      {
+        "text/plain": "Click here",
+        "text/html": '<a href="https://example.com/d">Click here</a>',
+      },
+      "https://example.com/d",
+    ],
+    [{ "text/plain": "https://example.com/c see also" }, "https://example.com/c see also"],
+    [{ "text/html": "<b>not a link</b>", "text/plain": "" }, ""],
+    [{ text: "https://example.com/text" }, "https://example.com/text"],
+  ] as const)("reads paste payload %#", (parts, expected) => {
+    expect(readPasteText(pasteData(parts))).toBe(expected);
   });
 
   it("returns empty string for empty clipboard data", () => {

@@ -186,29 +186,14 @@ mod tests {
     use crate::{
         lifecycle::{mark_active, mark_reviewable},
         models::{
-            AgentClient, Annotation, AnnotationKind, Evidence, GitStatus, LifecycleStatus,
+            task_fixture, Annotation, AnnotationKind, Evidence, GitStatus, LifecycleStatus,
             LiveObservation, LiveStatusKind, OperatorAction, RuntimeObservationSource, SideFlag,
-            Task, TaskId,
+            Task,
         },
         output::CockpitSummary,
         remediation::{FIX_CI, RESOLVE_MERGE_CONFLICTS},
         ui_state::TaskStatus,
     };
-
-    fn task(handle: &str) -> Task {
-        Task::new(
-            TaskId::new(format!("task-{handle}")),
-            "web",
-            handle,
-            format!("Task {handle}"),
-            format!("ajax/{handle}"),
-            "main",
-            format!("/tmp/worktrees/{handle}"),
-            format!("ajax-web-{handle}"),
-            "task",
-            AgentClient::Codex,
-        )
-    }
 
     fn summary() -> CockpitSummary {
         CockpitSummary {
@@ -222,7 +207,7 @@ mod tests {
     }
 
     fn clean_reviewable_task(handle: &str) -> Task {
-        let mut task = task(handle);
+        let mut task = task_fixture(handle);
         mark_active(&mut task).unwrap();
         mark_reviewable(&mut task).unwrap();
         task.git_status = Some(GitStatus {
@@ -276,7 +261,7 @@ mod tests {
 
     #[test]
     fn task_card_carries_annotations() {
-        let mut task = task("review");
+        let mut task = task_fixture("review");
         mark_active(&mut task).unwrap();
         mark_reviewable(&mut task).unwrap();
         task.annotations = crate::attention::annotate(&task);
@@ -296,7 +281,7 @@ mod tests {
 
     #[test]
     fn cockpit_projection_drops_parallel_attention_list() {
-        let mut task = task("review");
+        let mut task = task_fixture("review");
         task.lifecycle_status = LifecycleStatus::Reviewable;
         task.annotations = crate::attention::annotate(&task);
         let tasks = vec![&task];
@@ -309,12 +294,12 @@ mod tests {
 
     #[test]
     fn cockpit_menu_visibility_matches_registry_ghost_classifier() {
-        let mut broken = task("broken");
+        let mut broken = task_fixture("broken");
         broken.add_side_flag(SideFlag::WorktreeMissing);
         assert!(super::is_cockpit_menu_task(&broken));
         assert!(crate::ghost_task::is_cockpit_visible_task(&broken));
 
-        let mut stale = task("stale");
+        let mut stale = task_fixture("stale");
         stale.add_side_flag(SideFlag::Stale);
         assert!(!super::is_cockpit_menu_task(&stale));
         assert!(!crate::ghost_task::is_cockpit_visible_task(&stale));
@@ -322,10 +307,10 @@ mod tests {
 
     #[test]
     fn cockpit_projection_filters_stale_tasks_but_keeps_missing_substrate_tasks_visible() {
-        let healthy = task("healthy");
-        let mut stale = task("stale");
+        let healthy = task_fixture("healthy");
+        let mut stale = task_fixture("stale");
         stale.add_side_flag(SideFlag::Stale);
-        let mut broken = task("broken");
+        let mut broken = task_fixture("broken");
         broken.add_side_flag(SideFlag::WorktreeMissing);
         let tasks = vec![&healthy, &stale, &broken];
 
@@ -341,11 +326,11 @@ mod tests {
 
     #[test]
     fn cockpit_projection_keeps_incomplete_teardown_visible() {
-        let mut removing = task("removing");
+        let mut removing = task_fixture("removing");
         removing.lifecycle_status = LifecycleStatus::Removing;
-        let mut incomplete = task("incomplete");
+        let mut incomplete = task_fixture("incomplete");
         incomplete.lifecycle_status = LifecycleStatus::TeardownIncomplete;
-        let mut removed = task("removed");
+        let mut removed = task_fixture("removed");
         removed.lifecycle_status = LifecycleStatus::Removed;
         let tasks = vec![&removing, &incomplete, &removed];
 
@@ -361,7 +346,7 @@ mod tests {
 
     #[test]
     fn task_card_explanation_comes_from_canonical_status_not_annotation_row() {
-        let mut review_task = task("review");
+        let mut review_task = task_fixture("review");
         mark_active(&mut review_task).unwrap();
         mark_reviewable(&mut review_task).unwrap();
         review_task.annotations = crate::attention::annotate(&review_task);
@@ -374,7 +359,7 @@ mod tests {
             Some(card.annotations[0].row_label().as_str())
         );
 
-        let mut running = task("running");
+        let mut running = task_fixture("running");
         mark_active(&mut running).unwrap();
         running.live_status = Some(LiveObservation::new(
             LiveStatusKind::TestsRunning,
@@ -391,7 +376,7 @@ mod tests {
 
     #[test]
     fn task_card_carries_canonical_status_and_explanation() {
-        let mut task = task("waiting");
+        let mut task = task_fixture("waiting");
         mark_active(&mut task).unwrap();
         task.live_status = Some(LiveObservation::new(
             LiveStatusKind::WaitingForApproval,
@@ -409,7 +394,7 @@ mod tests {
 
     #[test]
     fn task_card_names_probe_failure_instead_of_showing_unknown_or_idle() {
-        let mut task = task("probe-failed");
+        let mut task = task_fixture("probe-failed");
         mark_active(&mut task).unwrap();
         task.record_runtime_probe_failure(
             RuntimeObservationSource::TmuxProbe,
@@ -430,7 +415,7 @@ mod tests {
 
     #[test]
     fn current_empty_annotations_do_not_fall_back_to_stale_cached_annotations() {
-        let mut task = task("running");
+        let mut task = task_fixture("running");
         mark_active(&mut task).unwrap();
         task.annotations = vec![Annotation::new(
             AnnotationKind::NeedsMe,
@@ -445,7 +430,7 @@ mod tests {
 
     #[test]
     fn task_card_includes_remediation_options_for_blocked_task() {
-        let mut task = task("ci");
+        let mut task = task_fixture("ci");
         task.live_status = Some(LiveObservation::new(LiveStatusKind::CiFailed, "ci failed"));
         task.add_side_flag(SideFlag::TestsFailed);
 
@@ -457,7 +442,7 @@ mod tests {
 
     #[test]
     fn task_card_includes_resolve_merge_when_conflicted() {
-        let mut task = task("merge");
+        let mut task = task_fixture("merge");
         task.live_status = Some(LiveObservation::new(
             LiveStatusKind::MergeConflict,
             "merge conflict needs attention",
@@ -472,7 +457,7 @@ mod tests {
 
     #[test]
     fn stale_cached_annotations_do_not_override_current_primary_action() {
-        let mut task = task("review");
+        let mut task = task_fixture("review");
         mark_active(&mut task).unwrap();
         mark_reviewable(&mut task).unwrap();
         task.annotations = vec![Annotation::new(

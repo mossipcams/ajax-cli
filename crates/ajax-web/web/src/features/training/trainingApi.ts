@@ -337,6 +337,10 @@ async function getTraining(path: string): Promise<unknown> {
     headers: { ...AJAX_PROTECTED_HEADERS },
     signal: AbortSignal.timeout(GET_REQUEST_TIMEOUT_MS),
   });
+  return readTrainingResponse(response);
+}
+
+async function readTrainingResponse(response: Response): Promise<unknown> {
   const text = await response.text();
   let payload: unknown;
   try {
@@ -362,20 +366,7 @@ async function postTraining(path: string, body: unknown): Promise<void> {
     credentials: "same-origin",
     body: JSON.stringify(body),
   });
-  const text = await response.text();
-  let payload: unknown;
-  try {
-    payload = text ? JSON.parse(text) : {};
-  } catch {
-    payload = undefined;
-  }
-  if (!response.ok) {
-    const message =
-      isRecord(payload) && typeof payload.error === "string"
-        ? payload.error
-        : `HTTP ${response.status}`;
-    throw new ApiError(response.status === 409 ? "conflict" : "http", message, response.status);
-  }
+  await readTrainingResponse(response);
 }
 
 export async function fetchTrainingStatus(): Promise<TrainingStatus> {

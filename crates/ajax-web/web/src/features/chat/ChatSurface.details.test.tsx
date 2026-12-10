@@ -20,124 +20,86 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
-describe("ChatSurface task details polish", () => {
-  beforeEach(() => {
-    prepareChatSurface();
-  });
+const detail = taskDetail as BrowserTaskDetail;
+const labelCss = (sheet: string) => stylesSource.match(new RegExp(`\\${sheet} \\.field-label\\s*\\{([^}]*)\\}`))?.[1] ?? "";
 
-  it("styles sheet field labels with tracked uppercase chrome", () => {
-    const detailsLabelRule =
-      stylesSource.match(/\.session-details-sheet \.field-label\s*\{([^}]*)\}/) ?? [];
-    const detailsLabelCss = detailsLabelRule[1] ?? "";
-    expect(detailsLabelCss).toMatch(/text-transform:\s*uppercase/);
-    expect(detailsLabelCss).toMatch(/letter-spacing:\s*var\(--tracking-label\)/);
-    expect(detailsLabelCss).toMatch(/color:\s*var\(--ink-muted\)/);
-    const modelLabelRule =
-      stylesSource.match(/\.session-model-switch-sheet \.field-label\s*\{([^}]*)\}/) ?? [];
-    const modelLabelCss = modelLabelRule[1] ?? "";
-    expect(modelLabelCss).toMatch(/text-transform:\s*uppercase/);
-    expect(modelLabelCss).toMatch(/letter-spacing:\s*var\(--tracking-label\)/);
-    expect(modelLabelCss).toMatch(/color:\s*var\(--ink-muted\)/);
+describe("ChatSurface task details polish", () => {
+  beforeEach(prepareChatSurface);
+
+  it.each([".session-details-sheet", ".session-model-switch-sheet"])("%s field labels use tracked uppercase chrome", (sheet) => {
+    const css = labelCss(sheet);
+    expect(css).toMatch(/text-transform:\s*uppercase/);
+    expect(css).toMatch(/letter-spacing:\s*var\(--tracking-label\)/);
+    expect(css).toMatch(/color:\s*var\(--ink-muted\)/);
   });
 
   it("lifts Close to 44px in the task details sheet", () => {
-    const closeCss =
-      stylesSource.match(
-        /\.session-details-sheet \.session-sheet-header \.pill[\s\S]*?\{([^}]*)\}/,
-      )?.[1] ?? "";
-    expect(closeCss).toMatch(/min-height:\s*44px/);
+    const css = stylesSource.match(/\.session-details-sheet \.session-sheet-header \.pill[\s\S]*?\{([^}]*)\}/)?.[1] ?? "";
+    expect(css).toMatch(/min-height:\s*44px/);
+  });
+
+  it("does not give the first sheet ActionBar action primary fill", () => {
+    const css = stylesSource.match(/\.session-sheet-actions-muted \.action\.primary\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(css).toMatch(/background:\s*transparent/);
+    expect(css).not.toMatch(/background:\s*var\(--accent\)/);
   });
 
   it("exposes aria-expanded on Details and Switch", async () => {
     chatH.autoReady = false;
-    mountChat({ detail: { ...(taskDetail as BrowserTaskDetail), agent: "cursor" } });
+    mountChat({ detail: { ...detail, agent: "cursor" } });
     emitConnectedSnapshot("composer-2.5", [
-      {
-        id: "model",
-        category: "model",
-        name: "Model",
-        type: "select",
-        currentValue: "composer-2.5",
-        choices: [
-          { value: "composer-2.5", name: "Composer 2.5" },
-          { value: "auto", name: "Auto" },
-        ],
-      },
+      { id: "model", category: "model", name: "Model", type: "select", currentValue: "composer-2.5", choices: [{ value: "composer-2.5", name: "Composer 2.5" }, { value: "auto", name: "Auto" }] },
     ]);
-
     const details = screen.getByTestId("session-details");
     expect(details).toHaveAttribute("aria-expanded", "false");
     expect(details).toHaveAttribute("aria-controls");
-
     openTaskDetails();
     expect(details).toHaveAttribute("aria-expanded", "true");
-
     expect(screen.getByTestId("harness-swap")).not.toHaveClass("is-open");
     openSwitchPanel();
     expect(screen.getByTestId("harness-swap")).toHaveClass("is-open");
     expect(await screen.findByTestId("harness-swap-harness-only")).toBeInTheDocument();
   });
 
-  it("pins observation error under identity with the task-detail prefix", () => {
-    mountChat({
-      detail: {
-        ...(taskDetail as BrowserTaskDetail),
-        runtime_observation_error: "tmux session missing",
+  it.each([
+    {
+      name: "pins observation error under identity with the task-detail prefix",
+      detail: { ...detail, runtime_observation_error: "tmux session missing" },
+      setup: openTaskDetails,
+      assert: () => {
+        const identity = screen.getByTestId("session-task-identity");
+        const observationError = screen.getByTestId("session-observation-error");
+        expect(observationError).toHaveTextContent("Observation error: tmux session missing");
+        expect(identity.compareDocumentPosition(observationError) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(observationError.compareDocumentPosition(screen.getByTestId("harness-swap")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       },
-    });
-    openTaskDetails();
-
-    const identity = screen.getByTestId("session-task-identity");
-    const observationError = screen.getByTestId("session-observation-error");
-    const harnessSwap = screen.getByTestId("harness-swap");
-    expect(observationError).toHaveTextContent("Observation error: tmux session missing");
-    expect(identity.compareDocumentPosition(observationError) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(observationError.compareDocumentPosition(harnessSwap) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
-  it("does not render a separate in-session model picker (#979)", () => {
-    mountChat({ detail: { ...(taskDetail as BrowserTaskDetail), agent: "cursor" } });
-    openTaskDetails();
-    expect(screen.queryByTestId("session-model-select")).not.toBeInTheDocument();
-    expect(screen.getByTestId("harness-swap")).toBeInTheDocument();
-  });
-
-  it("does not give the first sheet ActionBar action primary fill", () => {
-    const mutedCss =
-      stylesSource.match(/\.session-sheet-actions-muted \.action\.primary\s*\{([^}]*)\}/)?.[1] ??
-      "";
-    expect(mutedCss).toMatch(/background:\s*transparent/);
-    expect(mutedCss).not.toMatch(/background:\s*var\(--accent\)/);
+    },
+    {
+      name: "does not render a separate in-session model picker (#979)",
+      detail: { ...detail, agent: "cursor" },
+      setup: openTaskDetails,
+      assert: () => {
+        expect(screen.queryByTestId("session-model-select")).not.toBeInTheDocument();
+        expect(screen.getByTestId("harness-swap")).toBeInTheDocument();
+      },
+    },
+  ])("$name", ({ detail: task, setup, assert }) => {
+    mountChat({ detail: task });
+    setup();
+    assert();
   });
 });
 
 describe("ChatSurface ownership", () => {
-  it("does not import task UI internals", () => {
-    expect(chatSurfaceSource).not.toMatch(/@\/features\/task\/ActionBar/);
-    expect(chatSurfaceSource).not.toMatch(/@\/features\/task\/HarnessSwap/);
-    expect(chatSurfaceSource).not.toMatch(/@\/features\/task\/TaskMetaDetails/);
-    expect(chatSurfaceSource).not.toMatch(/@\/features\/task\/TaskLoadError/);
-    expect(chatSurfaceSource).not.toMatch(/visibleTaskActions/);
-  });
-
-  it("composes capabilities through public modules only", () => {
-    expect(chatSurfaceSource).toMatch(/\.\/composer\/public/);
-    expect(chatSurfaceSource).toMatch(/\.\/conversation\/public/);
-    expect(chatSurfaceSource).toMatch(/\.\/scrolling\/public/);
-    expect(chatSurfaceSource).toMatch(/\.\/session\/public/);
-    expect(chatSurfaceSource).toMatch(/\.\/status\/ChatLiveHead/);
-    expect(chatSurfaceSource).toMatch(/\.\/model\/ChatModelPresentation/);
-    expect(chatSurfaceSource).not.toMatch(/\.\/session\/reducer/);
-    expect(chatSurfaceSource).not.toMatch(/\.\/session\/transport\/contracts/);
-    expect(chatSurfaceSource).not.toMatch(/buildHeadView/);
-    expect(chatSurfaceSource).toMatch(/\.\/model\/notice/);
-  });
-
-  it("does not import terminal speech or xterm types", () => {
-    expect(chatSurfaceSource).not.toMatch(/@\/features\/terminal\/useTaskTerminalSpeech/);
-    expect(chatSurfaceSource).not.toMatch(/@xterm\/xterm/);
-    expect(chatSurfaceSource).not.toMatch(/terminalConnection/);
-    expect(chatSurfaceSource).not.toMatch(/useSessionChatViewport/);
-    expect(chatSurfaceSource).not.toMatch(/\.\/speech\/useChatSpeech/);
+  it("keeps ChatSurface imports on public module boundaries", () => {
+    for (const pattern of [/@\/features\/task\/ActionBar/, /@\/features\/task\/HarnessSwap/, /@\/features\/task\/TaskMetaDetails/, /@\/features\/task\/TaskLoadError/, /visibleTaskActions/]) {
+      expect(chatSurfaceSource).not.toMatch(pattern);
+    }
+    for (const pattern of [/\.\/composer\/public/, /\.\/conversation\/public/, /\.\/scrolling\/public/, /\.\/session\/public/, /\.\/status\/ChatLiveHead/, /\.\/model\/ChatModelPresentation/, /\.\/model\/notice/]) {
+      expect(chatSurfaceSource).toMatch(pattern);
+    }
+    for (const pattern of [/\.\/session\/reducer/, /\.\/session\/transport\/contracts/, /buildHeadView/, /@\/features\/terminal\/useTaskTerminalSpeech/, /@xterm\/xterm/, /terminalConnection/, /useSessionChatViewport/, /\.\/speech\/useChatSpeech/]) {
+      expect(chatSurfaceSource).not.toMatch(pattern);
+    }
   });
 });

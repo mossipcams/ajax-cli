@@ -115,6 +115,66 @@ const dropAction: BrowserTaskCard["actions"] = [
   { action: "drop", label: "Drop", destructive: true, confirmation_required: true },
 ];
 
+function revealWebA(view: BrowserCockpitView = cockpit) {
+  render(<TaskList cockpit={view} />);
+  const wrap = screen.getByTestId("task-row-wrap-web/a");
+  const row = screen.getByRole("button", { name: /web\/a/ });
+  swipeRowLeft(row);
+  expect(wrap).toHaveClass("is-revealed-wrap");
+  return { wrap, row };
+}
+
+function dropOnlyCockpit(
+  handle: string,
+  title: string,
+  status: BrowserTaskCard["status"] = "idle",
+  lastActivity = 0,
+): BrowserCockpitView {
+  return {
+    ...cockpit,
+    cards: [
+      {
+        id: handle,
+        qualified_handle: handle,
+        repo: "web",
+        title,
+        status,
+        last_activity_unix_secs: lastActivity,
+        actions: dropAction,
+      },
+    ],
+  };
+}
+
+const sortInitial = [
+  rowCard("web/x", "running", NOW_SECS - 60),
+  rowCard("web/y", "idle", NOW_SECS - 30),
+  rowCard("web/z", "running", NOW_SECS - 120),
+];
+const sortReshuffled = [
+  rowCard("web/x", "idle", NOW_SECS - 60),
+  rowCard("web/y", "running", NOW_SECS - 30),
+  rowCard("web/z", "running", NOW_SECS - 120),
+];
+
+function stubAnimate() {
+  const proto = Element.prototype as unknown as { animate?: unknown };
+  const animations = new Map<Element, { onfinish: (() => void) | null }>();
+  const originalAnimate = proto.animate;
+  proto.animate = vi.fn(function (this: Element) {
+    const animation = { onfinish: null as (() => void) | null };
+    animations.set(this, animation);
+    return animation;
+  });
+  return {
+    animations,
+    restore() {
+      if (originalAnimate === undefined) delete proto.animate;
+      else proto.animate = originalAnimate;
+    },
+  };
+}
+
 describe("TaskList", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -164,46 +224,34 @@ describe("TaskList", () => {
     expect(rowC).not.toHaveTextContent("ago");
   });
 
-  it("renders every card as a calm row — no inbox section, no inline action", () => {
+  it("renders every card as a calm row with inline non-destructive actions only", () => {
     render(<TaskList cockpit={cockpit} />);
     expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+    const wrap = screen.getByTestId("task-row-wrap-web/a");
     const webARow = screen.getByRole("button", { name: /web\/a/ });
     expect(webARow).toHaveClass("task-row");
     expect(webARow).not.toHaveClass("is-inbox");
     expect(webARow).not.toHaveClass("is-next");
     expect(webARow).toHaveAttribute("data-handle", "web/a");
     expect(screen.getByText("CI failed")).toBeInTheDocument();
-  });
-
-  it("shows the non-destructive visible action inline on the resting row", () => {
-    render(<TaskList cockpit={cockpit} />);
-    const wrap = screen.getByTestId("task-row-wrap-web/a");
-    const row = screen.getByRole("button", { name: /web\/a/ });
     expect(wrap).not.toHaveClass("is-revealed-wrap");
     expect(within(wrap).getByRole("button", { name: "Fix CI" })).toBeInTheDocument();
-    expect(within(row).getByRole("button", { name: "Fix CI" })).toBeInTheDocument();
+    expect(within(webARow).getByRole("button", { name: "Fix CI" })).toBeInTheDocument();
     expect(screen.queryByText("Open")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Resume" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Drop" })).not.toBeInTheDocument();
+    expect(wrap).not.toHaveClass("is-revealed-wrap");
   });
 
   it("exposes Drop after a left swipe even when non-drop actions precede it", () => {
-    render(<TaskList cockpit={cockpit} />);
-    const wrap = screen.getByTestId("task-row-wrap-web/a");
-    const row = screen.getByRole("button", { name: /web\/a/ });
-    swipeRowLeft(row);
-    expect(wrap).toHaveClass("is-revealed-wrap");
+    const { wrap, row } = revealWebA();
     expect(row).toHaveClass("is-revealed");
     expect(within(wrap).getByRole("button", { name: "Drop" })).toBeInTheDocument();
     expect(within(wrap).getByRole("button", { name: "Fix CI" })).toBeInTheDocument();
   });
 
   it("closes a revealed row on swipe right", () => {
-    render(<TaskList cockpit={cockpit} />);
-    const wrap = screen.getByTestId("task-row-wrap-web/a");
-    const row = screen.getByRole("button", { name: /web\/a/ });
-    swipeRowLeft(row);
-    expect(wrap).toHaveClass("is-revealed-wrap");
-
+    const { wrap, row } = revealWebA();
     swipeWrapRight(wrap);
     expect(wrap).not.toHaveClass("is-revealed-wrap");
     expect(row).not.toHaveClass("is-revealed");
@@ -244,12 +292,7 @@ describe("TaskList", () => {
   });
 
   it("1630 closes a revealed row when a pointer goes down outside the row", () => {
-    render(<TaskList cockpit={cockpit} />);
-    const wrap = screen.getByTestId("task-row-wrap-web/a");
-    const row = screen.getByRole("button", { name: /web\/a/ });
-    swipeRowLeft(row);
-    expect(wrap).toHaveClass("is-revealed-wrap");
-
+    const { wrap, row } = revealWebA();
     fireEvent.pointerDown(document.body);
     expect(wrap).not.toHaveClass("is-revealed-wrap");
     expect(row).not.toHaveClass("is-revealed");
@@ -257,12 +300,7 @@ describe("TaskList", () => {
   });
 
   it("1630 closes a revealed row on a tap outside the row", () => {
-    render(<TaskList cockpit={cockpit} />);
-    const wrap = screen.getByTestId("task-row-wrap-web/a");
-    const row = screen.getByRole("button", { name: /web\/a/ });
-    swipeRowLeft(row);
-    expect(wrap).toHaveClass("is-revealed-wrap");
-
+    const { wrap, row } = revealWebA();
     fireEvent.click(screen.getByRole("region", { name: "Tasks" }));
     expect(wrap).not.toHaveClass("is-revealed-wrap");
     expect(row).not.toHaveClass("is-revealed");
@@ -287,10 +325,7 @@ describe("TaskList", () => {
   });
 
   it("1630 cancelling the inline Drop confirmation closes the revealed row", () => {
-    const dropOnly: BrowserCockpitView = {
-      ...cockpit,
-      cards: [cockpit.cards[0]],
-    };
+    const dropOnly = { ...cockpit, cards: [cockpit.cards[0]] };
     const onResult = vi.fn();
     const view = (pendingConfirmAction: string | null) => (
       <TaskList
@@ -321,12 +356,7 @@ describe("TaskList", () => {
 
   it("auto-hides a settled reveal after ten seconds", () => {
     vi.useFakeTimers();
-    render(<TaskList cockpit={cockpit} />);
-    const wrap = screen.getByTestId("task-row-wrap-web/a");
-    const row = screen.getByRole("button", { name: /web\/a/ });
-    swipeRowLeft(row);
-    expect(wrap).toHaveClass("is-revealed-wrap");
-
+    const { wrap, row } = revealWebA();
     act(() => {
       vi.advanceTimersByTime(10_000);
     });
@@ -336,33 +366,12 @@ describe("TaskList", () => {
 
   it("does not auto-hide while drop confirm is pending for that row", () => {
     vi.useFakeTimers();
-    const dropOnly: BrowserCockpitView = {
-      ...cockpit,
-      cards: [
-        {
-          id: "web/drop",
-          qualified_handle: "web/drop",
-          repo: "web",
-          title: "Drop me",
-          status: "error",
-          last_activity_unix_secs: NOW_SECS,
-          actions: [
-            {
-              action: "drop",
-              label: "Drop",
-              destructive: true,
-              confirmation_required: true,
-            },
-          ],
-        },
-      ],
-    };
     const onResult = vi.fn();
-    render(<TaskList cockpit={dropOnly} onResult={onResult} />);
+    render(
+      <TaskList cockpit={dropOnlyCockpit("web/drop", "Drop me", "error", NOW_SECS)} onResult={onResult} />,
+    );
     const wrap = screen.getByTestId("task-row-wrap-web/drop");
-    const row = screen.getByRole("button", { name: /web\/drop/ });
-    swipeRowLeft(row);
-
+    swipeRowLeft(screen.getByRole("button", { name: /web\/drop/ }));
     fireEvent.click(within(wrap).getByRole("button", { name: "Drop" }));
     expect(onResult).toHaveBeenCalled();
 
@@ -372,7 +381,7 @@ describe("TaskList", () => {
     expect(wrap).toHaveClass("is-revealed-wrap");
   });
 
-  it("renders every card in one unified list — no Active/Idle split", () => {
+  it("renders one unified task list without filters or Active/Idle split", () => {
     render(<TaskList cockpit={cockpit} />);
     const tasks = screen.getByRole("region", { name: "Tasks" });
     expect(within(tasks).queryByRole("group")).toBeNull();
@@ -380,10 +389,6 @@ describe("TaskList", () => {
     expect(within(tasks).getByRole("button", { name: /web\/a/ })).toBeInTheDocument();
     expect(within(tasks).getByRole("button", { name: /web\/b/ })).toBeInTheDocument();
     expect(within(tasks).getByRole("button", { name: /api\/c/ })).toBeInTheDocument();
-  });
-
-  it("renders no project filter pill bar", () => {
-    render(<TaskList cockpit={cockpit} />);
     expect(screen.queryByRole("navigation")).toBeNull();
     expect(screen.queryByRole("button", { name: "All" })).toBeNull();
   });
@@ -459,18 +464,8 @@ describe("TaskList", () => {
     render(<TaskList cockpit={cockpit} onOpenTask={onOpenTask} />);
     fireEvent.click(screen.getByRole("button", { name: /api\/c/ }));
     expect(onOpenTask).toHaveBeenCalledWith("api/c");
-  });
-
-  it("does not reveal resume as a row action", () => {
-    render(<TaskList cockpit={cockpit} />);
-    expect(screen.queryByRole("button", { name: "Resume" })).not.toBeInTheDocument();
-  });
-
-  it("shows the card's non-destructive visible actions inline and never shows Drop inline", () => {
-    render(<TaskList cockpit={cockpit} />);
-    const wrap = screen.getByTestId("task-row-wrap-web/a");
-    expect(within(wrap).getByRole("button", { name: "Fix CI" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Drop" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /web\/a/ }));
+    expect(onOpenTask).toHaveBeenCalledWith("web/a");
   });
 
   it("runs the inline action without opening the task", async () => {
@@ -539,31 +534,14 @@ describe("TaskList", () => {
   });
 
   it("revealed Drop receives taps instead of the full-row opener (#1038)", () => {
-    const dropOnly: BrowserCockpitView = {
-      ...cockpit,
-      cards: [
-        {
-          id: "web/drop",
-          qualified_handle: "web/drop",
-          repo: "web",
-          title: "Drop me",
-          status: "idle",
-          last_activity_unix_secs: 0,
-          actions: [
-            {
-              action: "drop",
-              label: "Drop",
-              destructive: true,
-              confirmation_required: true,
-            },
-          ],
-        },
-      ],
-    };
     const onOpenTask = vi.fn();
     const onResult = vi.fn();
     render(
-      <TaskList cockpit={dropOnly} onOpenTask={onOpenTask} onResult={onResult} />,
+      <TaskList
+        cockpit={dropOnlyCockpit("web/drop", "Drop me")}
+        onOpenTask={onOpenTask}
+        onResult={onResult}
+      />,
     );
     const row = screen.getByRole("button", { name: /web\/drop/ });
     swipeRowLeft(row);
@@ -581,7 +559,7 @@ describe("TaskList", () => {
     expect(onOpenTask).not.toHaveBeenCalled();
   });
 
-  it("styles the row status as clean neutral text, carrying tone only for waiting and error", () => {
+  it("styles rows, list shell, and swipe reveal layout from CSS", () => {
     const statusRule = stylesSource.match(/\.task-row-status\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(statusRule).toMatch(/font-size:\s*var\(--text-label\)/);
     expect(statusRule).toMatch(/font-weight:\s*500/);
@@ -599,38 +577,13 @@ describe("TaskList", () => {
 
     const idleDotRule = stylesSource.match(/\.status-dot\.tone-idle\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(idleDotRule).toMatch(/background:\s*transparent/);
-  });
 
-  it("does not mark the resting row as revealed", () => {
-    render(<TaskList cockpit={cockpit} />);
-    expect(screen.getByTestId("task-row-wrap-web/a")).not.toHaveClass("is-revealed-wrap");
-  });
-
-  it("opens the task when the resting row is tapped instead of surfacing actions", () => {
-    const onOpenTask = vi.fn();
-    render(<TaskList cockpit={cockpit} onOpenTask={onOpenTask} />);
-    fireEvent.click(screen.getByRole("button", { name: /web\/a/ }));
-    expect(onOpenTask).toHaveBeenCalledWith("web/a");
-  });
-
-  it("marks rows with swipe reveal and sets the reveal width CSS var", () => {
-    render(<TaskList cockpit={cockpit} />);
-    const wrap = screen.getByTestId("task-row-wrap-web/a");
-    expect(wrap).toHaveClass("has-reveal");
-    expect(wrap).toHaveStyle({ "--task-row-reveal-width": "158px" });
-    expect(screen.getByTestId("task-row-wrap-api/c")).not.toHaveClass("has-reveal");
-  });
-
-  it("positions reveal behind the row and keeps revealed row taps on the action (#1038)", () => {
-    const revealRule =
-      stylesSource.match(/\.task-row-reveal\s*\{([^}]*)\}/)?.[1] ?? "";
+    const revealRule = stylesSource.match(/\.task-row-reveal\s*\{([^}]*)\}/)?.[1] ?? "";
     const restingRevealRule =
       stylesSource.match(
         /\.task-row-wrap\.has-reveal:not\(\.is-revealed-wrap\) \.task-row-reveal\s*\{([^}]*)\}/,
       )?.[1] ?? "";
-    const revealedRule =
-      stylesSource.match(/\.task-row\.is-revealed\s*\{([^}]*)\}/)?.[1] ?? "";
-
+    const revealedRule = stylesSource.match(/\.task-row\.is-revealed\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(revealRule).toMatch(/position:\s*absolute/);
     expect(revealRule).toMatch(/width:\s*var\(--task-row-reveal-width/);
     expect(restingRevealRule).toMatch(/visibility:\s*hidden/);
@@ -639,6 +592,14 @@ describe("TaskList", () => {
       /\.task-row-wrap\.has-reveal\s*\{[^}]*grid-template-columns/,
     );
     expect(revealedRule).toMatch(/pointer-events:\s*none/);
+  });
+
+  it("marks rows with swipe reveal and sets the reveal width CSS var", () => {
+    render(<TaskList cockpit={cockpit} />);
+    const wrap = screen.getByTestId("task-row-wrap-web/a");
+    expect(wrap).toHaveClass("has-reveal");
+    expect(wrap).toHaveStyle({ "--task-row-reveal-width": "158px" });
+    expect(screen.getByTestId("task-row-wrap-api/c")).not.toHaveClass("has-reveal");
   });
 
   it("keeps Create PR and Merge PR off the dashboard row while other actions stay inline", () => {
@@ -767,28 +728,12 @@ describe("TaskList", () => {
   });
 
   it("1634 keeps on-screen order while a pointer is held on the list, then re-sorts on release", () => {
-    const { rerender } = render(
-      <TaskList
-        cockpit={cockpitWith([
-          rowCard("web/x", "running", NOW_SECS - 60),
-          rowCard("web/y", "idle", NOW_SECS - 30),
-          rowCard("web/z", "running", NOW_SECS - 120),
-        ])}
-      />,
-    );
+    const { rerender } = render(<TaskList cockpit={cockpitWith(sortInitial)} />);
     expect(rowOrder()).toEqual(["web/x", "web/z", "web/y"]);
     const list = screen.getByRole("region", { name: "Tasks" });
 
     fireEvent.pointerDown(list);
-    rerender(
-      <TaskList
-        cockpit={cockpitWith([
-          rowCard("web/x", "idle", NOW_SECS - 60),
-          rowCard("web/y", "running", NOW_SECS - 30),
-          rowCard("web/z", "running", NOW_SECS - 120),
-        ])}
-      />,
-    );
+    rerender(<TaskList cockpit={cockpitWith(sortReshuffled)} />);
     expect(rowOrder()).toEqual(["web/x", "web/z", "web/y"]);
 
     fireEvent.pointerUp(list);
@@ -796,28 +741,12 @@ describe("TaskList", () => {
   });
 
   it("1634 keeps a touch scroll frozen through its pointercancel, then re-sorts on touchend", () => {
-    const { rerender } = render(
-      <TaskList
-        cockpit={cockpitWith([
-          rowCard("web/x", "running", NOW_SECS - 60),
-          rowCard("web/y", "idle", NOW_SECS - 30),
-          rowCard("web/z", "running", NOW_SECS - 120),
-        ])}
-      />,
-    );
+    const { rerender } = render(<TaskList cockpit={cockpitWith(sortInitial)} />);
     expect(rowOrder()).toEqual(["web/x", "web/z", "web/y"]);
     const list = screen.getByRole("region", { name: "Tasks" });
 
     fireEvent.pointerDown(list, { pointerType: "touch" });
-    rerender(
-      <TaskList
-        cockpit={cockpitWith([
-          rowCard("web/x", "idle", NOW_SECS - 60),
-          rowCard("web/y", "running", NOW_SECS - 30),
-          rowCard("web/z", "running", NOW_SECS - 120),
-        ])}
-      />,
-    );
+    rerender(<TaskList cockpit={cockpitWith(sortReshuffled)} />);
     expect(rowOrder()).toEqual(["web/x", "web/z", "web/y"]);
 
     fireEvent.pointerCancel(list, { pointerType: "touch" });
@@ -828,25 +757,19 @@ describe("TaskList", () => {
   });
 
   it("1634 keeps on-screen order while a row is swipe-revealed, then re-sorts once it closes", () => {
-    const { rerender } = render(
-      <TaskList
-        cockpit={cockpitWith([
-          rowCard("web/x", "running", NOW_SECS - 60, dropAction),
-          rowCard("web/y", "idle", NOW_SECS - 30),
-          rowCard("web/z", "running", NOW_SECS - 120),
-        ])}
-      />,
-    );
+    const initial = [
+      rowCard("web/x", "running", NOW_SECS - 60, dropAction),
+      rowCard("web/y", "idle", NOW_SECS - 30),
+      rowCard("web/z", "running", NOW_SECS - 120),
+    ];
+    const reshuffled = [
+      rowCard("web/x", "idle", NOW_SECS - 60, dropAction),
+      rowCard("web/y", "running", NOW_SECS - 30),
+      rowCard("web/z", "running", NOW_SECS - 120),
+    ];
+    const { rerender } = render(<TaskList cockpit={cockpitWith(initial)} />);
     swipeRowLeft(screen.getByRole("button", { name: /web\/x/ }));
-    rerender(
-      <TaskList
-        cockpit={cockpitWith([
-          rowCard("web/x", "idle", NOW_SECS - 60, dropAction),
-          rowCard("web/y", "running", NOW_SECS - 30),
-          rowCard("web/z", "running", NOW_SECS - 120),
-        ])}
-      />,
-    );
+    rerender(<TaskList cockpit={cockpitWith(reshuffled)} />);
     expect(rowOrder()).toEqual(["web/x", "web/z", "web/y"]);
 
     fireEvent.click(screen.getByTestId("task-row-wrap-web/x"));
@@ -855,51 +778,37 @@ describe("TaskList", () => {
 
   it("1634 keeps on-screen order while a Drop confirmation is pending, then re-sorts after it clears", () => {
     const onResult = vi.fn();
+    const initial = [
+      rowCard("web/x", "running", NOW_SECS - 60, dropAction),
+      rowCard("web/y", "idle", NOW_SECS - 30),
+      rowCard("web/z", "running", NOW_SECS - 120),
+    ];
+    const reshuffled = [
+      rowCard("web/x", "idle", NOW_SECS - 60, dropAction),
+      rowCard("web/y", "running", NOW_SECS - 30),
+      rowCard("web/z", "running", NOW_SECS - 120),
+    ];
     const { rerender } = render(
-      <TaskList
-        cockpit={cockpitWith([
-          rowCard("web/x", "running", NOW_SECS - 60, dropAction),
-          rowCard("web/y", "idle", NOW_SECS - 30),
-          rowCard("web/z", "running", NOW_SECS - 120),
-        ])}
-        onResult={onResult}
-      />,
+      <TaskList cockpit={cockpitWith(initial)} onResult={onResult} />,
     );
     swipeRowLeft(screen.getByRole("button", { name: /web\/x/ }));
     fireEvent.click(within(screen.getByTestId("task-row-wrap-web/x")).getByRole("button", { name: "Drop" }));
     expect(onResult).toHaveBeenCalled();
     fireEvent.pointerDown(document.body);
 
-    rerender(
-      <TaskList
-        cockpit={cockpitWith([
-          rowCard("web/x", "idle", NOW_SECS - 60, dropAction),
-          rowCard("web/y", "running", NOW_SECS - 30),
-          rowCard("web/z", "running", NOW_SECS - 120),
-        ])}
-        onResult={onResult}
-      />,
-    );
+    rerender(<TaskList cockpit={cockpitWith(reshuffled)} onResult={onResult} />);
     expect(rowOrder()).toEqual(["web/x", "web/z", "web/y"]);
 
     rerender(
       <TaskList
-        cockpit={cockpitWith([
-          rowCard("web/x", "idle", NOW_SECS - 60, dropAction),
-          rowCard("web/y", "running", NOW_SECS - 30),
-          rowCard("web/z", "running", NOW_SECS - 120),
-        ])}
+        cockpit={cockpitWith(reshuffled)}
         onResult={onResult}
         pendingConfirmAction="drop"
       />,
     );
     rerender(
       <TaskList
-        cockpit={cockpitWith([
-          rowCard("web/x", "idle", NOW_SECS - 60, dropAction),
-          rowCard("web/y", "running", NOW_SECS - 30),
-          rowCard("web/z", "running", NOW_SECS - 120),
-        ])}
+        cockpit={cockpitWith(reshuffled)}
         onResult={onResult}
         pendingConfirmAction={null}
       />,
@@ -908,14 +817,7 @@ describe("TaskList", () => {
   });
 
   it("#1617 animates inserted rows in and removed rows out", () => {
-    const proto = Element.prototype as unknown as { animate?: unknown };
-    const animations = new Map<Element, { onfinish: (() => void) | null }>();
-    const originalAnimate = proto.animate;
-    proto.animate = vi.fn(function (this: Element) {
-      const animation = { onfinish: null as (() => void) | null };
-      animations.set(this, animation);
-      return animation;
-    });
+    const { animations, restore } = stubAnimate();
     try {
       const cards = [
         ...cockpit.cards,
@@ -937,20 +839,12 @@ describe("TaskList", () => {
       });
       expect(screen.queryByTestId("task-row-wrap-api/c")).not.toBeInTheDocument();
     } finally {
-      if (originalAnimate === undefined) delete proto.animate;
-      else proto.animate = originalAnimate;
+      restore();
     }
   });
 
   it("#1617 restores a row removed then re-added before its animation finishes", () => {
-    const proto = Element.prototype as unknown as { animate?: unknown };
-    const animations = new Map<Element, { onfinish: (() => void) | null }>();
-    const originalAnimate = proto.animate;
-    proto.animate = vi.fn(function (this: Element) {
-      const animation = { onfinish: null as (() => void) | null };
-      animations.set(this, animation);
-      return animation;
-    });
+    const { animations, restore } = stubAnimate();
     try {
       const withoutApiC = {
         ...cockpit,
@@ -969,8 +863,7 @@ describe("TaskList", () => {
       expect(restored).toHaveLength(1);
       expect(restored[0]).not.toHaveAttribute("inert");
     } finally {
-      if (originalAnimate === undefined) delete proto.animate;
-      else proto.animate = originalAnimate;
+      restore();
     }
   });
 });

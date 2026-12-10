@@ -27,12 +27,6 @@ pub struct ProviderSessionConfig {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ProviderHealth {
-    Available,
-    Unavailable(String),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProviderError {
     Unavailable(String),
     StartupFailed(String),
@@ -66,19 +60,6 @@ pub enum ProviderEvent {
     SpeechEnded,
     Completed,
     Error { message: String },
-}
-
-impl ProviderEvent {
-    pub fn sequence(&self) -> Option<u32> {
-        match self {
-            Self::Partial { sequence, .. } | Self::Final { sequence, .. } => Some(*sequence),
-            Self::Ready
-            | Self::SpeechStarted
-            | Self::SpeechEnded
-            | Self::Completed
-            | Self::Error { .. } => None,
-        }
-    }
 }
 
 pub fn encode_sidecar_audio_frame(sequence: u32, pcm: &[u8]) -> Result<Vec<u8>, ProviderError> {
@@ -282,25 +263,6 @@ impl MoonshineProvider {
         self.worker_spawns
     }
 
-    pub fn health(&mut self) -> ProviderHealth {
-        if self.shut_down {
-            return ProviderHealth::Unavailable("provider shut down".to_string());
-        }
-        match &self.command {
-            None => ProviderHealth::Unavailable("no STT provider command configured".to_string()),
-            Some(_) => {
-                if let Some(worker) = self.worker.as_mut() {
-                    if !worker.is_alive() {
-                        return ProviderHealth::Unavailable(
-                            "STT worker process exited".to_string(),
-                        );
-                    }
-                }
-                ProviderHealth::Available
-            }
-        }
-    }
-
     fn spawn_worker(&mut self) -> Result<(), ProviderError> {
         let command = self.command.as_ref().ok_or_else(|| {
             ProviderError::Unavailable("no STT provider command configured".to_string())
@@ -357,7 +319,6 @@ impl MoonshineProvider {
             .as_ref()
             .ok_or_else(|| ProviderError::StartupFailed("worker missing".to_string()))?;
         let mut session = MoonshineSession {
-            session_id: config.session_id.clone(),
             frame_tx: Some(worker.frame_tx.clone()),
             events: Arc::clone(&worker.events),
             next_sequence: 0,
@@ -377,7 +338,6 @@ impl MoonshineProvider {
 }
 
 pub struct MoonshineSession {
-    session_id: String,
     frame_tx: Option<SyncSender<Vec<u8>>>,
     events: Arc<Mutex<Receiver<ProviderEvent>>>,
     next_sequence: u32,
@@ -388,10 +348,6 @@ pub struct MoonshineSession {
 }
 
 impl MoonshineSession {
-    pub fn session_id(&self) -> &str {
-        &self.session_id
-    }
-
     pub fn push_audio(&mut self, pcm: Vec<u8>) -> Result<(), ProviderError> {
         if self.closed || self.finalizing {
             return Err(ProviderError::SessionClosed);

@@ -6,23 +6,28 @@ import {
   isTaskStatus,
 } from "./contracts";
 
+const validCockpit = {
+  backend: { authority: "host-native", control_enabled: true },
+  repos: { repos: [] },
+  cards: [] as unknown[],
+  inbox: { items: [] },
+};
+
 describe("isTaskStatus", () => {
-  it("accepts the five canonical statuses", () => {
-    for (const s of ["running", "waiting", "idle", "error", "unknown"]) {
-      expect(isTaskStatus(s)).toBe(true);
-    }
+  it.each(["running", "waiting", "idle", "error", "unknown"])("accepts %s", (status) => {
+    expect(isTaskStatus(status)).toBe(true);
   });
-  it("rejects anything else", () => {
-    expect(isTaskStatus("done")).toBe(false);
-    expect(isTaskStatus(undefined)).toBe(false);
+
+  it.each(["done", undefined])("rejects %s", (status) => {
+    expect(isTaskStatus(status)).toBe(false);
   });
 });
 
-describe("assertCockpit unknown status", () => {
-  it("accepts a card with status unknown", () => {
-    const cockpit = {
-      backend: { authority: "host-native", control_enabled: true },
-      repos: { repos: [] },
+describe("assertCockpit", () => {
+  it("accepts a well-formed cockpit and unknown card status", () => {
+    expect(assertCockpit(validCockpit).cards).toEqual([]);
+    const withUnknown = {
+      ...validCockpit,
       cards: [
         {
           qualified_handle: "x/y",
@@ -33,53 +38,42 @@ describe("assertCockpit unknown status", () => {
           actions: [],
         },
       ],
-      inbox: { items: [] },
     };
-    expect(assertCockpit(cockpit).cards[0].status).toBe("unknown");
-  });
-});
-
-describe("assertCockpit", () => {
-  const valid = {
-    backend: { authority: "host-native", control_enabled: true },
-    repos: { repos: [] },
-    cards: [],
-    inbox: { items: [] },
-  };
-
-  it("accepts a well-formed cockpit", () => {
-    expect(assertCockpit(valid).cards).toEqual([]);
+    expect(assertCockpit(withUnknown).cards[0].status).toBe("unknown");
   });
 
-  it("rejects a non-object top level", () => {
-    expect(() => assertCockpit(null)).toThrow(IncompatibleResponseError);
-    expect(() => assertCockpit([])).toThrow(IncompatibleResponseError);
+  it.each([
+    ["non-object top level", null],
+    ["non-object array", []],
+    ["missing cards array", { ...validCockpit, cards: undefined }],
+  ] as const)("rejects %s", (_label, payload) => {
+    expect(() => assertCockpit(payload)).toThrow(IncompatibleResponseError);
   });
 
-  it("rejects a missing cards array", () => {
-    expect(() => assertCockpit({ ...valid, cards: undefined })).toThrow(
-      IncompatibleResponseError,
-    );
-  });
-
-  it("rejects a card with an invalid status", () => {
-    const bad = { ...valid, cards: [{ qualified_handle: "x/y", repo: "x", status: "nope", actions: [] }] };
-    expect(() => assertCockpit(bad)).toThrow(IncompatibleResponseError);
-  });
-
-  it("rejects a malformed action", () => {
-    const bad = {
-      ...valid,
-      cards: [
-        {
-          qualified_handle: "x/y",
-          repo: "x",
-          status: "idle",
-          actions: [{ label: "no action id" }],
-        },
-      ],
-    };
-    expect(() => assertCockpit(bad)).toThrow(IncompatibleResponseError);
+  it.each([
+    [
+      "invalid card status",
+      {
+        ...validCockpit,
+        cards: [{ qualified_handle: "x/y", repo: "x", status: "nope", actions: [] }],
+      },
+    ],
+    [
+      "malformed action",
+      {
+        ...validCockpit,
+        cards: [
+          {
+            qualified_handle: "x/y",
+            repo: "x",
+            status: "idle",
+            actions: [{ label: "no action id" }],
+          },
+        ],
+      },
+    ],
+  ] as const)("rejects %s", (_label, payload) => {
+    expect(() => assertCockpit(payload)).toThrow(IncompatibleResponseError);
   });
 });
 
@@ -89,18 +83,12 @@ describe("assertOperationResponse", () => {
       ok: true,
       state_changed: true,
       output: "done",
-      cockpit: {
-        backend: { authority: "host-native", control_enabled: true },
-        repos: { repos: [] },
-        cards: [],
-        inbox: { items: [] },
-      },
+      cockpit: validCockpit,
     });
-
     expect(response.ok).toBe(true);
   });
 
-  it("rejects a malformed nested cockpit projection", () => {
+  it("rejects malformed nested cockpit and envelope fields", () => {
     expect(() =>
       assertOperationResponse({
         ok: true,
@@ -108,12 +96,7 @@ describe("assertOperationResponse", () => {
         cockpit: { cards: "not-an-array" },
       }),
     ).toThrow(IncompatibleResponseError);
-  });
-
-  it("rejects malformed envelope fields", () => {
-    expect(() => assertOperationResponse({ ok: "yes" })).toThrow(
-      IncompatibleResponseError,
-    );
+    expect(() => assertOperationResponse({ ok: "yes" })).toThrow(IncompatibleResponseError);
     expect(() => assertOperationResponse({ ok: false, error: 42 })).toThrow(
       IncompatibleResponseError,
     );

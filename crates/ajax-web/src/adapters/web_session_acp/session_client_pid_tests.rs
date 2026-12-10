@@ -6,62 +6,36 @@ use super::claude_sdk_spawn::with_test_claude_sdk_module;
 use super::session_client::{with_test_pi_program, SessionClient};
 use super::{with_test_acp_extra_args, with_test_acp_program};
 
-fn assert_live_process(pid: u32) {
+fn assert_pid(mut client: SessionClient, clear: Option<&str>) {
+    let pid = client.child_pid().expect("live child has a pid");
+    assert!(pid > 1, "pid {pid} must be a real process id");
     assert!(
         nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None).is_ok(),
         "expected a live process for pid {pid}"
     );
+    client.shutdown();
+    if let Some(msg) = clear {
+        assert_eq!(client.child_pid(), None, "{msg}");
+    }
 }
 
 #[test]
-fn pi_child_pid_reports_live_process_and_clears_after_shutdown() {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi_rpc.js");
-    with_test_pi_program(&fixture, &[], || {
-        let (mut client, _report) = SessionClient::spawn_with_operator_pin(
-            AgentClient::Pi,
-            Path::new(env!("CARGO_MANIFEST_DIR")),
-            "default",
-            None,
-        )
-        .expect("fake pi rpc spawn must succeed");
+fn child_pid_reports_live_process_and_clears_for_pi_claude_and_acp() {
+    let m = Path::new(env!("CARGO_MANIFEST_DIR"));
 
-        let pid = client.child_pid().expect("live child has a pid");
-        assert!(pid > 1, "pid {pid} must be a real process id");
-        assert_live_process(pid);
-
-        client.shutdown();
-        assert_eq!(client.child_pid(), None, "shut-down pi host reports no pid");
+    with_test_pi_program(&m.join("tests/fixtures/fake_pi_rpc.js"), &[], || {
+        let (c, _) = SessionClient::spawn_with_operator_pin(AgentClient::Pi, m, "default", None)
+            .expect("fake pi rpc spawn must succeed");
+        assert_pid(c, Some("shut-down pi host reports no pid"));
     });
-}
 
-#[test]
-fn claude_child_pid_reports_live_process_and_clears_after_shutdown() {
-    let fake_sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_claude_sdk.mjs");
-    with_test_claude_sdk_module(&fake_sdk, || {
-        let (mut client, _report) = SessionClient::spawn_with_operator_pin(
-            AgentClient::Claude,
-            Path::new(env!("CARGO_MANIFEST_DIR")),
-            "default",
-            None,
-        )
-        .expect("fake claude sdk spawn must succeed");
-
-        let pid = client.child_pid().expect("live child has a pid");
-        assert!(pid > 1, "pid {pid} must be a real process id");
-        assert_live_process(pid);
-
-        client.shutdown();
-        assert_eq!(
-            client.child_pid(),
-            None,
-            "shut-down claude host reports no pid"
-        );
+    with_test_claude_sdk_module(&m.join("tests/fixtures/fake_claude_sdk.mjs"), || {
+        let (c, _) =
+            SessionClient::spawn_with_operator_pin(AgentClient::Claude, m, "default", None)
+                .expect("fake claude sdk spawn must succeed");
+        assert_pid(c, Some("shut-down claude host reports no pid"));
     });
-}
 
-#[test]
-fn acp_child_pid_reports_live_process() {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_acp.js");
     let dir = std::env::temp_dir().join(format!(
         "ajax-web-pid-tests-acp-{}-{}",
         std::process::id(),
@@ -71,20 +45,13 @@ fn acp_child_pid_reports_live_process() {
             .as_nanos()
     ));
     std::fs::create_dir_all(&dir).expect("scratch dir");
-
-    with_test_acp_program(&script, || {
+    with_test_acp_program(&m.join("tests/fixtures/fake_acp.js"), || {
         with_test_acp_extra_args(&[], || {
-            let (mut client, _report) =
+            let (c, _) =
                 SessionClient::spawn_with_operator_pin(AgentClient::Cursor, &dir, "default", None)
                     .expect("fake acp spawn must succeed");
-
-            let pid = client.child_pid().expect("live child has a pid");
-            assert!(pid > 1, "pid {pid} must be a real process id");
-            assert_live_process(pid);
-
-            client.shutdown();
+            assert_pid(c, None);
         })
     });
-
     let _ = std::fs::remove_dir_all(dir);
 }

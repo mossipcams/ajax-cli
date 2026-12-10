@@ -304,10 +304,6 @@ pub fn reap_orphan_terminal_sessions() {
     }
 }
 
-pub fn reap_detached_ephemeral_terminal_sessions() {
-    reap_detached_ephemeral_terminal_sessions_except(None);
-}
-
 pub fn reap_detached_ephemeral_terminal_sessions_except(keep: Option<&str>) {
     let listing = match run_tmux_command_blocking(&TmuxCommand::new([
         "list-sessions",

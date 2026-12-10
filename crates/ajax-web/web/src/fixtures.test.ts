@@ -10,61 +10,37 @@ import taskDetail from "@/fixtures/task-detail.json";
 import operation from "@/fixtures/operation.json";
 
 describe("cockpit fixture", () => {
-  it("passes boundary guard without throwing", () => {
+  it("passes boundary guard and projects only live cards", () => {
     const view = assertCockpit(cockpit);
     expect(view.cards).toHaveLength(1);
-  });
+    const cardHandles = new Set(view.cards.map((card) => card.qualified_handle));
+    const rawHandles = new Set(cockpit.cards.map((c) => c.qualified_handle));
 
-  it("has explicit repo identity on every card", () => {
-    const view = assertCockpit(cockpit);
     for (const card of view.cards) {
       expect(typeof card.repo).toBe("string");
       expect(card.repo.length).toBeGreaterThan(0);
-    }
-  });
-
-  it("actions carry no status field", () => {
-    const view = assertCockpit(cockpit);
-    for (const card of view.cards) {
+      expect(card.qualified_handle.length).toBeGreaterThan(0);
+      expect(card.title.length).toBeGreaterThan(0);
+      expect(card.qualified_handle).not.toMatch(/removed|ghost|deleted/i);
       for (const action of card.actions) {
         expect((action as unknown as Record<string, unknown>).status).toBeUndefined();
       }
     }
-  });
 
-  it("destructive action has confirmation_required", () => {
-    const view = assertCockpit(cockpit);
     const drop = view.cards[0].actions.find((a) => a.action === "drop");
     expect(drop?.destructive).toBe(true);
     expect(drop?.confirmation_required).toBe(true);
-  });
-
-  it("inbox items reference existing card handles", () => {
-    const handles = new Set(cockpit.cards.map((c) => c.qualified_handle));
-    for (const item of cockpit.inbox.items) {
-      expect(handles.has(item.task_handle)).toBe(true);
-    }
-  });
-
-  it("omits deleted or ghost task records from the cockpit projection", () => {
-    const view = assertCockpit(cockpit);
-    const cardHandles = new Set(view.cards.map((card) => card.qualified_handle));
-
-    for (const card of view.cards) {
-      expect(card.qualified_handle.length).toBeGreaterThan(0);
-      expect(card.title.length).toBeGreaterThan(0);
-      expect(card.qualified_handle).not.toMatch(/removed|ghost|deleted/i);
-    }
 
     for (const item of view.inbox.items) {
       expect(cardHandles.has(item.task_handle)).toBe(true);
+      expect(rawHandles.has(item.task_handle)).toBe(true);
       expect(item.task_handle).not.toMatch(/removed|ghost|deleted/i);
     }
   });
 });
 
 describe("task-detail fixture", () => {
-  it("has all required top-level fields", () => {
+  it("has required fields, labeled actions, and agent attempts", () => {
     const d = assertDetail(taskDetail);
     expect(typeof d.qualified_handle).toBe("string");
     expect(typeof d.repo).toBe("string");
@@ -72,32 +48,19 @@ describe("task-detail fixture", () => {
     expect(Array.isArray(d.actions)).toBe(true);
     expect(typeof d.created_unix_secs).toBe("number");
     expect(typeof d.last_activity_unix_secs).toBe("number");
-  });
-
-  it("actions carry server-provided labels", () => {
-    const d = assertDetail(taskDetail);
     for (const action of d.actions) {
       expect(action.label.length).toBeGreaterThan(0);
     }
-  });
-
-  it("agent_attempts is an array of attempts", () => {
-    const d = assertDetail(taskDetail);
     expect(Array.isArray(d.agent_attempts)).toBe(true);
     expect(d.agent_attempts[0].started_unix_secs).toBeTypeOf("number");
   });
 });
 
 describe("operation response fixture", () => {
-  it("refreshed cockpit passes boundary guard", () => {
+  it("refreshed cockpit passes boundary guard and output is a string when present", () => {
     const resp = assertOperationResponse(operation);
     expect(resp.cockpit).toBeTruthy();
-    const view = assertCockpit(resp.cockpit!);
-    expect(view.cards).toHaveLength(1);
-  });
-
-  it("output is a string when present", () => {
-    const resp = assertOperationResponse(operation);
+    expect(assertCockpit(resp.cockpit!).cards).toHaveLength(1);
     expect(resp.output == null || typeof resp.output === "string").toBe(true);
   });
 });

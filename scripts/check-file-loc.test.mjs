@@ -124,6 +124,33 @@ test("evaluateStagedFiles can skip PR aggregate LOC during merge commits", () =>
   assert.ok(!withoutAggregate.some((f) => f.path === "PR"));
 });
 
+test("evaluateStagedFiles counts only net added lines", () => {
+  assert.deepEqual(
+    evaluateStagedFiles([{ path: "crates/foo.rs", additions: 0, deletions: PR_LOC_FAIL_AT * 4 }], () => 1),
+    [],
+  );
+  const findings = evaluateStagedFiles(
+    [{ path: "crates/foo.rs", additions: CHANGED_FILE_LOC_FAIL_AT, deletions: 0 }],
+    () => 1,
+  );
+  assert.ok(findings.some((f) => f.path === "crates/foo.rs" && f.level === "error"));
+  assert.deepEqual(
+    evaluateStagedFiles([{ path: "crates/foo.rs", additions: CHANGED_FILE_LOC_FAIL_AT * 3, deletions: CHANGED_FILE_LOC_FAIL_AT * 5 }], () => 1),
+    [],
+  );
+  const mixedFindings = evaluateStagedFiles(
+    [
+      { path: "crates/a.rs", additions: 0, deletions: 2000 },
+      { path: "crates/b.rs", additions: 500, deletions: 0 },
+      { path: "crates/c.rs", additions: 500, deletions: 0 },
+      { path: "crates/d.rs", additions: 500, deletions: 0 },
+      { path: "crates/e.rs", additions: 500, deletions: 0 },
+    ],
+    () => 1,
+  );
+  assert.ok(!mixedFindings.some((f) => f.path === "PR"));
+});
+
 test("Husky pre-commit runs the staged LOC check", () => {
   assert.match(
     readFileSync(".husky/pre-commit", "utf8"),

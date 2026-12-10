@@ -22,53 +22,26 @@ const webRoot = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 const webSrcRoot = join(webRoot, "src");
 const builtAppCssPath = join(webRoot, "dist/app.css");
 
-function testsReadingStylesCssDirectly(): string[] {
-  const readers: string[] = [];
+function walkSrc(
+  pick: (rel: string, source: string | null) => boolean,
+): string[] {
+  const found: string[] = [];
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) walk(path);
-      else if (/\.test\.(ts|tsx)$/.test(entry.name)) {
+      else {
         const rel = relative(webSrcRoot, path);
-        if (rel.startsWith("shared/lib/styleSources")) continue;
-        const source = readFileSync(path, "utf8");
-        if (/readFileSync\([^)]*styles\.css[^)]*\)/.test(source)) {
-          readers.push(rel);
-        }
+        const source =
+          entry.name.endsWith(".test.ts") || entry.name.endsWith(".test.tsx")
+            ? readFileSync(path, "utf8")
+            : null;
+        if (pick(rel, source)) found.push(rel);
       }
     }
   };
   walk(webSrcRoot);
-  return readers.sort();
-}
-
-function testsUsingRawStylesManifestForBehavior(): string[] {
-  const readers: string[] = [];
-  const walk = (dir: string) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) walk(path);
-      else if (/\.test\.(ts|tsx)$/.test(entry.name)) {
-        const rel = relative(webSrcRoot, path);
-        if (
-          rel.startsWith("shared/lib/styleSources") ||
-          rel === "styles.architecture.test.ts" ||
-          rel === "styles/architecture.test.ts"
-        ) {
-          continue;
-        }
-        const source = readFileSync(path, "utf8");
-        if (
-          /readStylesManifest\(/.test(source) &&
-          !/readOrderedStylesSource\(/.test(source)
-        ) {
-          readers.push(rel);
-        }
-      }
-    }
-  };
-  walk(webSrcRoot);
-  return readers.sort();
+  return found.sort();
 }
 
 describe("styleSources helpers", () => {
@@ -105,27 +78,27 @@ describe("styleSources helpers", () => {
     ]);
   });
 
-  it("finds the manifest and T2-owned CSS modules under web/src", () => {
-    const files: string[] = [];
-    const walk = (dir: string) => {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        const path = join(dir, entry.name);
-        if (entry.isDirectory()) walk(path);
-        else if (entry.name.endsWith(".css")) {
-          files.push(relative(webSrcRoot, path));
-        }
-      }
-    };
-    walk(webSrcRoot);
-    expect(files.sort()).toEqual([...STYLES_SOURCE_MODULE_RELS].sort());
-  });
-
-  it("records tests that read styles.css via readFileSync", () => {
-    expect(testsReadingStylesCssDirectly()).toEqual([...STYLES_CSS_DIRECT_TEST_READERS]);
-  });
-
-  it("does not treat the physical styles.css manifest as the style API in feature tests", () => {
-    expect(testsUsingRawStylesManifestForBehavior()).toEqual([]);
+  it("finds owned CSS modules and styles.css readers in web/src", () => {
+    expect(walkSrc((rel) => rel.endsWith(".css"))).toEqual([...STYLES_SOURCE_MODULE_RELS].sort());
+    expect(
+      walkSrc(
+        (rel, source) =>
+          !!source &&
+          !rel.startsWith("shared/lib/styleSources") &&
+          /readFileSync\([^)]*styles\.css[^)]*\)/.test(source),
+      ),
+    ).toEqual([...STYLES_CSS_DIRECT_TEST_READERS]);
+    expect(
+      walkSrc(
+        (rel, source) =>
+          !!source &&
+          !rel.startsWith("shared/lib/styleSources") &&
+          rel !== "styles.architecture.test.ts" &&
+          rel !== "styles/architecture.test.ts" &&
+          /readStylesManifest\(/.test(source) &&
+          !/readOrderedStylesSource\(/.test(source),
+      ),
+    ).toEqual([]);
   });
 
   it("reports baseline byte sizes for source modules and built CSS", () => {
@@ -154,7 +127,7 @@ describe("styleSources helpers", () => {
         '@import "./styles/app-shell.css";',
         '@import "./styles/settings.css";',
         '@import "./styles/chat.css";',
-      '@import "./styles/task-workspace.css";',
+        '@import "./styles/task-workspace.css";',
         '@import "./styles/app-shell-continuation.css";',
         '@import "./styles/task.css";',
         '@import "./styles/app-shell-layout.css";',

@@ -274,26 +274,11 @@ mod tests {
         config::{Config, ManagedRepo},
         diff_review::{remember_pull_requests, PullRequestRef, PullRequestState},
         models::{
-            AgentClient, GitStatus, LifecycleStatus, LiveObservation, LiveStatusKind, SideFlag,
-            Task, TaskId, TmuxStatus,
+            task_fixture, GitStatus, LifecycleStatus, LiveObservation, LiveStatusKind, SideFlag,
+            Task, TmuxStatus,
         },
         registry::{InMemoryRegistry, Registry},
     };
-
-    fn task(handle: &str) -> Task {
-        Task::new(
-            TaskId::new(format!("task-{handle}")),
-            "web",
-            handle,
-            format!("Task {handle}"),
-            format!("ajax/{handle}"),
-            "main",
-            format!("/tmp/worktrees/{handle}"),
-            format!("ajax-web-{handle}"),
-            "task",
-            AgentClient::Codex,
-        )
-    }
 
     fn context_with_task(task: Task) -> CommandContext<InMemoryRegistry> {
         let config = Config {
@@ -307,7 +292,7 @@ mod tests {
 
     #[test]
     fn remediations_for_merge_conflict_includes_resolve_merge_conflicts_skill() {
-        let mut task = task("merge");
+        let mut task = task_fixture("merge");
         task.live_status = Some(LiveObservation::new(
             LiveStatusKind::MergeConflict,
             "merge conflict needs attention",
@@ -323,7 +308,7 @@ mod tests {
 
     #[test]
     fn remediations_for_ci_failed_includes_fix_ci_skill() {
-        let mut task = task("ci");
+        let mut task = task_fixture("ci");
         task.live_status = Some(LiveObservation::new(LiveStatusKind::CiFailed, "ci failed"));
         task.add_side_flag(SideFlag::TestsFailed);
 
@@ -352,7 +337,7 @@ mod tests {
 
     #[test]
     fn chat_task_without_open_pr_offers_create_pr() {
-        let mut task = task("chat");
+        let mut task = task_fixture("chat");
         task.set_skip_interactive_agent(true);
         task.git_status = Some(git_status(false, 1));
 
@@ -365,7 +350,7 @@ mod tests {
 
     #[test]
     fn create_pr_is_offered_when_dirty_with_no_commits_ahead() {
-        let mut task = task("chat");
+        let mut task = task_fixture("chat");
         task.set_skip_interactive_agent(true);
         task.git_status = Some(git_status(true, 0));
 
@@ -376,7 +361,7 @@ mod tests {
 
     #[test]
     fn create_pr_is_not_offered_without_git_status() {
-        let mut task = task("chat");
+        let mut task = task_fixture("chat");
         task.set_skip_interactive_agent(true);
 
         assert!(remediations_for_task(&task)
@@ -386,7 +371,7 @@ mod tests {
 
     #[test]
     fn create_pr_is_not_offered_when_clean_with_nothing_unpushed() {
-        let mut task = task("chat");
+        let mut task = task_fixture("chat");
         task.set_skip_interactive_agent(true);
         task.git_status = Some(git_status(false, 0));
 
@@ -397,7 +382,7 @@ mod tests {
 
     #[test]
     fn create_pr_is_not_offered_while_agent_is_running() {
-        let mut task = task("chat");
+        let mut task = task_fixture("chat");
         task.set_skip_interactive_agent(true);
         task.git_status = Some(git_status(true, 1));
         task.live_status = Some(LiveObservation::new(
@@ -412,7 +397,7 @@ mod tests {
 
     #[test]
     fn chat_task_with_open_pr_does_not_offer_create_pr() {
-        let mut task = task("chat");
+        let mut task = task_fixture("chat");
         task.set_skip_interactive_agent(true);
         remember_pull_requests(
             &mut task,
@@ -433,7 +418,7 @@ mod tests {
 
     #[test]
     fn chat_task_with_open_pr_offers_merge_pr_regardless_of_ci() {
-        let mut task = task("chat");
+        let mut task = task_fixture("chat");
         task.set_skip_interactive_agent(true);
         task.live_status = Some(LiveObservation::new(LiveStatusKind::CiFailed, "ci failed"));
         task.add_side_flag(SideFlag::TestsFailed);
@@ -459,13 +444,13 @@ mod tests {
 
     #[test]
     fn restart_agent_is_never_offered() {
-        let mut healthy = task("chat");
+        let mut healthy = task_fixture("chat");
         healthy.set_skip_interactive_agent(true);
         assert!(remediations_for_task(&healthy)
             .iter()
             .all(|option| option.id != "restart-agent"));
 
-        let mut faulted = task("faulted");
+        let mut faulted = task_fixture("faulted");
         faulted.set_skip_interactive_agent(true);
         faulted.live_status = Some(LiveObservation::new(
             LiveStatusKind::Blocked,
@@ -475,7 +460,7 @@ mod tests {
             .iter()
             .all(|option| option.id != "restart-agent"));
 
-        let mut removed = task("removed");
+        let mut removed = task_fixture("removed");
         removed.set_skip_interactive_agent(true);
         removed.lifecycle_status = LifecycleStatus::Removed;
         removed.live_status = Some(LiveObservation::new(
@@ -486,14 +471,14 @@ mod tests {
             .iter()
             .all(|option| option.id != "restart-agent"));
 
-        assert!(remediations_for_task(&task("terminal"))
+        assert!(remediations_for_task(&task_fixture("terminal"))
             .iter()
             .all(|option| option.id != "restart-agent"));
     }
 
     #[test]
     fn chat_task_without_open_pr_does_not_offer_merge_pr() {
-        let mut task = task("chat");
+        let mut task = task_fixture("chat");
         task.set_skip_interactive_agent(true);
 
         assert!(remediations_for_task(&task)
@@ -503,7 +488,7 @@ mod tests {
 
     #[test]
     fn terminal_task_never_offers_create_pr() {
-        let task = task("terminal");
+        let task = task_fixture("terminal");
 
         assert!(remediations_for_task(&task)
             .iter()
@@ -513,7 +498,7 @@ mod tests {
     #[test]
     fn merged_or_removed_chat_task_does_not_offer_create_pr() {
         for lifecycle in [LifecycleStatus::Merged, LifecycleStatus::Removed] {
-            let mut task = task("done");
+            let mut task = task_fixture("done");
             task.set_skip_interactive_agent(true);
             task.lifecycle_status = lifecycle;
 
@@ -525,7 +510,7 @@ mod tests {
 
     #[test]
     fn chat_task_whose_pr_just_merged_does_not_offer_create_pr_before_refresh() {
-        let mut task = task("chat");
+        let mut task = task_fixture("chat");
         task.set_skip_interactive_agent(true);
         task.lifecycle_status = LifecycleStatus::Active;
         remember_pull_requests(
@@ -548,7 +533,7 @@ mod tests {
 
     #[test]
     fn chat_task_whose_pr_was_closed_without_merge_offers_create_pr_again() {
-        let mut task = task("chat");
+        let mut task = task_fixture("chat");
         task.set_skip_interactive_agent(true);
         task.git_status = Some(git_status(false, 1));
         remember_pull_requests(
@@ -577,7 +562,7 @@ mod tests {
             LifecycleStatus::Error,
             LifecycleStatus::Orphaned,
         ] {
-            let mut task = task("stuck");
+            let mut task = task_fixture("stuck");
             task.set_skip_interactive_agent(true);
             task.lifecycle_status = lifecycle;
 
@@ -589,7 +574,7 @@ mod tests {
 
     #[test]
     fn chat_remediation_brief_for_create_pr_needs_no_skill() {
-        let mut task = task("chat");
+        let mut task = task_fixture("chat");
         task.set_skip_interactive_agent(true);
         let context = context_with_task(task);
 
@@ -601,7 +586,7 @@ mod tests {
 
     #[test]
     fn format_brief_includes_skill_path_and_handle() {
-        let task = task("web/fix");
+        let task = task_fixture("web/fix");
 
         let brief =
             format_brief(FIX_CI, &task, "/home/me/.codex/skills/gh-fix-ci/SKILL.md").unwrap();
@@ -613,7 +598,7 @@ mod tests {
 
     #[test]
     fn execute_remediation_sends_skill_brief_via_tmux() {
-        let mut task = task("fix");
+        let mut task = task_fixture("fix");
         task.tmux_status = Some(TmuxStatus {
             exists: true,
             session_name: task.tmux_session.clone(),
@@ -641,7 +626,7 @@ mod tests {
 
     #[test]
     fn execute_remediation_requires_tmux_session() {
-        let task = task("fix");
+        let task = task_fixture("fix");
         let mut context = context_with_task(task);
         let mut runner = RecordingCommandRunner::default();
 
@@ -663,7 +648,7 @@ mod tests {
 
     #[test]
     fn chat_remediation_brief_needs_no_tmux_session() {
-        let mut task = task("chat");
+        let mut task = task_fixture("chat");
         task.set_skip_interactive_agent(true);
         let context = context_with_task(task);
 
@@ -682,7 +667,7 @@ mod tests {
 
     #[test]
     fn chat_remediation_brief_requires_installed_skill() {
-        let context = context_with_task(task("chat"));
+        let context = context_with_task(task_fixture("chat"));
 
         let error = chat_remediation_brief(&context, "web/chat", RESOLVE_MERGE_CONFLICTS, |_| None)
             .unwrap_err();

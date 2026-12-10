@@ -12,307 +12,94 @@ import {
   terminalScrollbackLines,
 } from "./terminalGeometry";
 
-describe("terminalGeometry constants", () => {
-  it("pins the column floor and persisted-font limits to the values TaskTerminal relies on", () => {
+const H = { hostWidth: 390, hostHeight: 400, cellWidth: 8, cellHeight: 17, fontSize: 13 } as const;
+const base = { proposedCols: 40, proposedRows: 12, ...H };
+
+describe("terminalGeometry", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("pins limits used by TaskTerminal", () => {
     expect(MIN_TERMINAL_COLS).toBe(80);
     expect(DEFAULT_FONT_SIZE).toBe(13);
     expect(MIN_FONT_SIZE).toBe(7);
     expect(MAX_FONT_SIZE).toBe(20);
     expect(FONT_STORAGE_KEY).toBe("ajax.terminal.fontSize");
-  });
-});
-
-describe("terminal scrollback limits", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("pins mobile and desktop scrollback caps", () => {
     expect(MOBILE_SCROLLBACK_LINES).toBe(2000);
     expect(DESKTOP_SCROLLBACK_LINES).toBe(10000);
   });
 
-  it("returns mobile scrollback when the mobile media query matches", () => {
-    vi.stubGlobal("window", {
-      matchMedia: vi.fn().mockReturnValue({ matches: true }),
-    });
-    expect(terminalScrollbackLines()).toBe(MOBILE_SCROLLBACK_LINES);
+  it.each([[true, MOBILE_SCROLLBACK_LINES], [false, DESKTOP_SCROLLBACK_LINES]] as const)(
+    "terminalScrollbackLines %#",
+    (matches, expected) => {
+      vi.stubGlobal("window", { matchMedia: vi.fn().mockReturnValue({ matches }) });
+      expect(terminalScrollbackLines()).toBe(expected);
+    },
+  );
+
+  it.each([
+    [null, DEFAULT_FONT_SIZE],
+    ["", DEFAULT_FONT_SIZE],
+    ["abc", DEFAULT_FONT_SIZE],
+    ["NaN", DEFAULT_FONT_SIZE],
+    ["Infinity", DEFAULT_FONT_SIZE],
+    ["6.9", DEFAULT_FONT_SIZE],
+    ["20.1", DEFAULT_FONT_SIZE],
+    ["7", 7],
+    ["20", 20],
+    ["13.5", 13.5],
+  ] as const)("parsePersistedFontSize %#", (raw, expected) => {
+    expect(parsePersistedFontSize(raw)).toBe(expected);
   });
 
-  it("returns desktop scrollback when the mobile media query does not match", () => {
-    vi.stubGlobal("window", {
-      matchMedia: vi.fn().mockReturnValue({ matches: false }),
-    });
-    expect(terminalScrollbackLines()).toBe(DESKTOP_SCROLLBACK_LINES);
-  });
-});
-
-describe("parsePersistedFontSize", () => {
-  it("returns DEFAULT_FONT_SIZE when the raw value is missing or not a finite number", () => {
-    expect(parsePersistedFontSize(null)).toBe(DEFAULT_FONT_SIZE);
-    expect(parsePersistedFontSize("")).toBe(DEFAULT_FONT_SIZE);
-    expect(parsePersistedFontSize("abc")).toBe(DEFAULT_FONT_SIZE);
-    expect(parsePersistedFontSize("NaN")).toBe(DEFAULT_FONT_SIZE);
-    expect(parsePersistedFontSize("Infinity")).toBe(DEFAULT_FONT_SIZE);
+  it.each([
+    [{ proposedCols: 12.5, proposedRows: 24 }],
+    [{ proposedCols: 0, proposedRows: 24 }],
+    [{ proposedCols: 80, proposedRows: -1 }],
+    [{ proposedCols: Number.NaN, proposedRows: 24 }],
+    [{ ...base, hostWidth: 0 }],
+    [{ ...base, hostHeight: 0 }],
+    [{ ...base, cellWidth: 0 }],
+    [{ ...base, cellHeight: 0 }],
+  ] as const)("computeTerminalGeometry null %#", (input) => {
+    expect(computeTerminalGeometry({ ...H, ...input })).toBeNull();
   });
 
-  it("returns DEFAULT_FONT_SIZE for values outside [MIN_FONT_SIZE, MAX_FONT_SIZE]", () => {
-    expect(parsePersistedFontSize("6.9")).toBe(DEFAULT_FONT_SIZE);
-    expect(parsePersistedFontSize("20.1")).toBe(DEFAULT_FONT_SIZE);
+  it.each([
+    [100, 30, { cols: 100, rows: 30, scale: 1, logicalWidth: 390, logicalHeight: 400 }],
+    [80, 24, { cols: 80, rows: 24, scale: 1, logicalWidth: 390, logicalHeight: 400 }],
+  ] as const)("honors proposed dimensions %#", (cols, rows, expected) => {
+    expect(computeTerminalGeometry({ proposedCols: cols, proposedRows: rows, ...H })).toEqual(expected);
   });
 
-  it("passes through in-bounds integer and fractional values untouched", () => {
-    expect(parsePersistedFontSize("7")).toBe(7);
-    expect(parsePersistedFontSize("20")).toBe(20);
-    expect(parsePersistedFontSize("13.5")).toBe(13.5);
-  });
-});
-
-describe("computeTerminalGeometry", () => {
-  it("returns null when the proposed dimensions are non-integer, non-positive, or non-finite", () => {
-    expect(
-      computeTerminalGeometry({
-        proposedCols: 12.5,
-        proposedRows: 24,
-        hostWidth: 390,
-        hostHeight: 400,
-        cellWidth: 8,
-        cellHeight: 17,
-        fontSize: 13,
-      }),
-    ).toBeNull();
-    expect(
-      computeTerminalGeometry({
-        proposedCols: 0,
-        proposedRows: 24,
-        hostWidth: 390,
-        hostHeight: 400,
-        cellWidth: 8,
-        cellHeight: 17,
-        fontSize: 13,
-      }),
-    ).toBeNull();
-    expect(
-      computeTerminalGeometry({
-        proposedCols: 80,
-        proposedRows: -1,
-        hostWidth: 390,
-        hostHeight: 400,
-        cellWidth: 8,
-        cellHeight: 17,
-        fontSize: 13,
-      }),
-    ).toBeNull();
-    expect(
-      computeTerminalGeometry({
-        proposedCols: Number.NaN,
-        proposedRows: 24,
-        hostWidth: 390,
-        hostHeight: 400,
-        cellWidth: 8,
-        cellHeight: 17,
-        fontSize: 13,
-      }),
-    ).toBeNull();
+  it.each([[20, 80], [13, 87], [22, 80]] as const)("column target by font %#", (fontSize, cols) => {
+    expect(computeTerminalGeometry({ ...base, hostWidth: 1000, fontSize })?.cols).toBe(cols);
   });
 
-  it("returns null when the host or cell measurements are zero", () => {
-    const base = {
-      proposedCols: 40,
-      proposedRows: 12,
-      hostWidth: 390,
-      hostHeight: 400,
-      cellWidth: 8,
-      cellHeight: 17,
-      fontSize: 13,
-    };
-    expect(computeTerminalGeometry({ ...base, hostWidth: 0 })).toBeNull();
-    expect(computeTerminalGeometry({ ...base, hostHeight: 0 })).toBeNull();
-    expect(computeTerminalGeometry({ ...base, cellWidth: 0 })).toBeNull();
-    expect(computeTerminalGeometry({ ...base, cellHeight: 0 })).toBeNull();
-  });
+  it("scales geometry to host width and derives positive integer rows", () => {
+    const wide = computeTerminalGeometry({ ...base, hostWidth: 1000 });
+    expect(wide?.scale).toBe(1);
+    expect(wide?.logicalWidth).toBe(1000);
+    expect(wide?.logicalHeight).toBe(400);
 
-  it("honors proposed dimensions at the 80-column floor without scaling", () => {
-    const above = computeTerminalGeometry({
-      proposedCols: 100,
-      proposedRows: 30,
-      hostWidth: 390,
-      hostHeight: 400,
-      cellWidth: 8,
-      cellHeight: 17,
-      fontSize: 13,
-    });
-    expect(above).toEqual({
-      cols: 100,
-      rows: 30,
-      scale: 1,
-      logicalWidth: 390,
-      logicalHeight: 400,
-    });
+    const narrow = computeTerminalGeometry(base);
+    expect(narrow?.cols).toBe(87);
+    const scale = 390 / (87 * 8);
+    expect(narrow?.scale).toBeCloseTo(scale);
+    expect(narrow?.scale).toBeLessThan(1);
+    expect(narrow?.logicalWidth).toBeCloseTo(390 / scale);
+    expect(narrow?.logicalHeight).toBeCloseTo(400 / scale);
+    expect(narrow?.rows).toBe(Math.max(1, Math.ceil(400 / (17 * scale))));
+    expect(computeTerminalGeometry({ ...base, hostHeight: 1 })?.rows).toBe(1);
 
-    const at = computeTerminalGeometry({
-      proposedCols: 80,
-      proposedRows: 24,
-      hostWidth: 390,
-      hostHeight: 400,
-      cellWidth: 8,
-      cellHeight: 17,
-      fontSize: 13,
-    });
-    expect(at).toEqual({
-      cols: 80,
-      rows: 24,
-      scale: 1,
-      logicalWidth: 390,
-      logicalHeight: 400,
-    });
-  });
-
-  it("grows the column target as the font shrinks below the floor, capped at the floor for oversized fonts", () => {
-    const atMax = computeTerminalGeometry({
-      proposedCols: 40,
-      proposedRows: 12,
-      hostWidth: 1000,
-      hostHeight: 400,
-      cellWidth: 8,
-      cellHeight: 17,
-      fontSize: 20,
-    });
-    expect(atMax?.cols).toBe(80);
-
-    const atDefault = computeTerminalGeometry({
-      proposedCols: 40,
-      proposedRows: 12,
-      hostWidth: 1000,
-      hostHeight: 400,
-      cellWidth: 8,
-      cellHeight: 17,
-      fontSize: 13,
-    });
-    expect(atDefault?.cols).toBe(87);
-
-    const aboveMax = computeTerminalGeometry({
-      proposedCols: 40,
-      proposedRows: 12,
-      hostWidth: 1000,
-      hostHeight: 400,
-      cellWidth: 8,
-      cellHeight: 17,
-      fontSize: 22,
-    });
-    expect(aboveMax?.cols).toBe(80);
-  });
-
-  it("clamps the scale to 1 when the host is wide enough to fit logicalCols * cellWidth", () => {
-    const result = computeTerminalGeometry({
-      proposedCols: 40,
-      proposedRows: 12,
-      hostWidth: 1000,
-      hostHeight: 400,
-      cellWidth: 8,
-      cellHeight: 17,
-      fontSize: 13,
-    });
-    expect(result).not.toBeNull();
-    if (!result) return;
-    expect(result.scale).toBe(1);
-    expect(result.logicalWidth).toBe(1000);
-    expect(result.logicalHeight).toBe(400);
-  });
-
-  it("scales the geometry down to hostWidth when the host is narrower than logicalCols * cellWidth", () => {
-    const result = computeTerminalGeometry({
-      proposedCols: 40,
-      proposedRows: 12,
-      hostWidth: 390,
-      hostHeight: 400,
-      cellWidth: 8,
-      cellHeight: 17,
-      fontSize: 13,
-    });
-    expect(result).not.toBeNull();
-    if (!result) return;
-    expect(result.cols).toBe(87);
-    const expectedScale = 390 / (87 * 8);
-    expect(result.scale).toBeCloseTo(expectedScale);
-    expect(result.scale).toBeLessThan(1);
-    expect(result.logicalWidth).toBeCloseTo(390 / expectedScale);
-    expect(result.logicalHeight).toBeCloseTo(400 / expectedScale);
-  });
-
-  it("derives rows from hostHeight and the clamped scale, with a minimum of 1", () => {
-    const sized = computeTerminalGeometry({
-      proposedCols: 40,
-      proposedRows: 12,
-      hostWidth: 390,
-      hostHeight: 400,
-      cellWidth: 8,
-      cellHeight: 17,
-      fontSize: 13,
-    });
-    expect(sized).not.toBeNull();
-    if (!sized) return;
-    expect(sized.rows).toBe(Math.max(1, Math.ceil(400 / (17 * sized.scale))));
-
-    const tiny = computeTerminalGeometry({
-      proposedCols: 40,
-      proposedRows: 12,
-      hostWidth: 390,
-      hostHeight: 1,
-      cellWidth: 8,
-      cellHeight: 17,
-      fontSize: 13,
-    });
-    expect(tiny).not.toBeNull();
-    if (!tiny) return;
-    expect(tiny.rows).toBe(1);
-  });
-
-  it("always returns a positive integer for rows across sampled inputs", () => {
-    const samples = [
-      {
-        proposedCols: 40,
-        proposedRows: 12,
-        hostWidth: 390,
-        hostHeight: 400,
-        cellWidth: 8,
-        cellHeight: 17,
-        fontSize: 13,
-      },
-      {
-        proposedCols: 40,
-        proposedRows: 12,
-        hostWidth: 1000,
-        hostHeight: 400,
-        cellWidth: 8,
-        cellHeight: 17,
-        fontSize: 13,
-      },
-      {
-        proposedCols: 1,
-        proposedRows: 1,
-        hostWidth: 390,
-        hostHeight: 1,
-        cellWidth: 8,
-        cellHeight: 17,
-        fontSize: 13,
-      },
-      {
-        proposedCols: 60,
-        proposedRows: 20,
-        hostWidth: 500,
-        hostHeight: 200,
-        cellWidth: 10,
-        cellHeight: 20,
-        fontSize: 10,
-      },
-    ];
-    for (const sample of samples) {
+    for (const sample of [
+      base,
+      { ...base, hostWidth: 1000 },
+      { ...base, proposedCols: 1, proposedRows: 1, hostHeight: 1 },
+      { proposedCols: 60, proposedRows: 20, hostWidth: 500, hostHeight: 200, cellWidth: 10, cellHeight: 20, fontSize: 10 },
+    ]) {
       const result = computeTerminalGeometry(sample);
-      expect(result).not.toBeNull();
-      if (!result) continue;
-      expect(Number.isInteger(result.rows)).toBe(true);
-      expect(result.rows).toBeGreaterThan(0);
+      expect(result?.rows).toBeGreaterThan(0);
+      expect(Number.isInteger(result?.rows)).toBe(true);
     }
   });
 });

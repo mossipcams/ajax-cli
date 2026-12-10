@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use super::claude_sidecar_tests::{events, subtype, Sidecar};
+use super::claude_sidecar_tests::sidecar_harness::{events, subtype, Sidecar};
 use super::jsonl_process::JsonlProcess;
 
 #[test]
@@ -30,7 +30,7 @@ fn prompt_with_pdf_attachment_records_document_block() {
         records: Vec::new(),
     };
     sidecar.init();
-    let prompt_id = sidecar.command(
+    let prompt_id = sidecar.send(
         "prompt",
         json!({
             "message": "read this",
@@ -39,7 +39,7 @@ fn prompt_with_pdf_attachment_records_document_block() {
     );
     let response = sidecar.response(&prompt_id);
     assert_eq!(response.get("success"), Some(&Value::Bool(true)));
-    sidecar.wait_until("result success", |records| {
+    sidecar.wait("result success", |records| {
         events(records, "result").any(|record| subtype(record) == "success")
     });
 

@@ -163,8 +163,8 @@ fn runtime_projection_records_health_freshness_and_source() {
     assert_eq!(projection.health, RuntimeHealth::MissingTaskWindow);
     assert_eq!(projection.observed_at, observed_at);
     assert_eq!(projection.source, RuntimeObservationSource::TmuxProbe);
-    assert!(projection.is_fresh_at(at(1), ttl));
-    assert!(!projection.is_fresh_at(at(31), ttl));
+    assert!(!projection.requires_refresh(at(1), ttl));
+    assert!(projection.requires_refresh(at(31), ttl));
 }
 
 #[test]
@@ -567,7 +567,6 @@ fn annotation_kind_has_distinct_glyphs() {
         assert!(seen.insert(kind.glyph()), "glyph for {kind:?} not distinct");
     }
 }
-
 #[test]
 fn step_receipt_identity_is_stable_for_idempotent_steps() {
     let receipt = StepReceipt::succeeded(

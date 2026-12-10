@@ -102,53 +102,17 @@ pub fn mark_task_cleanup_step_completed<R: Registry>(
         return Ok(true);
     }
 
-    if is_delete_branch_substrate_command(command)
-        && command.args.get(4).is_some_and(|arg| arg == &task.branch)
-    {
-        if let Some(mut git_status) = task.git_status.clone() {
-            git_status.branch_exists = false;
-            git_status.current_branch = None;
-            git_status.ahead = 0;
-            git_status.behind = 0;
-            git_status.unpushed_commits = 0;
-            context
-                .registry
-                .update_git_status(&task.id, git_status)
-                .map_err(CommandError::Registry)?;
-        } else if let Some(task) = context.registry.get_task_mut(&task.id) {
-            task.add_side_flag(SideFlag::BranchMissing);
-            task.remove_side_flag(SideFlag::Unpushed);
-        }
-        return Ok(true);
-    }
-
-    if command.program == "git"
-        && command.args.iter().any(|arg| arg == "push")
-        && command.args.iter().any(|arg| arg == "--delete")
-        && command.args.iter().any(|arg| arg == &task.branch)
-    {
-        if let Some(mut git_status) = task.git_status.clone() {
-            git_status.branch_exists = false;
-            git_status.current_branch = None;
-            git_status.ahead = 0;
-            git_status.behind = 0;
-            git_status.unpushed_commits = 0;
-            context
-                .registry
-                .update_git_status(&task.id, git_status)
-                .map_err(CommandError::Registry)?;
-        } else if let Some(task) = context.registry.get_task_mut(&task.id) {
-            task.add_side_flag(SideFlag::BranchMissing);
-            task.remove_side_flag(SideFlag::Unpushed);
-        }
-        return Ok(true);
-    }
-
-    if command.program == "git"
-        && command.args.iter().any(|arg| arg == "branch")
-        && (command.args.iter().any(|arg| arg == "-d")
-            || command.args.iter().any(|arg| arg == "-D"))
-        && command.args.iter().any(|arg| arg == &task.branch)
+    if (is_delete_branch_substrate_command(command)
+        && command.args.get(4).is_some_and(|arg| arg == &task.branch))
+        || (command.program == "git"
+            && command.args.iter().any(|arg| arg == "push")
+            && command.args.iter().any(|arg| arg == "--delete")
+            && command.args.iter().any(|arg| arg == &task.branch))
+        || (command.program == "git"
+            && command.args.iter().any(|arg| arg == "branch")
+            && (command.args.iter().any(|arg| arg == "-d")
+                || command.args.iter().any(|arg| arg == "-D"))
+            && command.args.iter().any(|arg| arg == &task.branch))
     {
         if let Some(mut git_status) = task.git_status.clone() {
             git_status.branch_exists = false;

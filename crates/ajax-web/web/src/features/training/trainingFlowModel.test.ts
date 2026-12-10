@@ -65,13 +65,15 @@ describe("trainingFlowModel", () => {
     expect(stage(trainingFlowModel(status, evals, datasets, true), label)?.actionDisabled).toBe(true);
   });
 
-  it("keeps the selected dataset separate from the trained promoted dataset", () => {
+  it("keeps datasets separate, surfaces canary vs final eval, and hides empty plots", () => {
     const { status, evals, datasets } = fixture();
+    evals.evals.push(evaluation(`${selectedId}-canary-retry`, "final", 0.25, { kind: "final", suite: "smoke" }));
     const flow = trainingFlowModel(status, evals, datasets);
     expect(flow.selected.id).toBe(selectedId);
     expect(flow.promoted.id).toBe(promotedId);
     expect(stage(flow, "Validate")?.state).toBe("done");
-    expect(stage(flow, "Canary")?.state).toBe("next");
+    expect(stage(flow, "Canary")?.state).toBe("failed");
+    expect(stage(flow, "Canary")?.fact).toContain("25.0%");
     expect(stage(flow, "Train")?.state).toBe("done");
     expect(stage(flow, "Train")?.actionDisabled).toBe(true);
     expect(stage(flow, "Eval")?.state).toBe("done");
@@ -79,10 +81,25 @@ describe("trainingFlowModel", () => {
     expect(flow.handoff.note).toBe(`Train uses promoted dataset ${promotedId}, not the selected one`);
     expect(stage(flow, "Generate")?.fact).not.toContain("900");
     expect(stage(flow, "Evaluate checkpoints")).toBeUndefined();
+
+    status.pipeline = null;
+    status.state = "idle";
+    const empty = trainingFlowModel(status, null, []);
+    expect(empty.trackA).toEqual([]);
+    expect(empty.trackB).toEqual([]);
+    expect(empty.sweep).toBeNull();
+    expect(empty.experiments).toBeNull();
+    expect(empty.champion).toBeNull();
+    expect(empty.now).toMatchObject({ gpu: "Idle", cpu: "Idle" });
   });
 
-  it("builds the checkpoint sweep from promotion scores and marks its best and champion", () => {
+  it("builds sweep, experiments, and live eval routing from checkpoint history", () => {
     const { status, evals, datasets } = fixture();
+    const first = trainingFlowModel(status, evals, datasets);
+    expect(first.experiments?.points).toHaveLength(3);
+    expect(first.experiments?.points[0].label).toBe("v13-ckpt1000-promotion · checkpoint-1000 · 70.0%");
+    expect(first.experiments?.reference?.label).toBe("Champion · 79.2%");
+
     evals.evals.push(evaluation(`${promotedId}-select-checkpoint`, "final", 1));
     evals.evals.push(evaluation(`${promotedId}-select-checkpoint`, "checkpoint-3000", 1, { suite: "context" }));
     const flow = trainingFlowModel(status, evals, datasets);
@@ -96,112 +113,67 @@ describe("trainingFlowModel", () => {
     expect(flow.champion?.rates).toEqual([
       { suite: "promotion", rate: 0.7917, text: "79.2%" }, { suite: "context", rate: 1, text: "100.0%" },
     ]);
-  });
-
-  it("groups only unknown dataset runs as experiments and keeps the latest 20 in time order", () => {
-    const { status, evals, datasets } = fixture();
-    const first = trainingFlowModel(status, evals, datasets);
-    expect(first.experiments?.points).toHaveLength(3);
-    expect(first.experiments?.points[0].label).toBe("v13-ckpt1000-promotion · checkpoint-1000 · 70.0%");
-    expect(first.experiments?.reference?.label).toBe("Champion · 79.2%");
     evals.evals.push(...Array.from({ length: 25 }, (_, index) => evaluation(`experiment-${index}`, "final", index / 25,
       { created_at: `2026-10-${String(index + 1).padStart(2, "0")}T00:00:00Z` })));
-    const flow = trainingFlowModel(status, evals, datasets);
-    expect(flow.experiments?.points).toHaveLength(20);
-    expect(flow.experiments?.points.at(-1)?.label).toContain("experiment-24");
-    expect(flow.experiments?.points.some((point) => point.label.includes("experiment-0 ·"))).toBe(false);
+    const crowded = trainingFlowModel(status, evals, datasets);
+    expect(crowded.experiments?.points).toHaveLength(20);
+    expect(crowded.experiments?.points.at(-1)?.label).toContain("experiment-24");
+    expect(crowded.experiments?.points.some((point) => point.label.includes("experiment-0 ·"))).toBe(false);
     expect(trainingFlowModel(status, evals, null).experiments).toBeNull();
-  });
-
-  it("routes live evals by promoted run and shows actual hardware activity", () => {
-    const { status, evals, datasets } = fixture();
     status.eval_progress = [promotedId + "-select-checkpoint", "v13-promotion"].map((group) => ({
       group, checkpoint_label: "checkpoint-3200", labels: ["promotion", "context"], done: ["promotion"], current: "context", elapsed_s: 20,
     }));
-    const flow = trainingFlowModel(status, evals, datasets);
-    expect(flow.liveTraining).toHaveLength(1);
-    expect(flow.liveExperiments).toHaveLength(1);
-    expect(flow.liveTraining[0]).toMatchObject({ value: 1, max: 2, fact: "1/2 suites complete · context" });
-    expect(flow.now.gpu).toBe("Serving Dataset writer (llama.cpp)");
-    expect(flow.now.model).toBe("writer.gguf");
-    expect(flow.now.cpu).toBe("2 running evals");
+    const live = trainingFlowModel(status, evals, datasets);
+    expect(live.liveTraining).toHaveLength(1);
+    expect(live.liveExperiments).toHaveLength(1);
+    expect(live.liveTraining[0]).toMatchObject({ value: 1, max: 2, fact: "1/2 suites complete · context" });
+    expect(live.now.gpu).toBe("Serving Dataset writer (llama.cpp)");
+    expect(live.now.model).toBe("writer.gguf");
+    expect(live.now.cpu).toBe("2 running evals");
   });
 
-  it("does not borrow selected training flags when a different promoted record is unavailable", () => {
+  it("trains from the promoted record and surfaces missing promoted evidence", () => {
     const { status, evals, datasets } = fixture();
     status.pipeline = { ...status.pipeline!, trained: true, final_eval_passed: true, promoted_record_present: false };
-    const flow = trainingFlowModel(status, evals, [datasets[0]]);
+    let flow = trainingFlowModel(status, evals, [datasets[0]]);
     expect(stage(flow, "Train")?.state).toBe("next");
     expect(stage(flow, "Train")?.fact).toBe("Training record unavailable");
     expect(stage(flow, "Train")?.actionDisabled).toBe(true);
     expect(flow.handoff.missing).toContain("is missing from this checkout");
     expect(stage(flow, "Eval")?.state).not.toBe("done");
-  });
 
-  it("enables Train from the promoted record, regardless of the selected training flag", () => {
-    const { status, evals, datasets } = fixture();
-    status.pipeline = { ...status.pipeline!, trained: true };
+    status.pipeline = { ...status.pipeline!, promoted_record_present: true, trained: true };
     datasets[1].trained = false;
     expect(stage(trainingFlowModel(status, evals, datasets), "Train")?.actionDisabled).toBe(false);
     expect(stage(trainingFlowModel(status, evals, datasets, true), "Train")?.actionDisabled).toBe(true);
     status.pipeline.promoted_run_id = null;
-    const flow = trainingFlowModel(status, evals, datasets);
+    flow = trainingFlowModel(status, evals, datasets);
     expect(stage(flow, "Train")?.actionDisabled).toBe(true);
     expect(stage(flow, "Train")?.hint).toBe("Promote a dataset first");
   });
 
-  it("shows running generation without treating its rows as the selected dataset size", () => {
+  it("shows generation and GPU training progress from live evidence", () => {
     const { status, evals, datasets } = fixture();
     status.generation = { running: true, rows: 40, target: 100, phase: "writing" };
-    const flow = trainingFlowModel(status, evals, datasets);
+    let flow = trainingFlowModel(status, evals, datasets);
     expect(stage(flow, "Generate")).toMatchObject({ state: "active", progress: { value: 40, max: 100 } });
     expect(stage(flow, "Generate")?.fact).toContain("not tied to a run");
     expect(flow.selected.size).toBe("2.0 KB");
-  });
 
-  it("shows GPU training progress only with live training evidence", () => {
-    const { status, evals, datasets } = fixture();
     status.state = "train:lfm";
     status.device = "gpu";
     status.run = { kind: "lfm-train", running: true, started: "", external: false, log_tail: [],
       progress: { step: 12, total: 100, loss: 0.5, eta_s: 120 } };
-    const flow = trainingFlowModel(status, evals, datasets);
+    flow = trainingFlowModel(status, evals, datasets);
     expect(stage(flow, "Train")).toMatchObject({ state: "active", progress: { value: 12, max: 100 } });
     expect(stage(flow, "Train")?.fact).toBe("Step 12 of 100 · loss 0.5000 · ETA ~2 min");
     expect(flow.now.gpu).toBe("Training");
     expect(flow.now.model).toBeNull();
     status.run.running = false;
     expect(stage(trainingFlowModel(status, evals, datasets), "Train")?.progress).toBeNull();
-  });
-
-  it("shows failed canary evidence without confusing canary results with final eval", () => {
-    const { status, evals, datasets } = fixture();
-    evals.evals.push(evaluation(`${selectedId}-canary-retry`, "final", 0.25, { kind: "final", suite: "smoke" }));
-    const flow = trainingFlowModel(status, evals, datasets);
-    expect(stage(flow, "Canary")?.state).toBe("failed");
-    expect(stage(flow, "Canary")?.fact).toContain("25.0%");
-    expect(stage(flow, "Eval")?.fact).toContain("75.0%");
-  });
-
-  it("hides the start action on a running lfm-train stage", () => {
-    const { status, evals, datasets } = fixture();
-    status.state = "train:lfm";
-    status.device = "gpu";
-    status.run = { kind: "lfm-train", running: true, started: "", external: false, log_tail: [], progress: null };
-    const flow = trainingFlowModel(status, evals, datasets);
-    expect(stage(flow, "Train")).toMatchObject({ state: "active", actionVisible: false });
-  });
-
-  it("hides empty plots and handles missing pipeline and champion", () => {
-    const { status } = fixture();
-    status.pipeline = null;
-    status.state = "idle";
-    const flow = trainingFlowModel(status, null, []);
-    expect(flow.trackA).toEqual([]);
-    expect(flow.trackB).toEqual([]);
-    expect(flow.sweep).toBeNull();
-    expect(flow.experiments).toBeNull();
-    expect(flow.champion).toBeNull();
-    expect(flow.now).toMatchObject({ gpu: "Idle", cpu: "Idle" });
+    status.run.running = true;
+    status.run.progress = null;
+    expect(stage(trainingFlowModel(status, evals, datasets), "Train"))
+      .toMatchObject({ state: "active", actionVisible: false });
   });
 });

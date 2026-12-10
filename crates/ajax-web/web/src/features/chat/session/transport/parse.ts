@@ -336,17 +336,3 @@ export function parseServerFrame(raw: string): ParsedServerFrame | null {
     return null;
   }
 }
-
-export function parseServerEvent(raw: string): WebSessionServerEvent | null {
-  const frame = parseServerFrame(raw);
-  if (!frame) return null;
-  if (frame.kind === "snapshot") {
-    return {
-      type: "ready",
-      model: frame.snapshot.model,
-      busy: frame.snapshot.turnState === "busy",
-      reset: frame.snapshot.reset,
-    };
-  }
-  return frame.event;
-}

@@ -101,7 +101,15 @@ fn start_operation_plan_returns_task_intent_and_commands_without_mutating_regist
         model: None,
     };
 
-    let (intent, plan) = plan_start_task_operation(&context, request).unwrap();
+    let (intent, plan) = plan_start_task_operation_with_observation(
+        &context,
+        request,
+        StartPlanObservation {
+            origin_fetch_age: None,
+            target_branch_exists: false,
+        },
+    )
+    .unwrap();
 
     assert_eq!(context.registry.list_tasks().len(), 0);
     assert_eq!(context.registry.list_events().len(), 0);
@@ -141,7 +149,15 @@ fn start_failure_keeps_task_discoverable_with_recovery_metadata() {
         skip_interactive_agent: false,
         model: None,
     };
-    let (intent, plan) = plan_start_task_operation(&context, request.clone()).unwrap();
+    let (intent, plan) = plan_start_task_operation_with_observation(
+        &context,
+        request.clone(),
+        StartPlanObservation {
+            origin_fetch_age: None,
+            target_branch_exists: false,
+        },
+    )
+    .unwrap();
     let mut runner = FirstCommandFailsRunner::default();
 
     let error = execute_start_task_operation(
@@ -193,7 +209,15 @@ fn interrupted_start_preserves_completed_steps_for_recovery() {
         skip_interactive_agent: false,
         model: None,
     };
-    let (intent, plan) = plan_start_task_operation(&context, request.clone()).unwrap();
+    let (intent, plan) = plan_start_task_operation_with_observation(
+        &context,
+        request.clone(),
+        StartPlanObservation {
+            origin_fetch_age: None,
+            target_branch_exists: false,
+        },
+    )
+    .unwrap();
     let mut runner = RecordingQueuedRunner::new(vec![
         output(0, "", ""),
         output(0, "", ""),
@@ -238,7 +262,15 @@ fn start_checkpoint_failure_after_record_marks_task_provisioning_failed_1550() {
         skip_interactive_agent: false,
         model: None,
     };
-    let (intent, plan) = plan_start_task_operation(&context, request.clone()).unwrap();
+    let (intent, plan) = plan_start_task_operation_with_observation(
+        &context,
+        request.clone(),
+        StartPlanObservation {
+            origin_fetch_age: None,
+            target_branch_exists: false,
+        },
+    )
+    .unwrap();
     let mut runner = RecordingQueuedRunner::new(vec![]);
     let mut checkpoint_calls = 0;
 
@@ -281,7 +313,15 @@ fn successful_start_creates_active_task_with_provisioning_receipts() {
         skip_interactive_agent: false,
         model: None,
     };
-    let (intent, plan) = plan_start_task_operation(&context, request.clone()).unwrap();
+    let (intent, plan) = plan_start_task_operation_with_observation(
+        &context,
+        request.clone(),
+        StartPlanObservation {
+            origin_fetch_age: None,
+            target_branch_exists: false,
+        },
+    )
+    .unwrap();
     let mut runner = RecordingQueuedRunner::default();
 
     execute_start_task_operation(

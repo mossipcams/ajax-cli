@@ -90,21 +90,9 @@ pub fn supported_web_action(action: OperatorAction) -> bool {
     )
 }
 
-pub fn supported_browser_action(action: &str) -> bool {
-    if ajax_core::remediation::is_remediation_action(action)
-        || action == ajax_core::remediation::MERGE_PR
-    {
-        return true;
-    }
-    OperatorAction::from_label(action).is_some_and(supported_web_action)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        browser_actions, remediation_action_state, supported_browser_action, supported_web_action,
-        web_action,
-    };
+    use super::{browser_actions, remediation_action_state, supported_web_action, web_action};
     use ajax_core::{
         commands::CommandContext,
         config::Config,
@@ -175,8 +163,6 @@ mod tests {
         assert!(states.iter().any(|state| state.action == "resume"));
         assert!(states.iter().any(|state| state.action == "review"));
         assert!(!states.iter().any(|state| state.action == "sync"));
-        assert!(supported_browser_action("resume"));
-        assert!(!supported_browser_action("sync"));
     }
 
     #[test]
@@ -204,19 +190,6 @@ mod tests {
             .expect("fix-ci action");
 
         assert_eq!(fix_ci.label, "Fix CI");
-        assert!(supported_browser_action(FIX_CI));
-    }
-
-    #[test]
-    fn create_pr_remediation_is_a_supported_browser_action() {
-        let mut task = crate::test_support::fix_login_task();
-        task.set_skip_interactive_agent(true);
-        task.git_status = Some(dirty_git_status());
-        let remediations = ajax_core::remediation::remediations_for_task(&task);
-        assert!(remediations.iter().any(|option| option.id == CREATE_PR));
-
-        assert!(supported_browser_action(CREATE_PR));
-        assert!(!supported_browser_action("sync"));
     }
 
     #[test]
@@ -262,7 +235,6 @@ mod tests {
 
         assert_eq!(merge.label, "Merge PR");
         assert!(merge.confirmation_required);
-        assert!(supported_browser_action(MERGE_PR));
     }
 
     #[test]

@@ -17,23 +17,6 @@ pub enum TaskOperation {
     Recover,
 }
 
-impl TaskOperation {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Create => "create",
-            Self::Open => "open",
-            Self::Trunk => "trunk",
-            Self::Check => "check",
-            Self::Diff => "diff",
-            Self::Merge => "merge",
-            Self::Clean => "clean",
-            Self::Remove => "remove",
-            Self::Refresh => "refresh",
-            Self::Recover => "recover",
-        }
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OperationEligibility {
     Allowed,
@@ -147,7 +130,6 @@ mod tests {
     #[case(TaskOperation::Refresh, "refresh")]
     #[case(TaskOperation::Recover, "recover")]
     fn task_operation_labels_are_stable(#[case] operation: TaskOperation, #[case] label: &str) {
-        assert_eq!(operation.as_str(), label);
         assert_eq!(format!("{operation:?}").to_ascii_lowercase(), label);
     }
 

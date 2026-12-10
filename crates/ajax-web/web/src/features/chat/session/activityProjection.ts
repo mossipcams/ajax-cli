@@ -1,4 +1,5 @@
 import type { ChatSessionEvent, ChatSessionReducerState, ToolCall } from "./model";
+import { replaceAt } from "./elicitationProjection";
 
 function bumpRevision(state: ChatSessionReducerState): ChatSessionReducerState {
   return {
@@ -20,19 +21,6 @@ function pushTool(state: ChatSessionReducerState, call: ToolCall): ChatSessionRe
       ],
       turn: { ...state.view.turn, busy: true, proseOpen: false },
     },
-  });
-}
-
-function replaceAt(
-  state: ChatSessionReducerState,
-  index: number,
-  item: (typeof state.view.conversation)[number],
-): ChatSessionReducerState {
-  const conversation = state.view.conversation.slice();
-  conversation[index] = item;
-  return bumpRevision({
-    ...state,
-    view: { ...state.view, conversation },
   });
 }
 

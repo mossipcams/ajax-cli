@@ -13,109 +13,60 @@ import {
   versionPollIntervalMs,
 } from "./polling";
 
-describe("cockpitRefreshIntervalMs", () => {
-  it("cockpitRefreshIntervalMs returns hidden interval when document is not visible", () => {
-    expect(
-      cockpitRefreshIntervalMs({ visibilityState: "hidden", routeKind: "dashboard" }),
-    ).toBe(REFRESH_INTERVAL_HIDDEN_MS);
-    expect(
-      cockpitRefreshIntervalMs({ visibilityState: "hidden", routeKind: "task" }),
-    ).toBe(REFRESH_INTERVAL_HIDDEN_MS);
-    expect(REFRESH_INTERVAL_HIDDEN_MS).toBe(60000);
-  });
-
-  it("cockpitRefreshIntervalMs returns terminal interval on task route when visible", () => {
-    expect(
-      cockpitRefreshIntervalMs({ visibilityState: "visible", routeKind: "task" }),
-    ).toBe(REFRESH_INTERVAL_TERMINAL_MS);
-    expect(REFRESH_INTERVAL_TERMINAL_MS).toBe(10000);
-  });
-
-  it("cockpitRefreshIntervalMs returns terminal interval on session route when visible", () => {
-    expect(
-      cockpitRefreshIntervalMs({ visibilityState: "visible", routeKind: "session" }),
-    ).toBe(REFRESH_INTERVAL_TERMINAL_MS);
-  });
-
-  it("cockpitRefreshIntervalMs returns idle interval on settings route when visible", () => {
-    expect(
-      cockpitRefreshIntervalMs({ visibilityState: "visible", routeKind: "settings" }),
-    ).toBe(REFRESH_INTERVAL_IDLE_MS);
-    expect(REFRESH_INTERVAL_IDLE_MS).toBe(10000);
-  });
-
-  it("cockpitRefreshIntervalMs returns active interval on dashboard or project when visible", () => {
-    expect(
-      cockpitRefreshIntervalMs({ visibilityState: "visible", routeKind: "dashboard" }),
-    ).toBe(REFRESH_INTERVAL_ACTIVE_MS);
-    expect(
-      cockpitRefreshIntervalMs({ visibilityState: "visible", routeKind: "project" }),
-    ).toBe(REFRESH_INTERVAL_ACTIVE_MS);
-    expect(REFRESH_INTERVAL_ACTIVE_MS).toBe(3000);
-  });
-
-  it("cockpitRefreshIntervalMs returns idle interval on quiet dashboard or project when visible", () => {
-    expect(
-      cockpitRefreshIntervalMs({
-        visibilityState: "visible",
-        routeKind: "dashboard",
-        fleetQuiet: true,
-      }),
-    ).toBe(REFRESH_INTERVAL_IDLE_MS);
-    expect(
-      cockpitRefreshIntervalMs({
-        visibilityState: "visible",
-        routeKind: "project",
-        fleetQuiet: true,
-      }),
-    ).toBe(REFRESH_INTERVAL_IDLE_MS);
-  });
-
-  it("cockpitRefreshIntervalMs returns active interval when fleet is not quiet", () => {
-    expect(
-      cockpitRefreshIntervalMs({
-        visibilityState: "visible",
-        routeKind: "dashboard",
-        fleetQuiet: false,
-      }),
-    ).toBe(REFRESH_INTERVAL_ACTIVE_MS);
-  });
-});
-
-describe("versionPollIntervalMs", () => {
-  it("versionPollIntervalMs returns hidden / terminal / default intervals by context", () => {
-    expect(
-      versionPollIntervalMs({ visibilityState: "hidden", routeKind: "dashboard" }),
-    ).toBe(VERSION_POLL_HIDDEN_MS);
-    expect(
-      versionPollIntervalMs({ visibilityState: "hidden", routeKind: "task" }),
-    ).toBe(VERSION_POLL_HIDDEN_MS);
-    expect(VERSION_POLL_HIDDEN_MS).toBe(300_000);
-
-    expect(
-      versionPollIntervalMs({ visibilityState: "visible", routeKind: "task" }),
-    ).toBe(VERSION_POLL_TERMINAL_MS);
-    expect(VERSION_POLL_TERMINAL_MS).toBe(120_000);
-
-    expect(
-      versionPollIntervalMs({ visibilityState: "visible", routeKind: "dashboard" }),
-    ).toBe(VERSION_POLL_MS);
-    expect(
-      versionPollIntervalMs({ visibilityState: "visible", routeKind: "project" }),
-    ).toBe(VERSION_POLL_MS);
-    expect(
-      versionPollIntervalMs({ visibilityState: "visible", routeKind: "settings" }),
-    ).toBe(VERSION_POLL_MS);
-    expect(VERSION_POLL_MS).toBe(30000);
-  });
-});
-
-describe("restart poll", () => {
-  it("restart poll constant stays at 500ms", () => {
-    expect(RESTART_POLL_MS).toBe(500);
-  });
-
-  it("update timeout covers a download, restart, and rollback", () => {
-    expect(UPDATE_TIMEOUT_MS).toBe(600_000);
+describe("polling intervals", () => {
+  it("selects refresh and version poll intervals by visibility and route", () => {
+    const refreshCases = [
+      [{ visibilityState: "hidden", routeKind: "dashboard" }, REFRESH_INTERVAL_HIDDEN_MS],
+      [{ visibilityState: "hidden", routeKind: "task" }, REFRESH_INTERVAL_HIDDEN_MS],
+      [{ visibilityState: "visible", routeKind: "task" }, REFRESH_INTERVAL_TERMINAL_MS],
+      [{ visibilityState: "visible", routeKind: "session" }, REFRESH_INTERVAL_TERMINAL_MS],
+      [{ visibilityState: "visible", routeKind: "settings" }, REFRESH_INTERVAL_IDLE_MS],
+      [{ visibilityState: "visible", routeKind: "dashboard" }, REFRESH_INTERVAL_ACTIVE_MS],
+      [{ visibilityState: "visible", routeKind: "project" }, REFRESH_INTERVAL_ACTIVE_MS],
+      [
+        { visibilityState: "visible", routeKind: "dashboard", fleetQuiet: true },
+        REFRESH_INTERVAL_IDLE_MS,
+      ],
+      [{ visibilityState: "visible", routeKind: "project", fleetQuiet: true }, REFRESH_INTERVAL_IDLE_MS],
+      [
+        { visibilityState: "visible", routeKind: "dashboard", fleetQuiet: false },
+        REFRESH_INTERVAL_ACTIVE_MS,
+      ],
+    ] as const;
+    for (const [ctx, expected] of refreshCases) {
+      expect(cockpitRefreshIntervalMs(ctx)).toBe(expected);
+    }
+    const versionCases = [
+      [{ visibilityState: "hidden", routeKind: "dashboard" }, VERSION_POLL_HIDDEN_MS],
+      [{ visibilityState: "hidden", routeKind: "task" }, VERSION_POLL_HIDDEN_MS],
+      [{ visibilityState: "visible", routeKind: "task" }, VERSION_POLL_TERMINAL_MS],
+      [{ visibilityState: "visible", routeKind: "dashboard" }, VERSION_POLL_MS],
+      [{ visibilityState: "visible", routeKind: "project" }, VERSION_POLL_MS],
+      [{ visibilityState: "visible", routeKind: "settings" }, VERSION_POLL_MS],
+    ] as const;
+    for (const [ctx, expected] of versionCases) {
+      expect(versionPollIntervalMs(ctx)).toBe(expected);
+    }
+    expect({
+      refreshHidden: REFRESH_INTERVAL_HIDDEN_MS,
+      refreshTerminal: REFRESH_INTERVAL_TERMINAL_MS,
+      refreshIdle: REFRESH_INTERVAL_IDLE_MS,
+      refreshActive: REFRESH_INTERVAL_ACTIVE_MS,
+      versionHidden: VERSION_POLL_HIDDEN_MS,
+      versionTerminal: VERSION_POLL_TERMINAL_MS,
+      versionDefault: VERSION_POLL_MS,
+      restart: RESTART_POLL_MS,
+      updateTimeout: UPDATE_TIMEOUT_MS,
+    }).toEqual({
+      refreshHidden: 60000,
+      refreshTerminal: 10000,
+      refreshIdle: 10000,
+      refreshActive: 3000,
+      versionHidden: 300_000,
+      versionTerminal: 120_000,
+      versionDefault: 30000,
+      restart: 500,
+      updateTimeout: 600_000,
+    });
   });
 });

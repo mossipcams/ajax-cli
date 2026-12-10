@@ -65,19 +65,12 @@ afterEach(() => {
 });
 
 describe("cockpitSessionCapable", () => {
-  it("returns true when the cockpit card matches and is session-capable", () => {
-    const view = cockpit([{ qualified_handle: HANDLE, session_capable: true }]);
-    expect(cockpitSessionCapable(HANDLE, view)).toBe(true);
-  });
-
-  it("returns false when the card is not session-capable", () => {
-    const view = cockpit([{ qualified_handle: HANDLE, session_capable: false }]);
-    expect(cockpitSessionCapable(HANDLE, view)).toBe(false);
-  });
-
-  it("returns false when no card matches the handle", () => {
-    const view = cockpit([{ qualified_handle: "web/other", session_capable: true }]);
-    expect(cockpitSessionCapable(HANDLE, view)).toBe(false);
+  it.each([
+    ["session-capable match", [{ qualified_handle: HANDLE, session_capable: true }], true],
+    ["non session-capable card", [{ qualified_handle: HANDLE, session_capable: false }], false],
+    ["no matching handle", [{ qualified_handle: "web/other", session_capable: true }], false],
+  ] as const)("%s", (_label, cards, expected) => {
+    expect(cockpitSessionCapable(HANDLE, cockpit([...cards]))).toBe(expected);
   });
 
   it("returns false when cockpit is missing", () => {
@@ -89,47 +82,52 @@ describe("cockpitSessionCapable", () => {
 describe("detailSessionCapable", () => {
   const view = cockpit([{ qualified_handle: HANDLE, session_capable: true }]);
 
-  it("returns true when detail matches and cockpit reports session-capable", () => {
-    expect(detailSessionCapable(detail(), HANDLE, view)).toBe(true);
-  });
-
-  it("returns false when detail is missing or handle mismatches", () => {
-    expect(detailSessionCapable(null, HANDLE, view)).toBe(false);
-    expect(detailSessionCapable(undefined, HANDLE, view)).toBe(false);
-    expect(detailSessionCapable(detail({ qualified_handle: "web/other" }), HANDLE, view)).toBe(
+  it.each([
+    ["detail matches capable cockpit", detail(), view, true],
+    ["null detail", null, view, false],
+    ["undefined detail", undefined, view, false],
+    [
+      "handle mismatch",
+      detail({ qualified_handle: "web/other" }),
+      view,
       false,
-    );
-  });
-
-  it("returns false when detail explicitly disables session capability", () => {
-    expect(detailSessionCapable(detail({ session_capable: false }), HANDLE, view)).toBe(false);
-  });
-
-  it("returns false when cockpit does not report session capability", () => {
-    const nonCapableView = cockpit([{ qualified_handle: HANDLE, session_capable: false }]);
-    expect(detailSessionCapable(detail(), HANDLE, nonCapableView)).toBe(false);
+    ],
+    ["explicit session_capable false", detail({ session_capable: false }), view, false],
+    [
+      "cockpit not session-capable",
+      detail(),
+      cockpit([{ qualified_handle: HANDLE, session_capable: false }]),
+      false,
+    ],
+  ] as const)("%s", (_label, taskDetail, cockpitView, expected) => {
+    expect(detailSessionCapable(taskDetail, HANDLE, cockpitView)).toBe(expected);
   });
 });
 
 describe("resolveTaskWorkspaceHash", () => {
-  it("defaults capable tasks to Chat when orchestration is on and Terminal is not preferred", () => {
-    expect(
-      resolveTaskWorkspaceHash(HANDLE, {
-        orchestrationChat: true,
-        sessionCapable: true,
-        terminalPreferred: false,
-      }),
-    ).toBe(sessionHash(HANDLE));
-  });
-
-  it("opens Terminal when Terminal is preferred", () => {
-    expect(
-      resolveTaskWorkspaceHash(HANDLE, {
-        orchestrationChat: true,
-        sessionCapable: true,
-        terminalPreferred: true,
-      }),
-    ).toBe(taskHash(HANDLE));
+  it.each([
+    [
+      "Chat when orchestration on and Terminal not preferred",
+      { orchestrationChat: true, sessionCapable: true, terminalPreferred: false },
+      () => sessionHash(HANDLE),
+    ],
+    [
+      "Terminal when preferred",
+      { orchestrationChat: true, sessionCapable: true, terminalPreferred: true },
+      () => taskHash(HANDLE),
+    ],
+    [
+      "Terminal when not session-capable",
+      { orchestrationChat: true, sessionCapable: false, terminalPreferred: false },
+      () => taskHash(HANDLE),
+    ],
+    [
+      "Terminal when orchestration Chat off",
+      { orchestrationChat: false, sessionCapable: true, terminalPreferred: false },
+      () => taskHash(HANDLE),
+    ],
+  ] as const)("%s", (_label, options, expectedHash) => {
+    expect(resolveTaskWorkspaceHash(HANDLE, options)).toBe(expectedHash());
   });
 
   it("reads terminal preference from storage when terminalPreferred is omitted", () => {
@@ -141,43 +139,20 @@ describe("resolveTaskWorkspaceHash", () => {
       }),
     ).toBe(taskHash(HANDLE));
   });
-
-  it("falls back to Terminal when the task is not session-capable", () => {
-    expect(
-      resolveTaskWorkspaceHash(HANDLE, {
-        orchestrationChat: true,
-        sessionCapable: false,
-        terminalPreferred: false,
-      }),
-    ).toBe(taskHash(HANDLE));
-  });
-
-  it("falls back to Terminal when orchestration Chat is off", () => {
-    expect(
-      resolveTaskWorkspaceHash(HANDLE, {
-        orchestrationChat: false,
-        sessionCapable: true,
-        terminalPreferred: false,
-      }),
-    ).toBe(taskHash(HANDLE));
-  });
 });
 
 describe("shouldRedirectSessionToTerminal", () => {
-  it("returns false when detail is missing or handle mismatches", () => {
-    expect(shouldRedirectSessionToTerminal(HANDLE, null)).toBe(false);
-    expect(shouldRedirectSessionToTerminal(HANDLE, detail({ qualified_handle: "web/other" }))).toBe(
-      false,
-    );
-  });
-
-  it("returns true when detail explicitly disables session capability for non-acp agents", () => {
-    expect(
-      shouldRedirectSessionToTerminal(
-        HANDLE,
-        detail({ session_capable: false, agent: "Other" }),
-      ),
-    ).toBe(true);
+  it.each([
+    ["null detail", null, false],
+    ["handle mismatch", detail({ qualified_handle: "web/other" }), false],
+    [
+      "session_capable false for non-acp agent",
+      detail({ session_capable: false, agent: "Other" }),
+      true,
+    ],
+    ["session-capable without Terminal preference", detail(), false],
+  ] as const)("%s", (_label, taskDetail, expected) => {
+    expect(shouldRedirectSessionToTerminal(HANDLE, taskDetail)).toBe(expected);
   });
 
   it("does not redirect acp-capable tasks solely because session_capable is false (#1092)", () => {
@@ -193,28 +168,29 @@ describe("shouldRedirectSessionToTerminal", () => {
     writeTaskTerminalPreferred(HANDLE);
     expect(shouldRedirectSessionToTerminal(HANDLE, detail())).toBe(true);
   });
-
-  it("returns false for session-capable tasks without Terminal preference", () => {
-    expect(shouldRedirectSessionToTerminal(HANDLE, detail())).toBe(false);
-  });
 });
 
 describe("openTaskWorkspaceHash", () => {
-  it("matches resolveTaskWorkspaceHash for Chat-default routing", () => {
-    const options = { orchestrationChat: true, sessionCapable: true };
+  it.each([
+    [
+      "Chat-default routing",
+      { orchestrationChat: true, sessionCapable: true },
+      () => sessionHash(HANDLE),
+    ],
+    [
+      "non-capable fallback",
+      { orchestrationChat: true, sessionCapable: false },
+      () => taskHash(HANDLE),
+    ],
+    [
+      "orchestration Chat off",
+      { orchestrationChat: false, sessionCapable: true },
+      () => taskHash(HANDLE),
+    ],
+  ] as const)("matches resolveTaskWorkspaceHash for %s", (_label, options, expectedHash) => {
     expect(openTaskWorkspaceHash(HANDLE, options)).toBe(
       resolveTaskWorkspaceHash(HANDLE, options),
     );
-    expect(openTaskWorkspaceHash(HANDLE, options)).toBe(sessionHash(HANDLE));
-  });
-
-  it("matches resolveTaskWorkspaceHash for non-capable fallback", () => {
-    const options = { orchestrationChat: true, sessionCapable: false };
-    expect(openTaskWorkspaceHash(HANDLE, options)).toBe(taskHash(HANDLE));
-  });
-
-  it("matches resolveTaskWorkspaceHash when orchestration Chat is off", () => {
-    const options = { orchestrationChat: false, sessionCapable: true };
-    expect(openTaskWorkspaceHash(HANDLE, options)).toBe(taskHash(HANDLE));
+    expect(openTaskWorkspaceHash(HANDLE, options)).toBe(expectedHash());
   });
 });

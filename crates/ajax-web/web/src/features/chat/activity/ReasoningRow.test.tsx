@@ -7,8 +7,6 @@ describe("ReasoningRow", () => {
     render(<Thought text="Checking auth middleware" />);
     expect(screen.queryByTestId("session-thinking-body")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /thinking/i }));
-    expect(screen.getByTestId("session-thinking-body")).toHaveTextContent(
-      "Checking auth middleware",
-    );
+    expect(screen.getByTestId("session-thinking-body")).toHaveTextContent("Checking auth middleware");
   });
 });

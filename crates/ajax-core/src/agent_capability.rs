@@ -4,7 +4,6 @@ use crate::models::AgentClient;
 pub enum CapabilitySupport {
     Native,
     Wrapper,
-    PaneFallback,
     Unavailable,
     Unverified,
 }

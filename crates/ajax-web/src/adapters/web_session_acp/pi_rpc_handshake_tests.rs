@@ -7,193 +7,92 @@ use super::jsonl_process::JsonlProcess;
 use super::pi_rpc_handshake::handshake;
 use super::rpc_handshake::RpcHandshake;
 
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-const DEADLINE_TEST_TIMEOUT: Duration = Duration::from_millis(1_500);
+const HS: Duration = Duration::from_secs(10);
+const DEAD: Duration = Duration::from_millis(1_500);
 
-fn spawn_fake_pi(extra_flags: &[&str]) -> JsonlProcess {
-    let mut args: Vec<String> = vec![Path::new(env!("CARGO_MANIFEST_DIR"))
+fn spawn_pi(f: &[&str]) -> JsonlProcess {
+    let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut args = vec![cwd
         .join("tests/fixtures/fake_pi_rpc.js")
         .to_string_lossy()
         .into_owned()];
-    args.extend(extra_flags.iter().copied().map(str::to_owned));
-    let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
-    JsonlProcess::spawn(Path::new("node"), &args, cwd)
-        .expect("fake pi rpc fixture must spawn (is node installed?)")
+    args.extend(f.iter().copied().map(str::to_owned));
+    JsonlProcess::spawn(Path::new("node"), &args, cwd).expect("spawn")
 }
 
 #[test]
-fn handshake_full_success_types_all_four_responses() {
-    let mut process = spawn_fake_pi(&[]);
+fn handshake_success_degrade_pending_and_pi_issue_1276_1277() {
     let started = Instant::now();
-
-    let handshake: RpcHandshake = handshake(&mut process, HANDSHAKE_TIMEOUT).expect("handshake");
-
-    assert!(started.elapsed() < Duration::from_secs(5), "handshake hung");
-    assert_eq!(handshake.session_id, "fake-pi-rpc-session-1");
-    assert!(
-        handshake
-            .session_file
-            .as_deref()
-            .is_some_and(|f| f.contains("2026-01-01T00-00-00Z")),
-        "session_file: {:?}",
-        handshake.session_file
-    );
-    assert_eq!(handshake.model_id.as_deref(), Some("fake-model"));
-    assert_eq!(handshake.thinking_level.as_deref(), Some("medium"));
-    assert_eq!(handshake.context_window, Some(131_072));
-
-    let models = &handshake.models;
-    assert_eq!(models.len(), 2);
-    assert_eq!(models[0].id, "fake-model");
-    assert_eq!(models[0].name, "Fake Model");
-    assert_eq!(models[0].provider, "fake-provider");
-    assert!(models[0].reasoning);
-    assert!(!models[1].reasoning);
-
+    let hs: RpcHandshake = handshake(&mut spawn_pi(&[]), HS).expect("handshake");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(hs.session_id, "fake-pi-rpc-session-1");
+    assert!(hs
+        .session_file
+        .as_deref()
+        .is_some_and(|f| f.contains("2026-01-01T00-00-00Z")));
+    assert_eq!(hs.model_id.as_deref(), Some("fake-model"));
+    assert_eq!(hs.thinking_level.as_deref(), Some("medium"));
+    assert_eq!(hs.context_window, Some(131_072));
+    assert_eq!(hs.models.len(), 2);
+    assert_eq!(hs.models[0].id, "fake-model");
+    assert_eq!(hs.models[0].name, "Fake Model");
+    assert_eq!(hs.models[0].provider, "fake-provider");
+    assert!(hs.models[0].reasoning && !hs.models[1].reasoning);
+    assert_eq!(hs.thinking_levels, vec!["off", "low", "medium", "high"]);
+    assert_eq!(hs.commands.len(), 2);
+    assert_eq!(hs.commands[0].name, "compact");
     assert_eq!(
-        handshake.thinking_levels,
-        vec!["off", "low", "medium", "high"]
-    );
-
-    let commands = &handshake.commands;
-    assert_eq!(commands.len(), 2);
-    assert_eq!(commands[0].name, "compact");
-    assert_eq!(
-        commands[0].description.as_deref(),
+        hs.commands[0].description.as_deref(),
         Some("Compact the conversation")
     );
-    assert_eq!(commands[1].name, "extensions");
-    assert!(commands[1].description.is_none());
+    assert_eq!(hs.commands[1].name, "extensions");
+    assert!(hs.commands[1].description.is_none() && hs.pending.is_empty());
 
-    assert!(
-        handshake.pending.is_empty(),
-        "unexpected pending: {:?}",
-        handshake.pending
-    );
-}
-
-#[test]
-fn handshake_collects_interleaved_event_into_pending() {
-    let mut process = spawn_fake_pi(&["--interleave-event"]);
-
-    let handshake = handshake(&mut process, HANDSHAKE_TIMEOUT).expect("handshake");
-
+    let inter = handshake(&mut spawn_pi(&["--interleave-event"]), HS).expect("handshake");
+    assert_eq!(inter.session_id, "fake-pi-rpc-session-1");
+    assert_eq!(inter.pending.len(), 1);
     assert_eq!(
-        handshake.session_id, "fake-pi-rpc-session-1",
-        "state still parsed"
-    );
-    assert_eq!(
-        handshake.pending.len(),
-        1,
-        "exactly one event pending: {:?}",
-        handshake.pending
-    );
-    let event = &handshake.pending[0];
-    assert_eq!(
-        event.get("type").and_then(Value::as_str),
+        inter.pending[0].get("type").and_then(Value::as_str),
         Some("extension_ui_request")
     );
     assert_eq!(
-        event.pointer("/payload/items/0").and_then(Value::as_str),
-        Some("a"),
-        "pending record must be the full unmodified value"
+        inter.pending[0]
+            .pointer("/payload/items/0")
+            .and_then(Value::as_str),
+        Some("a")
     );
-}
+    let deg = handshake(&mut spawn_pi(&["--degrade-optionals"]), HS).expect("handshake");
+    assert_eq!(deg.session_id, "fake-pi-rpc-session-1");
+    assert!(deg.models.is_empty() && deg.thinking_levels.is_empty() && deg.commands.is_empty());
 
-#[test]
-fn handshake_fails_on_get_state_error() {
-    let mut process = spawn_fake_pi(&["--state-fail"]);
-
-    let error = handshake(&mut process, HANDSHAKE_TIMEOUT).expect_err("must fail");
-
+    for f in ["--state-fail", "--no-session-id", "--exit-after-state"] {
+        let t0 = Instant::now();
+        let err = handshake(&mut spawn_pi(&[f]), HS).expect_err("fail");
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        match f {
+            "--state-fail" => assert!(err.contains("fake pi state failure"), "{err}"),
+            "--no-session-id" => assert!(err.to_lowercase().contains("sessionid"), "{err}"),
+            "--exit-after-state" => assert!(err.contains("exited"), "{err}"),
+            _ => unreachable!(),
+        }
+    }
+    let err =
+        handshake(&mut spawn_pi(&["--silent-state", "--emit-stderr"]), DEAD).expect_err("timeout");
     assert!(
-        error.contains("fake pi state failure"),
-        "error must carry pi's text: {error}"
+        err.contains("timed out") && err.contains("fake pi rpc stderr noise"),
+        "{err}"
     );
-}
 
-#[test]
-fn handshake_fails_when_session_id_missing() {
-    let mut process = spawn_fake_pi(&["--no-session-id"]);
-
-    let error = handshake(&mut process, HANDSHAKE_TIMEOUT).expect_err("must fail");
-
-    assert!(
-        error.to_lowercase().contains("sessionid"),
-        "error must mention the missing field: {error}"
-    );
-}
-
-#[test]
-fn handshake_times_out_with_silent_state_and_includes_stderr_tail() {
-    let mut process = spawn_fake_pi(&["--silent-state", "--emit-stderr"]);
-
-    let error = handshake(&mut process, DEADLINE_TEST_TIMEOUT).expect_err("must time out");
-
-    assert!(error.contains("timed out"), "timeout message: {error}");
-    assert!(
-        error.contains("fake pi rpc stderr noise"),
-        "stderr tail missing from: {error}"
-    );
-}
-
-#[test]
-fn pi_startup_child_exit_after_get_state_is_not_healthy_1276() {
-    let mut process = spawn_fake_pi(&["--exit-after-state"]);
-    let started = Instant::now();
-
-    let result = handshake(&mut process, HANDSHAKE_TIMEOUT);
-
-    assert!(started.elapsed() < Duration::from_secs(5), "handshake hung");
-    let error = result.expect_err("a child that exits after get_state must not be healthy");
-    assert!(
-        error.contains("exited"),
-        "error must report the child exit: {error}"
-    );
-}
-
-#[test]
-fn handshake_degrades_failed_optional_commands_to_empty_lists() {
-    let mut process = spawn_fake_pi(&["--degrade-optionals"]);
-
-    let handshake = handshake(&mut process, HANDSHAKE_TIMEOUT).expect("handshake");
-
-    assert_eq!(handshake.session_id, "fake-pi-rpc-session-1");
-    assert!(
-        handshake.models.is_empty(),
-        "models degraded: {:?}",
-        handshake.models
-    );
-    assert!(
-        handshake.thinking_levels.is_empty(),
-        "levels degraded: {:?}",
-        handshake.thinking_levels
-    );
-    assert!(
-        handshake.commands.is_empty(),
-        "commands degraded: {:?}",
-        handshake.commands
-    );
-}
-
-#[test]
-fn pi_handshake_deadline_enforced_while_records_keep_arriving_1277() {
-    let mut process = spawn_fake_pi(&["--chatter-state"]);
-    let (result_tx, result_rx) = std::sync::mpsc::channel();
+    let mut chatter = spawn_pi(&["--chatter-state"]);
+    let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let started = Instant::now();
-        let result = handshake(&mut process, DEADLINE_TEST_TIMEOUT);
-        let _ = result_tx.send((result, started.elapsed()));
+        let s = Instant::now();
+        let _ = tx.send((handshake(&mut chatter, DEAD), s.elapsed()));
     });
-
-    let (result, elapsed) = result_rx
-        .recv_timeout(Duration::from_secs(10))
-        .expect("handshake must return instead of hanging while records keep arriving");
-
-    let error = result.expect_err("must time out while get_state is never answered");
-    assert!(error.contains("timed out"), "timeout message: {error}");
+    let (r, el) = rx.recv_timeout(Duration::from_secs(10)).expect("return");
+    let err = r.expect_err("timeout");
     assert!(
-        elapsed < Duration::from_secs(5),
-        "deadline overshot: {elapsed:?}"
+        err.contains("timed out") && el < Duration::from_secs(5),
+        "{err} {el:?}"
     );
 }

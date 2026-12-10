@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { IncompatibleResponseError } from "@/shared/lib/contracts";
@@ -8,6 +8,10 @@ function Boom({ error }: { error: Error }): never {
 }
 
 describe("ErrorBoundary", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -22,7 +26,6 @@ describe("ErrorBoundary", () => {
   });
 
   it("shows the real message for a render crash, not a server-contract claim", () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
     render(
       <ErrorBoundary>
         <Boom error={new TypeError("undefined is not an object (evaluating 'x.length')")} />
@@ -35,7 +38,6 @@ describe("ErrorBoundary", () => {
   });
 
   it("keeps the incompatible wording for a genuine contract failure", () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
     render(
       <ErrorBoundary>
         <Boom error={new IncompatibleResponseError("detail.status is invalid: nope")} />
@@ -47,13 +49,11 @@ describe("ErrorBoundary", () => {
   });
 
   it("recovers after retrying a render crash", () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
     let shouldThrow = true;
     function ThrowUntilRetry() {
       if (shouldThrow) throw new Error("temporary render failure");
       return <p>recovered</p>;
     }
-
     render(
       <ErrorBoundary>
         <ThrowUntilRetry />
@@ -65,7 +65,7 @@ describe("ErrorBoundary", () => {
   });
 
   it("logs the error and component stack for diagnosis", () => {
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const logged = vi.mocked(console.error);
     render(
       <ErrorBoundary>
         <Boom error={new Error("kaboom")} />

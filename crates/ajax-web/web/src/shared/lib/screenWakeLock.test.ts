@@ -6,36 +6,25 @@ import {
   type WakeLockSentinel,
 } from "./screenWakeLock";
 
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
 function fakeSentinel(): WakeLockSentinel & { release: ReturnType<typeof vi.fn> } {
-  const listeners = new Map<string, Set<() => void>>();
   return {
     release: vi.fn(async () => {}),
-    addEventListener(type: "release", listener: () => void) {
-      const set = listeners.get(type) ?? new Set();
-      set.add(listener);
-      listeners.set(type, set);
-    },
-    removeEventListener(type: "release", listener: () => void) {
-      listeners.get(type)?.delete(listener);
-    },
-    emitRelease() {
-      for (const listener of listeners.get("release") ?? []) listener();
-    },
+    addEventListener() {},
+    removeEventListener() {},
   };
 }
 
-function platform(overrides: Partial<ScreenWakeLockPlatform> = {}): {
-  platform: ScreenWakeLockPlatform;
-  requestWakeLock: ReturnType<typeof vi.fn>;
-  visibilityHandlers: Set<() => void>;
-  gestureHandlers: Set<() => void>;
-  visible: boolean;
-} {
+function platform(overrides: Partial<ScreenWakeLockPlatform> = {}) {
   const requestWakeLock = vi.fn(async () => fakeSentinel());
   const visibilityHandlers = new Set<() => void>();
   const gestureHandlers = new Set<() => void>();
   let visible = true;
-  const base: ScreenWakeLockPlatform = {
+  const built: ScreenWakeLockPlatform = {
     isVisible: () => visible,
     requestWakeLock,
     addVisibilityListener(handler) {
@@ -46,11 +35,11 @@ function platform(overrides: Partial<ScreenWakeLockPlatform> = {}): {
       gestureHandlers.add(handler);
       return () => gestureHandlers.delete(handler);
     },
+    ...overrides,
   };
-  const platform: ScreenWakeLockPlatform = { ...base, ...overrides };
   return {
-    platform,
-    requestWakeLock: vi.mocked(platform.requestWakeLock),
+    platform: built,
+    requestWakeLock: vi.mocked(built.requestWakeLock),
     visibilityHandlers,
     gestureHandlers,
     get visible() {
@@ -62,120 +51,56 @@ function platform(overrides: Partial<ScreenWakeLockPlatform> = {}): {
   };
 }
 
-describe("setupScreenWakeLock", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+async function fireAll(handlers: Set<() => void>) {
+  for (const handler of handlers) handler();
+  await Promise.resolve();
+}
 
-  it("acquires when visible on setup", async () => {
-    const ctx = platform();
-    setupScreenWakeLock(ctx.platform);
+describe("setupScreenWakeLock", () => {
+  it("acquires, releases, re-acquires, retries on gesture, and cleans up", async () => {
+    const sentinel = fakeSentinel();
+    const ctx = platform({ requestWakeLock: vi.fn(async () => sentinel) });
+    const cleanup = setupScreenWakeLock(ctx.platform);
     await Promise.resolve();
     expect(ctx.requestWakeLock).toHaveBeenCalledOnce();
-  });
-
-  it("releases when the document becomes hidden", async () => {
-    const sentinel = fakeSentinel();
-    const ctx = platform({
-      requestWakeLock: vi.fn(async () => sentinel),
-    });
-    const cleanup = setupScreenWakeLock(ctx.platform);
-    await Promise.resolve();
     expect(sentinel.release).not.toHaveBeenCalled();
-
     ctx.visible = false;
-    for (const handler of ctx.visibilityHandlers) handler();
-    await Promise.resolve();
-
+    await fireAll(ctx.visibilityHandlers);
     expect(sentinel.release).toHaveBeenCalledOnce();
-    cleanup();
-  });
-
-  it("re-acquires when visibility returns to visible", async () => {
-    const ctx = platform();
-    const cleanup = setupScreenWakeLock(ctx.platform);
-    await Promise.resolve();
-    expect(ctx.requestWakeLock).toHaveBeenCalledTimes(1);
-
-    ctx.visible = false;
-    for (const handler of ctx.visibilityHandlers) handler();
-    await Promise.resolve();
-
     ctx.visible = true;
-    for (const handler of ctx.visibilityHandlers) handler();
-    await Promise.resolve();
-
+    await fireAll(ctx.visibilityHandlers);
     expect(ctx.requestWakeLock).toHaveBeenCalledTimes(2);
     cleanup();
-  });
-
-  it("acquires on user gesture while visible", async () => {
-    const ctx = platform({
+    await Promise.resolve();
+    expect(sentinel.release).toHaveBeenCalledTimes(2);
+    expect(ctx.visibilityHandlers.size).toBe(0);
+    expect(ctx.gestureHandlers.size).toBe(0);
+    const gestureCtx = platform({
       requestWakeLock: vi
         .fn()
         .mockRejectedValueOnce(new Error("gesture required"))
         .mockImplementation(async () => fakeSentinel()),
     });
-    const cleanup = setupScreenWakeLock(ctx.platform);
+    setupScreenWakeLock(gestureCtx.platform);
     await Promise.resolve();
-    expect(ctx.requestWakeLock).toHaveBeenCalledTimes(1);
-
-    for (const handler of ctx.gestureHandlers) handler();
-    await Promise.resolve();
-
-    expect(ctx.requestWakeLock).toHaveBeenCalledTimes(2);
-    cleanup();
-  });
-
-  it("fails open when wake lock is unsupported", async () => {
-    const cleanup = setupScreenWakeLock(null);
-    expect(cleanup).toBeTypeOf("function");
-    cleanup();
-  });
-
-  it("fails open when requestWakeLock rejects", async () => {
-    const ctx = platform({
+    expect(gestureCtx.requestWakeLock).toHaveBeenCalledTimes(1);
+    await fireAll(gestureCtx.gestureHandlers);
+    expect(gestureCtx.requestWakeLock).toHaveBeenCalledTimes(2);
+    const unsupported = setupScreenWakeLock(null);
+    expect(unsupported).toBeTypeOf("function");
+    unsupported();
+    const denied = platform({
       requestWakeLock: vi.fn(async () => {
         throw new Error("denied");
       }),
     });
-    expect(() => setupScreenWakeLock(ctx.platform)).not.toThrow();
+    expect(() => setupScreenWakeLock(denied.platform)).not.toThrow();
     await Promise.resolve();
-    expect(ctx.requestWakeLock).toHaveBeenCalledOnce();
-  });
-
-  it("releases and stops listening on cleanup", async () => {
-    const sentinel = fakeSentinel();
-    const ctx = platform({
-      requestWakeLock: vi.fn(async () => sentinel),
-    });
-    const cleanup = setupScreenWakeLock(ctx.platform);
-    await Promise.resolve();
-
-    cleanup();
-    await Promise.resolve();
-    expect(sentinel.release).toHaveBeenCalledOnce();
-    expect(ctx.visibilityHandlers.size).toBe(0);
-    expect(ctx.gestureHandlers.size).toBe(0);
-  });
-});
-
-describe("createBrowserScreenWakeLockPlatform", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
-
-  it("returns null when navigator.wakeLock is missing", () => {
+    expect(denied.requestWakeLock).toHaveBeenCalledOnce();
     vi.stubGlobal("navigator", {});
     vi.stubGlobal("document", { visibilityState: "visible" });
     expect(createBrowserScreenWakeLockPlatform()).toBeNull();
-  });
-
-  it("returns a platform when navigator.wakeLock is available", () => {
-    const request = vi.fn();
-    vi.stubGlobal("navigator", { wakeLock: { request } });
+    vi.stubGlobal("navigator", { wakeLock: { request: vi.fn() } });
     vi.stubGlobal("document", {
       visibilityState: "visible",
       addEventListener: vi.fn(),

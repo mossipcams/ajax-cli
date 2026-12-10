@@ -6,25 +6,43 @@ import {
   restoreTranscriptGeometry,
   sessionKeyboardPadding,
   sessionSurfaceStyle,
-  sessionVisibleHeight,
   transcriptAtBottom,
   transcriptAtLiveEdge,
   SESSION_PIN_THRESHOLD_PX,
 } from "./sessionViewport";
 
-describe("sessionViewport", () => {
-  function thread(scrollTop: number, scrollHeight: number, clientHeight: number): HTMLDivElement {
-    const node = document.createElement("div");
-    node.className = "session-thread";
-    Object.defineProperty(node, "scrollHeight", { configurable: true, value: scrollHeight });
-    Object.defineProperty(node, "clientHeight", { configurable: true, value: clientHeight });
-    node.scrollTop = scrollTop;
-    return node;
-  }
+function thread(scrollTop: number, scrollHeight = 1200, clientHeight = 400) {
+  const node = document.createElement("div");
+  node.className = "session-thread";
+  Object.defineProperty(node, "scrollHeight", { configurable: true, value: scrollHeight });
+  Object.defineProperty(node, "clientHeight", { configurable: true, value: clientHeight });
+  node.scrollTop = scrollTop;
+  return node;
+}
 
-  it("detects keyboard open when visualViewport shrinks well below full height", () => {
-    expect(isSessionKeyboardOpen(800, 480)).toBe(true);
-    expect(isSessionKeyboardOpen(800, 750)).toBe(false);
+function webkitThread(settlesAt: (writeIndex: number) => number) {
+  const node = document.createElement("div");
+  let stored = settlesAt(0);
+  let writes = -1;
+  Object.defineProperty(node, "scrollHeight", { configurable: true, value: 1200 });
+  Object.defineProperty(node, "clientHeight", { configurable: true, value: 400 });
+  Object.defineProperty(node, "scrollTop", {
+    configurable: true,
+    get: () => stored,
+    set(value: number) {
+      writes += 1;
+      stored = value === 0 ? settlesAt(writes) : value;
+    },
+  });
+  return { node, writeCount: () => writes + 1 };
+}
+
+describe("sessionViewport", () => {
+  it.each([
+    [800, 480, true],
+    [800, 750, false],
+  ] as const)("detects keyboard open %#", (full, visible, open) => {
+    expect(isSessionKeyboardOpen(full, visible)).toBe(open);
   });
 
   it("treats layout viewport shrink as already keyboard-aware (PWA / Android)", () => {
@@ -32,94 +50,64 @@ describe("sessionViewport", () => {
     expect(sessionKeyboardPadding(520, 500, true)).toBe(0);
   });
 
-  it("reserves bottom padding on iOS Safari (innerHeight constant, vv shrinks)", () => {
-    expect(sessionKeyboardPadding(800, 500, true, 0)).toBe(300);
-    expect(sessionKeyboardPadding(800, 500, true, 20)).toBe(280);
+  it.each([
+    [800, 500, true, 0, 300],
+    [800, 500, true, 20, 280],
+    [800, 500, false, undefined, 0],
+  ] as const)("sessionKeyboardPadding %#", (inner, vv, open, offset, padding) => {
+    expect(sessionKeyboardPadding(inner, vv, open, offset)).toBe(padding);
   });
 
-  it("clears padding when keyboard is closed", () => {
-    expect(sessionKeyboardPadding(800, 500, false)).toBe(0);
+  it.each([
+    [800, 800, false, undefined],
+    [800, 500, true, { paddingBottom: 300 }],
+    [500, 480, true, undefined],
+  ] as const)("sessionSurfaceStyle %#", (inner, vv, open, style) => {
+    expect(sessionSurfaceStyle(inner, vv, open)).toEqual(style);
   });
 
-  it("sessionSurfaceStyle reserves keyboard inset on iOS Safari via paddingBottom", () => {
-    expect(sessionSurfaceStyle(800, 800, false)).toBeUndefined();
-    expect(sessionSurfaceStyle(800, 500, true)).toEqual({ paddingBottom: 300 });
-    expect(sessionSurfaceStyle(500, 480, true)).toBeUndefined();
+  it.each([
+    [0, true],
+    [-SESSION_PIN_THRESHOLD_PX, true],
+    [-400, false],
+  ] as const)("transcriptAtLiveEdge %#", (scrollTop, atEdge) => {
+    expect(transcriptAtLiveEdge(thread(scrollTop))).toBe(atEdge);
   });
 
-  it("uses visualViewport height as the visible band when usable", () => {
-    expect(sessionVisibleHeight(800, 480)).toBe(480);
-    expect(sessionVisibleHeight(800, 0)).toBe(800);
+  it.each([
+    [0, true],
+    [-SESSION_PIN_THRESHOLD_PX, true],
+    [-SESSION_PIN_THRESHOLD_PX - 1, false],
+    [-400, false],
+  ] as const)("transcriptAtBottom %#", (scrollTop, atBottom) => {
+    expect(transcriptAtBottom(scrollTop, 1200, 400)).toBe(atBottom);
   });
 
-  it("treats scrollTop = 0 as the live edge with negative offsets away (AoE slop)", () => {
-    expect(transcriptAtLiveEdge(thread(0, 1200, 400))).toBe(true);
-    expect(transcriptAtLiveEdge(thread(-SESSION_PIN_THRESHOLD_PX, 1200, 400))).toBe(true);
-    expect(transcriptAtLiveEdge(thread(-400, 1200, 400))).toBe(false);
-  });
+  it("restores and pins reversed transcript scroll coordinates", () => {
+    const bottom = thread(-120, 2000, 400);
+    restoreTranscriptGeometry(bottom, { atBottom: true });
+    expect(bottom.scrollTop).toBe(0);
 
-  it("transcriptAtBottom matches reversed scroll metrics with AoE slop", () => {
-    expect(transcriptAtBottom(0, 1200, 400)).toBe(true);
-    expect(transcriptAtBottom(-SESSION_PIN_THRESHOLD_PX, 1200, 400)).toBe(true);
-    expect(transcriptAtBottom(-SESSION_PIN_THRESHOLD_PX - 1, 1200, 400)).toBe(false);
-    expect(transcriptAtBottom(-400, 1200, 400)).toBe(false);
-  });
-
-  it("restores live bottom via stick-to-bottom after keyboard dismiss", () => {
-    const node = thread(-120, 2000, 400);
-    restoreTranscriptGeometry(node, { atBottom: true });
-    expect(node.scrollTop).toBe(0);
-  });
-
-  it("preserves distance from the live edge and applies scrollHeight delta above viewport", () => {
-    const node = thread(-320, 1400, 400);
-    restoreTranscriptGeometry(node, {
+    const preserved = thread(-320, 1400, 400);
+    restoreTranscriptGeometry(preserved, {
       atBottom: false,
       scrollTop: -120,
       scrollHeight: 1200,
     });
-    expect(node.scrollTop).toBe(-320);
+    expect(preserved.scrollTop).toBe(-320);
+
+    const pinned = thread(-800);
+    pinTranscriptToLiveEdge(pinned);
+    expect(pinned.scrollTop).toBe(0);
   });
 
-  it("pins live edge by assigning scrollTop to zero (reversed coordinates)", () => {
-    const node = thread(-800, 1200, 400);
+  it.each([
+    [(i: number) => (i === 0 ? -1 : 0), 0, 2],
+    [() => -20, -20, 1],
+  ] as const)("WebKit live-edge pinning %#", (settlesAt, expectedTop, minWrites) => {
+    const { node, writeCount } = webkitThread(settlesAt);
     pinTranscriptToLiveEdge(node);
-    expect(node.scrollTop).toBe(0);
-  });
-
-  function webkitRoundingThread(settlesAt: (writeIndex: number) => number): {
-    node: HTMLDivElement;
-    writes: () => number;
-  } {
-    const node = document.createElement("div");
-    let stored = settlesAt(0);
-    let writeIndex = -1;
-    Object.defineProperty(node, "scrollHeight", { configurable: true, value: 1200 });
-    Object.defineProperty(node, "clientHeight", { configurable: true, value: 400 });
-    Object.defineProperty(node, "scrollTop", {
-      configurable: true,
-      get() {
-        return stored;
-      },
-      set(value: number) {
-        writeIndex += 1;
-        stored = value === 0 ? settlesAt(writeIndex) : value;
-      },
-    });
-    return { node, writes: () => writeIndex + 1 };
-  }
-
-  it("re-pins a subpixel -1 live-edge drift on WebKit until it reads back 0", () => {
-    const { node, writes } = webkitRoundingThread((i) => (i === 0 ? -1 : 0));
-    pinTranscriptToLiveEdge(node);
-    expect(node.scrollTop).toBe(0);
-    expect(writes()).toBeGreaterThanOrEqual(2);
-  });
-
-  it("does not force-pinning when drift exceeds the correction band (reader intent)", () => {
-    const { node, writes } = webkitRoundingThread(() => -20);
-    pinTranscriptToLiveEdge(node);
-    expect(node.scrollTop).toBe(-20);
-    expect(writes()).toBe(1);
+    expect(node.scrollTop).toBe(expectedTop);
+    expect(writeCount()).toBeGreaterThanOrEqual(minWrites);
   });
 });

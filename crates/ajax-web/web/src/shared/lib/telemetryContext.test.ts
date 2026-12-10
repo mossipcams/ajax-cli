@@ -31,10 +31,7 @@ beforeEach(() => {
   vi.stubGlobal("innerWidth", 390);
   vi.stubGlobal("innerHeight", 844);
   vi.stubGlobal("devicePixelRatio", 2);
-  Object.defineProperty(navigator, "onLine", {
-    configurable: true,
-    value: true,
-  });
+  Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
   window.location.hash = "#/";
   document.head.innerHTML = "";
 });
@@ -46,67 +43,40 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("isStandaloneDisplay", () => {
-  it("returns true when display-mode standalone matches", () => {
-    stubMatchMedia(true);
-    expect(isStandaloneDisplay()).toBe(true);
-  });
-
-  it("returns true when navigator.standalone is set (iOS)", () => {
-    stubMatchMedia(false);
+describe("telemetryContext", () => {
+  it.each([
+    [true, false, true],
+    [false, true, true],
+    [false, false, false],
+  ] as const)("isStandaloneDisplay %#", (matchMedia, iosStandalone, expected) => {
+    stubMatchMedia(matchMedia);
     Object.defineProperty(navigator, "standalone", {
       configurable: true,
-      value: true,
+      value: iosStandalone ? true : undefined,
     });
-    expect(isStandaloneDisplay()).toBe(true);
-    Object.defineProperty(navigator, "standalone", {
-      configurable: true,
-      value: undefined,
-    });
+    expect(isStandaloneDisplay()).toBe(expected);
   });
 
-  it("returns false in a normal browser tab", () => {
-    stubMatchMedia(false);
-    expect(isStandaloneDisplay()).toBe(false);
-  });
-});
-
-describe("nextSequence", () => {
-  it("increments monotonically per install id", () => {
+  it("tracks sequence per install and persists session id", () => {
     const installId = getInstallId();
     expect(nextSequence()).toBe(1);
     expect(nextSequence()).toBe(2);
-    expect(nextSequence()).toBe(3);
     expect(getInstallId()).toBe(installId);
-  });
-
-  it("resets when install id changes", () => {
-    nextSequence();
-    nextSequence();
     resetTelemetryContextForTests();
     localStorage.setItem("ajax:telemetry:install_id", "other-install");
     expect(nextSequence()).toBe(1);
-  });
-});
 
-describe("getSessionId", () => {
-  it("persists in sessionStorage, not localStorage", () => {
-    const first = getSessionId();
-    expect(getSessionId()).toBe(first);
-    expect(sessionStorage.getItem("ajax:telemetry:session_id")).toBe(first);
+    const sessionId = getSessionId();
+    expect(getSessionId()).toBe(sessionId);
+    expect(sessionStorage.getItem("ajax:telemetry:session_id")).toBe(sessionId);
     expect(localStorage.getItem("ajax:telemetry:session_id")).toBeNull();
   });
-});
 
-describe("buildEventContext", () => {
   it("includes required context fields", () => {
-    document.head.innerHTML =
-      '<meta name="ajax-app-version" content="1.2.3-test">';
+    document.head.innerHTML = '<meta name="ajax-app-version" content="1.2.3-test">';
     window.location.hash = "#/p/demo";
     stubMatchMedia(false);
-
     const ctx = buildEventContext();
-
     expect(ctx.event_id).toBeTruthy();
     expect(ctx.session_id).toBeTruthy();
     expect(ctx.install_id).toBeTruthy();

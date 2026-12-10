@@ -80,14 +80,6 @@ pub fn mark_active(task: &mut Task) -> Result<(), LifecycleTransitionError> {
     )
 }
 
-pub fn restore_active(task: &mut Task) -> Result<(), LifecycleTransitionError> {
-    transition_lifecycle(
-        task,
-        LifecycleStatus::Active,
-        LifecycleTransitionReason::Restore,
-    )
-}
-
 pub fn mark_reviewable(task: &mut Task) -> Result<(), LifecycleTransitionError> {
     transition_lifecycle(
         task,
@@ -238,7 +230,7 @@ fn generic_transition_allowed(from: LifecycleStatus, to: LifecycleStatus) -> boo
 mod tests {
     use super::{
         mark_active, mark_cleanable, mark_error, mark_merged, mark_provisioning, mark_removed,
-        mark_reviewable, restore_active, transition_lifecycle, validate_lifecycle_transition,
+        mark_reviewable, transition_lifecycle, validate_lifecycle_transition,
         LifecycleTransitionReason,
     };
     use crate::models::{AgentClient, LifecycleStatus, Task, TaskId};
@@ -484,7 +476,12 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(task.lifecycle_status, LifecycleStatus::Removed);
 
-        restore_active(&mut task).unwrap();
+        transition_lifecycle(
+            &mut task,
+            LifecycleStatus::Active,
+            LifecycleTransitionReason::Restore,
+        )
+        .unwrap();
 
         assert_eq!(task.lifecycle_status, LifecycleStatus::Active);
     }

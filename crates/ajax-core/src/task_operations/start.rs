@@ -1,5 +1,5 @@
 use crate::{
-    adapters::{environment::local_branch_exists, CommandOutput, CommandRunner},
+    adapters::{CommandOutput, CommandRunner},
     commands::{
         self, CommandContext, CommandError, CommandPlan, NewTaskRequest, OpenMode,
         StartPlanObservation, StartProvisioningStep,
@@ -8,34 +8,6 @@ use crate::{
     registry::Registry,
     task_operations::kernel::execute_external_plan_with_success,
 };
-
-pub fn plan_start_task_operation<R: Registry>(
-    context: &CommandContext<R>,
-    request: NewTaskRequest,
-) -> Result<(TaskIntent, CommandPlan), CommandError> {
-    let branch = format!(
-        "ajax/{}",
-        commands::start_task_identity(&request.repo, &request.title)
-            .as_str()
-            .split_once('/')
-            .map(|(_, handle)| handle)
-            .unwrap_or_default()
-    );
-    let target_branch_exists = context
-        .config
-        .repos
-        .iter()
-        .find(|repo| repo.name == request.repo)
-        .is_some_and(|repo| local_branch_exists(&repo.path, &branch));
-    plan_start_task_operation_with_observation(
-        context,
-        request,
-        StartPlanObservation {
-            origin_fetch_age: None,
-            target_branch_exists,
-        },
-    )
-}
 
 pub fn plan_start_task_operation_with_observation<R: Registry>(
     context: &CommandContext<R>,

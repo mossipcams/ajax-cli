@@ -113,16 +113,45 @@ function renderWithSheet(props: ComponentProps<typeof TaskTerminalView>) {
   return render(<TaskTerminalViewWithSheet {...props} />);
 }
 
+async function swipeCommit(
+  root: HTMLElement,
+  startX: number,
+  endX: number,
+  target: HTMLElement = root,
+) {
+  vi.useFakeTimers();
+  Object.defineProperty(root, "clientWidth", { value: 390, configurable: true });
+  fireEvent.touchStart(target, { changedTouches: [{ clientX: startX, clientY: 40 }] });
+  fireEvent.touchMove(target, { changedTouches: [{ clientX: endX, clientY: 42 }] });
+  fireEvent.touchEnd(target, { changedTouches: [{ clientX: endX, clientY: 42 }] });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 50);
+  });
+  vi.useRealTimers();
+}
+
+function clickAjaxChatFromDetails(trigger: "header" | "footer" = "header") {
+  if (trigger === "footer") {
+    fireEvent.click(screen.getByTestId("task-meta-details-trigger"));
+  } else {
+    fireEvent.click(screen.getByTestId("task-details"));
+  }
+  fireEvent.click(
+    within(screen.getByTestId("task-details-sheet")).getByRole("button", { name: "Ajax chat" }),
+  );
+}
+
 describe("TaskTerminalView", () => {
-  it("renders the canonical headline status", () => {
-    render(<TaskTerminalView detail={detail()} />);
+  it("renders headline status, actions, layout hooks, and header Details", () => {
+    render(<TaskTerminalView detail={detail()} onOpenDetails={vi.fn()} />);
     expect(screen.getByText("Waiting")).toHaveClass("interact-pill");
     expect(screen.getByText("Ready for review")).toBeInTheDocument();
-  });
-
-  it("renders the ordered actions without inferring them", () => {
-    render(<TaskTerminalView detail={detail()} />);
     expect(screen.getByText("Review")).toBeInTheDocument();
+    expect(screen.getByTestId("mobile-chrome-header")).toBeInTheDocument();
+    expect(screen.getByTestId("mobile-chrome-actions")).toBeInTheDocument();
+    expect(screen.getByTestId("task-detail")).toBeInTheDocument();
+    expect(screen.getByTestId("task-details")).toHaveClass("session-head-details");
+    expect(screen.getByTestId("task-details")).toHaveTextContent("Details");
   });
 
   it("removes redundant resume from task detail actions", () => {
@@ -136,23 +165,8 @@ describe("TaskTerminalView", () => {
         })}
       />,
     );
-
     expect(screen.queryByText("Resume")).not.toBeInTheDocument();
     expect(screen.getByText("Review")).toBeInTheDocument();
-  });
-
-  it("exposes mobile layout hooks for header and actions", () => {
-    render(<TaskTerminalView detail={detail()} />);
-
-    expect(screen.getByTestId("mobile-chrome-header")).toBeInTheDocument();
-    expect(screen.getByTestId("mobile-chrome-actions")).toBeInTheDocument();
-    expect(screen.getByTestId("task-detail")).toBeInTheDocument();
-  });
-
-  it("exposes a header Details control matching the session chat live head", () => {
-    render(<TaskTerminalView detail={detail()} onOpenDetails={vi.fn()} />);
-    expect(screen.getByTestId("task-details")).toHaveClass("session-head-details");
-    expect(screen.getByTestId("task-details")).toHaveTextContent("Details");
   });
 
   it("does not show the harness switch on the terminal task page", () => {
@@ -160,29 +174,20 @@ describe("TaskTerminalView", () => {
     expect(screen.queryByTestId("harness-swap")).not.toBeInTheDocument();
   });
 
-  it("shows Ajax chat in the header Details sheet when orchestration chat is enabled and the task is session-capable", () => {
+  it("opens header Details into a pinned Ajax chat sheet (#1092 #1095)", () => {
+    document.documentElement.classList.add("terminal-expanded");
     const onOpenChat = vi.fn();
-    renderWithSheet({
+    const { unmount: unmountMain } = renderWithSheet({
       detail: detail({ session_capable: true }),
       orchestrationChat: true,
       onOpenChat,
     });
-    expect(screen.queryByTestId("task-details-sheet")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("task-details"));
-    const sheet = screen.getByTestId("task-details-sheet");
-    const primaryTools = within(sheet).getByTestId("task-primary-tools");
-    expect(primaryTools).toHaveClass("session-sheet-tools-primary");
-    fireEvent.click(within(primaryTools).getByRole("button", { name: "Ajax chat" }));
-    expect(onOpenChat).toHaveBeenCalledOnce();
-  });
+    expect(screen.queryByTestId("task-meta-details-embedded")).not.toBeInTheDocument();
+    const details = screen.getByTestId("task-details");
+    expect(details).toBeEnabled();
+    fireEvent.click(details);
+    document.documentElement.classList.remove("terminal-expanded");
 
-  it("pins Ajax chat primary tools outside the scrolling session details body", () => {
-    renderWithSheet({
-      detail: detail({ session_capable: true }),
-      orchestrationChat: true,
-      onOpenChat: vi.fn(),
-    });
-    fireEvent.click(screen.getByTestId("task-details"));
     const sheet = screen.getByTestId("task-details-sheet");
     const primaryTools = within(sheet).getByTestId("task-primary-tools");
     const body = within(sheet).getByTestId("session-details-body");
@@ -192,78 +197,37 @@ describe("TaskTerminalView", () => {
     expect(primaryTools.compareDocumentPosition(meta) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(body).toContainElement(meta);
     expect(within(sheet).queryByTestId("task-ajax-chat-action")).not.toBeInTheDocument();
-  });
+    fireEvent.click(within(primaryTools).getByRole("button", { name: "Ajax chat" }));
+    expect(onOpenChat).toHaveBeenCalledOnce();
 
-  it("keeps Details tappable when terminal-expanded even with the expand corner present (#1095)", () => {
-    document.documentElement.classList.add("terminal-expanded");
-    renderWithSheet({
-      detail: detail({ session_capable: true }),
-      orchestrationChat: true,
-      onOpenChat: vi.fn(),
-    });
-    const details = screen.getByTestId("task-details");
-    expect(details).toBeEnabled();
-    fireEvent.click(details);
-    expect(screen.getByTestId("task-details-sheet")).toBeInTheDocument();
-    document.documentElement.classList.remove("terminal-expanded");
-  });
+    onOpenChat.mockClear();
+    clickAjaxChatFromDetails("footer");
+    expect(onOpenChat).toHaveBeenCalledOnce();
+    unmountMain();
 
-  it("reaches Ajax chat via header Details without opening inline metadata", () => {
-    const onOpenChat = vi.fn();
-    renderWithSheet({
-      detail: detail({ session_capable: true }),
-      orchestrationChat: true,
-      onOpenChat,
-    });
-    expect(screen.queryByTestId("task-meta-details-embedded")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("task-details"));
-    expect(screen.getByTestId("task-details-sheet")).toBeInTheDocument();
-    fireEvent.click(
-      within(screen.getByTestId("task-details-sheet")).getByRole("button", { name: "Ajax chat" }),
+    const onOpenChatAcp = vi.fn();
+    const { unmount } = render(
+      <TaskTerminalViewWithSheet
+        detail={detail({ session_capable: false, agent: "Codex" })}
+        orchestrationChat
+        onOpenChat={onOpenChatAcp}
+      />,
     );
-    expect(onOpenChat).toHaveBeenCalledOnce();
+    clickAjaxChatFromDetails("header");
+    expect(onOpenChatAcp).toHaveBeenCalledOnce();
+    unmount();
   });
 
-  it("shows Ajax chat when opening task details from the footer affordance", () => {
-    const onOpenChat = vi.fn();
-    renderWithSheet({
-      detail: detail({ session_capable: true }),
-      orchestrationChat: true,
-      onOpenChat,
-    });
-    expect(screen.queryByTestId("task-details-sheet")).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("task-meta-details-trigger"));
-    const sheet = screen.getByTestId("task-details-sheet");
-    fireEvent.click(within(sheet).getByRole("button", { name: "Ajax chat" }));
-    expect(onOpenChat).toHaveBeenCalledOnce();
-  });
-
-  it("hides Ajax chat when orchestration chat is off", () => {
-    renderWithSheet({
+  it("hides Ajax chat when orchestration is off or the agent lacks ACP", () => {
+    const { unmount: unmountOff } = renderWithSheet({
       detail: detail({ session_capable: true }),
       orchestrationChat: false,
       onOpenChat: vi.fn(),
     });
     fireEvent.click(screen.getByTestId("task-details"));
     expect(screen.queryByRole("button", { name: "Ajax chat" })).not.toBeInTheDocument();
-  });
+    unmountOff();
 
-  it("shows Ajax chat for acp-capable tasks before provision (#1092)", () => {
-    const onOpenChat = vi.fn();
-    renderWithSheet({
-      detail: detail({ session_capable: false, agent: "Codex" }),
-      orchestrationChat: true,
-      onOpenChat,
-    });
-    fireEvent.click(screen.getByTestId("task-details"));
-    fireEvent.click(
-      within(screen.getByTestId("task-details-sheet")).getByRole("button", { name: "Ajax chat" }),
-    );
-    expect(onOpenChat).toHaveBeenCalledOnce();
-  });
-
-  it("hides Ajax chat when the task agent has no ACP entry point", () => {
     renderWithSheet({
       detail: detail({ session_capable: false, agent: "Other" }),
       orchestrationChat: true,
@@ -311,58 +275,33 @@ describe("TaskTerminalView", () => {
     vi.useRealTimers();
   });
 
-  it("opens Diff Review on a left swipe", async () => {
-    vi.useFakeTimers();
+  it.each([
+    ["task detail surface", undefined],
+    ["terminal panel", "panel" as const],
+  ])("opens Diff Review on a left swipe from the %s", async (_label, origin) => {
     const onOpenDiff = vi.fn();
     render(<TaskTerminalView detail={detail()} onOpenDiff={onOpenDiff} />);
     const root = screen.getByTestId("task-detail");
-    Object.defineProperty(root, "clientWidth", { value: 390, configurable: true });
-    fireEvent.touchStart(root, { changedTouches: [{ clientX: 200, clientY: 40 }] });
-    fireEvent.touchMove(root, { changedTouches: [{ clientX: 120, clientY: 42 }] });
-    fireEvent.touchEnd(root, { changedTouches: [{ clientX: 120, clientY: 42 }] });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 50);
-    });
+    let target: HTMLElement = root;
+    if (origin === "panel") {
+      const terminal = document.createElement("div");
+      terminal.setAttribute("data-testid", "task-terminal-panel");
+      root.appendChild(terminal);
+      target = terminal;
+    }
+    await swipeCommit(root, 200, 120, target);
     expect(onOpenDiff).toHaveBeenCalledOnce();
-    vi.useRealTimers();
   });
 
   it("does not open Diff Review on a right swipe", async () => {
-    vi.useFakeTimers();
     const onOpenDiff = vi.fn();
     const onBack = vi.fn();
     render(<TaskTerminalView detail={detail()} onOpenDiff={onOpenDiff} onBack={onBack} />);
     const root = screen.getByTestId("task-detail");
-    Object.defineProperty(root, "clientWidth", { value: 390, configurable: true });
-    fireEvent.touchStart(root, { changedTouches: [{ clientX: 40, clientY: 40 }] });
-    fireEvent.touchMove(root, { changedTouches: [{ clientX: 120, clientY: 42 }] });
-    fireEvent.touchEnd(root, { changedTouches: [{ clientX: 120, clientY: 42 }] });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 50);
-    });
+    await swipeCommit(root, 40, 120);
     expect(onBack).toHaveBeenCalledOnce();
     expect(onOpenDiff).not.toHaveBeenCalled();
     expect(root.style.transform).toContain("390px");
-    vi.useRealTimers();
-  });
-
-  it("opens Diff Review on a left swipe that begins on the terminal panel", async () => {
-    vi.useFakeTimers();
-    const onOpenDiff = vi.fn();
-    render(<TaskTerminalView detail={detail()} onOpenDiff={onOpenDiff} />);
-    const root = screen.getByTestId("task-detail");
-    Object.defineProperty(root, "clientWidth", { value: 390, configurable: true });
-    const terminal = document.createElement("div");
-    terminal.setAttribute("data-testid", "task-terminal-panel");
-    root.appendChild(terminal);
-    fireEvent.touchStart(terminal, { changedTouches: [{ clientX: 200, clientY: 40 }] });
-    fireEvent.touchMove(terminal, { changedTouches: [{ clientX: 120, clientY: 40 }] });
-    fireEvent.touchEnd(terminal, { changedTouches: [{ clientX: 120, clientY: 40 }] });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 50);
-    });
-    expect(onOpenDiff).toHaveBeenCalledOnce();
-    vi.useRealTimers();
   });
 
   it("keeps an in-flight left swipe when onOpenDiff identity changes", async () => {
@@ -424,7 +363,10 @@ describe("TaskTerminalView projection surface", () => {
   it("hides agent activity when it just repeats the status explanation", () => {
     render(
       <TaskTerminalView
-        detail={detail({ agent_activity: "Ready for review", status_explanation: "Ready for review" })}
+        detail={detail({
+          agent_activity: "Ready for review",
+          status_explanation: "Ready for review",
+        })}
       />,
     );
     expect(screen.queryByTestId("agent-activity")).not.toBeInTheDocument();
@@ -432,7 +374,9 @@ describe("TaskTerminalView projection surface", () => {
 
   it("falls back to the live status summary for the activity line", () => {
     render(
-      <TaskTerminalView detail={detail({ agent_activity: null, live_status_summary: "waiting on approval" })} />,
+      <TaskTerminalView
+        detail={detail({ agent_activity: null, live_status_summary: "waiting on approval" })}
+      />,
     );
     expect(screen.getByTestId("agent-activity").textContent).toContain("waiting on approval");
   });
@@ -445,90 +389,20 @@ describe("TaskTerminalView projection surface", () => {
     expect(screen.queryByTestId("task-meta-details-embedded")).not.toBeInTheDocument();
   });
 
-  it("clamps status explanation and activity to a single row", () => {
-    const summaryBlock = stylesSource.match(/\.interact-summary\s*\{([\s\S]*?)\}/);
-    expect(summaryBlock).not.toBeNull();
-    const body = summaryBlock![1];
-    expect(body).toMatch(/white-space:\s*nowrap/);
-    expect(body).toMatch(/overflow:\s*hidden/);
-    expect(body).toMatch(/text-overflow:\s*ellipsis/);
-    expect(body).not.toMatch(/overflow-wrap:\s*anywhere/);
-  });
-
-  it("keeps the details line flush against the terminal on mobile", () => {
+  it("enforces mobile task detail, sheet layout, and footer chrome CSS", () => {
     const mobileBlock = taskDetailMobileBlock();
-
-    expect(mobileBlock).toMatch(/\.task-meta-chrome\s*\{[^}]*margin-top:\s*0/);
-  });
-
-  it("keyboard-open hides footer meta chrome so hotkeys flush to the band bottom", () => {
-    expect(stylesSource).toMatch(
-      /html\.keyboard-open\s+\.task-detail\s+\.task-meta-chrome\s*\{[^}]*display:\s*none/,
-    );
-    expect(stylesSource).toMatch(
-      /html\.terminal-expanded\s+\.task-detail\s+\.task-meta-chrome[\s\S]*?display:\s*none/,
-    );
-  });
-
-  it("marks footer meta-details inert during phone fullscreen expand", () => {
+    const interactPanelCss = [...mobileBlock.matchAll(/\.interact-panel\s*\{([^}]*)\}/g)]
+      .map((match) => match[1])
+      .join("\n");
+    const summaryBody = stylesSource.match(/\.interact-summary\s*\{([\s\S]*?)\}/)?.[1] ?? "";
     const inertBody =
       taskTerminalSource.match(
         /const applyExpandedInert\s*=\s*\(\)\s*=>\s*\{([\s\S]*?)\n {2}\};/,
       )?.[1] ?? "";
-
-    expect(inertBody).toMatch(/querySelectorAll<HTMLElement>\(["']\.meta-details["']\)/);
-    expect(inertBody).toMatch(/el\.inert\s*=\s*true/);
-  });
-
-  it("keeps the mobile interact panel to a single row", () => {
-    const mobileBlock = taskDetailMobileBlock();
-
-    const interactPanelCss = [...mobileBlock.matchAll(/\.interact-panel\s*\{([^}]*)\}/g)]
-      .map((match) => match[1])
-      .join("\n");
-
-    expect(interactPanelCss).toMatch(/flex-direction:\s*row/);
-    expect(mobileBlock).toMatch(/\.interact-summary[\s\S]*?min-width:\s*0/);
-    expect(mobileBlock).toMatch(/\.interact-summary[\s\S]*?text-overflow:\s*ellipsis/);
-  });
-
-  it("compacts the mobile status panel and action buttons", () => {
-    const mobileBlock = taskDetailMobileBlock();
-
-    const interactPanelCss = [...mobileBlock.matchAll(/\.interact-panel\s*\{([^}]*)\}/g)]
-      .map((match) => match[1])
-      .join("\n");
-
-    expect(interactPanelCss).toMatch(/padding(?:-top)?:\s*[0-4]px/);
-    expect(interactPanelCss).toMatch(/margin-top:\s*[0-4]px/);
-    expect(interactPanelCss).toMatch(/min-height:\s*0/);
-    expect(mobileBlock).toMatch(
-      /\.interact-panel\s+\.action[\s\S]*?min-height:\s*(?:2[0-9]|3[0-2])px/,
-    );
-    expect(mobileBlock).toMatch(
-      /\.interact-panel\s+\.action[\s\S]*?padding:\s*[0-4]px\s+(?:1[4-9]|[2-9]\d)px/,
-    );
-    expect(mobileBlock).toMatch(/\.interact-panel\s+\.action[\s\S]*?white-space:\s*nowrap/);
-  });
-
-  it("releases the mobile fill pin and caps the terminal when the task details sheet is open", () => {
-    expect(stylesSource).toMatch(
-      /\.task-detail\[data-task-details-open\][\s\S]*?flex:\s*0\s+0\s+auto/,
-    );
-    expect(stylesSource).toMatch(
-      /\.task-detail\[data-task-details-open\][\s\S]*?min-height:\s*auto/,
-    );
-
-    const openMetaWrap = stylesSource.match(
-      /\.task-detail\[data-task-details-open\]\s+\.terminal-panel:not\(\.is-expanded\)\s+\.terminal-interaction-wrap\s*\{([^}]*)\}/,
-    );
-    expect(openMetaWrap).not.toBeNull();
-    const wrapBody = openMetaWrap![1];
-    expect(wrapBody).toMatch(/min-height:\s*120px/);
-    expect(wrapBody).toMatch(/(?:height|max-height):/);
-  });
-
-  it("bounds session details sheets with a contained scroller for iOS-safe reachability", () => {
+    const openMetaWrap =
+      stylesSource.match(
+        /\.task-detail\[data-task-details-open\]\s+\.terminal-panel:not\(\.is-expanded\)\s+\.terminal-interaction-wrap\s*\{([^}]*)\}/,
+      )?.[1] ?? "";
     const scrimBlock =
       stylesSource.match(/\.session-sheet-scrim\s*\{([^}]*)\}/)?.[1] ?? "";
     const sheetBlock =
@@ -538,6 +412,40 @@ describe("TaskTerminalView projection surface", () => {
     const modelPickerBlock =
       stylesSource.match(/\.session-model-catalog \.model-picker\s*\{([^}]*)\}/)?.[1] ?? "";
 
+    expect(summaryBody).toMatch(/white-space:\s*nowrap/);
+    expect(summaryBody).toMatch(/overflow:\s*hidden/);
+    expect(summaryBody).toMatch(/text-overflow:\s*ellipsis/);
+    expect(summaryBody).not.toMatch(/overflow-wrap:\s*anywhere/);
+    expect(mobileBlock).toMatch(/\.task-meta-chrome\s*\{[^}]*margin-top:\s*0/);
+    expect(stylesSource).toMatch(
+      /html\.keyboard-open\s+\.task-detail\s+\.task-meta-chrome\s*\{[^}]*display:\s*none/,
+    );
+    expect(stylesSource).toMatch(
+      /html\.terminal-expanded\s+\.task-detail\s+\.task-meta-chrome[\s\S]*?display:\s*none/,
+    );
+    expect(inertBody).toMatch(/querySelectorAll<HTMLElement>\(["']\.meta-details["']\)/);
+    expect(inertBody).toMatch(/el\.inert\s*=\s*true/);
+    expect(interactPanelCss).toMatch(/flex-direction:\s*row/);
+    expect(interactPanelCss).toMatch(/padding(?:-top)?:\s*[0-4]px/);
+    expect(interactPanelCss).toMatch(/margin-top:\s*[0-4]px/);
+    expect(interactPanelCss).toMatch(/min-height:\s*0/);
+    expect(mobileBlock).toMatch(/\.interact-summary[\s\S]*?min-width:\s*0/);
+    expect(mobileBlock).toMatch(/\.interact-summary[\s\S]*?text-overflow:\s*ellipsis/);
+    expect(mobileBlock).toMatch(
+      /\.interact-panel\s+\.action[\s\S]*?min-height:\s*(?:2[0-9]|3[0-2])px/,
+    );
+    expect(mobileBlock).toMatch(
+      /\.interact-panel\s+\.action[\s\S]*?padding:\s*[0-4]px\s+(?:1[4-9]|[2-9]\d)px/,
+    );
+    expect(mobileBlock).toMatch(/\.interact-panel\s+\.action[\s\S]*?white-space:\s*nowrap/);
+    expect(stylesSource).toMatch(
+      /\.task-detail\[data-task-details-open\][\s\S]*?flex:\s*0\s+0\s+auto/,
+    );
+    expect(stylesSource).toMatch(
+      /\.task-detail\[data-task-details-open\][\s\S]*?min-height:\s*auto/,
+    );
+    expect(openMetaWrap).toMatch(/min-height:\s*120px/);
+    expect(openMetaWrap).toMatch(/(?:height|max-height):/);
     expect(scrimBlock).toMatch(/flex-direction:\s*column/);
     expect(scrimBlock).toMatch(/justify-content:\s*flex-end/);
     expect(scrimBlock).toMatch(/overflow:\s*hidden/);

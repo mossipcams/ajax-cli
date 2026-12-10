@@ -12,10 +12,7 @@ import {
 
 type Listener = (event: Event | MessageEvent) => void;
 
-function fakeSocket(): SpeechTransportSocket & {
-  sent: Array<string | ArrayBuffer | Uint8Array>;
-  emit(type: string, event?: Event | MessageEvent): void;
-} {
+function fakeSocket() {
   const listeners = new Map<string, Set<Listener>>();
   const socket = {
     readyState: 0,
@@ -37,18 +34,14 @@ function fakeSocket(): SpeechTransportSocket & {
       for (const listener of listeners.get(type) ?? []) listener(event);
     },
   };
-  return socket;
+  return socket as SpeechTransportSocket & typeof socket;
 }
 
-function platformFor(socket: ReturnType<typeof fakeSocket>) {
+function platformFor(socket = fakeSocket()) {
   const track = { stop: vi.fn() };
-  const stream = { getTracks: () => [track] } as unknown as MediaStream;
-  const capture = {
-    stop: vi.fn(),
-    emit: (_samples: Float32Array) => {},
-  };
+  const capture = { stop: vi.fn(), emit: (_samples: Float32Array) => {} };
   const platform: SpeechTransportPlatform = {
-    getUserMedia: vi.fn(async () => stream),
+    getUserMedia: vi.fn(async () => ({ getTracks: () => [track] }) as unknown as MediaStream),
     openSocket: vi.fn(() => socket),
     createAudioCapture: vi.fn((_stream, onSamples) => {
       capture.emit = onSamples;
@@ -56,7 +49,7 @@ function platformFor(socket: ReturnType<typeof fakeSocket>) {
     }),
     onVisibilityChange: vi.fn(() => () => {}),
   };
-  return { platform, track, stream, capture };
+  return { platform, track, capture, socket };
 }
 
 function callbacks(): SpeechTransportCallbacks {
@@ -71,7 +64,7 @@ function callbacks(): SpeechTransportCallbacks {
   };
 }
 
-function readFrameSequence(frame: string | ArrayBuffer | Uint8Array): number {
+function readSeq(frame: string | ArrayBuffer | Uint8Array) {
   const bytes =
     typeof frame === "string"
       ? new TextEncoder().encode(frame)
@@ -81,519 +74,206 @@ function readFrameSequence(frame: string | ArrayBuffer | Uint8Array): number {
   return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, false);
 }
 
-function audioFrameCount(sent: Array<string | ArrayBuffer | Uint8Array>): number {
-  return sent.filter((item) => typeof item !== "string").length;
+function audioFrames(sent: Array<string | ArrayBuffer | Uint8Array>) {
+  return sent.filter((item) => typeof item !== "string");
 }
 
+function emit(socket: ReturnType<typeof fakeSocket>, sessionId: string | undefined, type: string, extra = {}) {
+  socket.emit(
+    "message",
+    new MessageEvent("message", {
+      data: JSON.stringify({ version: 1, type, sessionId, ...extra }),
+    }),
+  );
+}
+
+async function open(parts = platformFor(), transportOpts?: { sessionId?: string }) {
+  const events = callbacks();
+  const transport = createSpeechTransport("web/fix-login", events, parts.platform, transportOpts);
+  const pending = transport.start();
+  parts.socket.readyState = 1;
+  parts.socket.emit("open");
+  await pending;
+  return { events, transport, ...parts };
+}
+
+const sample = () => new Float32Array([0.3, 0.3, 0.3, 0.3]);
+
 describe("speech transport", () => {
-  it("detects microphone permission denial", () => {
-    expect(isMicrophonePermissionDenied(new DOMException("denied", "NotAllowedError"))).toBe(true);
-    expect(isMicrophonePermissionDenied(new Error("Permission denied by user"))).toBe(true);
-    expect(isMicrophonePermissionDenied(new Error("Web Audio is unavailable"))).toBe(false);
+  it.each([
+    [new DOMException("denied", "NotAllowedError"), true],
+    [new Error("Permission denied by user"), true],
+    [new Error("Web Audio is unavailable"), false],
+  ] as const)("detects microphone permission denial %#", (err, denied) => {
+    expect(isMicrophonePermissionDenied(err)).toBe(denied);
   });
 
   it("rejects mic permission denial without onError or onClosed", async () => {
-    const socket = fakeSocket();
-    const { platform } = platformFor(socket);
+    const parts = platformFor();
     const events = callbacks();
-    vi.mocked(platform.getUserMedia).mockRejectedValue(
+    vi.mocked(parts.platform.getUserMedia).mockRejectedValue(
       new DOMException("Permission denied", "NotAllowedError"),
     );
-    const transport = createSpeechTransport("web/fix-login", events, platform);
-
-    await expect(transport.start()).rejects.toThrow();
+    await expect(createSpeechTransport("web/fix-login", events, parts.platform).start()).rejects
+      .toThrow();
     expect(events.onError).not.toHaveBeenCalled();
     expect(events.onClosed).not.toHaveBeenCalled();
-    expect(platform.openSocket).not.toHaveBeenCalled();
+    expect(parts.platform.openSocket).not.toHaveBeenCalled();
   });
 
   it("frames raw PCM with a sequence prefix and prevents duplicate starts", async () => {
-    const socket = fakeSocket();
-    const { platform } = platformFor(socket);
-    const events = callbacks();
-    const transport = createSpeechTransport("web/fix-login", events, platform);
-
+    const parts = platformFor();
+    const transport = createSpeechTransport("web/fix-login", callbacks(), parts.platform);
     const first = transport.start();
-    const second = transport.start();
-    expect(first).toBe(second);
-    expect(platform.getUserMedia).toHaveBeenCalledTimes(1);
-
-    socket.readyState = 1;
-    socket.emit("open");
+    expect(transport.start()).toBe(first);
+    parts.socket.readyState = 1;
+    parts.socket.emit("open");
     await first;
-
-    expect(socket.sent[0]).toContain('"type":"stt.start"');
-    expect(socket.sent[0]).not.toContain('"language"');
+    expect(parts.socket.sent[0]).toContain('"type":"stt.start"');
+    expect(parts.socket.sent[0]).not.toContain('"language"');
     const frame = encodeSpeechAudioFrame(42, new Int16Array([1, -2]));
     expect(new Uint8Array(frame).slice(0, 4)).toEqual(new Uint8Array([0, 0, 0, 42]));
     expect(new Uint8Array(frame).byteLength).toBe(8);
-  });
-
-  it("forwards provider events and ignores stale session messages", async () => {
-    const socket = fakeSocket();
-    const { platform } = platformFor(socket);
-    const events = callbacks();
-    const transport = createSpeechTransport("web/fix-login", events, platform);
-    const started = transport.start();
-    socket.readyState = 1;
-    socket.emit("open");
-    await started;
-
-    socket.emit(
-      "message",
-      new MessageEvent("message", {
-        data: JSON.stringify({
-          version: 1,
-          type: "stt.partial",
-          sessionId: "wrong-session",
-          sequence: 1,
-          text: "stale",
-        }),
-      }),
-    );
-    socket.emit(
-      "message",
-      new MessageEvent("message", {
-        data: JSON.stringify({
-          version: 1,
-          type: "stt.partial",
-          sessionId: transport.sessionId(),
-          sequence: 1,
-          text: "ask cursor",
-        }),
-      }),
-    );
-
-    expect(events.onPartial).toHaveBeenCalledWith(1, "ask cursor");
-    expect(events.onPartial).not.toHaveBeenCalledWith(1, "stale");
-  });
-
-  it("fires onSpeechStarted only from server stt.speech_started, not loud local samples", async () => {
-    const socket = fakeSocket();
-    const { platform, capture } = platformFor(socket);
-    const events = callbacks();
-    const transport = createSpeechTransport("web/fix-login", events, platform);
-    const started = transport.start();
-    socket.readyState = 1;
-    socket.emit("open");
-    await started;
-
-    capture.emit(new Float32Array([0.3, 0.3, 0.3, 0.3]));
-    expect(events.onSpeechStarted).not.toHaveBeenCalled();
-
-    socket.emit(
-      "message",
-      new MessageEvent("message", {
-        data: JSON.stringify({
-          version: 1,
-          type: "stt.speech_started",
-          sessionId: transport.sessionId(),
-        }),
-      }),
-    );
-    expect(events.onSpeechStarted).toHaveBeenCalledTimes(1);
-
-    socket.emit(
-      "message",
-      new MessageEvent("message", {
-        data: JSON.stringify({
-          version: 1,
-          type: "stt.speech_ended",
-          sessionId: transport.sessionId(),
-        }),
-      }),
-    );
-    expect(events.onSpeechEnded).toHaveBeenCalledTimes(1);
-  });
-
-  it("passes pauseGracePeriodMs from stt.ready to onReady", async () => {
-    const socket = fakeSocket();
-    const { platform } = platformFor(socket);
-    const events = callbacks();
-    const transport = createSpeechTransport("web/fix-login", events, platform);
-    const started = transport.start();
-    socket.readyState = 1;
-    socket.emit("open");
-    await started;
-
-    socket.emit(
-      "message",
-      new MessageEvent("message", {
-        data: JSON.stringify({
-          version: 1,
-          type: "stt.ready",
-          sessionId: transport.sessionId(),
-          pauseGracePeriodMs: 4000,
-        }),
-      }),
-    );
-
-    expect(events.onReady).toHaveBeenCalledWith({
-      pauseGracePeriodMs: 4000,
-      finalizationTimeoutMs: 5000,
-    });
-  });
-
-  it("passes finalizationTimeoutMs from stt.ready to onReady", async () => {
-    const socket = fakeSocket();
-    const { platform } = platformFor(socket);
-    const events = callbacks();
-    const transport = createSpeechTransport("web/fix-login", events, platform);
-    const started = transport.start();
-    socket.readyState = 1;
-    socket.emit("open");
-    await started;
-
-    socket.emit(
-      "message",
-      new MessageEvent("message", {
-        data: JSON.stringify({
-          version: 1,
-          type: "stt.ready",
-          sessionId: transport.sessionId(),
-          pauseGracePeriodMs: 4000,
-          finalizationTimeoutMs: 3000,
-        }),
-      }),
-    );
-
-    expect(events.onReady).toHaveBeenCalledWith({
-      pauseGracePeriodMs: 4000,
-      finalizationTimeoutMs: 3000,
-    });
-  });
-
-  it("falls back to 5000 when stt.ready omits finalizationTimeoutMs", async () => {
-    const socket = fakeSocket();
-    const { platform } = platformFor(socket);
-    const events = callbacks();
-    const transport = createSpeechTransport("web/fix-login", events, platform);
-    const started = transport.start();
-    socket.readyState = 1;
-    socket.emit("open");
-    await started;
-
-    socket.emit(
-      "message",
-      new MessageEvent("message", {
-        data: JSON.stringify({
-          version: 1,
-          type: "stt.ready",
-          sessionId: transport.sessionId(),
-          pauseGracePeriodMs: 4000,
-        }),
-      }),
-    );
-
-    expect(events.onReady).toHaveBeenCalledWith({
-      pauseGracePeriodMs: 4000,
-      finalizationTimeoutMs: 5000,
-    });
-  });
-
-  it("falls back to 9000 when stt.ready omits pauseGracePeriodMs", async () => {
-    const socket = fakeSocket();
-    const { platform } = platformFor(socket);
-    const events = callbacks();
-    const transport = createSpeechTransport("web/fix-login", events, platform);
-    const started = transport.start();
-    socket.readyState = 1;
-    socket.emit("open");
-    await started;
-
-    socket.emit(
-      "message",
-      new MessageEvent("message", {
-        data: JSON.stringify({
-          version: 1,
-          type: "stt.ready",
-          sessionId: transport.sessionId(),
-        }),
-      }),
-    );
-
-    expect(events.onReady).toHaveBeenCalledWith({
-      pauseGracePeriodMs: 9000,
-      finalizationTimeoutMs: 5000,
-    });
-  });
-
-  it("releases audio resources when visibility interrupts capture", async () => {
-    const socket = fakeSocket();
-    const { platform, track, capture } = platformFor(socket);
-    const events = callbacks();
-    let visibilityHandler = () => {};
-    vi.mocked(platform.onVisibilityChange!).mockImplementation((handler) => {
-      visibilityHandler = handler;
-      return () => {};
-    });
-    const transport = createSpeechTransport("web/fix-login", events, platform);
-    const started = transport.start();
-    socket.readyState = 1;
-    socket.emit("open");
-    await started;
-
-    visibilityHandler();
-
-    expect(events.onError).toHaveBeenCalledWith(expect.stringContaining("background"));
-    expect(capture.stop).toHaveBeenCalled();
-    expect(track.stop).toHaveBeenCalled();
-    expect(socket.close).toHaveBeenCalled();
-  });
-
-  it("releases the microphone when audio capture setup fails", async () => {
-    const socket = fakeSocket();
-    const { platform, track } = platformFor(socket);
-    const events = callbacks();
-    vi.mocked(platform.createAudioCapture).mockImplementation(() => {
-      throw new Error("Web Audio is unavailable in this browser");
-    });
-    const transport = createSpeechTransport("web/fix-login", events, platform);
-    const started = transport.start();
-    socket.readyState = 1;
-    socket.emit("open");
-
-    await expect(started).rejects.toThrow("Web Audio is unavailable");
-    expect(events.onError).toHaveBeenCalledWith("Web Audio is unavailable in this browser");
-    expect(track.stop).toHaveBeenCalled();
-    expect(socket.close).toHaveBeenCalled();
-  });
-
-  it("uses finalizationTimeoutMs from stt.ready for stop fallback timer", async () => {
-    vi.useFakeTimers();
-    try {
-      const socket = fakeSocket();
-      const { platform } = platformFor(socket);
-      const events = callbacks();
-      const transport = createSpeechTransport("web/fix-login", events, platform);
-      const started = transport.start();
-      socket.readyState = 1;
-      socket.emit("open");
-      await started;
-
-      socket.emit(
-        "message",
-        new MessageEvent("message", {
-          data: JSON.stringify({
-            version: 1,
-            type: "stt.ready",
-            sessionId: transport.sessionId(),
-            finalizationTimeoutMs: 3000,
-          }),
-        }),
-      );
-
-      transport.stop();
-      expect(socket.close).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(2_999);
-      expect(socket.close).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(2);
-      expect(socket.close).toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("keeps the STT socket open during finalization, then closes on timeout", async () => {
-    vi.useFakeTimers();
-    try {
-      const socket = fakeSocket();
-      const { platform, capture } = platformFor(socket);
-      const events = callbacks();
-      const transport = createSpeechTransport("web/fix-login", events, platform);
-      const started = transport.start();
-      socket.readyState = 1;
-      socket.emit("open");
-      await started;
-
-      transport.stop();
-
-      expect(capture.stop).toHaveBeenCalled();
-      expect(socket.close).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(5_001);
-      expect(socket.close).toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("resolves stop immediately on stt.closed without waiting for the fallback timer", async () => {
-    vi.useFakeTimers();
-    try {
-      const socket = fakeSocket();
-      const { platform } = platformFor(socket);
-      const events = callbacks();
-      const transport = createSpeechTransport("web/fix-login", events, platform);
-      const started = transport.start();
-      socket.readyState = 1;
-      socket.emit("open");
-      await started;
-
-      transport.stop();
-      expect(events.onClosed).not.toHaveBeenCalled();
-
-      const sessionId = transport.sessionId();
-      socket.emit(
-        "message",
-        new MessageEvent("message", {
-          data: JSON.stringify({
-            version: 1,
-            type: "stt.closed",
-            sessionId,
-          }),
-        }),
-      );
-
-      expect(events.onClosed).toHaveBeenCalledTimes(1);
-      expect(socket.close).toHaveBeenCalled();
-      vi.advanceTimersByTime(5_001);
-      expect(events.onClosed).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("fires onClosed exactly once when both stt.closed and the fallback timer would fire", async () => {
-    vi.useFakeTimers();
-    try {
-      const socket = fakeSocket();
-      const { platform } = platformFor(socket);
-      const events = callbacks();
-      const transport = createSpeechTransport("web/fix-login", events, platform);
-      const started = transport.start();
-      socket.readyState = 1;
-      socket.emit("open");
-      await started;
-
-      const sessionId = transport.sessionId();
-      transport.stop();
-      socket.emit(
-        "message",
-        new MessageEvent("message", {
-          data: JSON.stringify({
-            version: 1,
-            type: "stt.closed",
-            sessionId,
-          }),
-        }),
-      );
-      vi.advanceTimersByTime(5_001);
-
-      expect(events.onClosed).toHaveBeenCalledTimes(1);
-      expect(socket.close).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("downsamples native audio before creating 16 kHz PCM", () => {
     const pcm = floatSamplesToPcm16(new Float32Array([0, 1, 0, -1]), 32_000);
-
     expect(pcm.length).toBe(2);
     expect(pcm[0]).toBeGreaterThan(0);
     expect(pcm[1]).toBeLessThan(0);
   });
 
-  it("queues audio under WebSocket backpressure and flushes when the buffer clears", async () => {
-    const socket = fakeSocket();
-    const { platform, capture, track } = platformFor(socket);
-    const events = callbacks();
-    const transport = createSpeechTransport("web/fix-login", events, platform);
-    const started = transport.start();
-    socket.readyState = 1;
-    socket.emit("open");
-    await started;
+  it("forwards STT events and honors speech_started boundaries", async () => {
+    const { socket, events, transport, capture } = await open();
+    emit(socket, "wrong-session", "stt.partial", { sequence: 1, text: "stale" });
+    emit(socket, transport.sessionId(), "stt.partial", { sequence: 1, text: "ask cursor" });
+    expect(events.onPartial).toHaveBeenCalledWith(1, "ask cursor");
+    expect(events.onPartial).not.toHaveBeenCalledWith(1, "stale");
+    capture.emit(sample());
+    expect(events.onSpeechStarted).not.toHaveBeenCalled();
+    emit(socket, transport.sessionId(), "stt.speech_started");
+    expect(events.onSpeechStarted).toHaveBeenCalledTimes(1);
+    emit(socket, transport.sessionId(), "stt.speech_ended");
+    expect(events.onSpeechEnded).toHaveBeenCalledTimes(1);
+  });
 
+  it.each([
+    [{ pauseGracePeriodMs: 4000 }, { pauseGracePeriodMs: 4000, finalizationTimeoutMs: 5000 }],
+    [
+      { pauseGracePeriodMs: 4000, finalizationTimeoutMs: 3000 },
+      { pauseGracePeriodMs: 4000, finalizationTimeoutMs: 3000 },
+    ],
+    [{ pauseGracePeriodMs: 4000 }, { pauseGracePeriodMs: 4000, finalizationTimeoutMs: 5000 }],
+    [{}, { pauseGracePeriodMs: 9000, finalizationTimeoutMs: 5000 }],
+  ] as const)("passes stt.ready config %#", async (payload, expected) => {
+    const { socket, events, transport } = await open();
+    emit(socket, transport.sessionId(), "stt.ready", payload);
+    expect(events.onReady).toHaveBeenCalledWith(expected);
+  });
+
+  it("releases resources when visibility, capture, or provider errors occur", async () => {
+    const visParts = platformFor();
+    let visibilityHandler = () => {};
+    vi.mocked(visParts.platform.onVisibilityChange!).mockImplementation((handler) => {
+      visibilityHandler = handler;
+      return () => {};
+    });
+    const visible = await open(visParts);
+    visibilityHandler();
+    expect(visible.events.onError).toHaveBeenCalledWith(expect.stringContaining("background"));
+    expect(visParts.capture.stop).toHaveBeenCalled();
+    expect(visParts.track.stop).toHaveBeenCalled();
+    expect(visParts.socket.close).toHaveBeenCalled();
+
+    const capParts = platformFor();
+    const capEvents = callbacks();
+    vi.mocked(capParts.platform.createAudioCapture).mockImplementation(() => {
+      throw new Error("Web Audio is unavailable in this browser");
+    });
+    const capPending = createSpeechTransport("web/fix-login", capEvents, capParts.platform).start();
+    capParts.socket.readyState = 1;
+    capParts.socket.emit("open");
+    await expect(capPending).rejects.toThrow("Web Audio is unavailable");
+    expect(capEvents.onError).toHaveBeenCalledWith("Web Audio is unavailable in this browser");
+    expect(capParts.track.stop).toHaveBeenCalled();
+    expect(capParts.socket.close).toHaveBeenCalled();
+
+    const err = await open(undefined, { sessionId: "sess-err" });
+    emit(err.socket, "sess-err", "stt.error", {
+      code: "provider_error",
+      message: "stt sidecar exited",
+    });
+    expect(err.events.onError).toHaveBeenCalledWith("stt sidecar exited");
+    expect(err.track.stop).toHaveBeenCalled();
+    expect(err.capture.stop).toHaveBeenCalled();
+    expect(err.socket.close).toHaveBeenCalled();
+    expect(err.transport.sessionId()).toBeUndefined();
+  });
+
+  it("closes on stop fallback timers and stt.closed without duplicate onClosed", async () => {
+    vi.useFakeTimers();
+    try {
+      const custom = await open();
+      emit(custom.socket, custom.transport.sessionId(), "stt.ready", { finalizationTimeoutMs: 3000 });
+      custom.transport.stop();
+      vi.advanceTimersByTime(2_999);
+      expect(custom.socket.close).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(2);
+      expect(custom.socket.close).toHaveBeenCalled();
+
+      const waiting = await open();
+      waiting.transport.stop();
+      expect(waiting.capture.stop).toHaveBeenCalled();
+      expect(waiting.socket.close).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(5_001);
+      expect(waiting.socket.close).toHaveBeenCalled();
+
+      const closed = await open();
+      closed.transport.stop();
+      expect(closed.events.onClosed).not.toHaveBeenCalled();
+      emit(closed.socket, closed.transport.sessionId(), "stt.closed");
+      expect(closed.events.onClosed).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(5_001);
+      expect(closed.events.onClosed).toHaveBeenCalledTimes(1);
+
+      const once = await open();
+      once.transport.stop();
+      emit(once.socket, once.transport.sessionId(), "stt.closed");
+      vi.advanceTimersByTime(5_001);
+      expect(once.events.onClosed).toHaveBeenCalledTimes(1);
+      expect(once.socket.close).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("queues audio under backpressure and advances sequence after drain", async () => {
+    const { socket, capture, track, events } = await open();
     const controlCount = socket.sent.length;
     socket.bufferedAmount = 64_001;
-    capture.emit(new Float32Array([0.3, 0.3, 0.3, 0.3]));
-    expect(audioFrameCount(socket.sent)).toBe(0);
-
+    capture.emit(sample());
+    expect(audioFrames(socket.sent)).toHaveLength(0);
     socket.bufferedAmount = 0;
-    capture.emit(new Float32Array([0.3, 0.3, 0.3, 0.3]));
-    expect(audioFrameCount(socket.sent)).toBeGreaterThanOrEqual(2);
+    capture.emit(sample());
+    expect(readSeq(audioFrames(socket.sent)[0]!)).toBe(0);
+    expect(audioFrames(socket.sent).length).toBeGreaterThanOrEqual(2);
     expect(socket.sent.length).toBeGreaterThan(controlCount);
+    socket.bufferedAmount = 64_001;
+    capture.emit(sample());
+    expect(audioFrames(socket.sent).length).toBeGreaterThanOrEqual(2);
+    socket.bufferedAmount = 0;
+    capture.emit(sample());
+    const frames = audioFrames(socket.sent);
+    expect(frames.length).toBeGreaterThanOrEqual(3);
+    expect(readSeq(frames[1]!)).toBe(1);
+    expect(readSeq(frames[2]!)).toBe(2);
     expect(events.onError).not.toHaveBeenCalled();
     expect(track.stop).not.toHaveBeenCalled();
   });
 
-  it("advances sequence for queued frames so ordering stays stable after drain", async () => {
-    const socket = fakeSocket();
-    const { platform, capture } = platformFor(socket);
-    const events = callbacks();
-    const transport = createSpeechTransport("web/fix-login", events, platform);
-    const started = transport.start();
-    socket.readyState = 1;
-    socket.emit("open");
-    await started;
-
-    capture.emit(new Float32Array([0.3, 0.3, 0.3, 0.3]));
-    const firstFrame = socket.sent.find((item) => typeof item !== "string");
-    expect(firstFrame).toBeDefined();
-    expect(readFrameSequence(firstFrame!)).toBe(0);
-
-    socket.bufferedAmount = 64_001;
-    capture.emit(new Float32Array([0.3, 0.3, 0.3, 0.3]));
-    expect(audioFrameCount(socket.sent)).toBe(1);
-
-    socket.bufferedAmount = 0;
-    capture.emit(new Float32Array([0.3, 0.3, 0.3, 0.3]));
-    const audioFrames = socket.sent.filter((item) => typeof item !== "string");
-    expect(audioFrames.length).toBeGreaterThanOrEqual(3);
-    expect(readFrameSequence(audioFrames[1]!)).toBe(1);
-    expect(readFrameSequence(audioFrames[2]!)).toBe(2);
-    expect(events.onError).not.toHaveBeenCalled();
-  });
-
-  it("releases microphone resources when the provider reports stt.error", async () => {
-    const socket = fakeSocket();
-    const { platform, capture, track } = platformFor(socket);
-    const events = callbacks();
-    const transport = createSpeechTransport("web/fix-login", events, platform, {
-      sessionId: "sess-err",
-    });
-    const started = transport.start();
-    socket.readyState = 1;
-    socket.emit("open");
-    await started;
-
-    socket.emit(
-      "message",
-      new MessageEvent("message", {
-        data: JSON.stringify({
-          version: 1,
-          type: "stt.error",
-          sessionId: "sess-err",
-          code: "provider_error",
-          message: "stt sidecar exited",
-        }),
-      }),
-    );
-
-    expect(events.onError).toHaveBeenCalledWith("stt sidecar exited");
-    expect(track.stop).toHaveBeenCalled();
-    expect(capture.stop).toHaveBeenCalled();
-    expect(socket.close).toHaveBeenCalled();
-    expect(transport.sessionId()).toBeUndefined();
-  });
-
-  it("mutes ScriptProcessor output via a zero-gain node before destination", () => {
+  it("mutes ScriptProcessor output and fails on queue overflow", async () => {
+    const muteGain = { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
+    const processor = { connect: vi.fn(), disconnect: vi.fn() };
+    const source = { connect: vi.fn(), disconnect: vi.fn() };
     const destination = { connect: vi.fn() };
-    const muteGain = {
-      gain: { value: 1 },
-      connect: vi.fn(),
-      disconnect: vi.fn(),
-    };
-    const processor = {
-      onaudioprocess: null as null | (() => void),
-      connect: vi.fn(),
-      disconnect: vi.fn(),
-    };
-    const source = {
-      connect: vi.fn(),
-      disconnect: vi.fn(),
-    };
-    const context = {
+    const ctx = {
       destination,
       sampleRate: 48_000,
       createMediaStreamSource: vi.fn(() => source),
@@ -602,58 +282,46 @@ describe("speech transport", () => {
       resume: vi.fn(async () => {}),
       close: vi.fn(async () => {}),
     };
-    const originalAudioContext = window.AudioContext;
-    class MockAudioContext {
-      destination = context.destination;
-      sampleRate = context.sampleRate;
-      createMediaStreamSource = context.createMediaStreamSource;
-      createScriptProcessor = context.createScriptProcessor;
-      createGain = context.createGain;
-      resume = context.resume;
-      close = context.close;
-    }
-    window.AudioContext = MockAudioContext as unknown as typeof AudioContext;
-
+    const original = window.AudioContext;
+    window.AudioContext = class {
+      destination = ctx.destination;
+      sampleRate = ctx.sampleRate;
+      createMediaStreamSource = ctx.createMediaStreamSource;
+      createScriptProcessor = ctx.createScriptProcessor;
+      createGain = ctx.createGain;
+      resume = ctx.resume;
+      close = ctx.close;
+    } as unknown as typeof AudioContext;
     try {
-      const stream = { getTracks: () => [] } as unknown as MediaStream;
-      const capture = createBrowserSpeechPlatform().createAudioCapture(stream, vi.fn());
-
+      const capture = createBrowserSpeechPlatform().createAudioCapture(
+        { getTracks: () => [] } as unknown as MediaStream,
+        vi.fn(),
+      );
       expect(muteGain.gain.value).toBe(0);
       expect(source.connect).toHaveBeenCalledWith(processor);
       expect(processor.connect).toHaveBeenCalledWith(muteGain);
       expect(muteGain.connect).toHaveBeenCalledWith(destination);
-
       capture.stop();
-
       expect(processor.disconnect).toHaveBeenCalled();
       expect(muteGain.disconnect).toHaveBeenCalled();
       expect(source.disconnect).toHaveBeenCalled();
-      expect(context.close).toHaveBeenCalled();
+      expect(ctx.close).toHaveBeenCalled();
     } finally {
-      window.AudioContext = originalAudioContext;
+      window.AudioContext = original;
     }
-  });
 
-  it("fails visibly when the client audio queue exceeds its bound", async () => {
-    const socket = fakeSocket();
-    const { platform, capture, track } = platformFor(socket);
-    const events = callbacks();
-    const transport = createSpeechTransport("web/fix-login", events, platform);
-    const started = transport.start();
-    socket.readyState = 1;
-    socket.emit("open");
-    await started;
-
-    socket.bufferedAmount = 64_001;
+    const overflow = await open();
+    overflow.socket.bufferedAmount = 64_001;
     for (let i = 0; i < 110; i += 1) {
-      capture.emit(new Float32Array([0.3, 0.3, 0.3, 0.3]));
-      if ((events.onError as ReturnType<typeof vi.fn>).mock.calls.length > 0) break;
+      overflow.capture.emit(sample());
+      if ((overflow.events.onError as ReturnType<typeof vi.fn>).mock.calls.length > 0) break;
     }
-
-    expect(events.onError).toHaveBeenCalled();
-    const message = String((events.onError as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] ?? "");
+    expect(overflow.events.onError).toHaveBeenCalled();
+    const message = String(
+      (overflow.events.onError as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] ?? "",
+    );
     expect(message.toLowerCase()).toContain("backpressure");
-    expect(track.stop).toHaveBeenCalled();
-    expect(socket.close).toHaveBeenCalled();
+    expect(overflow.track.stop).toHaveBeenCalled();
+    expect(overflow.socket.close).toHaveBeenCalled();
   });
 });

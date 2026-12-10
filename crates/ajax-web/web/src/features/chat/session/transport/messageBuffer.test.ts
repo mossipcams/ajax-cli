@@ -13,6 +13,12 @@ function flushFrame(): void {
   }
 }
 
+function bufferWithDispatch(): { buffer: MessageBuffer; dispatched: WebSessionServerEvent[] } {
+  const dispatched: WebSessionServerEvent[] = [];
+  const buffer = new MessageBuffer((event) => dispatched.push(event));
+  return { buffer, dispatched };
+}
+
 beforeEach(() => {
   frameQueue = [];
   vi.stubGlobal("requestAnimationFrame", (callback: FrameCallback) => {
@@ -28,8 +34,7 @@ afterEach(() => {
 
 describe("MessageBuffer (render batching only)", () => {
   it("rAF-coalesces streamed updates to the latest full text per itemId", () => {
-    const dispatched: WebSessionServerEvent[] = [];
-    const buffer = new MessageBuffer((event) => dispatched.push(event));
+    const { buffer, dispatched } = bufferWithDispatch();
 
     buffer.push({ type: "message", role: "agent", text: "The ", itemId: "i1" });
     buffer.push({ type: "message", role: "agent", text: "The bug is here", itemId: "i1" });
@@ -49,8 +54,7 @@ describe("MessageBuffer (render batching only)", () => {
   });
 
   it("dispatches thought updates during the turn, not only at turn_end", () => {
-    const dispatched: WebSessionServerEvent[] = [];
-    const buffer = new MessageBuffer((event) => dispatched.push(event));
+    const { buffer, dispatched } = bufferWithDispatch();
 
     buffer.push({ type: "message", role: "thought", text: "Checking", itemId: "t1" });
     flushFrame();
@@ -68,8 +72,7 @@ describe("MessageBuffer (render batching only)", () => {
   });
 
   it("flushes pending prose before a tool call", () => {
-    const dispatched: WebSessionServerEvent[] = [];
-    const buffer = new MessageBuffer((event) => dispatched.push(event));
+    const { buffer, dispatched } = bufferWithDispatch();
 
     buffer.push({ type: "message", role: "agent", text: "I'll edit ", itemId: "i1" });
     flushFrame();
@@ -98,21 +101,29 @@ describe("MessageBuffer (render batching only)", () => {
     buffer.dispose();
   });
 
-  it("passes non-streamed events through immediately", () => {
-    const dispatched: WebSessionServerEvent[] = [];
-    const buffer = new MessageBuffer((event) => dispatched.push(event));
-
-    buffer.push({ type: "message", role: "user", text: "do the thing" });
-    expect(dispatched).toEqual([{ type: "message", role: "user", text: "do the thing" }]);
+  it.each([
+    {
+      label: "passes non-streamed events through immediately",
+      run: (buffer: MessageBuffer) => {
+        buffer.push({ type: "message", role: "user", text: "do the thing" });
+      },
+      flushed: false,
+      expected: [{ type: "message", role: "user", text: "do the thing" }],
+    },
+    {
+      label: "dispose drops pending text without dispatching",
+      run: (buffer: MessageBuffer) => {
+        buffer.push({ type: "message", role: "agent", text: "in flight", itemId: "i1" });
+        buffer.dispose();
+      },
+      flushed: true,
+      expected: [] as WebSessionServerEvent[],
+    },
+  ])("$label", ({ run, flushed, expected }) => {
+    const { buffer, dispatched } = bufferWithDispatch();
+    run(buffer);
+    if (flushed) flushFrame();
+    expect(dispatched).toEqual(expected);
     buffer.dispose();
-  });
-
-  it("dispose drops pending text without dispatching", () => {
-    const dispatched: WebSessionServerEvent[] = [];
-    const buffer = new MessageBuffer((event) => dispatched.push(event));
-    buffer.push({ type: "message", role: "agent", text: "in flight", itemId: "i1" });
-    buffer.dispose();
-    flushFrame();
-    expect(dispatched).toEqual([]);
   });
 });

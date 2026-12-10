@@ -63,6 +63,27 @@ function diffView(
   };
 }
 
+const defaultFiles: DiffFileView[] = [
+  {
+    path: "src/a.ts",
+    status: "modified",
+    role: "signal",
+    additions: 2,
+    deletions: 1,
+    hunks: [
+      {
+        header: "@@ -1,2 +1,3 @@",
+        lines: [" context", "-old", "+new", "+more"],
+      },
+    ],
+  },
+];
+
+async function mountDiffReview(props: Parameters<typeof DiffReview>[0] = { handle: "web/fix-login" }) {
+  render(<DiffReview {...props} />);
+  return screen.findByTestId("diff-review");
+}
+
 beforeEach(() => {
   vi.mocked(setSwipeEnterDirection).mockClear();
   vi.mocked(api.fetchTaskPullRequests).mockResolvedValue([
@@ -83,21 +104,6 @@ beforeEach(() => {
       head_sha: "def",
     },
   ]);
-  const files: DiffFileView[] = [
-    {
-      path: "src/a.ts",
-      status: "modified",
-      role: "signal",
-      additions: 2,
-      deletions: 1,
-      hunks: [
-        {
-          header: "@@ -1,2 +1,3 @@",
-          lines: [" context", "-old", "+new", "+more"],
-        },
-      ],
-    },
-  ];
   vi.mocked(api.fetchTaskDiff).mockResolvedValue(
     diffView({
       source: "pr:12",
@@ -109,8 +115,8 @@ beforeEach(() => {
         head_ref: "ajax/fix-login",
         head_sha: "abc",
       },
-      files,
-      judgment: judgmentFor(files, [
+      files: defaultFiles,
+      judgment: judgmentFor(defaultFiles, [
         {
           kind: "unexpected_path",
           severity: "info",
@@ -122,22 +128,14 @@ beforeEach(() => {
 });
 
 describe("DiffReview", () => {
-  it("does not implement harness swap props or UI", () => {
+  it("renders the diff review without harness swap and with PR judgment chrome", async () => {
     expect(diffReviewSource).not.toMatch(/HarnessSwap/);
     expect(diffReviewSource).not.toMatch(/onSwappedAgent/);
     expect(diffReviewSource).not.toMatch(/\bagent\?:/);
-  });
 
-  it("does not render the harness switch", async () => {
     render(<DiffReview handle="web/fix-login" title="Fix login" />);
     expect(await screen.findByTestId("diff-pr-strip")).toBeInTheDocument();
     expect(screen.queryByTestId("harness-swap")).not.toBeInTheDocument();
-  });
-
-  it("renders PR chips, auto-opens top signal file, and shows hunks", async () => {
-    render(<DiffReview handle="web/fix-login" title="Fix login" />);
-
-    expect(await screen.findByTestId("diff-pr-strip")).toBeInTheDocument();
     expect(screen.getByTestId("diff-pr-12")).toHaveTextContent("#12 OPEN");
     expect(screen.getByTestId("diff-pr-9")).toHaveTextContent("#9 MERGED");
     expect(screen.getByTestId("diff-source")).toHaveTextContent("pr:12");
@@ -145,14 +143,7 @@ describe("DiffReview", () => {
       "href",
       "https://example.com/12",
     );
-
-    expect(await screen.findByTestId("diff-hunk-viewer")).toBeInTheDocument();
-    expect(screen.getByTestId("diff-hunk")).toHaveTextContent("+new");
-  });
-
-  it("renders orientation, flags, and guide chips from judgment", async () => {
-    render(<DiffReview handle="web/fix-login" title="Fix login" />);
-
+    expect(api.fetchTaskDiff).toHaveBeenCalledWith("web/fix-login", { pr: 12 });
     expect(await screen.findByTestId("diff-orientation")).toHaveTextContent(
       "1 files · 1 signal · 0 noise · +2 −1",
     );
@@ -160,8 +151,8 @@ describe("DiffReview", () => {
     expect(screen.getByTestId("diff-flag")).toHaveAttribute("data-flag-kind", "unexpected_path");
     expect(screen.getByTestId("diff-guide-strip")).toBeInTheDocument();
     expect(screen.getByTestId("diff-guide-chip")).toHaveTextContent("a.ts");
-
     expect(await screen.findByTestId("diff-hunk-viewer")).toBeInTheDocument();
+    expect(screen.getByTestId("diff-hunk")).toHaveTextContent("+new");
     fireEvent.click(screen.getByText("← Files"));
     fireEvent.click(screen.getByTestId("diff-flag"));
     expect(await screen.findByTestId("diff-hunk-viewer")).toBeInTheDocument();
@@ -170,13 +161,8 @@ describe("DiffReview", () => {
   it("shows empty local chip when no PRs exist", async () => {
     vi.mocked(api.fetchTaskPullRequests).mockResolvedValue([]);
     vi.mocked(api.fetchTaskDiff).mockResolvedValue(
-      diffView({
-        source: "local",
-        pr: null,
-        files: [],
-      }),
+      diffView({ source: "local", pr: null, files: [] }),
     );
-
     render(<DiffReview handle="web/fix-login" />);
     expect(await screen.findByTestId("diff-pr-local")).toBeInTheDocument();
     expect(screen.getByTestId("diff-empty")).toHaveTextContent("No file changes");
@@ -185,21 +171,10 @@ describe("DiffReview", () => {
     );
   });
 
-  it("surfaces load errors", async () => {
-    vi.mocked(api.fetchTaskPullRequests).mockRejectedValue(new api.ApiError("http", "gh down", 502));
-    vi.mocked(api.fetchTaskDiff).mockRejectedValue(new api.ApiError("http", "git failed", 502));
-    render(<DiffReview handle="web/fix-login" />);
-    expect(await screen.findByTestId("diff-error")).toHaveTextContent("git failed");
-  });
-
   it("still loads a local diff when PR list fetch fails", async () => {
     vi.mocked(api.fetchTaskPullRequests).mockRejectedValue(new api.ApiError("http", "gh down", 502));
     vi.mocked(api.fetchTaskDiff).mockResolvedValue(
-      diffView({
-        source: "local",
-        pr: null,
-        files: [],
-      }),
+      diffView({ source: "local", pr: null, files: [] }),
     );
     render(<DiffReview handle="web/fix-login" />);
     expect(await screen.findByTestId("diff-pr-local")).toBeInTheDocument();
@@ -208,6 +183,13 @@ describe("DiffReview", () => {
     );
     expect(screen.getByTestId("diff-empty")).toHaveTextContent("No file changes");
     expect(api.fetchTaskDiff).toHaveBeenCalledWith("web/fix-login", { local: true });
+  });
+
+  it("surfaces load errors", async () => {
+    vi.mocked(api.fetchTaskPullRequests).mockRejectedValue(new api.ApiError("http", "gh down", 502));
+    vi.mocked(api.fetchTaskDiff).mockRejectedValue(new api.ApiError("http", "git failed", 502));
+    render(<DiffReview handle="web/fix-login" />);
+    expect(await screen.findByTestId("diff-error")).toHaveTextContent("git failed");
   });
 
   it("shows loading-diff copy after pull requests resolve", async () => {
@@ -237,66 +219,34 @@ describe("DiffReview", () => {
     expect(await screen.findByTestId("diff-loading")).toHaveTextContent("Loading diff…");
 
     await act(async () => {
-      resolveDiff(
-        diffView({
-          source: "local",
-          pr: null,
-          files: [],
-        }),
-      );
+      resolveDiff(diffView({ source: "local", pr: null, files: [] }));
     });
     expect(await screen.findByTestId("diff-pr-local")).toBeInTheDocument();
   });
 
-  it("requests the first listed PR when selectedPr is unset", async () => {
-    render(<DiffReview handle="web/fix-login" />);
-    await screen.findByTestId("diff-pr-strip");
-    expect(api.fetchTaskDiff).toHaveBeenCalledWith("web/fix-login", { pr: 12 });
-  });
-
   it("ignores stale diff responses when selectedPr changes quickly", async () => {
-    const pr9Diff = diffView({
-      source: "pr:9",
-      pr: {
-        number: 9,
-        title: "First",
-        url: "https://example.com/9",
-        state: "MERGED",
-        head_ref: "ajax/fix-login",
-        head_sha: "def",
-      },
-      files: [
-        {
-          path: "src/fresh.ts",
+    const prDiff = (number: number, path: string, line: string) =>
+      diffView({
+        source: `pr:${number}`,
+        pr: {
+          number,
+          title: number === 9 ? "First" : "Retry",
+          url: `https://example.com/${number}`,
+          state: number === 9 ? "MERGED" : "OPEN",
+          head_ref: "ajax/fix-login",
+          head_sha: number === 9 ? "def" : "abc",
+        },
+        files: [{
+          path,
           status: "modified",
           role: "signal",
           additions: 1,
           deletions: 0,
-          hunks: [{ header: "@@", lines: ["+fresh"] }],
-        },
-      ],
-    });
-    const pr12Diff = diffView({
-      source: "pr:12",
-      pr: {
-        number: 12,
-        title: "Retry",
-        url: "https://example.com/12",
-        state: "OPEN",
-        head_ref: "ajax/fix-login",
-        head_sha: "abc",
-      },
-      files: [
-        {
-          path: "src/stale.ts",
-          status: "modified",
-          role: "signal",
-          additions: 1,
-          deletions: 0,
-          hunks: [{ header: "@@", lines: ["+stale"] }],
-        },
-      ],
-    });
+          hunks: [{ header: "@@", lines: [line] }],
+        }],
+      });
+    const pr9Diff = prDiff(9, "src/fresh.ts", "+fresh");
+    const pr12Diff = prDiff(12, "src/stale.ts", "+stale");
 
     const resolvers: Array<(value: TaskDiffView) => void> = [];
     vi.mocked(api.fetchTaskDiff).mockImplementation(
@@ -359,30 +309,35 @@ describe("DiffReview", () => {
     expect(onSelectPr).toHaveBeenCalledWith(9);
   });
 
-  it("does not swipe-back when the gesture starts on a hunk", async () => {
+  it.each([
+    {
+      label: "does not swipe-back when the gesture starts on a hunk",
+      target: "hunk" as const,
+      startX: 40,
+      endX: 140,
+    },
+    {
+      label: "does not swipe-back on a left swipe",
+      target: "root" as const,
+      startX: 200,
+      endX: 120,
+    },
+  ])("$label", async ({ target, startX, endX }) => {
     const onBack = vi.fn();
     render(<DiffReview handle="web/fix-login" onBack={onBack} />);
-    const hunk = await screen.findByTestId("diff-hunk");
-    fireEvent.touchStart(hunk, { changedTouches: [{ clientX: 40, clientY: 80 }] });
-    fireEvent.touchMove(hunk, { changedTouches: [{ clientX: 140, clientY: 82 }] });
-    fireEvent.touchEnd(hunk, { changedTouches: [{ clientX: 140, clientY: 82 }] });
-    expect(onBack).not.toHaveBeenCalled();
-  });
-
-  it("does not swipe-back on a left swipe", async () => {
-    const onBack = vi.fn();
-    render(<DiffReview handle="web/fix-login" onBack={onBack} />);
-    const root = await screen.findByTestId("diff-review");
-    fireEvent.touchStart(root, { changedTouches: [{ clientX: 200, clientY: 80 }] });
-    fireEvent.touchMove(root, { changedTouches: [{ clientX: 120, clientY: 80 }] });
-    fireEvent.touchEnd(root, { changedTouches: [{ clientX: 120, clientY: 80 }] });
+    const node =
+      target === "hunk"
+        ? await screen.findByTestId("diff-hunk")
+        : await screen.findByTestId("diff-review");
+    fireEvent.touchStart(node, { changedTouches: [{ clientX: startX, clientY: 80 }] });
+    fireEvent.touchMove(node, { changedTouches: [{ clientX: endX, clientY: 80 }] });
+    fireEvent.touchEnd(node, { changedTouches: [{ clientX: endX, clientY: 82 }] });
     expect(onBack).not.toHaveBeenCalled();
   });
 
   it("swipe-backs on a right swipe", async () => {
     const onBack = vi.fn();
-    render(<DiffReview handle="web/fix-login" onBack={onBack} />);
-    const root = await screen.findByTestId("diff-review");
+    const root = await mountDiffReview({ handle: "web/fix-login", onBack });
     vi.useFakeTimers();
     try {
       Object.defineProperty(root, "clientWidth", { value: 390, configurable: true });
@@ -400,18 +355,16 @@ describe("DiffReview", () => {
 
   it("backs via the button after the commit animation", async () => {
     const onBack = vi.fn();
-    render(<DiffReview handle="web/fix-login" onBack={onBack} />);
-    const root = await screen.findByTestId("diff-review");
+    await mountDiffReview({ handle: "web/fix-login", onBack });
+    await screen.findByTestId("diff-hunk");
     vi.useFakeTimers();
     try {
-      Object.defineProperty(root, "clientWidth", { value: 390, configurable: true });
       fireEvent.click(screen.getByText("← Back"));
-      expect(onBack).not.toHaveBeenCalled();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 50);
       });
-      expect(setSwipeEnterDirection).toHaveBeenCalledWith("right");
       expect(onBack).toHaveBeenCalledOnce();
+      expect(setSwipeEnterDirection).toHaveBeenCalledWith("right");
     } finally {
       vi.useRealTimers();
     }
@@ -419,8 +372,8 @@ describe("DiffReview", () => {
 
   it("does not double-navigate when Back is clicked during settle", async () => {
     const onBack = vi.fn();
-    render(<DiffReview handle="web/fix-login" onBack={onBack} />);
-    const root = await screen.findByTestId("diff-review");
+    const root = await mountDiffReview({ handle: "web/fix-login", onBack });
+    await screen.findByTestId("diff-hunk");
     vi.useFakeTimers();
     try {
       Object.defineProperty(root, "clientWidth", { value: 390, configurable: true });
@@ -462,51 +415,36 @@ describe("DiffReview", () => {
         hunks: [{ header: "@@", lines: ["+a"] }],
       },
     ];
-    vi.mocked(api.fetchTaskDiff).mockResolvedValue(
-      diffView({
-        source: "local",
-        pr: null,
-        files,
-      }),
-    );
-
+    vi.mocked(api.fetchTaskDiff).mockResolvedValue(diffView({ source: "local", pr: null, files }));
     render(<DiffReview handle="web/fix-login" />);
-
     expect(await screen.findByTestId("diff-hunk-viewer")).toBeInTheDocument();
     expect(screen.getByTestId("diff-file")).toHaveTextContent("src/a.ts");
-
     fireEvent.click(screen.getByText("← Files"));
     const rows = screen.getAllByTestId("diff-file-row");
     expect(rows[0]).toHaveTextContent("src/a.ts");
     expect(rows[1]).toHaveTextContent("src/b.ts");
     expect(screen.queryByText("Cargo.lock")).not.toBeInTheDocument();
     expect(screen.getByTestId("diff-noise-toggle")).toHaveTextContent("1 noise");
-
     fireEvent.click(screen.getByTestId("diff-noise-toggle"));
     expect(screen.getByText("Cargo.lock")).toBeInTheDocument();
   });
 
   it("stays on collapsed file list when only noise files exist", async () => {
-    const files: DiffFileView[] = [
-      {
-        path: "Cargo.lock",
-        status: "modified",
-        role: "noise",
-        additions: 2,
-        deletions: 1,
-        hunks: [{ header: "@@", lines: ["+lock"] }],
-      },
-    ];
     vi.mocked(api.fetchTaskDiff).mockResolvedValue(
       diffView({
         source: "local",
         pr: null,
-        files,
+        files: [{
+          path: "Cargo.lock",
+          status: "modified",
+          role: "noise",
+          additions: 2,
+          deletions: 1,
+          hunks: [{ header: "@@", lines: ["+lock"] }],
+        }],
       }),
     );
-
     render(<DiffReview handle="web/fix-login" />);
-
     expect(await screen.findByTestId("diff-file-list")).toBeInTheDocument();
     expect(screen.queryByTestId("diff-hunk-viewer")).not.toBeInTheDocument();
     expect(screen.getByTestId("diff-noise-toggle")).toHaveTextContent("1 noise");

@@ -75,53 +75,26 @@ describe("TaskList attention order", () => {
     expect(within(tasks).queryAllByRole("heading")).toEqual([]);
   });
 
-  it("keeps a waiting task with active attention below needs-you rows", () => {
-    render(
-      <TaskList
-        cockpit={cockpitWith([
-          card("api/wait", "waiting", "needs-you"),
-          card("web/wait-active", "waiting", "active"),
-        ])}
-      />,
-    );
-
-    expect(listSequence()).toEqual([
-      "row:api/wait",
-      "row:web/wait-active",
-    ]);
-  });
-
-  it("lists cards without an attention field after needs-you rows", () => {
-    render(
-      <TaskList
-        cockpit={cockpitWith([
-          card("web/plain", "running"),
-          card("api/wait", "waiting", "needs-you"),
-        ])}
-      />,
-    );
-
-    expect(listSequence()).toEqual([
-      "row:api/wait",
-      "row:web/plain",
-    ]);
-  });
-
-  it("renders no headings when every row needs the operator", () => {
-    render(
-      <TaskList
-        cockpit={cockpitWith([
-          card("web/error", "error", "needs-you"),
-          card("api/review", "idle", "review"),
-        ])}
-      />,
-    );
-
+  it.each([
+    [
+      "keeps a waiting task with active attention below needs-you rows",
+      [card("api/wait", "waiting", "needs-you"), card("web/wait-active", "waiting", "active")],
+      ["row:api/wait", "row:web/wait-active"],
+    ],
+    [
+      "lists cards without an attention field after needs-you rows",
+      [card("web/plain", "running"), card("api/wait", "waiting", "needs-you")],
+      ["row:api/wait", "row:web/plain"],
+    ],
+    [
+      "renders no headings when every row needs the operator",
+      [card("web/error", "error", "needs-you"), card("api/review", "idle", "review")],
+      ["row:web/error", "row:api/review"],
+    ],
+  ] as const)("%s", (_label, cards, expected) => {
+    render(<TaskList cockpit={cockpitWith([...cards])} />);
     expect(screen.queryAllByRole("heading")).toEqual([]);
-    expect(listSequence()).toEqual([
-      "row:web/error",
-      "row:api/review",
-    ]);
+    expect(listSequence()).toEqual(expected);
   });
 
   it("shows no headings when no row needs the operator", () => {
@@ -133,7 +106,6 @@ describe("TaskList attention order", () => {
         ])}
       />,
     );
-
     expect(screen.queryByRole("heading")).toBeNull();
     expect(listSequence()).toEqual(["row:web/run", "row:api/idle"]);
   });

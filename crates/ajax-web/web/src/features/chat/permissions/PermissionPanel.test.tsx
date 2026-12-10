@@ -7,32 +7,28 @@ describe("PermissionPanel", () => {
     render(
       <PermissionPanel
         decision={{ requestId: "1", title: "Run cargo test?", detail: "Needs approval" }}
-        connected
-        onApprove={vi.fn()}
-        onReject={vi.fn()}
+        connected onApprove={vi.fn()} onReject={vi.fn()}
       />,
     );
-    expect(screen.getByTestId("session-decision")).toHaveTextContent("Run cargo test?");
-    expect(screen.getByTestId("session-decision")).toHaveTextContent("Needs approval");
+    const panel = screen.getByTestId("session-decision");
+    expect(panel).toHaveTextContent("Run cargo test?");
+    expect(panel).toHaveTextContent("Needs approval");
   });
 
-  it("disables controls while disconnected", () => {
-    render(
+  it("disables controls while disconnected and calls approve and reject handlers", () => {
+    const onApprove = vi.fn();
+    const onReject = vi.fn();
+    const { rerender } = render(
       <PermissionPanel
         decision={{ requestId: "1", title: "Run?", detail: "" }}
         connected={false}
-        onApprove={vi.fn()}
-        onReject={vi.fn()}
+        onApprove={onApprove}
+        onReject={onReject}
       />,
     );
     expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
-  });
-
-  it("calls approve and reject handlers", () => {
-    const onApprove = vi.fn();
-    const onReject = vi.fn();
-    render(
+    rerender(
       <PermissionPanel
         decision={{ requestId: "1", title: "Run?", detail: "" }}
         connected

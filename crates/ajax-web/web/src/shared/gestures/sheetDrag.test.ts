@@ -8,35 +8,22 @@ import {
 } from "./sheetDrag";
 
 describe("sheet drag-to-dismiss gesture", () => {
-  it("tracks downward drag distance one to one", () => {
+  it("tracks downward drag one to one and rubber-bands upward drag (#1616)", () => {
     expect(sheetOffset(40)).toBe(40);
+    const up100 = sheetOffset(-100);
+    expect(up100).toBeLessThan(0);
+    expect(Math.abs(up100)).toBeGreaterThan(0);
+    expect(Math.abs(up100)).toBeLessThan(100);
+    expect(Math.abs(sheetOffset(-200))).toBeLessThan(2 * Math.abs(up100));
   });
 
-  it("rubber-bands upward drag instead of clamping to zero (#1616)", () => {
-    const up = sheetOffset(-100);
-    expect(up).toBeLessThan(0);
-    expect(Math.abs(up)).toBeGreaterThan(0);
-    expect(Math.abs(up)).toBeLessThan(100);
-  });
-
-  it("resists upward drag more the further it travels (#1616)", () => {
-    expect(Math.abs(sheetOffset(-200))).toBeLessThan(2 * Math.abs(sheetOffset(-100)));
-  });
-
-  it("dismisses when released past the distance threshold", () => {
-    expect(sheetDismisses(SHEET_DISMISS_THRESHOLD, 0)).toBe(true);
-  });
-
-  it("springs back when released before the threshold at rest speed", () => {
-    expect(sheetDismisses(SHEET_DISMISS_THRESHOLD - 10, 0.1)).toBe(false);
-  });
-
-  it("dismisses a short fast downward flick below the distance threshold (#1616)", () => {
-    expect(sheetDismisses(30, SHEET_FLICK_VELOCITY)).toBe(true);
-  });
-
-  it("does not dismiss an upward release even when it is fast", () => {
-    expect(sheetDismisses(0, -2)).toBe(false);
+  it.each([
+    ["past distance threshold", SHEET_DISMISS_THRESHOLD, 0, true],
+    ["before threshold at rest", SHEET_DISMISS_THRESHOLD - 10, 0.1, false],
+    ["short fast downward flick (#1616)", 30, SHEET_FLICK_VELOCITY, true],
+    ["upward release", 0, -2, false],
+  ] as const)("%s", (_label, offset, velocity, dismisses) => {
+    expect(sheetDismisses(offset, velocity)).toBe(dismisses);
   });
 
   it("measures release velocity from the last 100ms of samples", () => {

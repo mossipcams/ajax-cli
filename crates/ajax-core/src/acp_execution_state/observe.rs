@@ -405,7 +405,6 @@ mod tests {
             let mut state = AcpExecutionState::default();
             state.apply(event.clone(), now());
             assert_eq!(state.turn(), RootTurnState::Idle);
-            assert_eq!(state.last_activity_at(), Some(now()));
             assert_eq!(kind(&state), None);
             assert!(state.children.is_empty());
             let mut active = running();

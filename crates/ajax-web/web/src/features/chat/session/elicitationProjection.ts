@@ -1,14 +1,14 @@
 import type { ChatSessionEvent, ChatSessionReducerState } from "./model";
 import { parseElicitationFormSchema } from "@/shared/lib/liveSessionElicitation";
 
-function bumpRevision(state: ChatSessionReducerState): ChatSessionReducerState {
+export function bumpRevision(state: ChatSessionReducerState): ChatSessionReducerState {
   return {
     ...state,
     view: { ...state.view, revision: state.view.revision + 1 },
   };
 }
 
-function replaceAt(
+export function replaceAt(
   state: ChatSessionReducerState,
   index: number,
   item: (typeof state.view.conversation)[number],

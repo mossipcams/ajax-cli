@@ -10,6 +10,22 @@ use crate::task_operations::drop_task::{
     complete_drop_task_operation, drop_cleanup_resource_is_already_missing, DropTaskCompletion,
 };
 
+fn command_non_zero_exit(
+    command: &CommandSpec,
+    output: CommandOutput,
+    state_changed: bool,
+) -> (CommandError, bool) {
+    (
+        CommandError::CommandRun(CommandRunError::NonZeroExit {
+            program: command.program.clone(),
+            status_code: output.status_code,
+            stderr: output.stderr,
+            cwd: command.cwd.clone(),
+        }),
+        state_changed,
+    )
+}
+
 pub fn execute_sweep_cleanup_operation<R: Registry>(
     context: &mut CommandContext<R>,
     confirmed: bool,
@@ -23,15 +39,7 @@ pub fn execute_sweep_cleanup_operation<R: Registry>(
             .run(&command)
             .map_err(|error| (CommandError::CommandRun(error), state_changed))?;
         if output.status_code != 0 {
-            return Err((
-                CommandError::CommandRun(CommandRunError::NonZeroExit {
-                    program: command.program.clone(),
-                    status_code: output.status_code,
-                    stderr: output.stderr,
-                    cwd: command.cwd.clone(),
-                }),
-                state_changed,
-            ));
+            return Err(command_non_zero_exit(&command, output, state_changed));
         }
         outputs.push(output);
     }
@@ -64,15 +72,7 @@ pub fn execute_sweep_cleanup_operation<R: Registry>(
             let already_missing = output.status_code != 0
                 && drop_cleanup_resource_is_already_missing(command, &output);
             if output.status_code != 0 && !already_missing {
-                return Err((
-                    CommandError::CommandRun(CommandRunError::NonZeroExit {
-                        program: command.program.clone(),
-                        status_code: output.status_code,
-                        stderr: output.stderr,
-                        cwd: command.cwd.clone(),
-                    }),
-                    state_changed,
-                ));
+                return Err(command_non_zero_exit(command, output, state_changed));
             }
             outputs.push(output);
             state_changed |=
@@ -116,15 +116,7 @@ pub fn execute_sweep_cleanup_operation<R: Registry>(
                 .run(command)
                 .map_err(|error| (CommandError::CommandRun(error), state_changed))?;
             if output.status_code != 0 {
-                return Err((
-                    CommandError::CommandRun(CommandRunError::NonZeroExit {
-                        program: command.program.clone(),
-                        status_code: output.status_code,
-                        stderr: output.stderr,
-                        cwd: command.cwd.clone(),
-                    }),
-                    state_changed,
-                ));
+                return Err(command_non_zero_exit(command, output, state_changed));
             }
             outputs.push(output);
         }

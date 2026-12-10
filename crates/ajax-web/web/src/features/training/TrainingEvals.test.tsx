@@ -7,7 +7,6 @@ import * as trainingApi from "./trainingApi";
 
 const fetchDatasets = vi.spyOn(trainingApi, "fetchTrainingDatasets");
 const fetchEvals = vi.spyOn(trainingApi, "fetchTrainingEvals");
-
 const refreshStatus = vi.fn();
 
 function baseStatus(overrides: Partial<TrainingStatus> = {}): TrainingStatus {
@@ -113,10 +112,6 @@ import { useTrainingStatus } from "./useTrainingStatus";
 
 const mockedUseTrainingStatus = vi.mocked(useTrainingStatus);
 
-function mountPage(): ReturnType<typeof render> {
-  return render(<TrainingPage onBack={vi.fn()} />);
-}
-
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   refreshStatus.mockReset();
@@ -199,25 +194,19 @@ describe("TrainingEvals", () => {
     expect(rows[0]).toHaveTextContent("Final");
     expect(rows[1]).toHaveTextContent("Checkpoint");
     expect(rows[1]).toHaveTextContent("ckpt-old");
-
-    const deltas = await screen.findAllByTestId("training-eval-delta");
-    expect(deltas[0]).toHaveTextContent("+5.0 pts");
-
+    expect((await screen.findAllByTestId("training-eval-delta"))[0]).toHaveTextContent("+5.0 pts");
     fireEvent.click(await screen.findByRole("button", { name: "Checkpoints" }));
     const filtered = await screen.findAllByTestId("training-eval-row");
     expect(filtered).toHaveLength(1);
     expect(filtered[0]).toHaveTextContent("Checkpoint");
+    const checkpoint = await screen.findByTestId("training-champion-checkpoint");
+    expect(checkpoint).toHaveTextContent("checkpoint-3000");
+    expect(checkpoint).toHaveAttribute("title", "/workspace/runs/run-champ/checkpoint-3000");
   });
 
   it("shows ad-hoc for null suite and omits gate text when promotion_passed is null", async () => {
     fetchEvals.mockResolvedValue({
-      evals: [
-        makeEval(0, {
-          suite: null,
-          promotion_passed: null,
-          created_at: "2026-02-01T12:00:00Z",
-        }),
-      ],
+      evals: [makeEval(0, { suite: null, promotion_passed: null, created_at: "2026-02-01T12:00:00Z" })],
       champion: null,
     });
     mountPage();
@@ -229,10 +218,12 @@ describe("TrainingEvals", () => {
   });
 
   it("paginates evals with Show more", async () => {
-    const evals = Array.from({ length: 25 }, (_, index) =>
-      makeEval(index, { created_at: `2026-03-${String(25 - index).padStart(2, "0")}T12:00:00Z` }),
-    );
-    fetchEvals.mockResolvedValue({ evals, champion: null });
+    fetchEvals.mockResolvedValue({
+      evals: Array.from({ length: 25 }, (_, index) =>
+        makeEval(index, { created_at: `2026-03-${String(25 - index).padStart(2, "0")}T12:00:00Z` }),
+      ),
+      champion: null,
+    });
     mountPage();
     expect(await screen.findAllByTestId("training-eval-row")).toHaveLength(20);
     fireEvent.click(await screen.findByTestId("training-eval-show-more"));
@@ -240,10 +231,8 @@ describe("TrainingEvals", () => {
     expect(screen.queryByTestId("training-eval-show-more")).toBeNull();
   });
 
-  it("shows champion checkpoint basename with full path in title", async () => {
-    mountPage();
-    const checkpoint = await screen.findByTestId("training-champion-checkpoint");
-    expect(checkpoint).toHaveTextContent("checkpoint-3000");
-    expect(checkpoint).toHaveAttribute("title", "/workspace/runs/run-champ/checkpoint-3000");
-  });
 });
+
+function mountPage(): ReturnType<typeof render> {
+  return render(<TrainingPage onBack={vi.fn()} />);
+}

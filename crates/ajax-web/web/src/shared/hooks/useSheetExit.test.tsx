@@ -8,9 +8,7 @@ function Harness({ onClose, cardStyle }: { onClose: () => void; cardStyle?: CSSP
   return (
     <div ref={scrimRef} data-testid="scrim">
       <div ref={cardRef} data-testid="card" style={cardStyle}>
-        <button type="button" onClick={requestClose}>
-          close
-        </button>
+        <button type="button" onClick={requestClose}>close</button>
       </div>
     </div>
   );
@@ -18,15 +16,9 @@ function Harness({ onClose, cardStyle }: { onClose: () => void; cardStyle?: CSSP
 
 function stubAnimate() {
   let resolve!: () => void;
-  const finished = new Promise<void>((r) => {
-    resolve = r;
-  });
+  const finished = new Promise<void>((r) => { resolve = r; });
   const animate = vi.fn(() => ({ finished }));
-  Object.defineProperty(Element.prototype, "animate", {
-    configurable: true,
-    writable: true,
-    value: animate,
-  });
+  Object.defineProperty(Element.prototype, "animate", { configurable: true, writable: true, value: animate });
   return { animate, finish: () => resolve() };
 }
 
@@ -35,112 +27,55 @@ function cardKeyframes(animate: ReturnType<typeof stubAnimate>["animate"]) {
   return calls.find(([frames]) => frames[0].transform !== undefined)?.[0];
 }
 
-afterEach(() => {
-  delete (Element.prototype as { animate?: unknown }).animate;
-});
+afterEach(() => { delete (Element.prototype as { animate?: unknown }).animate; });
 
 describe("useSheetExit", () => {
-  it("closes synchronously when Element.animate is unavailable", () => {
+  it.each([
+    { label: "once when Element.animate is unavailable", clicks: 1, count: 1 },
+    { label: "again after a reopen when Element.animate is unavailable", clicks: 2, count: 2 },
+  ])("closes $label", ({ clicks, count }) => {
     const onClose = vi.fn();
     render(<Harness onClose={onClose} />);
-
-    fireEvent.click(screen.getByText("close"));
-
-    expect(onClose).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < clicks; i += 1) fireEvent.click(screen.getByText("close"));
+    expect(onClose).toHaveBeenCalledTimes(count);
   });
 
-  it("calls onClose once only after the exit animation finishes", async () => {
+  it("calls onClose once after animation, ignores duplicate requests, and reopens", async () => {
     const { animate, finish } = stubAnimate();
     const onClose = vi.fn();
     render(<Harness onClose={onClose} />);
-
     fireEvent.click(screen.getByText("close"));
-
+    fireEvent.click(screen.getByText("close"));
     expect(animate).toHaveBeenCalledTimes(2);
     expect(onClose).not.toHaveBeenCalled();
-
-    await act(async () => {
-      finish();
-    });
-
+    await act(async () => { finish(); });
     expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("ignores a second close requested during the exit", async () => {
-    const { animate, finish } = stubAnimate();
-    const onClose = vi.fn();
-    render(<Harness onClose={onClose} />);
-
     fireEvent.click(screen.getByText("close"));
-    fireEvent.click(screen.getByText("close"));
-
-    expect(animate).toHaveBeenCalledTimes(2);
-
-    await act(async () => {
-      finish();
-    });
-
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("closes again after a reopen when Element.animate is unavailable", () => {
-    const onClose = vi.fn();
-    render(<Harness onClose={onClose} />);
-
-    fireEvent.click(screen.getByText("close"));
-    fireEvent.click(screen.getByText("close"));
-
-    expect(onClose).toHaveBeenCalledTimes(2);
-  });
-
-  it("closes again after a reopen once the previous exit has finished", async () => {
-    const { animate, finish } = stubAnimate();
-    const onClose = vi.fn();
-    render(<Harness onClose={onClose} />);
-
-    fireEvent.click(screen.getByText("close"));
-    await act(async () => {
-      finish();
-    });
-    expect(onClose).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(screen.getByText("close"));
-
     expect(animate).toHaveBeenCalledTimes(4);
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(2));
   });
 
-  it("exits a resting card with the sheet-rise mirror, not a full drop (#1611)", async () => {
+  it("#1611 exits a resting card with the sheet-rise mirror, not a full drop", async () => {
     const { animate, finish } = stubAnimate();
     const onClose = vi.fn();
     render(<Harness onClose={onClose} />);
-
     fireEvent.click(screen.getByText("close"));
-
     expect(cardKeyframes(animate)).toEqual([{ opacity: 0, transform: "translateY(16px)" }]);
     expect(animate).toHaveBeenCalledWith(
       [{ opacity: 0 }],
       expect.objectContaining({ duration: 180, fill: "forwards" }),
     );
-
-    await act(async () => {
-      finish();
-    });
+    await act(async () => { finish(); });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the full slide-down when the card is already dragged down (#1611)", async () => {
+  it("#1611 keeps the full slide-down when the card is already dragged down", async () => {
     const { animate, finish } = stubAnimate();
     const onClose = vi.fn();
     render(<Harness onClose={onClose} cardStyle={{ transform: "translateY(120px)" }} />);
-
     fireEvent.click(screen.getByText("close"));
-
     expect(cardKeyframes(animate)).toEqual([{ transform: "translateY(100%)" }]);
-
-    await act(async () => {
-      finish();
-    });
+    await act(async () => { finish(); });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
@@ -151,23 +86,16 @@ describe("useSheetExit", () => {
       const { cardRef, requestClose } = useSheetExit(onClose);
       return (
         <div ref={cardRef} data-testid="card">
-          <button type="button" onClick={requestClose}>
-            close
-          </button>
+          <button type="button" onClick={requestClose}>close</button>
         </div>
       );
     }
     render(<CardOnlyHarness />);
-
     fireEvent.click(screen.getByText("close"));
-
     expect(animate).toHaveBeenCalledTimes(1);
     expect(cardKeyframes(animate)).toEqual([{ opacity: 0, transform: "translateY(16px)" }]);
     expect(onClose).not.toHaveBeenCalled();
-
-    await act(async () => {
-      finish();
-    });
+    await act(async () => { finish(); });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

@@ -105,7 +105,7 @@ export function evaluateChangedLoc(
   return evaluateMetric(path, lines, {
     warnAt,
     failAt,
-    label: "changed lines",
+    label: "net added lines",
   });
 }
 
@@ -116,7 +116,7 @@ export function evaluatePrLoc(
   return evaluateMetric("PR", lines, {
     warnAt,
     failAt,
-    label: "changed lines",
+    label: "net added lines",
   });
 }
 
@@ -181,17 +181,17 @@ export function evaluateStagedFiles(
   { skipPrAggregate = false } = {},
 ) {
   const findings = [];
-  let changedLines = 0;
+  let totalNet = 0;
 
   for (const { path, additions, deletions } of entries) {
     if (!isScannedSourcePath(path)) {
       continue;
     }
 
-    const fileChangedLines = additions + deletions;
-    changedLines += fileChangedLines;
+    const grownLines = Math.max(0, additions - deletions);
+    totalNet += additions - deletions;
 
-    const changedFinding = evaluateChangedLoc(path, fileChangedLines);
+    const changedFinding = evaluateChangedLoc(path, grownLines);
     if (changedFinding) {
       findings.push(changedFinding);
     }
@@ -200,7 +200,7 @@ export function evaluateStagedFiles(
   }
 
   if (!skipPrAggregate) {
-    const prFinding = evaluatePrLoc(changedLines);
+    const prFinding = evaluatePrLoc(Math.max(0, totalNet));
     if (prFinding) {
       findings.push(prFinding);
     }
@@ -350,7 +350,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (warnings.length === 0 && errors.length === 0) {
     console.log(
       `No LOC threshold was reached (PR ${PR_LOC_WARN_AT}/${PR_LOC_FAIL_AT}, ` +
-        `changed file ${CHANGED_FILE_LOC_WARN_AT}/${CHANGED_FILE_LOC_FAIL_AT}, ` +
+        `net added per file ${CHANGED_FILE_LOC_WARN_AT}/${CHANGED_FILE_LOC_FAIL_AT}, ` +
         `total file ${WARN_AT}/${FAIL_AT}).`,
     );
   } else {

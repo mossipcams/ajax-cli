@@ -8,14 +8,10 @@ afterEach(() => {
 });
 
 describe("HarnessSwap", () => {
-  it("shows the current harness and stays collapsed until asked", () => {
+  it("shows the current harness collapsed and never renders a model picker", () => {
     render(<HarnessSwap handle="web/fix-login" currentAgent="cursor" />);
     expect(screen.getByTestId("harness-swap")).toHaveTextContent("Harness — Cursor");
     expect(screen.queryByRole("radio", { name: "Codex" })).not.toBeInTheDocument();
-  });
-
-  it("never renders a model picker", () => {
-    render(<HarnessSwap handle="web/fix-login" currentAgent="cursor" />);
     fireEvent.click(screen.getByTestId("harness-swap-open"));
     expect(screen.queryByText("Model")).not.toBeInTheDocument();
     expect(screen.queryByTestId("model-picker")).not.toBeInTheDocument();

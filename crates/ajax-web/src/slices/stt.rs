@@ -96,17 +96,6 @@ pub enum AudioFrameError {
     TooLarge,
 }
 
-pub fn encode_audio_frame(sequence: u32, pcm: &[u8]) -> Result<Vec<u8>, AudioFrameError> {
-    if pcm.len() > MAX_AUDIO_FRAME_BYTES {
-        return Err(AudioFrameError::TooLarge);
-    }
-
-    let mut frame = Vec::with_capacity(AUDIO_SEQUENCE_PREFIX_BYTES + pcm.len());
-    frame.extend_from_slice(&sequence.to_be_bytes());
-    frame.extend_from_slice(pcm);
-    Ok(frame)
-}
-
 pub fn decode_audio_frame(frame: &[u8]) -> Result<(u32, &[u8]), AudioFrameError> {
     if frame.len() < AUDIO_SEQUENCE_PREFIX_BYTES {
         return Err(AudioFrameError::Truncated);
@@ -193,9 +182,10 @@ mod tests {
     }
 
     #[test]
-    fn audio_frames_round_trip_sequence_and_reject_overflow_or_truncation() {
+    fn decode_audio_frame_reads_sequence_and_rejects_truncation() {
         let pcm = vec![1, 2, 3, 4];
-        let frame = encode_audio_frame(42, &pcm).expect("encode audio");
+        let mut frame = 42_u32.to_be_bytes().to_vec();
+        frame.extend_from_slice(&pcm);
 
         assert_eq!(
             decode_audio_frame(&frame).expect("decode audio"),
@@ -204,11 +194,6 @@ mod tests {
         assert!(matches!(
             decode_audio_frame(&[0, 0, 0]),
             Err(AudioFrameError::Truncated)
-        ));
-        assert!(encode_audio_frame(43, &vec![0; MAX_AUDIO_FRAME_BYTES]).is_ok());
-        assert!(matches!(
-            encode_audio_frame(43, &vec![0; MAX_AUDIO_FRAME_BYTES + 1]),
-            Err(AudioFrameError::TooLarge)
         ));
     }
 }

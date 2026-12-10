@@ -4,9 +4,7 @@ import routingSource from "@/features/task-workspace/taskWorkspaceRouting.ts?raw
 import appSource from "@/app/App.tsx?raw";
 import TaskWorkspaceRoute from "./TaskWorkspaceRoute";
 
-vi.mock("@/features/task-workspace/public", () => ({
-  TaskWorkspace: () => null,
-}));
+vi.mock("@/features/task-workspace/public", () => ({ TaskWorkspace: () => null }));
 
 describe("task workspace routing", () => {
   it("resolves chat vs terminal hashes from capability and preference", () => {
@@ -14,9 +12,6 @@ describe("task workspace routing", () => {
     expect(routingSource).toMatch(/readTaskTerminalPreferred/);
     expect(routingSource).toMatch(/sessionHash/);
     expect(routingSource).toMatch(/taskHash/);
-  });
-
-  it("routes Diff Review back through task workspace hash resolution in App", () => {
     const diffBlock = appSource.match(/<DiffReview[\s\S]*?\/>/)?.[0] ?? "";
     expect(diffBlock).toMatch(/resolveTaskWorkspaceHash\(handle/);
     expect(diffBlock).toMatch(/detailSessionCapable\(/);

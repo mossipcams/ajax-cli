@@ -7,325 +7,248 @@ use serde_json::{json, Value};
 
 use super::jsonl_process::{JsonlProcess, JsonlRecord};
 
-const RECV_TIMEOUT: Duration = Duration::from_secs(10);
+const T: Duration = Duration::from_secs(10);
 
-fn fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi_rpc.js")
-}
-
-fn spawn_fake(extra_args: &[&str]) -> JsonlProcess {
-    let mut args: Vec<String> = vec![fixture_path().to_string_lossy().into_owned()];
-    args.extend(extra_args.iter().map(|arg| (*arg).to_owned()));
+fn spawn(extra: &[&str]) -> JsonlProcess {
     let cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    JsonlProcess::spawn(Path::new("node"), &args, &cwd)
-        .expect("spawn `node` with the fake pi rpc fixture (is node installed?)")
+    let mut args = vec![cwd
+        .join("tests/fixtures/fake_pi_rpc.js")
+        .to_string_lossy()
+        .into_owned()];
+    args.extend(extra.iter().map(|a| (*a).to_owned()));
+    JsonlProcess::spawn(Path::new("node"), &args, &cwd).expect("node fixture")
 }
 
-fn recv_within(process: &JsonlProcess) -> JsonlRecord {
-    let deadline = Instant::now() + RECV_TIMEOUT;
+fn recv(p: &JsonlProcess) -> JsonlRecord {
+    let end = Instant::now() + T;
     loop {
-        match process.try_recv() {
-            Ok(record) => return record,
+        match p.try_recv() {
+            Ok(r) => return r,
             Err(mpsc::TryRecvError::Empty) => {
-                if Instant::now() >= deadline {
-                    panic!("timed out after {RECV_TIMEOUT:?} waiting for a pi-rpc record");
+                if Instant::now() >= end {
+                    panic!("timeout {T:?}");
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                panic!("pi-rpc record channel closed before the expected record arrived");
-            }
+            Err(mpsc::TryRecvError::Disconnected) => panic!("disconnected"),
         }
     }
 }
 
-fn as_json(record: JsonlRecord) -> Value {
-    match record {
-        JsonlRecord::Record(value) => value,
-        other => panic!("expected a JSON record, got {other:?}"),
+fn rec(r: JsonlRecord) -> Value {
+    match r {
+        JsonlRecord::Record(v) => v,
+        o => panic!("expected record, got {o:?}"),
     }
 }
 
-fn stderr_tail_containing(process: &JsonlProcess, needle: &str) -> String {
-    let deadline = Instant::now() + RECV_TIMEOUT;
-    loop {
-        let tail = process.stderr_tail();
-        if tail.contains(needle) {
-            return tail;
-        }
-        if Instant::now() >= deadline {
-            panic!("timed out waiting for {needle:?} in the stderr tail: {tail:?}");
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
+fn exit(p: &mut JsonlProcess) {
+    p.close_stdin();
+    assert!(matches!(recv(p), JsonlRecord::Exited));
 }
 
 #[test]
-fn get_state_response_carries_the_command_id() {
-    let mut process = spawn_fake(&[]);
-    let id = process
-        .send("get_state", json!({}))
-        .expect("send get_state");
-
-    let value = as_json(recv_within(&process));
-    assert_eq!(value.get("id").and_then(Value::as_str), Some(id.as_str()));
-    assert_eq!(value.get("type").and_then(Value::as_str), Some("response"));
-    assert_eq!(value.get("success"), Some(&Value::Bool(true)));
-    let data = value.get("data").expect("response data");
+fn jsonl_get_state_returns_unique_response_ids() {
+    let mut s = spawn(&[]);
+    let id = s.send("get_state", json!({})).expect("get_state");
+    let v = rec(recv(&s));
+    assert_eq!(v.get("id").and_then(Value::as_str), Some(id.as_str()));
+    assert_eq!(v.get("type").and_then(Value::as_str), Some("response"));
+    assert_eq!(v.get("success"), Some(&Value::Bool(true)));
     assert_eq!(
-        data.get("sessionId").and_then(Value::as_str),
+        v.get("data")
+            .and_then(|d| d.get("sessionId"))
+            .and_then(Value::as_str),
         Some("fake-pi-rpc-session-1")
     );
-
-    let second = process
-        .send("get_state", json!({}))
-        .expect("send get_state");
-    assert_ne!(id, second, "each send must allocate a fresh id");
-    let value = as_json(recv_within(&process));
+    let id2 = s.send("get_state", json!({})).expect("get_state");
+    assert_ne!(id, id2);
     assert_eq!(
-        value.get("id").and_then(Value::as_str),
-        Some(second.as_str())
+        rec(recv(&s)).get("id").and_then(Value::as_str),
+        Some(id2.as_str())
     );
-    assert_eq!(value.get("type").and_then(Value::as_str), Some("response"));
 }
 
 #[test]
-fn prompt_streams_events_through_agent_settled() {
-    let mut process = spawn_fake(&[]);
-    let id = process
+fn jsonl_abort_emits_response_message_end_and_agent_settled() {
+    let mut a = spawn(&[]);
+    let aid = a.send("abort", json!({})).expect("abort");
+    let v = rec(recv(&a));
+    assert_eq!(v.get("type").and_then(Value::as_str), Some("response"));
+    assert_eq!(v.get("id").and_then(Value::as_str), Some(aid.as_str()));
+    assert_eq!(v.get("command").and_then(Value::as_str), Some("abort"));
+    assert_eq!(v.get("success"), Some(&Value::Bool(true)));
+    let end = rec(recv(&a));
+    assert_eq!(end.get("type").and_then(Value::as_str), Some("message_end"));
+    assert_eq!(
+        end.get("stopReason").and_then(Value::as_str),
+        Some("aborted")
+    );
+    assert_eq!(
+        rec(recv(&a)).get("type").and_then(Value::as_str),
+        Some("agent_settled")
+    );
+}
+
+#[test]
+fn jsonl_prompt_emits_agent_start_through_settled() {
+    let mut p = spawn(&[]);
+    let pid = p
         .send("prompt", json!({ "message": "say ok" }))
-        .expect("send prompt");
-
-    let value = as_json(recv_within(&process));
-    assert_eq!(value.get("type").and_then(Value::as_str), Some("response"));
-    assert_eq!(value.get("id").and_then(Value::as_str), Some(id.as_str()));
-
-    for expected_type in [
+        .expect("prompt");
+    let v = rec(recv(&p));
+    assert_eq!(v.get("type").and_then(Value::as_str), Some("response"));
+    assert_eq!(v.get("id").and_then(Value::as_str), Some(pid.as_str()));
+    assert_eq!(v.get("command").and_then(Value::as_str), Some("prompt"));
+    assert_eq!(v.get("success"), Some(&Value::Bool(true)));
+    assert_eq!(
+        v.get("data")
+            .and_then(|d| d.get("disposition"))
+            .and_then(Value::as_str),
+        Some("started")
+    );
+    for want in [
         "agent_start",
         "message_update",
         "agent_end",
         "agent_settled",
     ] {
-        let value = as_json(recv_within(&process));
-        let record_type = value
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let v = rec(recv(&p));
         assert_eq!(
-            record_type, expected_type,
-            "prompt events arrived out of order"
+            v.get("type").and_then(Value::as_str).unwrap_or_default(),
+            want
         );
+        if want == "message_update" {
+            assert_eq!(
+                v.get("assistantMessageEvent")
+                    .and_then(|e| e.get("type"))
+                    .and_then(Value::as_str),
+                Some("text_delta")
+            );
+        }
     }
 }
 
 #[test]
-fn prompt_response_id_and_event_details() {
-    let mut process = spawn_fake(&[]);
-    let id = process
-        .send("prompt", json!({ "message": "say ok" }))
-        .expect("send prompt");
-
-    let value = as_json(recv_within(&process));
-    assert_eq!(value.get("type").and_then(Value::as_str), Some("response"));
-    assert_eq!(value.get("id").and_then(Value::as_str), Some(id.as_str()));
-    assert_eq!(value.get("command").and_then(Value::as_str), Some("prompt"));
-    assert_eq!(value.get("success"), Some(&Value::Bool(true)));
+fn jsonl_u2028_arrives_intact_in_one_record() {
+    let mut u = spawn(&["--emit-u2028"]);
+    let v = rec(recv(&u));
+    assert_eq!(v.get("type").and_then(Value::as_str), Some("note"));
     assert_eq!(
-        value
-            .get("data")
-            .and_then(|data| data.get("disposition"))
-            .and_then(Value::as_str),
-        Some("started")
-    );
-
-    let _ = as_json(recv_within(&process));
-
-    let value = as_json(recv_within(&process));
-    assert_eq!(
-        value.get("type").and_then(Value::as_str),
-        Some("message_update")
-    );
-    assert_eq!(
-        value
-            .get("assistantMessageEvent")
-            .and_then(|event| event.get("type"))
-            .and_then(Value::as_str),
-        Some("text_delta")
-    );
-
-    let _ = as_json(recv_within(&process));
-    let value = as_json(recv_within(&process));
-    assert_eq!(
-        value.get("type").and_then(Value::as_str),
-        Some("agent_settled")
-    );
-}
-
-#[test]
-fn abort_replies_then_message_end_aborted_then_agent_settled() {
-    let mut process = spawn_fake(&[]);
-    let id = process.send("abort", json!({})).expect("send abort");
-
-    let value = as_json(recv_within(&process));
-    assert_eq!(value.get("type").and_then(Value::as_str), Some("response"));
-    assert_eq!(value.get("id").and_then(Value::as_str), Some(id.as_str()));
-    assert_eq!(value.get("command").and_then(Value::as_str), Some("abort"));
-    assert_eq!(value.get("success"), Some(&Value::Bool(true)));
-
-    let value = as_json(recv_within(&process));
-    assert_eq!(
-        value.get("type").and_then(Value::as_str),
-        Some("message_end")
-    );
-    assert_eq!(
-        value.get("stopReason").and_then(Value::as_str),
-        Some("aborted")
-    );
-
-    let value = as_json(recv_within(&process));
-    assert_eq!(
-        value.get("type").and_then(Value::as_str),
-        Some("agent_settled")
-    );
-}
-
-#[test]
-fn line_separator_u2028_inside_a_string_stays_one_record() {
-    let mut process = spawn_fake(&["--emit-u2028"]);
-
-    let value = as_json(recv_within(&process));
-    assert_eq!(value.get("type").and_then(Value::as_str), Some("note"));
-    assert_eq!(
-        value.get("text").and_then(Value::as_str),
+        v.get("text").and_then(Value::as_str),
         Some("one\u{2028}two"),
         "U+2028 inside a JSON string must arrive intact within ONE record"
     );
-
-    process.close_stdin();
-    assert!(matches!(recv_within(&process), JsonlRecord::Exited));
+    exit(&mut u);
 }
 
 #[test]
-fn non_json_stdout_line_is_delivered_as_error_record() {
-    let mut process = spawn_fake(&["--emit-garbage"]);
-
-    match recv_within(&process) {
-        JsonlRecord::Error(text) => assert_eq!(text, "this line is not json"),
-        other => panic!("expected an Error record, got {other:?}"),
+fn jsonl_garbage_line_emits_error_record() {
+    let mut g = spawn(&["--emit-garbage"]);
+    match recv(&g) {
+        JsonlRecord::Error(t) => assert_eq!(t, "this line is not json"),
+        o => panic!("expected error record: {o:?}"),
     }
-
-    process.close_stdin();
-    assert!(matches!(recv_within(&process), JsonlRecord::Exited));
+    exit(&mut g);
 }
 
 #[test]
-fn close_stdin_exits_child_and_delivers_exited_exactly_once() {
-    let mut process = spawn_fake(&[]);
-    process.close_stdin();
-
-    let deadline = Instant::now() + RECV_TIMEOUT;
-    let mut exited = 0_usize;
-    let mut other = 0_usize;
+fn jsonl_close_stdin_emits_single_exited_record() {
+    let mut q = spawn(&[]);
+    q.close_stdin();
+    let end = Instant::now() + T;
+    let (mut exited, mut other) = (0, 0);
     loop {
-        match process.try_recv() {
+        match q.try_recv() {
             Ok(JsonlRecord::Exited) => exited += 1,
             Ok(_) => other += 1,
             Err(mpsc::TryRecvError::Disconnected) => break,
             Err(mpsc::TryRecvError::Empty) => {
-                assert!(
-                    Instant::now() < deadline,
-                    "timed out waiting for the record channel to disconnect"
-                );
+                assert!(Instant::now() < end);
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
     }
+    assert_eq!(other, 0);
+    assert_eq!(exited, 1);
+    assert!(q.recv().is_err());
+}
+
+#[test]
+fn jsonl_stderr_tail_captures_fixture_output() {
+    for (f, needle, head, cap, chk) in [
+        (
+            &["--emit-stderr"][..],
+            "fake pi rpc stderr noise",
+            None,
+            None,
+            true,
+        ),
+        (
+            &["--emit-stderr-noise"][..],
+            "STDERR-TAIL-END",
+            Some("STDERR-HEAD-BEGIN"),
+            Some(4 * 1024),
+            false,
+        ),
+    ] {
+        let mut p = spawn(f);
+        exit(&mut p);
+        if chk {
+            assert!(p.recv().is_err());
+        }
+        let stop = Instant::now() + T;
+        let tail = loop {
+            let t = p.stderr_tail();
+            if t.contains(needle) {
+                break t;
+            }
+            if Instant::now() >= stop {
+                panic!("stderr timeout");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        if let Some(cap) = cap {
+            assert!(tail.contains(needle));
+            assert!(head.is_none_or(|h| !tail.contains(h)));
+            assert!(tail.len() <= cap);
+        } else {
+            assert_eq!(tail.trim_end(), needle);
+        }
+    }
+}
+
+#[test]
+fn jsonl_drop_kills_child_process() {
+    let mut r = spawn(&[]);
+    let id = r.send("get_state", json!({})).expect("get_state");
     assert_eq!(
-        other, 0,
-        "no commands were sent, so only Exited may be delivered"
+        rec(recv(&r)).get("id").and_then(Value::as_str),
+        Some(id.as_str())
     );
-    assert_eq!(
-        exited, 1,
-        "Exited must be delivered exactly once before the channel disconnects"
-    );
-    assert!(process.recv().is_err());
-}
-
-#[test]
-fn stderr_never_enters_the_record_channel() {
-    let mut process = spawn_fake(&["--emit-stderr"]);
-    process.close_stdin();
-
-    assert!(matches!(recv_within(&process), JsonlRecord::Exited));
-    assert!(process.recv().is_err());
-
-    let tail = stderr_tail_containing(&process, "fake pi rpc stderr noise");
-    assert_eq!(tail.trim_end(), "fake pi rpc stderr noise");
-}
-
-#[test]
-fn stderr_tail_is_bounded_to_the_last_4k() {
-    let mut process = spawn_fake(&["--emit-stderr-noise"]);
-    process.close_stdin();
-    assert!(matches!(recv_within(&process), JsonlRecord::Exited));
-
-    let tail = stderr_tail_containing(&process, "STDERR-TAIL-END");
-    assert!(tail.contains("STDERR-TAIL-END"), "tail was: {tail:?}");
-    assert!(
-        !tail.contains("STDERR-HEAD-BEGIN"),
-        "more than 4 KiB was written, so the head must have been dropped; tail: {tail:?}"
-    );
-    assert!(
-        tail.len() <= 4 * 1024,
-        "tail must stay bounded to 4 KiB, got {}",
-        tail.len()
-    );
-}
-
-#[test]
-fn dropping_the_process_reaps_the_child() {
-    let mut process = spawn_fake(&[]);
-    let id = process
-        .send("get_state", json!({}))
-        .expect("send get_state");
-    let value = as_json(recv_within(&process));
-    assert_eq!(value.get("id").and_then(Value::as_str), Some(id.as_str()));
-
-    process.close_stdin();
-    assert!(matches!(recv_within(&process), JsonlRecord::Exited));
-
-    let pid = process.child_id();
-    drop(process);
-
-    let status = Command::new("kill")
+    exit(&mut r);
+    let pid = r.child_id();
+    drop(r);
+    assert!(!Command::new("kill")
         .arg("-0")
         .arg(pid.to_string())
         .status()
-        .expect("run `kill -0` to probe for the reaped child");
-    assert!(
-        !status.success(),
-        "child pid {pid} still exists after Drop; expected it to be reaped"
-    );
+        .expect("kill -0")
+        .success());
 }
 
 #[test]
-fn send_with_id_writes_the_caller_chosen_id() {
+fn jsonl_send_with_id_round_trips_through_stdin() {
     let cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let args: Vec<String> = vec![];
-    let mut process = JsonlProcess::spawn(Path::new("cat"), &args, &cwd)
-        .expect("spawn `cat` (is coreutils installed?)");
-
-    process
-        .send_with_id(
-            "extension_ui_response",
-            "ui-1",
-            json!({ "confirmed": true }),
-        )
-        .expect("send_with_id extension_ui_response");
-
-    let value = as_json(recv_within(&process));
+    let mut cat = JsonlProcess::spawn(Path::new("cat"), &[], &cwd).expect("cat");
+    cat.send_with_id(
+        "extension_ui_response",
+        "ui-1",
+        json!({ "confirmed": true }),
+    )
+    .expect("send_with_id");
     assert_eq!(
-        value,
+        rec(recv(&cat)),
         json!({ "type": "extension_ui_response", "id": "ui-1", "confirmed": true })
     );
 }

@@ -1,8 +1,8 @@
 #![allow(unused_imports, reason = "reexports")]
 pub(super) use super::{
-    check_task_plan, clean_task_plan, cockpit, cockpit_inbox, diff_task_plan,
-    doctor_with_environment, inbox, inspect_task, list_repos, list_tasks, merge_task_plan,
-    new_task_plan, next, observe_drop_resources, open_task_plan, plan_drop_from_observation,
+    check_task_plan, clean_task_plan, cockpit, diff_task_plan, doctor_with_environment, inbox,
+    inspect_task, list_repos, list_tasks, merge_task_plan, new_task_plan, next,
+    observe_drop_resources, open_task_plan, plan_drop_from_observation,
     plan_drop_from_observation_for_task, refresh_git_substrate_evidence, remove_task_plan,
     review_queue, status, sweep_cleanup_plan, task_from_new_request, task_window_repair_plan,
     CommandContext, CommandError, DoctorEnvironment, DropObservation, DropOp, NewTaskRequest,

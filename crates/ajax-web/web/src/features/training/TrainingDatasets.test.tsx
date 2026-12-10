@@ -7,7 +7,6 @@ import * as trainingApi from "./trainingApi";
 const fetchDatasets = vi.spyOn(trainingApi, "fetchTrainingDatasets");
 const fetchEvals = vi.spyOn(trainingApi, "fetchTrainingEvals");
 const selectDataset = vi.spyOn(trainingApi, "selectTrainingDataset");
-
 const refreshStatus = vi.fn();
 
 function baseStatus(overrides: Partial<TrainingStatus> = {}): TrainingStatus {
@@ -39,9 +38,9 @@ const pipeline = {
   promoted_record_present: false,
 };
 
-function datasetsPayload(
-  datasets: Array<{
-    run_id: string;
+function datasetRow(
+  runId: string,
+  overrides: Partial<{
     current: boolean;
     promoted: boolean;
     size_bytes: number;
@@ -50,16 +49,34 @@ function datasetsPayload(
     dataset_promoted: boolean;
     trained: boolean;
     final_eval_passed: boolean;
-  }>,
+  }> = {},
+) {
+  return {
+    run_id: runId,
+    current: false,
+    promoted: false,
+    size_bytes: 1024,
+    validated: true,
+    canary_passed: false,
+    dataset_promoted: false,
+    trained: false,
+    final_eval_passed: false,
+    ...overrides,
+  };
+}
+
+function datasetsPayload(
+  datasets: ReturnType<typeof datasetRow>[],
   promotedRunId: string | null = null,
   promotedRecordPresent = false,
 ) {
-  return {
-    datasets,
-    promoted_run_id: promotedRunId,
-    promoted_record_present: promotedRecordPresent,
-  };
+  return { datasets, promoted_run_id: promotedRunId, promoted_record_present: promotedRecordPresent };
 }
+
+const defaultDatasets = datasetsPayload([
+  datasetRow("run-1", { current: true }),
+  datasetRow("run-2", { promoted: true, size_bytes: 4096, canary_passed: true, dataset_promoted: true, trained: true, final_eval_passed: true }),
+]);
 
 vi.mock("./useTrainingStatus", () => ({
   useTrainingStatus: vi.fn(() => ({
@@ -73,39 +90,10 @@ import { useTrainingStatus } from "./useTrainingStatus";
 
 const mockedUseTrainingStatus = vi.mocked(useTrainingStatus);
 
-function mountPage(): ReturnType<typeof render> {
-  return render(<TrainingPage onBack={vi.fn()} />);
-}
-
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   refreshStatus.mockReset();
-  fetchDatasets.mockResolvedValue(
-    datasetsPayload([
-      {
-        run_id: "run-1",
-        current: true,
-        promoted: false,
-        size_bytes: 1024,
-        validated: true,
-        canary_passed: false,
-        dataset_promoted: false,
-        trained: false,
-        final_eval_passed: false,
-      },
-      {
-        run_id: "run-2",
-        current: false,
-        promoted: true,
-        size_bytes: 4096,
-        validated: true,
-        canary_passed: true,
-        dataset_promoted: true,
-        trained: true,
-        final_eval_passed: true,
-      },
-    ]),
-  );
+  fetchDatasets.mockResolvedValue(defaultDatasets);
   fetchEvals.mockResolvedValue({ evals: [], champion: null });
   selectDataset.mockResolvedValue();
   mockedUseTrainingStatus.mockImplementation(() => ({
@@ -131,7 +119,7 @@ describe("TrainingDatasets", () => {
       }],
     });
     mockedUseTrainingStatus.mockReturnValue({ status, error: null, refresh: refreshStatus });
-    const view = mountPage();
+    const view = render(<TrainingPage onBack={vi.fn()} />);
     expect(await screen.findByRole("button", { name: "Select" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Start canary" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Generate data" })).toBeDisabled();
@@ -144,50 +132,16 @@ describe("TrainingDatasets", () => {
     expect(screen.getByRole("button", { name: "Start canary" })).toBeEnabled();
   });
 
-  it("disables dataset Select for an external run", async () => {
-    mockedUseTrainingStatus.mockReturnValue({
-      status: baseStatus({
+  it.each([
+    [
+      "external run",
+      baseStatus({
         run: { kind: "Eval", started: "", running: true, external: true, progress: null, log_tail: [] },
       }),
-      error: null, refresh: refreshStatus,
-    });
-    mountPage();
-    expect(await screen.findByRole("button", { name: "Select" })).toBeDisabled();
-  });
-
-  it("disables a pending Select confirmation when an eval starts", async () => {
-    const view = mountPage();
-    fireEvent.click(await screen.findByRole("button", { name: "Select" }));
-    expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
-    mockedUseTrainingStatus.mockReturnValue({
-      status: baseStatus({
-        eval_progress: [{
-          group: "run-1", checkpoint_label: "final", labels: ["core"],
-          done: [], current: "core", elapsed_s: null,
-        }],
-      }),
-      error: null, refresh: refreshStatus,
-    });
-    view.rerender(<TrainingPage onBack={vi.fn()} />);
-    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
-    expect(selectDataset).not.toHaveBeenCalled();
-  });
-
-  it("renders datasets and selects a non-current row after confirm", async () => {
-    mountPage();
-    expect(await screen.findByText("run-2")).toBeTruthy();
-    const selectButtons = await screen.findAllByRole("button", { name: "Select" });
-    fireEvent.click(selectButtons[0]);
-    fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
-    await waitFor(() =>
-      expect(selectDataset).toHaveBeenCalledWith("run-2"),
-    );
-  });
-
-  it("disables dataset Select while a run is running", async () => {
-    mockedUseTrainingStatus.mockImplementation(() => ({
-      status: baseStatus({
+    ],
+    [
+      "running canary",
+      baseStatus({
         pipeline,
         device: "gpu",
         run: {
@@ -199,63 +153,60 @@ describe("TrainingDatasets", () => {
           log_tail: [],
         },
       }),
-      error: null,
-      refresh: refreshStatus,
-    }));
-    mountPage();
+    ],
+  ] as const)("disables dataset Select for a %s", async (_label, status) => {
+    mockedUseTrainingStatus.mockReturnValue({ status, error: null, refresh: refreshStatus });
+    render(<TrainingPage onBack={vi.fn()} />);
     const selectButtons = await screen.findAllByRole("button", { name: "Select" });
     expect(selectButtons[0]).toBeDisabled();
+  });
+
+  it("disables a pending Select confirmation when an eval starts", async () => {
+    const view = render(<TrainingPage onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
+    mockedUseTrainingStatus.mockReturnValue({
+      status: baseStatus({
+        eval_progress: [{
+          group: "run-1", checkpoint_label: "final", labels: ["core"],
+          done: [], current: "core", elapsed_s: null,
+        }],
+      }),
+      error: null,
+      refresh: refreshStatus,
+    });
+    view.rerender(<TrainingPage onBack={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(selectDataset).not.toHaveBeenCalled();
+  });
+
+  it("renders datasets and selects a non-current row after confirm", async () => {
+    render(<TrainingPage onBack={vi.fn()} />);
+    expect(await screen.findByText("run-2")).toBeTruthy();
+    fireEvent.click((await screen.findAllByRole("button", { name: "Select" }))[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(selectDataset).toHaveBeenCalledWith("run-2"));
   });
 
   it("ignores stale datasets responses when a newer refresh completes first", async () => {
     let resolveStale: (value: ReturnType<typeof datasetsPayload>) => void = () => {};
     fetchDatasets
       .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveStale = resolve;
-          }),
+        () => new Promise((resolve) => {
+          resolveStale = resolve;
+        }),
       )
       .mockResolvedValue(
-        datasetsPayload(
-          [
-            {
-              run_id: "run-fresh",
-              current: true,
-              promoted: false,
-              size_bytes: 2,
-              validated: false,
-              canary_passed: false,
-              dataset_promoted: false,
-              trained: false,
-              final_eval_passed: false,
-            },
-          ],
-          "run-fresh",
-        ),
+        datasetsPayload([datasetRow("run-fresh", { current: true, size_bytes: 2, validated: false })], "run-fresh"),
       );
-    const view = mountPage();
+    const view = render(<TrainingPage onBack={vi.fn()} />);
     await waitFor(() => expect(fetchDatasets).toHaveBeenCalledTimes(1));
     vi.advanceTimersByTime(15000);
     await waitFor(() => expect(fetchDatasets).toHaveBeenCalledTimes(2));
     expect(await screen.findByText("run-fresh")).toBeTruthy();
     resolveStale(
-      datasetsPayload(
-        [
-          {
-            run_id: "run-stale",
-            current: true,
-            promoted: false,
-            size_bytes: 1,
-            validated: false,
-            canary_passed: false,
-            dataset_promoted: false,
-            trained: false,
-            final_eval_passed: false,
-          },
-        ],
-        "run-stale",
-      ),
+      datasetsPayload([datasetRow("run-stale", { current: true, size_bytes: 1, validated: false })], "run-stale"),
     );
     await waitFor(() => {
       expect(screen.getByText("run-fresh")).toBeTruthy();

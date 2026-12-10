@@ -3,236 +3,166 @@ import { render, fireEvent, screen } from "@testing-library/react";
 import ResultPanel from "./ResultPanel";
 import { CONFIRM_TIMEOUT_MS, DROP_UNDO_MS } from "@/shared/lib/polling";
 
+const CONFIRM_MSG = "Confirm Drop for web/x?";
+const UNDO_MSG = "Dropping web/x…";
+
 describe("ResultPanel", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  it("renders the message and output", () => {
-    render(
+  it("renders content, error chrome, and live-region roles", () => {
+    const { rerender } = render(
       <ResultPanel message="Review completed" output="logs here" isError={false} />,
     );
     expect(screen.getByText("Review completed")).toBeInTheDocument();
     expect(screen.getByText("logs here").textContent).toContain("logs here");
-  });
-
-  it("applies the error styling for failures", () => {
-    render(<ResultPanel message="Action failed" isError={true} />);
+    rerender(<ResultPanel message="Action failed" isError={true} />);
     expect(screen.getByRole("alert").classList.contains("is-error")).toBe(true);
-  });
-
-  it("calls onDismiss when dismissed", async () => {
-    const onDismiss = vi.fn();
-    render(
-      <ResultPanel message="Done" isError={false} onDismiss={onDismiss} />,
-    );
-    fireEvent.click(screen.getByText("Dismiss"));
-    expect(onDismiss).toHaveBeenCalledOnce();
-  });
-
-  it("auto-dismisses success toasts after 4s", () => {
-    const onDismiss = vi.fn();
-    render(<ResultPanel message="Done" isError={false} onDismiss={onDismiss} />);
-    expect(onDismiss).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(4000);
-    expect(onDismiss).toHaveBeenCalledOnce();
-  });
-
-  it("keeps error toasts up longer than success toasts", () => {
-    const onDismiss = vi.fn();
-    render(<ResultPanel message="Boom" isError={true} onDismiss={onDismiss} />);
-    vi.advanceTimersByTime(4000);
-    expect(onDismiss).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(8000);
-    expect(onDismiss).toHaveBeenCalledOnce();
-  });
-
-  it("announces errors assertively", () => {
-    const { rerender } = render(<ResultPanel message="x" isError={true} />);
     const panel = screen.getByRole("alert");
     expect(panel).toHaveAttribute("role", "alert");
     expect(panel).toHaveAttribute("aria-live", "assertive");
-
     rerender(<ResultPanel message="ok" isError={false} />);
     expect(panel).toHaveAttribute("role", "status");
     expect(panel).toHaveAttribute("aria-live", "polite");
   });
 
-  it("shows an Undo button when onUndo is set and calls it on click", async () => {
+  it("routes Dismiss to commit handlers or onDismiss only", () => {
+    const onCommit = vi.fn();
     const onUndo = vi.fn();
     const onDismiss = vi.fn();
-    render(
-      <ResultPanel message="Dropping web/x…" onUndo={onUndo} onDismiss={onDismiss} />,
+    const view = render(
+      <ResultPanel message={UNDO_MSG} onCommit={onCommit} onUndo={onUndo} onDismiss={onDismiss} />,
     );
+    fireEvent.click(screen.getByText("Dismiss"));
+    expect(onCommit).toHaveBeenCalledOnce();
+    expect(onUndo).not.toHaveBeenCalled();
+    expect(onDismiss).toHaveBeenCalledOnce();
+    view.unmount();
+
+    const idleCommit = vi.fn();
+    const idleUndo = vi.fn();
+    const idleDismiss = vi.fn();
+    render(<ResultPanel message="Done" isError={false} onDismiss={idleDismiss} />);
+    fireEvent.click(screen.getByText("Dismiss"));
+    expect(idleDismiss).toHaveBeenCalledOnce();
+    expect(idleCommit).not.toHaveBeenCalled();
+    expect(idleUndo).not.toHaveBeenCalled();
+  });
+
+  it("auto-dismisses success and error toasts on schedule", () => {
+    const successDismiss = vi.fn();
+    render(<ResultPanel message="Done" isError={false} onDismiss={successDismiss} />);
+    expect(successDismiss).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(4000);
+    expect(successDismiss).toHaveBeenCalledOnce();
+
+    const errorDismiss = vi.fn();
+    render(<ResultPanel message="Boom" isError={true} onDismiss={errorDismiss} />);
+    vi.advanceTimersByTime(4000);
+    expect(errorDismiss).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(8000);
+    expect(errorDismiss).toHaveBeenCalledOnce();
+  });
+
+  it("Undo click, undo timer survival, and undo window commit", () => {
+    const onUndo = vi.fn();
+    const onDismiss = vi.fn();
+    const view = render(<ResultPanel message={UNDO_MSG} onUndo={onUndo} onDismiss={onDismiss} />);
     expect(screen.getByText("Undo")).toBeInTheDocument();
     fireEvent.click(screen.getByText("Undo"));
     expect(onUndo).toHaveBeenCalledOnce();
     expect(onDismiss).toHaveBeenCalledOnce();
-  });
+    view.unmount();
 
-  it("calls onCommit and onDismiss when Dismiss is clicked while undo is armed", () => {
-    const onCommit = vi.fn();
-    const onUndo = vi.fn();
-    const onDismiss = vi.fn();
-    render(
-      <ResultPanel
-        message="Dropping web/x…"
-        onCommit={onCommit}
-        onUndo={onUndo}
-        onDismiss={onDismiss}
-      />,
-    );
-    fireEvent.click(screen.getByText("Dismiss"));
-    expect(onCommit).toHaveBeenCalledOnce();
-    expect(onUndo).not.toHaveBeenCalled();
-    expect(onDismiss).toHaveBeenCalledOnce();
-  });
-
-  it("calls only onDismiss when Dismiss is clicked without undo armed", () => {
-    const onCommit = vi.fn();
-    const onUndo = vi.fn();
-    const onDismiss = vi.fn();
-    render(
-      <ResultPanel message="Done" isError={false} onDismiss={onDismiss} />,
-    );
-    fireEvent.click(screen.getByText("Dismiss"));
-    expect(onDismiss).toHaveBeenCalledOnce();
-    expect(onCommit).not.toHaveBeenCalled();
-    expect(onUndo).not.toHaveBeenCalled();
-  });
-
-  it("keeps the undo commit timer across callback identity changes", () => {
-    const onDismiss = vi.fn();
     const commitSpy = vi.fn();
-    const { rerender } = render(
-      <ResultPanel
-        message="Dropping web/x…"
-        onCommit={() => commitSpy()}
-        onDismiss={onDismiss}
-      />,
+    const { rerender, unmount } = render(
+      <ResultPanel message={UNDO_MSG} onCommit={() => commitSpy()} onDismiss={vi.fn()} />,
     );
     vi.advanceTimersByTime(DROP_UNDO_MS / 2);
     rerender(
-      <ResultPanel
-        message="Dropping web/x…"
-        onCommit={() => commitSpy()}
-        onDismiss={onDismiss}
-      />,
+      <ResultPanel message={UNDO_MSG} onCommit={() => commitSpy()} onDismiss={vi.fn()} />,
     );
     vi.advanceTimersByTime(DROP_UNDO_MS / 2);
     expect(commitSpy).toHaveBeenCalledOnce();
-  });
+    unmount();
 
-  it("auto-dismisses and calls onCommit after the undo window when armed", () => {
     const onCommit = vi.fn();
-    const onDismiss = vi.fn();
-    render(
-      <ResultPanel message="Dropping web/x…" onCommit={onCommit} onDismiss={onDismiss} />,
-    );
+    const undoDismiss = vi.fn();
+    render(<ResultPanel message={UNDO_MSG} onCommit={onCommit} onDismiss={undoDismiss} />);
     expect(onCommit).not.toHaveBeenCalled();
     vi.advanceTimersByTime(DROP_UNDO_MS);
     expect(onCommit).toHaveBeenCalledOnce();
-    expect(onDismiss).toHaveBeenCalledOnce();
+    expect(undoDismiss).toHaveBeenCalledOnce();
   });
 
-  it("groups Confirm and Cancel in a result-actions row", () => {
-    render(
-      <ResultPanel
-        message="Confirm Drop for web/x?"
-        onConfirm={vi.fn()}
-        onDismiss={vi.fn()}
-      />,
-    );
+  it("groups confirm actions and focuses Cancel when confirm mode starts (1630)", () => {
+    render(<ResultPanel message={CONFIRM_MSG} onConfirm={vi.fn()} onDismiss={vi.fn()} />);
     const actions = screen.getByTestId("result-actions");
     expect(actions).toContainElement(screen.getByRole("button", { name: "Confirm" }));
     expect(actions).toContainElement(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
   });
 
-  it("calls onConfirm when Confirm is clicked in confirm mode", () => {
-    const onConfirm = vi.fn();
-    const onDismiss = vi.fn();
+  it.each([
+    ["Confirm", "onConfirm", "onDismiss"],
+    ["Cancel", "onCancelConfirm", "onDismiss"],
+  ] as const)("%s click in confirm mode", (button, handler, alsoHandler) => {
+    const spies = {
+      onConfirm: vi.fn(),
+      onCancelConfirm: vi.fn(),
+      onDismiss: vi.fn(),
+    };
     render(
       <ResultPanel
-        message="Confirm Drop for web/x?"
-        onConfirm={onConfirm}
-        onDismiss={onDismiss}
+        message={CONFIRM_MSG}
+        onConfirm={spies.onConfirm}
+        onCancelConfirm={spies.onCancelConfirm}
+        onDismiss={spies.onDismiss}
       />,
     );
-    fireEvent.click(screen.getByText("Confirm"));
-    expect(onConfirm).toHaveBeenCalledOnce();
-    expect(onDismiss).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByText(button));
+    expect(spies[handler]).toHaveBeenCalledOnce();
+    expect(spies[alsoHandler]).toHaveBeenCalledOnce();
   });
 
-  it("fires onConfirm only once under same-turn double click", () => {
+  it("confirm mode Escape, double-click, and timeout (1630)", () => {
     const onConfirm = vi.fn();
-    render(
+    const onCancelConfirm = vi.fn();
+    const view = render(
       <ResultPanel
-        message="Confirm Drop for web/x?"
+        message={CONFIRM_MSG}
         onConfirm={onConfirm}
+        onCancelConfirm={onCancelConfirm}
         onDismiss={vi.fn()}
       />,
     );
+    fireEvent.keyDown(screen.getByText(CONFIRM_MSG), { key: "Escape" });
+    expect(onCancelConfirm).toHaveBeenCalledOnce();
+    expect(onConfirm).not.toHaveBeenCalled();
+    view.unmount();
+
+    const doubleConfirm = vi.fn();
+    render(<ResultPanel message={CONFIRM_MSG} onConfirm={doubleConfirm} onDismiss={vi.fn()} />);
     const confirm = screen.getByText("Confirm");
     confirm.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     confirm.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(onConfirm).toHaveBeenCalledOnce();
-  });
-
-  it("calls onCancelConfirm when Cancel is clicked in confirm mode", () => {
-    const onCancelConfirm = vi.fn();
-    const onDismiss = vi.fn();
+    expect(doubleConfirm).toHaveBeenCalledOnce();
     render(
-      <ResultPanel
-        message="Confirm Drop for web/x?"
-        onConfirm={vi.fn()}
-        onCancelConfirm={onCancelConfirm}
-        onDismiss={onDismiss}
-      />,
-    );
-    fireEvent.click(screen.getByText("Cancel"));
-    expect(onCancelConfirm).toHaveBeenCalledOnce();
-    expect(onDismiss).toHaveBeenCalledOnce();
-  });
+      <ResultPanel message={CONFIRM_MSG} onConfirm={doubleConfirm} onDismiss={vi.fn()} />,
+    ).unmount();
 
-  it("expires shell confirm after CONFIRM_TIMEOUT_MS", () => {
     const onConfirmTimeout = vi.fn();
-    const onDismiss = vi.fn();
+    const timeoutDismiss = vi.fn();
     render(
       <ResultPanel
-        message="Confirm Drop for web/x?"
+        message={CONFIRM_MSG}
         onConfirm={vi.fn()}
         onConfirmTimeout={onConfirmTimeout}
-        onDismiss={onDismiss}
+        onDismiss={timeoutDismiss}
       />,
     );
     vi.advanceTimersByTime(CONFIRM_TIMEOUT_MS);
     expect(onConfirmTimeout).toHaveBeenCalledOnce();
-    expect(onDismiss).toHaveBeenCalledOnce();
-  });
-
-  it("moves focus to Cancel when confirm mode starts (1630)", () => {
-    render(
-      <ResultPanel
-        message="Confirm Drop for web/x?"
-        onConfirm={vi.fn()}
-        onDismiss={vi.fn()}
-      />,
-    );
-    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
-  });
-
-  it("calls onCancelConfirm and never onConfirm on Escape in confirm mode (1630)", () => {
-    const onConfirm = vi.fn();
-    const onCancelConfirm = vi.fn();
-    render(
-      <ResultPanel
-        message="Confirm Drop for web/x?"
-        onConfirm={onConfirm}
-        onCancelConfirm={onCancelConfirm}
-        onDismiss={vi.fn()}
-      />,
-    );
-    fireEvent.keyDown(screen.getByText("Confirm Drop for web/x?"), { key: "Escape" });
-    expect(onCancelConfirm).toHaveBeenCalledOnce();
-    expect(onConfirm).not.toHaveBeenCalled();
+    expect(timeoutDismiss).toHaveBeenCalledOnce();
   });
 });

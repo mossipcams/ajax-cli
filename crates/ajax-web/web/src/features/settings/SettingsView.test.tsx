@@ -21,6 +21,18 @@ function diagnosticsReport(
   };
 }
 
+function stubVersion(version = "1.0.0") {
+  vi.spyOn(api, "fetchVersion").mockResolvedValue({ version });
+}
+
+function withAppMeta(content: string) {
+  const meta = document.createElement("meta");
+  meta.name = "ajax-app-version";
+  meta.content = content;
+  document.head.appendChild(meta);
+  return () => meta.remove();
+}
+
 function healthStage(
   name: api.HealthStage["name"],
   overrides: Partial<api.HealthStage> = {},
@@ -62,55 +74,33 @@ afterEach(() => {
 });
 
 describe("SettingsView", () => {
-  it("copies diagnostics only once under same-turn double click", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-    });
+  it("copies diagnostics once and renders summary plus collapsed report", async () => {
+    stubVersion();
     let release!: () => void;
     const pending = new Promise((resolve) => {
-      release = () => resolve(diagnosticsReport());
+      release = () =>
+        resolve(
+          diagnosticsReport({
+            health: { ok: true, status: 200, error: null, body: null },
+            version: { ok: true, status: 200, error: null, body: null },
+            cockpit: { ok: false, status: 503, error: null, body: null },
+            task: { ok: false, status: null, error: "Failed to fetch", body: null },
+          }),
+        );
     });
     const spy = vi.spyOn(diagnostics, "buildDiagnosticsReport").mockReturnValue(pending as never);
-    vi.spyOn(clipboard, "copyText").mockResolvedValue(true);
-    render(<SettingsView />);
+    vi.spyOn(clipboard, "copyText").mockResolvedValue(false);
+    const onResult = vi.fn();
+    render(<SettingsView onResult={onResult} />);
     const button = screen.getByRole("button", { name: "Copy diagnostics report" });
+    expect(screen.queryByTestId("diagnostics-checks")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("diagnostics-report")).not.toBeInTheDocument();
     button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     expect(spy).toHaveBeenCalledOnce();
     release();
-    await vi.waitFor(() => expect(screen.getByTestId("diagnostics-checks")).toBeInTheDocument());
-  });
-
-  it("copies diagnostics with a clipboard fallback message", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-    });
-    vi.spyOn(diagnostics, "buildDiagnosticsReport").mockResolvedValue(diagnosticsReport());
-    vi.spyOn(clipboard, "copyText").mockResolvedValue(false);
-    const onResult = vi.fn();
-    render(<SettingsView onResult={onResult} />);
-    fireEvent.click(screen.getByRole("button", { name: "Copy diagnostics report" }));
-    await vi.waitFor(() =>
-      expect(onResult).toHaveBeenCalledWith("Diagnostics ready to copy", null, false),
-    );
-  });
-
-  it("renders a per-check summary with ok and failure rows after copying", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-    });
-    vi.spyOn(diagnostics, "buildDiagnosticsReport").mockResolvedValue(
-      diagnosticsReport({
-        health: { ok: true, status: 200, error: null, body: null },
-        version: { ok: true, status: 200, error: null, body: null },
-        cockpit: { ok: false, status: 503, error: null, body: null },
-        task: { ok: false, status: null, error: "Failed to fetch", body: null },
-      }),
-    );
-    vi.spyOn(clipboard, "copyText").mockResolvedValue(true);
-    render(<SettingsView />);
-    expect(screen.queryByTestId("diagnostics-checks")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Copy diagnostics report" }));
+    expect(screen.getByTestId("dev-settings")).toBeInTheDocument();
+    expect(screen.getByText("Diagnostics")).toBeInTheDocument();
     const summary = await vi.waitFor(() => screen.getByTestId("diagnostics-checks"));
     expect(within(summary).getAllByText("ok")).toHaveLength(2);
     expect(within(summary).getByText("cockpit")).toBeInTheDocument();
@@ -118,37 +108,18 @@ describe("SettingsView", () => {
     expect(within(summary).getByText("task")).toBeInTheDocument();
     expect(within(summary).getByText("Failed to fetch")).toBeInTheDocument();
     expect(summary).not.toHaveTextContent("browser_mode");
-  });
-
-  it("keeps the full report JSON in a collapsed details element after copying", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-    });
-    vi.spyOn(diagnostics, "buildDiagnosticsReport").mockResolvedValue(diagnosticsReport());
-    vi.spyOn(clipboard, "copyText").mockResolvedValue(false);
-    render(<SettingsView />);
-    expect(screen.queryByTestId("diagnostics-report")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Copy diagnostics report" }));
     const details = await vi.waitFor(() => screen.getByTestId("diagnostics-report"));
     expect(details.tagName).toBe("DETAILS");
     expect(details).not.toHaveAttribute("open");
     expect(within(details).getByText("Show report")).toBeInTheDocument();
     expect(details).toHaveTextContent('"checks"');
+    await vi.waitFor(() =>
+      expect(onResult).toHaveBeenCalledWith("Diagnostics ready to copy", null, false),
+    );
   });
 
-  it("renders Diagnostics debug info", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-    });
-    render(<SettingsView />);
-    expect(screen.getByTestId("dev-settings")).toBeInTheDocument();
-    expect(screen.getByText("Diagnostics")).toBeInTheDocument();
-  });
-
-  it("toggles orchestration chat preference", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-    });
+  it("toggles orchestration chat preference", () => {
+    stubVersion();
     render(<SettingsView />);
     expect(
       screen.getByText(
@@ -165,27 +136,20 @@ describe("SettingsView", () => {
     expect(localStorage.getItem("ajax.web.session.orchestrationChat")).toBe("true");
   });
 
-  it("shows the app version once in the Diagnostics section", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-    });
-    const meta = document.createElement("meta");
-    meta.name = "ajax-app-version";
-    meta.content = "0.42.0-test";
-    document.head.appendChild(meta);
+  it("shows the app version once in the Diagnostics section", () => {
+    stubVersion();
+    const removeMeta = withAppMeta("0.42.0-test");
 
     render(<SettingsView />);
     const diagnosticsSection = screen.getByTestId("dev-settings");
     expect(within(diagnosticsSection).getByText("App version 0.42.0-test")).toBeInTheDocument();
     expect(screen.getAllByText(/App version/)).toHaveLength(1);
 
-    meta.remove();
+    removeMeta();
   });
 
   it("runs the declarative push test flow from the Actions button", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-    });
+    stubVersion();
     const runSpy = vi.spyOn(pushTest, "runPushNotificationTest").mockImplementation(
       async (onStatus) => {
         onStatus("Scheduled — close or background the app now");
@@ -202,16 +166,13 @@ describe("SettingsView", () => {
   });
 
   it("enables and disables push from Settings", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-    });
+    stubVersion();
     vi.spyOn(pushTest, "enablePushNotifications").mockResolvedValue({ ok: true });
     vi.spyOn(pushTest, "disablePushNotifications").mockResolvedValue({ ok: true });
     vi.spyOn(pushTest, "getPushSubscriptionStatus")
       .mockResolvedValueOnce("disabled")
       .mockResolvedValueOnce("enabled")
       .mockResolvedValueOnce("disabled");
-
     render(<SettingsView />);
     const toggle = screen.getByRole("checkbox", { name: "Push notifications" });
     await vi.waitFor(() => expect(toggle).not.toBeChecked());
@@ -228,11 +189,8 @@ describe("SettingsView", () => {
   });
 
   it("shows unavailable push status when pushManager is missing", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-    });
+    stubVersion();
     vi.spyOn(pushTest, "getPushSubscriptionStatus").mockResolvedValue("unavailable");
-
     render(<SettingsView />);
     await vi.waitFor(() =>
       expect(screen.getByTestId("push-subscription-status")).toHaveTextContent(/unavailable/i),
@@ -241,9 +199,7 @@ describe("SettingsView", () => {
   });
 
   it("shows server version from the version query", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "2.5.0",
-    });
+    stubVersion("2.5.0");
 
     render(<SettingsView />);
     await vi.waitFor(() =>
@@ -252,31 +208,21 @@ describe("SettingsView", () => {
   });
 
   it("shows a stale warning when app and server versions differ", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "2.5.0",
-    });
-    const meta = document.createElement("meta");
-    meta.name = "ajax-app-version";
-    meta.content = "2.4.0";
-    document.head.appendChild(meta);
-
+    stubVersion("2.5.0");
+    const removeMeta = withAppMeta("2.4.0");
     render(<SettingsView />);
     await vi.waitFor(() =>
-      expect(screen.getByTestId("app-version-stale-warning")).toHaveTextContent(/reload/i),
+      expect(screen.getByTestId("server-version")).toHaveTextContent("Server version 2.5.0"),
     );
-
-    meta.remove();
+    const diagnosticsSection = screen.getByTestId("dev-settings");
+    expect(within(diagnosticsSection).getByText("App version 2.4.0")).toBeInTheDocument();
+    expect(screen.getByTestId("app-version-stale-warning")).toHaveTextContent(/reload/i);
+    removeMeta();
   });
 
   it("shows em dash app version and no stale warning for unreplaced version placeholder", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "2.5.0",
-    });
-    const meta = document.createElement("meta");
-    meta.name = "ajax-app-version";
-    meta.content = "__AJAX_APP_VERSION__";
-    document.head.appendChild(meta);
-
+    stubVersion("2.5.0");
+    const removeMeta = withAppMeta("__AJAX_APP_VERSION__");
     render(<SettingsView />);
     await vi.waitFor(() =>
       expect(screen.getByTestId("server-version")).toHaveTextContent("Server version 2.5.0"),
@@ -284,42 +230,30 @@ describe("SettingsView", () => {
     const diagnosticsSection = screen.getByTestId("dev-settings");
     expect(within(diagnosticsSection).getByText("App version —")).toBeInTheDocument();
     expect(screen.queryByTestId("app-version-stale-warning")).not.toBeInTheDocument();
-
-    meta.remove();
+    removeMeta();
   });
 
   it("does not show a stale warning when app and server versions match", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "2.5.0",
-    });
-    const meta = document.createElement("meta");
-    meta.name = "ajax-app-version";
-    meta.content = "2.5.0";
-    document.head.appendChild(meta);
-
+    stubVersion("2.5.0");
+    const removeMeta = withAppMeta("2.5.0");
     render(<SettingsView />);
     await vi.waitFor(() =>
       expect(screen.getByTestId("server-version")).toHaveTextContent("Server version 2.5.0"),
     );
     expect(screen.queryByTestId("app-version-stale-warning")).not.toBeInTheDocument();
-
-    meta.remove();
+    removeMeta();
   });
 
   it("restarts Ajax web after two taps and reports success via onRestarted", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-    });
+    stubVersion();
     const restartSpy = vi.spyOn(api, "restartServer").mockResolvedValue({ ok: true });
     const waitSpy = vi.spyOn(api, "waitForServerRestart").mockResolvedValue(true);
     const onRestarted = vi.fn();
-
     render(<SettingsView onRestarted={onRestarted} />);
     await vi.waitFor(() =>
       expect(screen.getByTestId("server-version")).toHaveTextContent("Server version 1.0.0"),
     );
-    const button = screen.getByRole("button", { name: "Restart Ajax web" });
-    fireEvent.click(button);
+    fireEvent.click(screen.getByRole("button", { name: "Restart Ajax web" }));
     expect(screen.getByRole("button", { name: "Tap again to restart" })).toBeInTheDocument();
     expect(restartSpy).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Tap again to restart" }));
@@ -329,13 +263,10 @@ describe("SettingsView", () => {
   });
 
   it("reports restartServer failures via onResult", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-    });
+    stubVersion();
     vi.spyOn(api, "restartServer").mockRejectedValue(new Error("restart denied"));
     const waitSpy = vi.spyOn(api, "waitForServerRestart");
     const onResult = vi.fn();
-
     render(<SettingsView onResult={onResult} />);
     fireEvent.click(screen.getByRole("button", { name: "Restart Ajax web" }));
     fireEvent.click(screen.getByRole("button", { name: "Tap again to restart" }));
@@ -346,9 +277,7 @@ describe("SettingsView", () => {
   });
 
   it("shows push test errors from the helper", async () => {
-    vi.spyOn(api, "fetchVersion").mockResolvedValue({
-      version: "1.0.0",
-    });
+    stubVersion();
     vi.spyOn(pushTest, "runPushNotificationTest").mockResolvedValue({
       ok: false,
       error: "Declarative push is not supported in this browser.",

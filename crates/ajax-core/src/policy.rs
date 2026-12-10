@@ -1,4 +1,6 @@
-use crate::models::{LifecycleStatus, SafetyClassification, SafetyReport, SideFlag, Task};
+use crate::models::{
+    GitStatus, LifecycleStatus, SafetyClassification, SafetyReport, SideFlag, Task,
+};
 
 pub fn merge_safety(task: &Task) -> SafetyReport {
     let mut classification = SafetyClassification::Safe;
@@ -21,52 +23,7 @@ pub fn merge_safety(task: &Task) -> SafetyReport {
         };
     };
 
-    if task.has_missing_worktree() {
-        mark(
-            &mut classification,
-            SafetyClassification::Blocked,
-            &mut reasons,
-            "worktree is missing",
-        );
-    }
-
-    if task.has_missing_branch() {
-        mark(
-            &mut classification,
-            SafetyClassification::Blocked,
-            &mut reasons,
-            "branch is missing",
-        );
-    }
-
-    if task.has_checkout_mismatch() {
-        if let Some(explanation) = task.checkout_mismatch_explanation() {
-            mark(
-                &mut classification,
-                SafetyClassification::Blocked,
-                &mut reasons,
-                &explanation,
-            );
-        }
-    }
-
-    if git_status.conflicted || task.has_side_flag(SideFlag::Conflicted) {
-        mark(
-            &mut classification,
-            SafetyClassification::Dangerous,
-            &mut reasons,
-            "working tree has conflicts",
-        );
-    }
-
-    if git_status.dirty || git_status.untracked_files > 0 || task.has_side_flag(SideFlag::Dirty) {
-        mark(
-            &mut classification,
-            SafetyClassification::NeedsConfirmation,
-            &mut reasons,
-            "working tree has local changes",
-        );
-    }
+    apply_worktree_git_safety_checks(task, git_status, &mut classification, &mut reasons);
 
     if git_status.has_unpushed_work() || task.has_side_flag(SideFlag::Unpushed) {
         mark(
@@ -94,52 +51,7 @@ pub fn cleanup_safety(task: &Task) -> SafetyReport {
         };
     };
 
-    if task.has_missing_worktree() {
-        mark(
-            &mut classification,
-            SafetyClassification::Blocked,
-            &mut reasons,
-            "worktree is missing",
-        );
-    }
-
-    if task.has_missing_branch() {
-        mark(
-            &mut classification,
-            SafetyClassification::Blocked,
-            &mut reasons,
-            "branch is missing",
-        );
-    }
-
-    if task.has_checkout_mismatch() {
-        if let Some(explanation) = task.checkout_mismatch_explanation() {
-            mark(
-                &mut classification,
-                SafetyClassification::Blocked,
-                &mut reasons,
-                &explanation,
-            );
-        }
-    }
-
-    if git_status.conflicted || task.has_side_flag(SideFlag::Conflicted) {
-        mark(
-            &mut classification,
-            SafetyClassification::Dangerous,
-            &mut reasons,
-            "working tree has conflicts",
-        );
-    }
-
-    if git_status.dirty || git_status.untracked_files > 0 || task.has_side_flag(SideFlag::Dirty) {
-        mark(
-            &mut classification,
-            SafetyClassification::NeedsConfirmation,
-            &mut reasons,
-            "working tree has local changes",
-        );
-    }
+    apply_worktree_git_safety_checks(task, git_status, &mut classification, &mut reasons);
 
     if !git_status.merged {
         mark(
@@ -164,6 +76,60 @@ pub fn cleanup_safety(task: &Task) -> SafetyReport {
     SafetyReport {
         classification,
         reasons,
+    }
+}
+
+fn apply_worktree_git_safety_checks(
+    task: &Task,
+    git_status: &GitStatus,
+    classification: &mut SafetyClassification,
+    reasons: &mut Vec<String>,
+) {
+    if task.has_missing_worktree() {
+        mark(
+            classification,
+            SafetyClassification::Blocked,
+            reasons,
+            "worktree is missing",
+        );
+    }
+
+    if task.has_missing_branch() {
+        mark(
+            classification,
+            SafetyClassification::Blocked,
+            reasons,
+            "branch is missing",
+        );
+    }
+
+    if task.has_checkout_mismatch() {
+        if let Some(explanation) = task.checkout_mismatch_explanation() {
+            mark(
+                classification,
+                SafetyClassification::Blocked,
+                reasons,
+                &explanation,
+            );
+        }
+    }
+
+    if git_status.conflicted || task.has_side_flag(SideFlag::Conflicted) {
+        mark(
+            classification,
+            SafetyClassification::Dangerous,
+            reasons,
+            "working tree has conflicts",
+        );
+    }
+
+    if git_status.dirty || git_status.untracked_files > 0 || task.has_side_flag(SideFlag::Dirty) {
+        mark(
+            classification,
+            SafetyClassification::NeedsConfirmation,
+            reasons,
+            "working tree has local changes",
+        );
     }
 }
 

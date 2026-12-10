@@ -60,6 +60,52 @@ const validDetail = {
   agent_attempts: [],
 };
 
+const operationRequest = {
+  task_handle: "web/x",
+  action: "review",
+  request_id: "operate-request",
+};
+
+const ajaxHeaders = { "X-Requested-With": "XMLHttpRequest" };
+
+const getInit = {
+  cache: "no-store",
+  credentials: "same-origin",
+  headers: ajaxHeaders,
+  signal: expect.any(AbortSignal),
+};
+
+const cockpitGetInit = {
+  ...getInit,
+  redirect: "manual",
+  headers: { ...ajaxHeaders, "X-Ajax-Foreground": "1" },
+};
+
+const sessionPostInit = {
+  method: "POST",
+  cache: "no-store",
+  credentials: "same-origin",
+  headers: ajaxHeaders,
+  signal: expect.any(AbortSignal),
+};
+
+const postJsonInit = {
+  method: "POST",
+  headers: { ...ajaxHeaders, "content-type": "application/json" },
+  cache: "no-store",
+  credentials: "same-origin",
+  redirect: "manual",
+};
+
+async function withFakeTimers(run: () => Promise<void>) {
+  vi.useFakeTimers();
+  try {
+    await run();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 describe("fetchCockpit", () => {
   it("returns a validated cockpit on success", async () => {
     mockFetch(() => json(validCockpit));
@@ -67,32 +113,31 @@ describe("fetchCockpit", () => {
     expect(cockpit.cards).toEqual([]);
   });
 
-  it("raises an incompatible-response error on malformed JSON shape", async () => {
-    mockFetch(() => json({ nope: true }));
-    await expect(fetchCockpit()).rejects.toMatchObject({ kind: "incompatible" });
-  });
-
-  it("raises a network error when fetch rejects", async () => {
-    mockFetch(() => Promise.reject(new Error("offline")));
-    await expect(fetchCockpit()).rejects.toMatchObject({ kind: "network" });
+  it.each([
+    ["malformed shape", () => json({ nope: true }), "incompatible"],
+    ["fetch rejects", () => Promise.reject(new Error("offline")), "network"],
+  ] as const)("%s", async (_label, response, kind) => {
+    mockFetch(() => response());
+    await expect(fetchCockpit()).rejects.toMatchObject({ kind });
   });
 });
 
 describe("fetchDetail #1627", () => {
-  it("surfaces the server error message from a non-ok JSON body", async () => {
-    mockFetch(() => json({ ok: false, error: "task not found: web/fix-login" }, 404));
-    await expect(fetchDetail("web/fix-login")).rejects.toMatchObject({
-      message: "task not found: web/fix-login",
-      status: 404,
-    });
-  });
-
-  it("falls back to HTTP status when the error body is empty", async () => {
-    mockFetch(() => new Response("", { status: 500 }));
-    await expect(fetchDetail("web/x")).rejects.toMatchObject({
-      message: "HTTP 500",
-      status: 500,
-    });
+  it.each([
+    [
+      "server error message",
+      () => json({ ok: false, error: "task not found: web/fix-login" }, 404),
+      { message: "task not found: web/fix-login", status: 404 },
+    ],
+    [
+      "empty error body",
+      () => new Response("", { status: 500 }),
+      { message: "HTTP 500", status: 500 },
+    ],
+  ] as const)("%s", async (_label, response, expected) => {
+    mockFetch(() => response());
+    const handle = expected.status === 500 ? "web/x" : "web/fix-login";
+    await expect(fetchDetail(handle)).rejects.toMatchObject(expected);
   });
 });
 
@@ -112,17 +157,7 @@ describe("GET transport options", () => {
     await checkHealth();
     await fetchDetail("web/x");
 
-    const getInit = {
-      cache: "no-store",
-      credentials: "same-origin",
-      headers: { "X-Requested-With": "XMLHttpRequest" },
-      signal: expect.any(AbortSignal),
-    };
-    expect(fetch).toHaveBeenCalledWith("/api/cockpit", {
-      ...getInit,
-      redirect: "manual",
-      headers: { "X-Requested-With": "XMLHttpRequest", "X-Ajax-Foreground": "1" },
-    });
+    expect(fetch).toHaveBeenCalledWith("/api/cockpit", cockpitGetInit);
     expect(fetch).toHaveBeenCalledWith("/api/version", { ...getInit, redirect: "manual" });
     expect(fetch).toHaveBeenCalledWith("/api/health", getInit);
     expect(fetch).toHaveBeenCalledWith("/api/tasks/web%2Fx", { ...getInit, redirect: "manual" });
@@ -159,17 +194,12 @@ describe("GET request timeouts", () => {
     const sessionCall = vi
       .mocked(fetch)
       .mock.calls.find(([path]) => String(path) === "/api/session");
-    const sessionInit = sessionCall?.[1];
-    expect(sessionInit?.signal).toBeInstanceOf(AbortSignal);
+    expect(sessionCall?.[1]?.signal).toBeInstanceOf(AbortSignal);
   });
 
   it("mutation POSTs stay unbounded", async () => {
     mockFetch(() => json({ ok: true, state_changed: false }));
-    await postOperation({
-      task_handle: "web/x",
-      action: "review",
-      request_id: "r",
-    });
+    await postOperation({ task_handle: "web/x", action: "review", request_id: "r" });
     const [, init] = vi.mocked(fetch).mock.calls[0];
     expect(init?.signal).toBeUndefined();
   });
@@ -178,10 +208,8 @@ describe("GET request timeouts", () => {
     mockFetch(() => json(validCockpit));
     await fetchCockpit();
     await fetchCockpit();
-    const initA = vi.mocked(fetch).mock.calls[0][1];
-    const initB = vi.mocked(fetch).mock.calls[1][1];
-    const signalA = initA?.signal as AbortSignal;
-    const signalB = initB?.signal as AbortSignal;
+    const signalA = vi.mocked(fetch).mock.calls[0][1]?.signal as AbortSignal;
+    const signalB = vi.mocked(fetch).mock.calls[1][1]?.signal as AbortSignal;
     expect(signalA).toBeInstanceOf(AbortSignal);
     expect(signalB).toBeInstanceOf(AbortSignal);
     expect(signalA).not.toBe(signalB);
@@ -210,27 +238,9 @@ describe("browser session renewal", () => {
     const cockpit = await fetchCockpit();
 
     expect(cockpit.cards).toEqual([]);
-    expect(fetch).toHaveBeenNthCalledWith(1, "/api/cockpit", {
-      cache: "no-store",
-      credentials: "same-origin",
-      redirect: "manual",
-      headers: { "X-Requested-With": "XMLHttpRequest", "X-Ajax-Foreground": "1" },
-      signal: expect.any(AbortSignal),
-    });
-    expect(fetch).toHaveBeenNthCalledWith(2, "/api/session", {
-      method: "POST",
-      cache: "no-store",
-      credentials: "same-origin",
-      headers: { "X-Requested-With": "XMLHttpRequest" },
-      signal: expect.any(AbortSignal),
-    });
-    expect(fetch).toHaveBeenNthCalledWith(3, "/api/cockpit", {
-      cache: "no-store",
-      credentials: "same-origin",
-      redirect: "manual",
-      headers: { "X-Requested-With": "XMLHttpRequest", "X-Ajax-Foreground": "1" },
-      signal: expect.any(AbortSignal),
-    });
+    expect(fetch).toHaveBeenNthCalledWith(1, "/api/cockpit", cockpitGetInit);
+    expect(fetch).toHaveBeenNthCalledWith(2, "/api/session", sessionPostInit);
+    expect(fetch).toHaveBeenNthCalledWith(3, "/api/cockpit", cockpitGetInit);
   });
 
   it("omits the foreground header when the document is hidden", async () => {
@@ -243,11 +253,8 @@ describe("browser session renewal", () => {
       mockFetch(() => json(validCockpit));
       await fetchCockpit();
       expect(fetch).toHaveBeenCalledWith("/api/cockpit", {
-        cache: "no-store",
-        credentials: "same-origin",
+        ...getInit,
         redirect: "manual",
-        headers: { "X-Requested-With": "XMLHttpRequest" },
-        signal: expect.any(AbortSignal),
       });
     } finally {
       if (descriptor) {
@@ -258,11 +265,6 @@ describe("browser session renewal", () => {
   });
 
   it("renews the browser session once after a mutation 401 and retries the same POST", async () => {
-    const operationRequest = {
-      task_handle: "web/x",
-      action: "review",
-      request_id: "operate-request",
-    };
     let operationCalls = 0;
     mockFetch((input) => {
       const path = String(input);
@@ -281,37 +283,13 @@ describe("browser session renewal", () => {
     const result = await postOperation(operationRequest);
 
     expect(result.ok).toBe(true);
-    expect(fetch).toHaveBeenNthCalledWith(1, "/api/operations", {
-      method: "POST",
-      headers: { "X-Requested-With": "XMLHttpRequest", "content-type": "application/json" },
-      cache: "no-store",
-      credentials: "same-origin",
-      redirect: "manual",
-      body: JSON.stringify(operationRequest),
-    });
-    expect(fetch).toHaveBeenNthCalledWith(2, "/api/session", {
-      method: "POST",
-      cache: "no-store",
-      credentials: "same-origin",
-      headers: { "X-Requested-With": "XMLHttpRequest" },
-      signal: expect.any(AbortSignal),
-    });
-    expect(fetch).toHaveBeenNthCalledWith(3, "/api/operations", {
-      method: "POST",
-      headers: { "X-Requested-With": "XMLHttpRequest", "content-type": "application/json" },
-      cache: "no-store",
-      credentials: "same-origin",
-      redirect: "manual",
-      body: JSON.stringify(operationRequest),
-    });
+    const operationInit = { ...postJsonInit, body: JSON.stringify(operationRequest) };
+    expect(fetch).toHaveBeenNthCalledWith(1, "/api/operations", operationInit);
+    expect(fetch).toHaveBeenNthCalledWith(2, "/api/session", sessionPostInit);
+    expect(fetch).toHaveBeenNthCalledWith(3, "/api/operations", operationInit);
   });
 
   it("surfaces stale-session when a retried mutation still returns 401", async () => {
-    const operationRequest = {
-      task_handle: "web/x",
-      action: "review",
-      request_id: "operate-request",
-    };
     let operationCalls = 0;
     mockFetch((input) => {
       const path = String(input);
@@ -408,12 +386,7 @@ describe("browser session renewal", () => {
 
     await expect(checkHealth()).resolves.toBe(false);
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(fetch).toHaveBeenCalledWith("/api/health", {
-      cache: "no-store",
-      credentials: "same-origin",
-      headers: { "X-Requested-With": "XMLHttpRequest" },
-      signal: expect.any(AbortSignal),
-    });
+    expect(fetch).toHaveBeenCalledWith("/api/health", getInit);
   });
 });
 
@@ -431,28 +404,19 @@ describe("postOperation", () => {
     expect(result.response.cockpit?.cards).toEqual([]);
   });
 
-  it("rejects a non-JSON mutation response as incompatible", async () => {
-    mockFetch(
+  it.each([
+    [
+      "non-JSON response",
       () => new Response("boom", { status: 500, headers: { "content-type": "text/plain" } }),
-    );
+    ],
+    [
+      "malformed envelope",
+      () => json({ ok: true, cockpit: { cards: "not-an-array" } }),
+    ],
+  ] as const)("rejects %s as incompatible", async (_label, response) => {
+    mockFetch(response);
     await expect(
-      postOperation({
-        task_handle: "web/x",
-        action: "review",
-        request_id: "r",
-      }),
-    ).rejects.toMatchObject({ kind: "incompatible" });
-  });
-
-  it("rejects a malformed mutation envelope as incompatible", async () => {
-    mockFetch(() => json({ ok: true, cockpit: { cards: "not-an-array" } }));
-
-    await expect(
-      postOperation({
-        task_handle: "web/x",
-        action: "review",
-        request_id: "r",
-      }),
+      postOperation({ task_handle: "web/x", action: "review", request_id: "r" }),
     ).rejects.toMatchObject({ kind: "incompatible" });
   });
 
@@ -531,11 +495,6 @@ describe("postOperation", () => {
 
 describe("POST transport options", () => {
   it("sends same-origin credentials for protected Access mutations", async () => {
-    const operationRequest = {
-      task_handle: "web/x",
-      action: "review",
-      request_id: "operate-request",
-    };
     const startRequest = {
       repo: "web",
       title: "Fix x",
@@ -565,35 +524,19 @@ describe("POST transport options", () => {
     await startUpdate("dev");
 
     expect(fetch).toHaveBeenCalledWith("/api/operations", {
-      method: "POST",
-      headers: { "X-Requested-With": "XMLHttpRequest", "content-type": "application/json" },
-      cache: "no-store",
-      credentials: "same-origin",
-      redirect: "manual",
+      ...postJsonInit,
       body: JSON.stringify(operationRequest),
     });
     expect(fetch).toHaveBeenCalledWith("/api/tasks", {
-      method: "POST",
-      headers: { "X-Requested-With": "XMLHttpRequest", "content-type": "application/json" },
-      cache: "no-store",
-      credentials: "same-origin",
-      redirect: "manual",
+      ...postJsonInit,
       body: JSON.stringify(startRequest),
     });
     expect(fetch).toHaveBeenCalledWith("/api/server/restart", {
-      method: "POST",
-      headers: { "X-Requested-With": "XMLHttpRequest", "content-type": "application/json" },
-      cache: "no-store",
-      credentials: "same-origin",
-      redirect: "manual",
+      ...postJsonInit,
       body: JSON.stringify({}),
     });
     expect(fetch).toHaveBeenCalledWith("/api/update", {
-      method: "POST",
-      headers: { "X-Requested-With": "XMLHttpRequest", "content-type": "application/json" },
-      cache: "no-store",
-      credentials: "same-origin",
-      redirect: "manual",
+      ...postJsonInit,
       body: JSON.stringify({ channel: "dev" }),
     });
   });
@@ -636,27 +579,6 @@ describe("startDevDeploy", () => {
 });
 
 describe("startUpdate", () => {
-  it("posts the channel to /api/update", async () => {
-    mockFetch((input) => {
-      const path = String(input);
-      if (path === "/api/update") {
-        return Promise.resolve(json({ ok: true }));
-      }
-      return Promise.reject(new Error(`unexpected fetch: ${path}`));
-    });
-
-    await startUpdate("dev");
-
-    expect(fetch).toHaveBeenCalledWith("/api/update", {
-      method: "POST",
-      headers: { "X-Requested-With": "XMLHttpRequest", "content-type": "application/json" },
-      cache: "no-store",
-      credentials: "same-origin",
-      redirect: "manual",
-      body: JSON.stringify({ channel: "dev" }),
-    });
-  });
-
   it("surfaces the server refusal message", async () => {
     mockFetch(() =>
       Promise.resolve(json({ ok: false, error: "an update is already in progress" }, 409)),
@@ -667,156 +589,115 @@ describe("startUpdate", () => {
 });
 
 describe("waitForServerRestart #850", () => {
-  it("does not succeed on a single immediate health 200 (old process still up)", async () => {
-    vi.useFakeTimers();
-    mockFetch((input) => {
-      const path = String(input);
-      if (path === "/api/health") return Promise.resolve(json({ ok: true }));
-      if (path === "/api/version") return Promise.resolve(json({ version: "1.0.0" }));
-      return Promise.reject(new Error(`unexpected fetch: ${path}`));
+  it.each([
+    [
+      "single immediate health 200",
+      { timeoutMs: 1500, pollMs: 500, advance: 2000 },
+      false,
+      () => {
+        mockFetch((input) => {
+          const path = String(input);
+          if (path === "/api/health") return Promise.resolve(json({ ok: true }));
+          if (path === "/api/version") return Promise.resolve(json({ version: "1.0.0" }));
+          return Promise.reject(new Error(`unexpected fetch: ${path}`));
+        });
+      },
+    ],
+    [
+      "health fails then succeeds twice",
+      { timeoutMs: 5000, pollMs: 500, advance: 2500 },
+      true,
+      () => {
+        const healthSequence = [true, false, true, true];
+        mockFetch((input) => {
+          const path = String(input);
+          if (path === "/api/health") {
+            const healthy = healthSequence.shift() ?? true;
+            return Promise.resolve(json({ ok: healthy }, healthy ? 200 : 503));
+          }
+          if (path === "/api/version") return Promise.resolve(json({ version: "1.0.0" }));
+          return Promise.reject(new Error(`unexpected fetch: ${path}`));
+        });
+      },
+    ],
+    [
+      "version changes when down edge missed",
+      { timeoutMs: 5000, pollMs: 500, advance: 2500 },
+      true,
+      () => {
+        let versionCalls = 0;
+        mockFetch((input) => {
+          const path = String(input);
+          if (path === "/api/health") return Promise.resolve(json({ ok: true }));
+          if (path === "/api/version") {
+            versionCalls += 1;
+            return Promise.resolve(json({ version: versionCalls < 2 ? "1.0.0" : "2.0.0" }));
+          }
+          return Promise.reject(new Error(`unexpected fetch: ${path}`));
+        });
+      },
+    ],
+    [
+      "health never drops and version never changes",
+      { timeoutMs: 1000, pollMs: 200, advance: 1500 },
+      false,
+      () => {
+        mockFetch((input) => {
+          const path = String(input);
+          if (path === "/api/health") return Promise.resolve(json({ ok: true }));
+          if (path === "/api/version") return Promise.resolve(json({ version: "1.0.0" }));
+          return Promise.reject(new Error(`unexpected fetch: ${path}`));
+        });
+      },
+    ],
+  ] as const)("%s", async (_label, opts, expected, setup) => {
+    await withFakeTimers(async () => {
+      setup();
+      const promise = waitForServerRestart({
+        timeoutMs: opts.timeoutMs,
+        pollMs: opts.pollMs,
+        previousVersion: "1.0.0",
+      });
+      await vi.advanceTimersByTimeAsync(opts.advance);
+      await expect(promise).resolves.toBe(expected);
     });
-
-    const promise = waitForServerRestart({
-      timeoutMs: 1500,
-      pollMs: 500,
-      previousVersion: "1.0.0",
-    });
-    await vi.advanceTimersByTimeAsync(2000);
-    await expect(promise).resolves.toBe(false);
-    vi.useRealTimers();
-  });
-
-  it("succeeds after health fails then succeeds twice", async () => {
-    vi.useFakeTimers();
-    const healthSequence = [true, false, true, true];
-    mockFetch((input) => {
-      const path = String(input);
-      if (path === "/api/health") {
-        const healthy = healthSequence.shift() ?? true;
-        return Promise.resolve(json({ ok: healthy }, healthy ? 200 : 503));
-      }
-      if (path === "/api/version") return Promise.resolve(json({ version: "1.0.0" }));
-      return Promise.reject(new Error(`unexpected fetch: ${path}`));
-    });
-
-    const promise = waitForServerRestart({
-      timeoutMs: 5000,
-      pollMs: 500,
-      previousVersion: "1.0.0",
-    });
-    await vi.advanceTimersByTimeAsync(2500);
-    await expect(promise).resolves.toBe(true);
-    vi.useRealTimers();
-  });
-
-  it("succeeds if version changes even when a down edge was missed", async () => {
-    vi.useFakeTimers();
-    let versionCalls = 0;
-    mockFetch((input) => {
-      const path = String(input);
-      if (path === "/api/health") return Promise.resolve(json({ ok: true }));
-      if (path === "/api/version") {
-        versionCalls += 1;
-        const version = versionCalls < 2 ? "1.0.0" : "2.0.0";
-        return Promise.resolve(json({ version }));
-      }
-      return Promise.reject(new Error(`unexpected fetch: ${path}`));
-    });
-
-    const promise = waitForServerRestart({
-      timeoutMs: 5000,
-      pollMs: 500,
-      previousVersion: "1.0.0",
-    });
-    await vi.advanceTimersByTimeAsync(2500);
-    await expect(promise).resolves.toBe(true);
-    vi.useRealTimers();
-  });
-
-  it("times out when health never drops and version never changes", async () => {
-    vi.useFakeTimers();
-    mockFetch((input) => {
-      const path = String(input);
-      if (path === "/api/health") return Promise.resolve(json({ ok: true }));
-      if (path === "/api/version") return Promise.resolve(json({ version: "1.0.0" }));
-      return Promise.reject(new Error(`unexpected fetch: ${path}`));
-    });
-
-    const promise = waitForServerRestart({
-      timeoutMs: 1000,
-      pollMs: 200,
-      previousVersion: "1.0.0",
-    });
-    await vi.advanceTimersByTimeAsync(1500);
-    await expect(promise).resolves.toBe(false);
-    vi.useRealTimers();
   });
 });
 
 describe("createTerminalClientId", () => {
-  it("generates an allowlisted id", () => {
-    const id = createTerminalClientId();
-    expect(id).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
-  });
-
-  it("returns a fresh id each call so duplicated tabs do not share viewports", () => {
+  it("generates allowlisted fresh ids per call", () => {
     const first = createTerminalClientId();
     const second = createTerminalClientId();
+    expect(first).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
     expect(first).not.toBe(second);
   });
 });
 
 describe("task terminal socket helpers", () => {
-  it("builds an encoded terminal websocket URL", () => {
+  function stubLocation(protocol: string, host: string) {
     Object.defineProperty(window, "location", {
       configurable: true,
-      value: {
-        protocol: "https:",
-        host: "ajax.local:8787",
-      },
+      value: { protocol, host },
     });
+  }
 
-    expect(taskTerminalWebSocketUrl("web/fix-login")).toBe(
-      "wss://ajax.local:8787/api/tasks/web%2Ffix-login/terminal",
-    );
-  });
-
-  it("uses ws for plain http pages", () => {
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      value: {
-        protocol: "http:",
-        host: "localhost:8788",
-      },
-    });
-
-    expect(taskTerminalWebSocketUrl("web/fix-login")).toBe(
-      "ws://localhost:8788/api/tasks/web%2Ffix-login/terminal",
-    );
+  it.each([
+    ["https:", "ajax.local:8787", "wss://ajax.local:8787/api/tasks/web%2Ffix-login/terminal"],
+    ["http:", "localhost:8788", "ws://localhost:8788/api/tasks/web%2Ffix-login/terminal"],
+  ] as const)("builds terminal websocket URL for %s", (protocol, host, expected) => {
+    stubLocation(protocol, host);
+    expect(taskTerminalWebSocketUrl("web/fix-login")).toBe(expected);
   });
 
   it("opens a websocket at the task terminal URL", () => {
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      value: {
-        protocol: "https:",
-        host: "ajax.local:8787",
-      },
-    });
+    stubLocation("https:", "ajax.local:8787");
     const socket = openTaskTerminalSocket("web/fix-login");
     expect(socket.url).toBe("wss://ajax.local:8787/api/tasks/web%2Ffix-login/terminal");
     socket.close();
   });
 
   it("includes client id and seed=0 when both are requested", () => {
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      value: {
-        protocol: "https:",
-        host: "ajax.local:8787",
-      },
-    });
-
+    stubLocation("https:", "ajax.local:8787");
     const url = taskTerminalWebSocketUrl("web/fix-login", false, "tab-client-1");
     const parsed = new URL(url.replace(/^wss:/, "https:"));
     expect(parsed.searchParams.get("client")).toBe("tab-client-1");
@@ -824,17 +705,9 @@ describe("task terminal socket helpers", () => {
   });
 
   it("omits client param when not provided", () => {
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      value: {
-        protocol: "https:",
-        host: "ajax.local:8787",
-      },
-    });
-
+    stubLocation("https:", "ajax.local:8787");
     expect(taskTerminalWebSocketUrl("web/fix-login")).not.toContain("client=");
   });
-
 });
 
 describe("task sandbox", () => {

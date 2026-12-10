@@ -66,10 +66,6 @@ impl GithubChecksAdapter {
         .with_timeout(GH_PR_CHECKS_TIMEOUT)
     }
 
-    pub fn parse_pr_checks(result: &Result<CommandOutput, CommandRunError>) -> CiChecksObservation {
-        observation_from_report(Self::parse_pr_checks_report(result))
-    }
-
     pub fn parse_pr_checks_report(
         result: &Result<CommandOutput, CommandRunError>,
     ) -> CiChecksReport {
@@ -296,25 +292,6 @@ fn check_identity(link: &str) -> Option<String> {
     })
 }
 
-fn observation_from_report(report: CiChecksReport) -> CiChecksObservation {
-    match report.state {
-        CiChecksState::Failed => CiChecksObservation::Failed {
-            summary: report
-                .failed_checks
-                .first()
-                .map(|check| check.name.clone())
-                .unwrap_or_else(|| "unknown check".to_string()),
-        },
-        CiChecksState::Healthy => CiChecksObservation::Healthy,
-        CiChecksState::Pending => CiChecksObservation::Pending,
-        CiChecksState::Unobservable => CiChecksObservation::Unobservable {
-            reason: report
-                .error
-                .unwrap_or_else(|| "CI checks unobservable".to_string()),
-        },
-    }
-}
-
 fn classify_stderr(stderr: &str) -> CiChecksObservation {
     let trimmed = stderr.trim();
     if trimmed.is_empty() {
@@ -356,9 +333,29 @@ fn is_pending_state(state: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CiChecksObservation, CommandOutput, CommandRunError, CommandSpec, GithubChecksAdapter,
-        PrMergeability, GH_PR_CHECKS_TIMEOUT, GH_PR_MERGE_TIMEOUT,
+        CiChecksObservation, CiChecksReport, CiChecksState, CommandOutput, CommandRunError,
+        CommandSpec, GithubChecksAdapter, PrMergeability, GH_PR_CHECKS_TIMEOUT,
+        GH_PR_MERGE_TIMEOUT,
     };
+
+    fn observation_from_report(report: CiChecksReport) -> CiChecksObservation {
+        match report.state {
+            CiChecksState::Failed => CiChecksObservation::Failed {
+                summary: report
+                    .failed_checks
+                    .first()
+                    .map(|check| check.name.clone())
+                    .unwrap_or_else(|| "unknown check".to_string()),
+            },
+            CiChecksState::Healthy => CiChecksObservation::Healthy,
+            CiChecksState::Pending => CiChecksObservation::Pending,
+            CiChecksState::Unobservable => CiChecksObservation::Unobservable {
+                reason: report
+                    .error
+                    .unwrap_or_else(|| "CI checks unobservable".to_string()),
+            },
+        }
+    }
 
     fn ok_output(status_code: i32, stdout: &str, stderr: &str) -> CommandOutput {
         CommandOutput {
@@ -369,7 +366,7 @@ mod tests {
     }
 
     fn parse(result: &Result<CommandOutput, CommandRunError>) -> CiChecksObservation {
-        GithubChecksAdapter::parse_pr_checks(result)
+        observation_from_report(GithubChecksAdapter::parse_pr_checks_report(result))
     }
 
     #[test]

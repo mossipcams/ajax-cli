@@ -26,10 +26,17 @@ const repair: WebAction = {
   confirmation_required: true,
 };
 
+function dropHandles() {
+  return {
+    dropTimerRef: { current: null as ReturnType<typeof setTimeout> | null },
+    dropResolvedRef: { current: false },
+  };
+}
+
 function confirmFromShell(
   onResult: ReturnType<typeof vi.fn>,
   callbacks: Parameters<typeof commitConfirmedAction>[3],
-  dropHandles: Parameters<typeof commitConfirmedAction>[4],
+  handles = dropHandles(),
 ) {
   const options = onResult.mock.calls.at(-1)?.[3] as {
     pendingConfirm: { action: WebAction; handle: string; interactionId: string };
@@ -39,8 +46,14 @@ function confirmFromShell(
     options.pendingConfirm.handle,
     options.pendingConfirm.interactionId,
     callbacks,
-    dropHandles,
+    handles,
   );
+  return handles;
+}
+
+async function advanceDropUndo() {
+  vi.advanceTimersByTime(DROP_UNDO_MS);
+  await vi.runAllTimersAsync();
 }
 
 describe("ActionBar", () => {
@@ -88,16 +101,11 @@ describe("ActionBar", () => {
   it("commits destructive actions after shell confirm and undo window", async () => {
     const spy = vi.spyOn(api, "postOperation").mockResolvedValue({ ok: true, response: {} });
     const onResult = vi.fn();
-    const dropHandles = {
-      dropTimerRef: { current: null as ReturnType<typeof setTimeout> | null },
-      dropResolvedRef: { current: false },
-    };
     render(<ActionBar actions={[drop]} handle="web/x" onResult={onResult} />);
     fireEvent.click(screen.getByText("Drop"));
-    confirmFromShell(onResult, { onResult }, dropHandles);
+    confirmFromShell(onResult, { onResult });
     expect(spy).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(DROP_UNDO_MS);
-    await vi.runAllTimersAsync();
+    await advanceDropUndo();
     expect(spy).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ confirmed: true }),
     );
@@ -107,15 +115,11 @@ describe("ActionBar", () => {
     const spy = vi.spyOn(api, "postOperation").mockResolvedValue({ ok: true, response: {} });
     const onResult = vi.fn();
     const onDismiss = vi.fn();
-    const dropHandles = {
-      dropTimerRef: { current: null as ReturnType<typeof setTimeout> | null },
-      dropResolvedRef: { current: false },
-    };
     render(
       <ActionBar actions={[drop]} handle="web/x" onResult={onResult} onDismiss={onDismiss} />,
     );
     fireEvent.click(screen.getByText("Drop"));
-    confirmFromShell(onResult, { onResult, onDismiss }, dropHandles);
+    confirmFromShell(onResult, { onResult, onDismiss });
     expect(spy).not.toHaveBeenCalled();
     expect(onResult).toHaveBeenCalledWith(
       "Dropping web/x…",
@@ -123,8 +127,7 @@ describe("ActionBar", () => {
       false,
       expect.objectContaining({ onUndo: expect.any(Function), onCommit: expect.any(Function) }),
     );
-    vi.advanceTimersByTime(DROP_UNDO_MS);
-    await vi.runAllTimersAsync();
+    await advanceDropUndo();
     expect(spy).toHaveBeenCalledOnce();
     expect(onDismiss).toHaveBeenCalledOnce();
   });
@@ -182,28 +185,23 @@ describe("ActionBar", () => {
     expect(onResult).not.toHaveBeenCalled();
   });
 
-  it("does not emit unmount telemetry when unmounting during shell confirm", () => {
+  it.each([
+    ["shell confirm", () => {
+      const onResult = vi.fn();
+      const { unmount } = render(<ActionBar actions={[drop]} handle="web/x" onResult={onResult} />);
+      fireEvent.click(screen.getByText("Drop"));
+      return { unmount };
+    }],
+    ["armed Drop undo", () => {
+      const onResult = vi.fn();
+      const { unmount } = render(<ActionBar actions={[drop]} handle="web/x" onResult={onResult} />);
+      fireEvent.click(screen.getByText("Drop"));
+      confirmFromShell(onResult, { onResult });
+      return { unmount };
+    }],
+  ] as const)("does not emit unmount telemetry when unmounting during %s", (_label, setup) => {
     const completeSpy = vi.spyOn(telemetry, "endTapToOperationComplete");
-    const onResult = vi.fn();
-    const { unmount } = render(<ActionBar actions={[drop]} handle="web/x" onResult={onResult} />);
-    fireEvent.click(screen.getByText("Drop"));
-    unmount();
-    expect(completeSpy).not.toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({ error_kind: "unmount" }),
-    );
-  });
-
-  it("does not emit unmount telemetry when unmounting during armed Drop undo", async () => {
-    const completeSpy = vi.spyOn(telemetry, "endTapToOperationComplete");
-    const onResult = vi.fn();
-    const dropHandles = {
-      dropTimerRef: { current: null as ReturnType<typeof setTimeout> | null },
-      dropResolvedRef: { current: false },
-    };
-    const { unmount } = render(<ActionBar actions={[drop]} handle="web/x" onResult={onResult} />);
-    fireEvent.click(screen.getByText("Drop"));
-    confirmFromShell(onResult, { onResult }, dropHandles);
+    const { unmount } = setup();
     unmount();
     expect(completeSpy).not.toHaveBeenCalledWith(
       expect.any(String),
@@ -215,16 +213,11 @@ describe("ActionBar", () => {
     vi.spyOn(api, "postOperation").mockResolvedValue({ ok: true, response: {} });
     const completeSpy = vi.spyOn(telemetry, "endTapToOperationComplete");
     const onResult = vi.fn();
-    const dropHandles = {
-      dropTimerRef: { current: null as ReturnType<typeof setTimeout> | null },
-      dropResolvedRef: { current: false },
-    };
     const { unmount } = render(<ActionBar actions={[drop]} handle="web/x" onResult={onResult} />);
     fireEvent.click(screen.getByText("Drop"));
-    confirmFromShell(onResult, { onResult }, dropHandles);
+    confirmFromShell(onResult, { onResult });
     unmount();
-    vi.advanceTimersByTime(DROP_UNDO_MS);
-    await vi.runAllTimersAsync();
+    await advanceDropUndo();
     expect(completeSpy).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({ ok: true, op: "drop" }),
@@ -235,18 +228,13 @@ describe("ActionBar", () => {
     const spy = vi.spyOn(api, "postOperation").mockResolvedValue({ ok: true, response: {} });
     const onResult = vi.fn();
     const onDismiss = vi.fn();
-    const dropHandles = {
-      dropTimerRef: { current: null as ReturnType<typeof setTimeout> | null },
-      dropResolvedRef: { current: false },
-    };
     const { unmount } = render(
       <ActionBar actions={[drop]} handle="web/x" onResult={onResult} onDismiss={onDismiss} />,
     );
     fireEvent.click(screen.getByText("Drop"));
-    confirmFromShell(onResult, { onResult, onDismiss, isMounted: () => false }, dropHandles);
+    confirmFromShell(onResult, { onResult, onDismiss, isMounted: () => false });
     unmount();
-    vi.advanceTimersByTime(DROP_UNDO_MS);
-    await vi.runAllTimersAsync();
+    await advanceDropUndo();
     expect(spy).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ action: "drop", confirmed: true }),
     );
@@ -258,15 +246,11 @@ describe("ActionBar", () => {
     const completeSpy = vi.spyOn(telemetry, "endTapToOperationComplete");
     const onResult = vi.fn();
     const onDismiss = vi.fn();
-    const dropHandles = {
-      dropTimerRef: { current: null as ReturnType<typeof setTimeout> | null },
-      dropResolvedRef: { current: false },
-    };
     render(
       <ActionBar actions={[drop]} handle="web/x" onResult={onResult} onDismiss={onDismiss} />,
     );
     fireEvent.click(screen.getByText("Drop"));
-    confirmFromShell(onResult, { onResult, onDismiss }, dropHandles);
+    confirmFromShell(onResult, { onResult, onDismiss });
     const undoCall = onResult.mock.calls.find(
       (call) => call[0] === "Dropping web/x…",
     )?.[3] as { onUndo: () => void };
@@ -275,8 +259,7 @@ describe("ActionBar", () => {
       expect.any(String),
       expect.objectContaining({ ok: false, op: "drop", error_kind: "undo" }),
     );
-    vi.advanceTimersByTime(DROP_UNDO_MS);
-    await vi.runAllTimersAsync();
+    await advanceDropUndo();
     expect(spy).not.toHaveBeenCalled();
     expect(onDismiss).not.toHaveBeenCalled();
   });
@@ -285,17 +268,12 @@ describe("ActionBar", () => {
     vi.spyOn(api, "postOperation").mockResolvedValue({ ok: true, response: {} });
     const beginSpy = vi.spyOn(telemetry, "beginInteraction");
     const onResult = vi.fn();
-    const dropHandles = {
-      dropTimerRef: { current: null as ReturnType<typeof setTimeout> | null },
-      dropResolvedRef: { current: false },
-    };
     render(<ActionBar actions={[drop]} handle="web/x" onResult={onResult} />);
     fireEvent.click(screen.getByText("Drop"));
     expect(beginSpy).toHaveBeenCalledTimes(1);
-    confirmFromShell(onResult, { onResult }, dropHandles);
+    confirmFromShell(onResult, { onResult });
     expect(beginSpy).toHaveBeenCalledTimes(1);
-    vi.advanceTimersByTime(DROP_UNDO_MS);
-    await vi.runAllTimersAsync();
+    await advanceDropUndo();
   });
 
   it("routes to dismiss instead of refresh after a successful drop", async () => {
@@ -303,10 +281,6 @@ describe("ActionBar", () => {
     const onMutated = vi.fn();
     const onDismiss = vi.fn();
     const onResult = vi.fn();
-    const dropHandles = {
-      dropTimerRef: { current: null as ReturnType<typeof setTimeout> | null },
-      dropResolvedRef: { current: false },
-    };
     render(
       <ActionBar
         actions={[drop]}
@@ -317,7 +291,7 @@ describe("ActionBar", () => {
       />,
     );
     fireEvent.click(screen.getByText("Drop"));
-    confirmFromShell(onResult, { onResult, onDismiss }, dropHandles);
+    confirmFromShell(onResult, { onResult, onDismiss });
     await vi.runAllTimersAsync();
     expect(onDismiss).toHaveBeenCalledOnce();
     expect(onMutated).not.toHaveBeenCalled();
@@ -354,14 +328,10 @@ describe("ActionBar", () => {
   it("arms shell confirm for confirmation_required actions then runs on commit", async () => {
     const spy = vi.spyOn(api, "postOperation").mockResolvedValue({ ok: true, response: {} });
     const onResult = vi.fn();
-    const dropHandles = {
-      dropTimerRef: { current: null as ReturnType<typeof setTimeout> | null },
-      dropResolvedRef: { current: false },
-    };
     render(<ActionBar actions={[repair]} handle="web/x" onResult={onResult} />);
     fireEvent.click(screen.getByText("Repair"));
     expect(spy).not.toHaveBeenCalled();
-    confirmFromShell(onResult, { onResult }, dropHandles);
+    confirmFromShell(onResult, { onResult });
     await vi.runAllTimersAsync();
     expect(spy).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({

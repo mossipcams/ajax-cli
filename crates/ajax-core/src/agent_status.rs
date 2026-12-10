@@ -48,8 +48,6 @@ impl ObservationSource {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum Confidence {
-    Low,
-    Medium,
     High,
 }
 

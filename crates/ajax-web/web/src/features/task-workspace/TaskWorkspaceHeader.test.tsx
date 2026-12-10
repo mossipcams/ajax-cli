@@ -9,6 +9,9 @@ import type { BrowserTaskDetail } from "@/shared/lib/types";
 const here = dirname(fileURLToPath(import.meta.url));
 const stylesSource = readOrderedStylesSource(join(here, "../.."));
 
+const longTitle =
+  "Implement a Boolean algebra evaluator with exhaustive truth-table generation and canonical form reduction for every supported operator";
+
 function detail(overrides: Partial<BrowserTaskDetail> = {}): BrowserTaskDetail {
   return {
     qualified_handle: "web/fix-login",
@@ -70,12 +73,10 @@ describe("TaskWorkspaceHeader", () => {
   });
 
   it("does not render ACP sessionTitle in header chrome (#1055)", () => {
-    const longFirstPrompt =
-      "Implement a Boolean algebra evaluator with exhaustive truth-table generation and canonical form reduction for every supported operator";
     render(<TaskWorkspaceHeader detail={detail()} onBack={vi.fn()} />);
     expect(screen.getByRole("heading", { name: "Fix login" })).toBeInTheDocument();
     expect(screen.queryByTestId("session-chrome-title")).not.toBeInTheDocument();
-    expect(screen.queryByText(longFirstPrompt)).not.toBeInTheDocument();
+    expect(screen.queryByText(longTitle)).not.toBeInTheDocument();
   });
 
   it("clamps long task titles so header chrome stays compact (#1055)", () => {
@@ -89,8 +90,6 @@ describe("TaskWorkspaceHeader", () => {
   });
 
   it("keeps full long title text in the DOM while exposing it via title tooltip (#1055)", () => {
-    const longTitle =
-      "Implement a Boolean algebra evaluator with exhaustive truth-table generation and canonical form reduction for every supported operator";
     render(
       <TaskWorkspaceHeader detail={detail({ title: longTitle })} onBack={vi.fn()} />,
     );

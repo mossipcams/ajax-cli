@@ -8,6 +8,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+const CATALOG_GROK_HIGH: &str = "cursor-grok-4.6-high";
+const MAPPED_GROK_HIGH: &str = "grok-4.6[effort=high,fast=false]";
+
 fn fake_acp_fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_acp.js")
 }
@@ -31,10 +34,25 @@ fn scratch_dir(label: &str) -> PathBuf {
     fs::create_dir_all(&dir).unwrap();
     dir
 }
+
+fn with_script_spawn<F>(label: &str, extra_args: &[&str], run: F)
+where
+    F: FnOnce(&PathBuf),
+{
+    let dir = scratch_dir(label);
+    let script = fake_acp_fixture();
+    with_test_acp_program(&script, || {
+        with_test_acp_extra_args(extra_args, || run(&dir))
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[test]
-fn bridge_acp_args_never_carry_a_model_flag() {
+fn bridge_spawn_model_selection_and_in_band_apply() {
+    use ajax_core::adapters::{acp_launch_for_agent, AcpModelSelection};
+
     for agent in [AgentClient::Codex, AgentClient::Claude, AgentClient::Pi] {
-        let launch = ajax_core::adapters::acp_launch_for_agent(agent).expect("bridge acp launch");
+        let launch = acp_launch_for_agent(agent).expect("bridge acp launch");
         assert!(
             !launch.model_pins_at_spawn(),
             "{agent:?} must not pin at spawn"
@@ -43,13 +61,12 @@ fn bridge_acp_args_never_carry_a_model_flag() {
             acp_args_for_program(launch, launch.candidates[0].1, Some("composer-2.5")).is_empty(),
             "{agent:?} argv must stay bare"
         );
+        assert_eq!(
+            launch.model_selection,
+            AcpModelSelection::ConfigOption,
+            "{agent:?} selects its model through a config option"
+        );
     }
-}
-
-#[test]
-fn every_bridge_harness_names_the_cli_that_could_speak_acp_natively() {
-    use ajax_core::adapters::acp_launch_for_agent;
-
     assert_eq!(
         acp_launch_for_agent(AgentClient::Cursor)
             .expect("cursor")
@@ -72,19 +89,6 @@ fn every_bridge_harness_names_the_cli_that_could_speak_acp_natively() {
             "{agent:?} is not an ACP harness, so it has no native ACP program"
         );
     }
-}
-
-#[test]
-fn spawn_selects_the_model_in_band_for_bridge_harnesses() {
-    use ajax_core::adapters::{acp_launch_for_agent, AcpModelSelection};
-
-    for agent in [AgentClient::Codex, AgentClient::Claude, AgentClient::Pi] {
-        assert_eq!(
-            acp_launch_for_agent(agent).expect("bridge").model_selection,
-            AcpModelSelection::ConfigOption,
-            "{agent:?} selects its model through a config option"
-        );
-    }
 
     let script = fake_acp_fixture();
     for agent in [AgentClient::Codex, AgentClient::Claude] {
@@ -105,13 +109,12 @@ fn spawn_selects_the_model_in_band_for_bridge_harnesses() {
 
 #[test]
 fn cursor_applies_in_band_when_model_is_advertised_issue_952() {
-    let dir = scratch_dir("model-cursor-in-band-952");
-    let script = fake_acp_fixture();
-
-    with_test_acp_program(&script, || {
-        with_test_acp_extra_args(&["--ignore-spawn-model-once"], || {
+    with_script_spawn(
+        "model-cursor-in-band-952",
+        &["--ignore-spawn-model-once"],
+        |dir| {
             let (client, report) =
-                AcpStdioClient::spawn(AgentClient::Cursor, &dir, Some("composer-2.5"), None)
+                AcpStdioClient::spawn(AgentClient::Cursor, dir, Some("composer-2.5"), None)
                     .expect("spawn");
             assert_eq!(report.applied_model, "composer-2.5");
             assert!(report.model_apply_error.is_none());
@@ -127,102 +130,106 @@ fn cursor_applies_in_band_when_model_is_advertised_issue_952() {
                 }
             }
             panic!("cursor never applied its model in band when advertised");
-        });
-    });
-
-    let _ = fs::remove_dir_all(dir);
+        },
+    );
 }
 
 #[test]
 fn cursor_spawn_catalog_id_skips_in_band_when_not_advertised_issue_954() {
-    let dir = scratch_dir("model-cursor-catalog-954");
-    let script = fake_acp_fixture();
-    let catalog_id = "cursor-grok-4.6-high";
-
-    with_test_acp_program(&script, || {
-        with_test_acp_extra_args(&["--cursor-models"], || {
-            let (client, report) =
-                AcpStdioClient::spawn(AgentClient::Cursor, &dir, Some(catalog_id), None)
-                    .expect("spawn");
-            assert!(
-                report.model_apply_error.is_none(),
-                "catalog id in a different id space must not refuse: {:?}",
-                report.model_apply_error
-            );
-            assert!(
-                super::config_options::pin_satisfied(
-                    report.config_options.as_deref(),
-                    catalog_id,
-                    true
-                ),
-                "applied {:?} must satisfy pin without sending catalog id on wire",
-                report.applied_model
-            );
-            assert_eq!(report.applied_model, "grok-4.6[effort=high,fast=false]");
-            assert_ne!(report.applied_model, catalog_id);
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < deadline {
-                if let Some(AcpClientEvent::SessionUpdate(update)) =
-                    client.wait_event(Duration::from_millis(100))
-                {
-                    let text = serde_json::to_string(&update).unwrap();
-                    assert!(
-                        !text.contains("model:session/set_config_option:cursor-grok-4.6-high"),
-                        "must not send catalog id as handshake value: {text}"
-                    );
-                }
+    with_script_spawn("model-cursor-catalog-954", &["--cursor-models"], |dir| {
+        let (client, report) =
+            AcpStdioClient::spawn(AgentClient::Cursor, dir, Some(CATALOG_GROK_HIGH), None)
+                .expect("spawn");
+        assert!(
+            report.model_apply_error.is_none(),
+            "catalog id in a different id space must not refuse: {:?}",
+            report.model_apply_error
+        );
+        assert!(
+            super::config_options::pin_satisfied(
+                report.config_options.as_deref(),
+                CATALOG_GROK_HIGH,
+                true
+            ),
+            "applied {:?} must satisfy pin without sending catalog id on wire",
+            report.applied_model
+        );
+        assert_eq!(report.applied_model, MAPPED_GROK_HIGH);
+        assert_ne!(report.applied_model, CATALOG_GROK_HIGH);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Some(AcpClientEvent::SessionUpdate(update)) =
+                client.wait_event(Duration::from_millis(100))
+            {
+                let text = serde_json::to_string(&update).unwrap();
+                assert!(
+                    !text.contains("model:session/set_config_option:cursor-grok-4.6-high"),
+                    "must not send catalog id as handshake value: {text}"
+                );
             }
-        });
+        }
     });
+}
 
-    let _ = fs::remove_dir_all(dir);
+fn assert_grok_high_pin_report(
+    report: &super::client::SpawnReport,
+    pin_check: bool,
+    not_applied: &str,
+    context: &str,
+) {
+    assert!(
+        report.model_apply_error.is_none(),
+        "{context}: {:?}",
+        report.model_apply_error
+    );
+    if pin_check {
+        assert!(
+            super::config_options::pin_satisfied(
+                report.config_options.as_deref(),
+                CATALOG_GROK_HIGH,
+                true
+            ),
+            "{context}: applied {:?}",
+            report.applied_model
+        );
+    }
+    assert_eq!(report.applied_model, MAPPED_GROK_HIGH);
+    assert_ne!(report.applied_model, not_applied);
 }
 
 #[test]
-fn cursor_spawn_catalog_pin_runs_mapped_acp_model_issue_979() {
-    let dir = scratch_dir("model-cursor-cli-default-979");
-    let script = fake_acp_fixture();
-    let catalog_id = "cursor-grok-4.6-high";
-    let _mapped = cursor_catalog_to_acp_spawn_token(catalog_id);
+fn cursor_catalog_token_unmapped_passes_through_issue_979() {
+    let mapped = cursor_catalog_to_acp_spawn_token(CATALOG_GROK_HIGH);
+    assert_eq!(mapped, CATALOG_GROK_HIGH);
+}
 
-    with_test_acp_program(&script, || {
-        with_test_acp_extra_args(&["--cli-default-model", "--cursor-models"], || {
+#[test]
+fn cursor_grok_high_cli_default_spawn_satisfies_pin_issue_979() {
+    with_script_spawn(
+        "model-cursor-cli-default-979",
+        &["--cli-default-model", "--cursor-models"],
+        |dir| {
             let (_client, report) =
-                AcpStdioClient::spawn(AgentClient::Cursor, &dir, Some(catalog_id), None)
+                AcpStdioClient::spawn(AgentClient::Cursor, dir, Some(CATALOG_GROK_HIGH), None)
                     .expect("spawn");
-            assert!(
-                report.model_apply_error.is_none(),
-                "mapped spawn must satisfy {catalog_id}, not Composer Fast: {:?}",
-                report.model_apply_error
+            assert_grok_high_pin_report(
+                &report,
+                true,
+                "composer-2.5[fast=true]",
+                "mapped spawn must satisfy pin",
             );
-            assert!(
-                super::config_options::pin_satisfied(
-                    report.config_options.as_deref(),
-                    catalog_id,
-                    true
-                ),
-                "applied {:?} must satisfy {catalog_id} pin",
-                report.applied_model
-            );
-            assert_eq!(report.applied_model, "grok-4.6[effort=high,fast=false]");
-            assert_ne!(report.applied_model, "composer-2.5[fast=true]");
-        });
-    });
-
-    let _ = fs::remove_dir_all(dir);
+        },
+    );
 }
 
 #[test]
-fn cursor_spawn_recovers_after_resume_composer_fast_issue_979() {
-    let dir = scratch_dir("model-cursor-recover-resume-979");
-    let script = fake_acp_fixture();
-    let catalog_id = "cursor-grok-4.6-high";
-    let _mapped = cursor_catalog_to_acp_spawn_token(catalog_id);
-
-    with_test_acp_program(&script, || {
-        with_test_acp_extra_args(&["--cli-default-model", "--cursor-models"], || {
+fn cursor_grok_high_resume_recovery_keeps_session_issue_979() {
+    with_script_spawn(
+        "model-cursor-recover-resume-979",
+        &["--cli-default-model", "--cursor-models"],
+        |dir| {
             let (client, first_report) =
-                AcpStdioClient::spawn(AgentClient::Cursor, &dir, None, None).expect("seed spawn");
+                AcpStdioClient::spawn(AgentClient::Cursor, dir, None, None).expect("seed spawn");
             assert!(!first_report.resumed);
             let resume_id = client.session_id().to_string();
             drop(client);
@@ -236,8 +243,8 @@ fn cursor_spawn_recovers_after_resume_composer_fast_issue_979() {
                 || {
                     let (_client, report) = AcpStdioClient::spawn_with_operator_pin(
                         AgentClient::Cursor,
-                        &dir,
-                        catalog_id,
+                        dir,
+                        CATALOG_GROK_HIGH,
                         Some(&resume_id),
                     )
                     .expect("spawn");
@@ -245,157 +252,85 @@ fn cursor_spawn_recovers_after_resume_composer_fast_issue_979() {
                         report.resumed,
                         "the restored session must be kept, not respawned (#1151)"
                     );
-                    assert!(
-                        report.model_apply_error.is_none(),
-                        "recovery must satisfy {catalog_id} in-band, not error: {:?}",
-                        report.model_apply_error
+                    assert_grok_high_pin_report(
+                        &report,
+                        false,
+                        "composer-2.5[fast=true]",
+                        "resume recovery",
                     );
-                    assert_eq!(report.applied_model, "grok-4.6[effort=high,fast=false]");
-                    assert_ne!(report.applied_model, "composer-2.5[fast=true]");
-                    assert_eq!(session_new_count(&dir), 1);
+                    assert_eq!(session_new_count(dir), 1);
                 },
             );
+        },
+    );
+}
+
+#[test]
+fn cursor_grok_high_refused_in_band_recovery_satisfies_pin_issue_979() {
+    for (label, extra_args) in [
+        (
+            "model-cursor-recover-979",
+            &[
+                "--cli-default-model",
+                "--cursor-models",
+                "--ignore-spawn-model-once",
+                "--refuse-in-band-once",
+            ][..],
+        ),
+        (
+            "model-cursor-live-grok-979",
+            &[
+                "--cursor-models",
+                "--cli-default-model",
+                "--ignore-spawn-model-once",
+                "--refuse-in-band-once",
+            ][..],
+        ),
+    ] {
+        with_script_spawn(label, extra_args, |dir| {
+            let (_client, report) = AcpStdioClient::spawn_with_operator_pin(
+                AgentClient::Cursor,
+                dir,
+                CATALOG_GROK_HIGH,
+                None,
+            )
+            .expect("spawn");
+            assert_grok_high_pin_report(&report, true, "composer-2.5", label);
         });
-    });
-
-    let _ = fs::remove_dir_all(dir);
+    }
 }
 
 #[test]
-fn cursor_spawn_recovers_after_cli_default_and_refused_in_band_issue_979() {
-    let dir = scratch_dir("model-cursor-recover-979");
-    let script = fake_acp_fixture();
-    let catalog_id = "cursor-grok-4.6-high";
-    let _mapped = cursor_catalog_to_acp_spawn_token(catalog_id);
-
-    with_test_acp_program(&script, || {
-        with_test_acp_extra_args(
-            &[
-                "--cli-default-model",
-                "--cursor-models",
-                "--ignore-spawn-model-once",
-                "--refuse-in-band-once",
-            ],
-            || {
-                let (_client, report) = AcpStdioClient::spawn_with_operator_pin(
-                    AgentClient::Cursor,
-                    &dir,
-                    catalog_id,
-                    None,
-                )
-                .expect("spawn");
-                assert!(
-                    report.model_apply_error.is_none(),
-                    "recovery must satisfy {catalog_id}, not Composer Fast: {:?}",
-                    report.model_apply_error
-                );
-                assert!(
-                    super::config_options::pin_satisfied(
-                        report.config_options.as_deref(),
-                        catalog_id,
-                        true
-                    ),
-                    "recovery must satisfy {catalog_id}, applied {:?}",
-                    report.applied_model
-                );
-                assert_eq!(report.applied_model, "grok-4.6[effort=high,fast=false]");
-                assert_ne!(report.applied_model, "composer-2.5");
-            },
-        );
-    });
-
-    let _ = fs::remove_dir_all(dir);
+fn cursor_unadvertised_grok_refuses_pin_issue_997() {
+    with_script_spawn(
+        "model-cursor-unadvertised-grok-997",
+        &[
+            "--cursor-live-models",
+            "--cli-default-model",
+            "--ignore-spawn-model-once",
+        ],
+        |dir| {
+            let (_client, report) = AcpStdioClient::spawn_with_operator_pin(
+                AgentClient::Cursor,
+                dir,
+                CATALOG_GROK_HIGH,
+                None,
+            )
+            .expect("spawn");
+            assert!(
+                report.model_apply_error.is_some(),
+                "missing non-Fast advertisement must refuse pin"
+            );
+            assert_ne!(report.applied_model, "grok-4.6");
+        },
+    );
 }
 
 #[test]
-fn cursor_grok_high_errors_when_live_handshake_omits_non_fast_bracket_issue_997() {
-    let dir = scratch_dir("model-cursor-unadvertised-grok-997");
-    let script = fake_acp_fixture();
-    let catalog_id = "cursor-grok-4.6-high";
-
-    with_test_acp_program(&script, || {
-        with_test_acp_extra_args(
-            &[
-                "--cursor-live-models",
-                "--cli-default-model",
-                "--ignore-spawn-model-once",
-            ],
-            || {
-                let (_client, report) = AcpStdioClient::spawn_with_operator_pin(
-                    AgentClient::Cursor,
-                    &dir,
-                    catalog_id,
-                    None,
-                )
-                .expect("spawn");
-                assert!(
-                    report.model_apply_error.is_some(),
-                    "missing non-Fast advertisement must refuse pin"
-                );
-                assert_ne!(report.applied_model, "grok-4.6");
-            },
-        );
-    });
-
-    let _ = fs::remove_dir_all(dir);
-}
-
-#[test]
-fn cursor_grok_high_recovers_on_live_handshake_after_composer_fast_issue_979() {
-    let dir = scratch_dir("model-cursor-live-grok-979");
-    let script = fake_acp_fixture();
-    let catalog_id = "cursor-grok-4.6-high";
-    let mapped = cursor_catalog_to_acp_spawn_token(catalog_id);
-    assert_eq!(mapped, catalog_id);
-
-    with_test_acp_program(&script, || {
-        with_test_acp_extra_args(
-            &[
-                "--cursor-models",
-                "--cli-default-model",
-                "--ignore-spawn-model-once",
-                "--refuse-in-band-once",
-            ],
-            || {
-                let (_client, report) = AcpStdioClient::spawn_with_operator_pin(
-                    AgentClient::Cursor,
-                    &dir,
-                    catalog_id,
-                    None,
-                )
-                .expect("spawn");
-                assert!(
-                    report.model_apply_error.is_none(),
-                    "live-shaped recover must satisfy {catalog_id}, not Composer Fast: {:?}",
-                    report.model_apply_error
-                );
-                assert!(
-                    super::config_options::pin_satisfied(
-                        report.config_options.as_deref(),
-                        catalog_id,
-                        true
-                    ),
-                    "live-shaped recover must satisfy {catalog_id}, applied {:?}",
-                    report.applied_model
-                );
-                assert_eq!(report.applied_model, "grok-4.6[effort=high,fast=false]");
-                assert_ne!(report.applied_model, "composer-2.5");
-            },
-        );
-    });
-
-    let _ = fs::remove_dir_all(dir);
-}
-
-#[test]
-fn bridge_errors_when_pin_not_advertised_issue_954() {
-    let dir = scratch_dir("model-bridge-not-advertised-954");
-    let script = fake_acp_fixture();
-    let not_advertised = "cursor-grok-4.6-high";
-
-    with_test_acp_program(&script, || {
+fn codex_bridge_errors_when_grok_pin_not_advertised_issue_954() {
+    with_script_spawn("model-bridge-not-advertised-954", &[], |dir| {
         let (_client, report) =
-            AcpStdioClient::spawn(AgentClient::Codex, &dir, Some(not_advertised), None)
+            AcpStdioClient::spawn(AgentClient::Codex, dir, Some(CATALOG_GROK_HIGH), None)
                 .expect("spawn");
         assert!(
             report.model_apply_error.is_some(),
@@ -404,8 +339,6 @@ fn bridge_errors_when_pin_not_advertised_issue_954() {
         assert!(report
             .model_apply_error
             .as_deref()
-            .is_some_and(|error| error.contains(not_advertised)));
+            .is_some_and(|error| error.contains(CATALOG_GROK_HIGH)));
     });
-
-    let _ = fs::remove_dir_all(dir);
 }

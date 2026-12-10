@@ -40,16 +40,3 @@ export function clearTaskTerminalPreferred(handle: string): void {
   if (!next.delete(handle)) return;
   writePreferenceSet(next);
 }
-
-export function subscribeTaskViewPreference(listener: () => void): () => void {
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === TASK_TERMINAL_PREFERENCE_STORAGE_KEY) listener();
-  };
-  const onCustom = () => listener();
-  window.addEventListener("storage", onStorage);
-  window.addEventListener(TASK_VIEW_EVENT, onCustom);
-  return () => {
-    window.removeEventListener("storage", onStorage);
-    window.removeEventListener(TASK_VIEW_EVENT, onCustom);
-  };
-}

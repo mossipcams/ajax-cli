@@ -54,6 +54,19 @@ function Harness({
   );
 }
 
+function rowSwipe(
+  row: HTMLElement,
+  moves: Array<[number, number]>,
+  end = true,
+) {
+  const [startX, startY] = moves[0];
+  row.dispatchEvent(touch("touchstart", startX, startY));
+  for (let i = 1; i < moves.length; i += 1) {
+    row.dispatchEvent(touch("touchmove", moves[i][0], moves[i][1]));
+  }
+  if (end) row.dispatchEvent(new Event("touchend", { bubbles: true }));
+}
+
 describe("useSwipeReveal", () => {
   beforeEach(() => {
     frames.clear();
@@ -72,56 +85,52 @@ describe("useSwipeReveal", () => {
     vi.unstubAllGlobals();
   });
 
-  it("reports a settled-open offset after a horizontal left swipe on the row", () => {
-    const onOffset = vi.fn();
-    const onOpenChange = vi.fn();
-    render(<Harness onOffset={onOffset} onOpenChange={onOpenChange} />);
-    const row = screen.getByTestId("swipe-reveal-row");
-
-    row.dispatchEvent(touch("touchstart", 200, 100));
-    row.dispatchEvent(touch("touchmove", 80, 100));
-    row.dispatchEvent(new Event("touchend", { bubbles: true }));
-
-    expect(onOpenChange).toHaveBeenLastCalledWith(true);
-    expect(onOffset).toHaveBeenLastCalledWith(SWIPE_REVEAL_WIDTH);
-  });
-
-  it("settles closed when the swipe is mostly vertical", () => {
-    const onOpenChange = vi.fn();
-    const onOffset = vi.fn();
-    render(<Harness onOffset={onOffset} onOpenChange={onOpenChange} />);
-    const row = screen.getByTestId("swipe-reveal-row");
-
-    row.dispatchEvent(touch("touchstart", 200, 100));
-    row.dispatchEvent(touch("touchmove", 180, 260));
-    row.dispatchEvent(new Event("touchend", { bubbles: true }));
-
-    expect(onOpenChange).toHaveBeenLastCalledWith(false);
-    expect(onOffset).toHaveBeenLastCalledWith(0);
-  });
-
-  it("settles closed after a rightward swipe from an open offset on the wrap", () => {
-    const onOpenChange = vi.fn();
-    const onOffset = vi.fn();
-    render(<Harness onOffset={onOffset} onOpenChange={onOpenChange} initialOffset={SWIPE_REVEAL_WIDTH} />);
-    const wrap = screen.getByTestId("swipe-reveal-target");
-
-    wrap.dispatchEvent(touch("touchstart", 200, 100));
-    wrap.dispatchEvent(touch("touchmove", 380, 100));
-    wrap.dispatchEvent(new Event("touchend", { bubbles: true }));
-
-    expect(onOpenChange).toHaveBeenLastCalledWith(false);
-    expect(onOffset).toHaveBeenLastCalledWith(0);
-  });
+  it.each([
+    [
+      "horizontal left on row",
+      [[200, 100], [80, 100], [80, 100]],
+      true,
+      SWIPE_REVEAL_WIDTH,
+      "row",
+    ],
+    [
+      "mostly vertical",
+      [[200, 100], [180, 260], [180, 260]],
+      false,
+      0,
+      "row",
+    ],
+    [
+      "rightward from open on wrap",
+      [[200, 100], [380, 100], [380, 100]],
+      false,
+      0,
+      "wrap",
+      SWIPE_REVEAL_WIDTH,
+    ],
+  ] as const)(
+    "settles %s",
+    (_label, moves, open, offset, target, initialOffset = 0) => {
+      const onOpenChange = vi.fn();
+      const onOffset = vi.fn();
+      render(
+        <Harness onOffset={onOffset} onOpenChange={onOpenChange} initialOffset={initialOffset} />,
+      );
+      const el =
+        target === "wrap"
+          ? screen.getByTestId("swipe-reveal-target")
+          : screen.getByTestId("swipe-reveal-row");
+      rowSwipe(el, moves);
+      expect(onOpenChange).toHaveBeenLastCalledWith(open);
+      expect(onOffset).toHaveBeenLastCalledWith(offset);
+    },
+  );
 
   it("reports dragging from touchstart until touchend so the row transform is not transitioned mid-drag", () => {
     const onDragChange = vi.fn();
     render(<Harness onDragChange={onDragChange} />);
     const row = screen.getByTestId("swipe-reveal-row");
-
-    row.dispatchEvent(touch("touchstart", 200, 100));
-    row.dispatchEvent(touch("touchmove", 150, 100));
-    row.dispatchEvent(touch("touchmove", 100, 100));
+    rowSwipe(row, [[200, 100], [150, 100], [100, 100]], false);
     expect(onDragChange.mock.calls).toEqual([[true]]);
     row.dispatchEvent(new Event("touchend", { bubbles: true }));
     expect(onDragChange.mock.calls).toEqual([[true], [false]]);
@@ -138,11 +147,9 @@ describe("useSwipeReveal", () => {
       />,
     );
     const action = screen.getByRole("button", { name: "Fix CI" });
-
     fireEvent.touchStart(action, { touches: [{ clientX: 200, clientY: 100 }] });
     fireEvent.touchMove(action, { touches: [{ clientX: 80, clientY: 100 }] });
     fireEvent.touchEnd(action, { changedTouches: [{ clientX: 80, clientY: 100 }] });
-
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(onOffset).not.toHaveBeenCalled();
   });
@@ -152,16 +159,11 @@ describe("useSwipeReveal", () => {
     const onOpenChange = vi.fn();
     render(<Harness onOffset={onOffset} onOpenChange={onOpenChange} />);
     const row = screen.getByTestId("swipe-reveal-row");
-
-    row.dispatchEvent(touch("touchstart", 200, 100));
-    row.dispatchEvent(touch("touchmove", 190, 100));
-    row.dispatchEvent(touch("touchmove", 150, 100));
-    row.dispatchEvent(touch("touchmove", 120, 100));
+    rowSwipe(row, [[200, 100], [190, 100], [150, 100], [120, 100]], false);
     expect(onOffset).not.toHaveBeenCalled();
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(frames.size).toBe(1);
     expect(row.style.transform).toBe("");
-
     flushFrames();
     expect(row.style.transform).toBe("translateX(-72px)");
     expect(onOffset).not.toHaveBeenCalled();
@@ -170,7 +172,6 @@ describe("useSwipeReveal", () => {
   it("#1648 default-prevents vertical moves once the swipe has engaged but not before", () => {
     render(<Harness />);
     const row = screen.getByTestId("swipe-reveal-row");
-
     row.dispatchEvent(touch("touchstart", 200, 100));
     const unengaged = touch("touchmove", 200, 180);
     row.dispatchEvent(unengaged);
@@ -187,9 +188,7 @@ describe("useSwipeReveal", () => {
   it("#1648 starts the engaged offset at the engage point so the first engaged frame does not jump", () => {
     render(<Harness />);
     const row = screen.getByTestId("swipe-reveal-row");
-
-    row.dispatchEvent(touch("touchstart", 200, 100));
-    row.dispatchEvent(touch("touchmove", 190, 100));
+    rowSwipe(row, [[200, 100], [190, 100]], false);
     flushFrames();
     expect(row.style.transform).toBe("translateX(-2px)");
     row.dispatchEvent(new Event("touchend", { bubbles: true }));
@@ -202,13 +201,10 @@ describe("useSwipeReveal", () => {
       <Harness onOffset={onOffset} onOpenChange={onOpenChange} initialOffset={SWIPE_REVEAL_WIDTH} />,
     );
     const row = screen.getByTestId("swipe-reveal-row");
-
-    row.dispatchEvent(touch("touchstart", 200, 100));
-    row.dispatchEvent(touch("touchmove", 280, 100));
+    rowSwipe(row, [[200, 100], [280, 100]], false);
     flushFrames();
     expect(row.style.transform).toBe("translateX(-86px)");
     row.dispatchEvent(new Event("touchcancel", { bubbles: true }));
-
     expect(onOffset).not.toHaveBeenCalled();
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(row.style.transform).toBe(`translateX(-${SWIPE_REVEAL_WIDTH}px)`);

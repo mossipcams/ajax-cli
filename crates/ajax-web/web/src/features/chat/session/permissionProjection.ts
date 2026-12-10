@@ -1,24 +1,5 @@
 import type { ChatSessionEvent, ChatSessionReducerState } from "./model";
-
-function bumpRevision(state: ChatSessionReducerState): ChatSessionReducerState {
-  return {
-    ...state,
-    view: { ...state.view, revision: state.view.revision + 1 },
-  };
-}
-
-function replaceAt(
-  state: ChatSessionReducerState,
-  index: number,
-  item: (typeof state.view.conversation)[number],
-): ChatSessionReducerState {
-  const conversation = state.view.conversation.slice();
-  conversation[index] = item;
-  return bumpRevision({
-    ...state,
-    view: { ...state.view, conversation },
-  });
-}
+import { bumpRevision, replaceAt } from "./elicitationProjection";
 
 function pushPermissionMarker(
   state: ChatSessionReducerState,

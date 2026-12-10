@@ -125,25 +125,6 @@ export function fastApplyValue(
   return option.type === "boolean" ? want : want ? "true" : "false";
 }
 
-export function encodeDesiredPinFromLiveOptions(options: LiveSessionConfigOption[]): string {
-  const model = modelLiveOption(options);
-  const base = model ? readLiveSelectCurrent(model) ?? "" : "";
-  if (!base || base === DEFAULT_SESSION_MODEL) return DEFAULT_SESSION_MODEL;
-
-  const extras: Record<string, string> = {};
-  const thought = thoughtLevelLiveOption(options);
-  if (thought) {
-    const level = readLiveSelectCurrent(thought);
-    if (level) extras[thought.id] = level;
-  }
-  const fast = modelConfigBooleanLiveOption(options);
-  if (fast) {
-    const on = readLiveFastCurrent(fast);
-    if (on !== undefined) extras[fast.id] = on ? "true" : "false";
-  }
-  return encodeModelSelection(base, extras);
-}
-
 export function encodeDesiredPinWithLiveSelection(
   options: LiveSessionConfigOption[],
   selection: {

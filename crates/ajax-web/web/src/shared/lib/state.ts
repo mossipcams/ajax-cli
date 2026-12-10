@@ -97,10 +97,6 @@ export function sortCards(
   return sorted.map((card) => (prevIndex.has(card.qualified_handle) ? known[next++] : card));
 }
 
-export function isConfirmExpired(entry: { expiresAt: number }, now: number): boolean {
-  return now > entry.expiresAt;
-}
-
 export function relativeTime(unixSecs: number, nowSecs: number): string {
   if (!unixSecs) return "—";
   const delta = Math.max(0, nowSecs - unixSecs);

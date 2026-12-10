@@ -30,9 +30,7 @@ function Harness({
           />
         ))}
       </section>
-      <section data-outlet="task" data-testid="task">
-        {taskContent}
-      </section>
+      <section data-outlet="task" data-testid="task">{taskContent}</section>
     </>
   );
 }
@@ -44,43 +42,24 @@ describe("useRouteFocus 1632", () => {
 
   it("does not move focus on the initial mount", () => {
     const focus = vi.spyOn(HTMLElement.prototype, "focus");
-
     render(<Harness route={{ kind: "task", handle: "web/a" }} />);
-
     expect(focus).not.toHaveBeenCalled();
     expect(document.body).toHaveFocus();
   });
 
-  it("focuses the new route outlet, not an input inside it", () => {
-    const { rerender } = render(<Harness route={{ kind: "dashboard" }} taskContent={<input aria-label="message" />} />);
-    const input = screen.getByRole("textbox", { name: "message" });
-    const focusInput = vi.spyOn(input, "focus");
-
-    rerender(<Harness route={{ kind: "task", handle: "web/a" }} taskContent={<input aria-label="message" />} />);
-
+  it("focuses the new route outlet with preventScroll and waits for transition settle", () => {
+    const input = <input aria-label="message" />;
+    const { rerender } = render(<Harness route={{ kind: "dashboard" }} taskContent={input} />);
+    const focusInput = vi.spyOn(screen.getByRole("textbox", { name: "message" }), "focus");
+    const focusOutlet = vi.spyOn(screen.getByTestId("task"), "focus");
+    rerender(<Harness route={{ kind: "task", handle: "web/a" }} transitioning taskContent={input} />);
+    expect(screen.getByTestId("task")).not.toHaveFocus();
+    rerender(<Harness route={{ kind: "task", handle: "web/a" }} taskContent={input} />);
     expect(screen.getByTestId("task")).toHaveFocus();
     expect(screen.getByTestId("task")).toHaveAttribute("tabindex", "-1");
     expect(focusInput).not.toHaveBeenCalled();
-    expect(input).not.toHaveFocus();
-  });
-
-  it("focuses the outlet with preventScroll", () => {
-    const { rerender } = render(<Harness route={{ kind: "dashboard" }} />);
-    const focus = vi.spyOn(screen.getByTestId("task"), "focus");
-
-    rerender(<Harness route={{ kind: "task", handle: "web/a" }} />);
-
-    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
-  });
-
-  it("waits for a page transition to settle before moving focus", () => {
-    const { rerender } = render(<Harness route={{ kind: "dashboard" }} />);
-
-    rerender(<Harness route={{ kind: "task", handle: "web/a" }} transitioning />);
-    expect(screen.getByTestId("task")).not.toHaveFocus();
-
-    rerender(<Harness route={{ kind: "task", handle: "web/a" }} />);
-    expect(screen.getByTestId("task")).toHaveFocus();
+    expect(screen.getByRole("textbox", { name: "message" })).not.toHaveFocus();
+    expect(focusOutlet).toHaveBeenCalledWith({ preventScroll: true });
   });
 
   it("focuses the dashboard outlet, not the originating task row, when returning", () => {
@@ -88,9 +67,7 @@ describe("useRouteFocus 1632", () => {
     const { rerender } = render(<Harness route={{ kind: "dashboard" }} rows={rows} />);
     rerender(<Harness route={{ kind: "task", handle: "web/a" }} rows={rows} />);
     const rowFocus = vi.spyOn(screen.getByTestId("row-web/a"), "focus");
-
     rerender(<Harness route={{ kind: "dashboard" }} rows={rows} />);
-
     expect(screen.getByTestId("dashboard")).toHaveFocus();
     expect(rowFocus).not.toHaveBeenCalled();
     expect(screen.getByTestId("row-web/a")).not.toHaveFocus();
@@ -98,9 +75,7 @@ describe("useRouteFocus 1632", () => {
 
   it("focuses the dashboard outlet when the originating row is gone", () => {
     const { rerender } = render(<Harness route={{ kind: "task", handle: "web/gone" }} />);
-
     rerender(<Harness route={{ kind: "dashboard" }} rows={["web/a"]} />);
-
     expect(screen.getByTestId("dashboard")).toHaveFocus();
   });
 
@@ -109,9 +84,7 @@ describe("useRouteFocus 1632", () => {
     const { rerender } = render(<Harness route={{ kind: "dashboard" }} taskContent={inside} />);
     screen.getByRole("button", { name: "inside" }).focus();
     const focus = vi.spyOn(screen.getByTestId("task"), "focus");
-
     rerender(<Harness route={{ kind: "task", handle: "web/a" }} taskContent={inside} />);
-
     expect(focus).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "inside" })).toHaveFocus();
   });

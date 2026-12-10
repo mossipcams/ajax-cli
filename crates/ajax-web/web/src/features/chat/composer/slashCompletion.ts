@@ -25,12 +25,3 @@ export function insertSlashCommand(command: LiveAvailableCommand): string {
   const suffix = command.inputHint ? " " : "";
   return `/${command.name}${suffix}`;
 }
-
-export function slashMenuVisible(
-  draft: string,
-  commands: LiveAvailableCommand[] | undefined,
-): boolean {
-  const match = parseSlashPrefix(draft);
-  if (!match) return false;
-  return filterAdvertisedCommands(commands, match.prefix).length > 0;
-}

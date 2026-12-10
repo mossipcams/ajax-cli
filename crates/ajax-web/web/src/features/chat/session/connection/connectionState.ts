@@ -10,15 +10,6 @@ export function initialConnectionState(): SessionConnectionState {
   return "connecting";
 }
 
-export function connectionStateIsActive(state: SessionConnectionState): boolean {
-  return (
-    state === "connecting" ||
-    state === "connected" ||
-    state === "starting" ||
-    state === "waiting"
-  );
-}
-
 export function connectionStateAllowsSend(state: SessionConnectionState): boolean {
   return state === "connected";
 }

@@ -5,64 +5,34 @@ import {
   retainComposerKeyboardOnHotbarCapture,
 } from "./hotbarKeyboard";
 
+function touch(html: string, sel: string) {
+  document.body.innerHTML = html;
+  const el = document.querySelector(sel)!;
+  const event = new Event("touchstart", { cancelable: true, bubbles: true });
+  Object.defineProperty(event, "target", { value: el, configurable: true });
+  return { el, event, preventDefault: vi.spyOn(event, "preventDefault") };
+}
+
 describe("hotbarKeyboard", () => {
-  it("calls preventDefault for hotbar dead-space capture retention", () => {
-    document.body.innerHTML =
-      '<div data-testid="session-composer-hotbar"><span class="gap"></span></div>';
-    const gap = document.querySelector(".gap")!;
-    const event = new Event("touchstart", { cancelable: true, bubbles: true });
-    Object.defineProperty(event, "target", { value: gap, configurable: true });
-    const preventDefault = vi.spyOn(event, "preventDefault");
-
-    retainComposerKeyboardOnHotbarCapture(event);
-
-    expect(preventDefault).toHaveBeenCalledOnce();
-  });
-
-  it("does not call preventDefault when the hotbar target is a button", () => {
-    document.body.innerHTML =
-      '<div data-testid="session-composer-hotbar"><button type="button">Send</button></div>';
-    const button = document.querySelector("button")!;
-    const event = new Event("touchstart", { cancelable: true, bubbles: true });
-    Object.defineProperty(event, "target", { value: button, configurable: true });
-    const preventDefault = vi.spyOn(event, "preventDefault");
-
-    retainComposerKeyboardOnHotbarCapture(event);
-
-    expect(preventDefault).not.toHaveBeenCalled();
-  });
-
-  it("registers capture-phase hotbar listeners that cancel dead-space default", () => {
-    document.body.innerHTML =
-      '<div data-testid="session-composer-hotbar"><span class="gap"></span></div>';
+  it("retains keyboard on dead-space capture but not on buttons, and registers listeners", () => {
+    const gap = touch('<div data-testid="session-composer-hotbar"><span class="gap"></span></div>', ".gap");
+    retainComposerKeyboardOnHotbarCapture(gap.event);
+    expect(gap.preventDefault).toHaveBeenCalledOnce();
+    const button = touch('<div data-testid="session-composer-hotbar"><button type="button">Send</button></div>', "button");
+    retainComposerKeyboardOnHotbarCapture(button.event);
+    expect(button.preventDefault).not.toHaveBeenCalled();
     const hotbar = document.querySelector("[data-testid='session-composer-hotbar']") as HTMLElement;
-    const gap = document.querySelector(".gap")!;
     const addSpy = vi.spyOn(hotbar, "addEventListener");
-
     const detach = attachComposerHotbarKeyboardRetention(hotbar);
-    expect(addSpy).toHaveBeenCalledWith("touchstart", expect.any(Function), {
-      capture: true,
-      passive: false,
-    });
-    expect(addSpy).toHaveBeenCalledWith("pointerdown", expect.any(Function), {
-      capture: true,
-      passive: false,
-    });
-
-    const event = new Event("touchstart", { cancelable: true, bubbles: true });
-    Object.defineProperty(event, "target", { value: gap, configurable: true });
-    const preventDefault = vi.spyOn(event, "preventDefault");
-    hotbar.dispatchEvent(event);
-    expect(preventDefault).toHaveBeenCalledOnce();
-
+    expect(addSpy).toHaveBeenCalledWith("touchstart", expect.any(Function), { capture: true, passive: false });
+    expect(addSpy).toHaveBeenCalledWith("pointerdown", expect.any(Function), { capture: true, passive: false });
+    const dispatched = touch('<div data-testid="session-composer-hotbar"><span class="gap"></span></div>', ".gap");
+    Object.defineProperty(dispatched.event, "target", { value: gap.el, configurable: true });
+    hotbar.dispatchEvent(dispatched.event);
+    expect(dispatched.preventDefault).toHaveBeenCalledOnce();
     detach();
-  });
-
-  it("prevents focus steal on hotbar controls without blocking click handlers", () => {
-    const event = { preventDefault: vi.fn() } as unknown as Parameters<
-      typeof preventComposerHotbarFocusSteal
-    >[0];
-    preventComposerHotbarFocusSteal(event);
-    expect(event.preventDefault).toHaveBeenCalledOnce();
+    const steal = { preventDefault: vi.fn() } as unknown as Parameters<typeof preventComposerHotbarFocusSteal>[0];
+    preventComposerHotbarFocusSteal(steal);
+    expect(steal.preventDefault).toHaveBeenCalledOnce();
   });
 });

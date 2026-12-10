@@ -16,6 +16,31 @@ vi.mock("@/shared/lib/api", () => ({
   startDevDeploy: (...args: unknown[]) => startDevDeploy(...args),
 }));
 
+function readyDeploy() {
+  return {
+    ok: true,
+    deploy: {
+      phase: "ready_to_deploy",
+      phase_label: "Ready to deploy",
+      shared_slot: true,
+      active: false,
+      error: null,
+      occupant: null,
+    },
+  };
+}
+
+function demoOccupant() {
+  return {
+    task_handle: "ajax-cli/demo",
+    title: "Demo",
+    branch: "feat/demo",
+    commit_sha: "abc123",
+    dirty: true,
+    deployed_at_unix_secs: 0,
+  };
+}
+
 describe("TestInDevPanel", () => {
   beforeEach(() => {
     fetchDevDeploy.mockReset();
@@ -23,17 +48,7 @@ describe("TestInDevPanel", () => {
   });
 
   it("shows ready state with Test in Dev button only", async () => {
-    fetchDevDeploy.mockResolvedValue({
-      ok: true,
-      deploy: {
-        phase: "ready_to_deploy",
-        phase_label: "Ready to deploy",
-        shared_slot: true,
-        active: false,
-        error: null,
-        occupant: null,
-      },
-    });
+    fetchDevDeploy.mockResolvedValue(readyDeploy());
 
     render(<TestInDevPanel taskHandle="ajax-cli/demo" />);
 
@@ -50,17 +65,7 @@ describe("TestInDevPanel", () => {
 
   it("disables Test in Dev while building and surfaces failure text", async () => {
     fetchDevDeploy
-      .mockResolvedValueOnce({
-        ok: true,
-        deploy: {
-          phase: "ready_to_deploy",
-          phase_label: "Ready to deploy",
-          shared_slot: true,
-          active: false,
-          error: null,
-          occupant: null,
-        },
-      })
+      .mockResolvedValueOnce(readyDeploy())
       .mockResolvedValue({
         ok: true,
         deploy: {
@@ -69,14 +74,7 @@ describe("TestInDevPanel", () => {
           shared_slot: true,
           active: false,
           error: "cargo build failed",
-          occupant: {
-            task_handle: "ajax-cli/demo",
-            title: "Demo",
-            branch: "feat/demo",
-            commit_sha: "abc123",
-            dirty: true,
-            deployed_at_unix_secs: 0,
-          },
+          occupant: demoOccupant(),
         },
       });
 
@@ -88,14 +86,7 @@ describe("TestInDevPanel", () => {
         shared_slot: true,
         active: true,
         error: null,
-        occupant: {
-          task_handle: "ajax-cli/demo",
-          title: "Demo",
-          branch: "feat/demo",
-          commit_sha: "abc123",
-          dirty: true,
-          deployed_at_unix_secs: 0,
-        },
+        occupant: demoOccupant(),
       },
     });
 
@@ -113,17 +104,7 @@ describe("TestInDevPanel", () => {
   });
 
   it("does not surface a success toast when deploy starts", async () => {
-    fetchDevDeploy.mockResolvedValue({
-      ok: true,
-      deploy: {
-        phase: "ready_to_deploy",
-        phase_label: "Ready to deploy",
-        shared_slot: true,
-        active: false,
-        error: null,
-        occupant: null,
-      },
-    });
+    fetchDevDeploy.mockResolvedValue(readyDeploy());
     startDevDeploy.mockResolvedValue({
       ok: true,
       deploy: {
@@ -144,17 +125,7 @@ describe("TestInDevPanel", () => {
   });
 
   it("surfaces an error toast when deploy fails to start", async () => {
-    fetchDevDeploy.mockResolvedValue({
-      ok: true,
-      deploy: {
-        phase: "ready_to_deploy",
-        phase_label: "Ready to deploy",
-        shared_slot: true,
-        active: false,
-        error: null,
-        occupant: null,
-      },
-    });
+    fetchDevDeploy.mockResolvedValue(readyDeploy());
     startDevDeploy.mockRejectedValue(new Error("slot busy"));
     const onResult = vi.fn();
     render(<TestInDevPanel taskHandle="ajax-cli/demo" onResult={onResult} />);
@@ -167,18 +138,7 @@ describe("TestInDevPanel", () => {
     let releaseInitialFetch!: () => void;
     fetchDevDeploy.mockImplementation((signal?: AbortSignal) =>
       new Promise((resolve, reject) => {
-        releaseInitialFetch = () =>
-          resolve({
-            ok: true,
-            deploy: {
-              phase: "ready_to_deploy",
-              phase_label: "Ready to deploy",
-              shared_slot: true,
-              active: false,
-              error: null,
-              occupant: null,
-            },
-          });
+        releaseInitialFetch = () => resolve(readyDeploy());
         signal?.addEventListener(
           "abort",
           () => reject(new DOMException("The operation was aborted.", "AbortError")),
@@ -194,14 +154,7 @@ describe("TestInDevPanel", () => {
         shared_slot: true,
         active: true,
         error: null,
-        occupant: {
-          task_handle: "ajax-cli/demo",
-          title: "Demo",
-          branch: "feat/demo",
-          commit_sha: "abc123",
-          dirty: true,
-          deployed_at_unix_secs: 0,
-        },
+        occupant: demoOccupant(),
       },
     });
 
@@ -220,17 +173,7 @@ describe("TestInDevPanel", () => {
   });
 
   it("starts deploy only once under same-turn double click", async () => {
-    fetchDevDeploy.mockResolvedValue({
-      ok: true,
-      deploy: {
-        phase: "ready_to_deploy",
-        phase_label: "Ready to deploy",
-        shared_slot: true,
-        active: false,
-        error: null,
-        occupant: null,
-      },
-    });
+    fetchDevDeploy.mockResolvedValue(readyDeploy());
     let release!: () => void;
     startDevDeploy.mockReturnValue(
       new Promise((resolve) => {
