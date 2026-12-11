@@ -39,9 +39,12 @@ stop or alert on a child run.
    Activity reports for child handles are already a no-op
    (`record_task_activity_in_place` returns `Ok(false)` for unknown handles).
 3. **Agent-facing API is a CLI over one token-scoped HTTP channel.**
-   - Routes: `POST /api/delegate/{spawn,status,wait,send,cancel,list}`. They use a new
-     `ApiAccess::DelegateToken` policy: `Authorization: Bearer <token>`, and no browser
-     cookie is accepted.
+   - Routes: `POST /api/delegate/{spawn,status,wait,send,cancel,list}`, served by a
+     **dedicated loopback-only plain-HTTP listener** (`127.0.0.1`, port persisted in
+     `web-delegate-port`, `SO_REUSEADDR`), not the web port. Auth is
+     `Authorization: Bearer <token>`. The web port and browser middleware know nothing
+     about delegates. This follows the SSH-agent relay precedent (loopback TCP reaches
+     the host from sandboxes; macOS Unix sockets don't mount into OrbStack containers).
    - Token: HS256 JWT `{task: <qualified handle>}` signed with the server's persisted
      browser-session secret (`jsonwebtoken` is already a dependency). The server only
      acts on runs whose `task_handle` equals the token's task.
@@ -77,15 +80,17 @@ policy in Rust, or MCP as the only interface.
 - [x] 1d `/api/delegate/*` routes + child-run executor slice
       (`ajax-web/src/slices/delegate_runs/`), owned-handle extension, queue start.
 - [x] 1e `ajax_delegate.py` client, image install + tag hash, host `ajax delegate`.
+- [x] 1h dedicated loopback listener + plain-HTTP client; unreachable before a run → exit 3
+      (fallback), unreachable while waiting → retry until `--timeout` (no double execution).
 - [x] 1f docs: `durable-execution.md` (table), `web-session-behavior.md` (child
       sessions, delegate channel), `architecture.md` invariant line.
 
 ### Phase 2 — execute seam
 - [ ] 2-pre **Blocking live check.** From inside a sandboxed task chat, run
       `ajax delegate list` and confirm it reaches the web server. This session's sandbox
-      could not reach Ajax at `https://127.0.0.1:8787`: a plain-HTTP listener answered
-      `401 WWW-Authenticate: Bearer`. If agents can't reach it either, `AJAX_DELEGATE_URL`
-      must point somewhere they can reach.
+      could not reach the web port (`:8787` answered plain-HTTP `401 Bearer`) but did reach
+      its loopback SSH relay port, which is why the channel now uses its own loopback
+      listener (1h). Confirm `ajax delegate list` from a real sandboxed chat.
 - [ ] 2a Router repo (handoff task, since that repo is read-only from Ajax sandboxes):
       in `lifecycle_hooks.execute`, when `AJAX_DELEGATE_TOKEN` is set and `ajax` is
       on PATH, run `ajax delegate spawn --wait --harness <tool> --model <model>
@@ -135,8 +140,6 @@ no token → exit 3.
   read. `SqliteRegistryStore::delegate_session_handles` is currently unused; delete it
   if phase 3 doesn't need it.
 - Follow-ups: (1) on web restart, mark `running` rows failed or resume them, because today
-  `wait` sees `running` until the client times out; (2) pin the server TLS cert in the
-  client (`AJAX_DELEGATE_CERT_SHA256`) instead of the unverified context (security
-  review, accepted for loopback).
+  `wait` sees `running` until the client times out; (2) the TLS follow-up is moot because the channel is now plain HTTP on loopback (1h).
 - 2026-12-11: router repo is read-only inside Ajax sandboxes → 2a ships as a handoff
   task in `ajax-model-router`, not in this branch.

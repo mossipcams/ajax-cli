@@ -12,11 +12,13 @@ Usage:
   ajax delegate list
 
 Environment: AJAX_DELEGATE_URL, AJAX_DELEGATE_TOKEN.
+Exit codes: 0 completed, 1 failed/cancelled or HTTP error, 3 not inside Ajax
+or channel unreachable before a run exists (callers fall back); while waiting,
+an unreachable channel is retried until --timeout. 124 timed out.
 """
 import argparse
 import json
 import os
-import ssl
 import sys
 import time
 import urllib.error
@@ -28,23 +30,17 @@ def env_or_exit():
     url = os.environ.get("AJAX_DELEGATE_URL")
     token = os.environ.get("AJAX_DELEGATE_TOKEN")
     if not url or not token:
-        sys.stderr.write("ajax delegate: not running inside an Ajax task "
-                         "(AJAX_DELEGATE_TOKEN unset)\n")
+        sys.stderr.write("ajax delegate: not running inside an Ajax task (AJAX_DELEGATE_TOKEN unset)\n")
         sys.exit(3)
     return url.rstrip("/"), token
 
 def call(url, token, verb, body):
     req = urllib.request.Request(
-        url + "/api/delegate/" + verb,
-        data=json.dumps(body).encode(),
+        url + "/api/delegate/" + verb, data=json.dumps(body).encode(),
         headers={"Authorization": "Bearer " + token,
-                 "content-type": "application/json"},
-        method="POST",
-    )
+                 "content-type": "application/json"}, method="POST")
     try:
-        with urllib.request.urlopen(
-            req, context=ssl._create_unverified_context()
-        ) as resp:
+        with urllib.request.urlopen(req) as resp:
             return json.loads(resp.read().decode())
     except urllib.error.HTTPError as exc:
         try:
@@ -53,6 +49,10 @@ def call(url, token, verb, body):
             detail = None
         sys.stderr.write("ajax delegate: %s\n" % (detail or exc.code))
         sys.exit(1)
+    except (urllib.error.URLError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        sys.stderr.write("ajax delegate: Ajax delegate channel unreachable (%s)\n" % reason)
+        sys.exit(3)
 
 def read_text(value, file_path):
     if file_path is not None:
@@ -61,14 +61,11 @@ def read_text(value, file_path):
     return value
 
 def build_spawn(args):
-    return {
-        "harness": args.harness,
-        "model": args.model or "auto",
-        "prompt": read_text(args.prompt, args.prompt_file),
-        "scope": args.scope or [],
-        "routing": json.loads(args.routing) if args.routing else {},
-        "report_path": args.report,
-    }
+    return {"harness": args.harness, "model": args.model or "auto",
+            "prompt": read_text(args.prompt, args.prompt_file),
+            "scope": args.scope or [],
+            "routing": json.loads(args.routing) if args.routing else {},
+            "report_path": args.report}
 
 def terminal_exit(state):
     return 0 if state == "completed" else 1
@@ -84,8 +81,7 @@ def emit(key, response):
     print(json.dumps(response.get(key)))
 
 def wait_once(url, token, run_id, message_out=None):
-    response = call(url, token, "wait",
-                    {"run_id": run_id, "timeout_seconds": 25})
+    response = call(url, token, "wait", {"run_id": run_id, "timeout_seconds": 25})
     run = response.get("run") or {}
     if run.get("state") in TERMINAL_STATES and message_out:
         write_message(run, message_out)
@@ -95,13 +91,18 @@ def wait_once(url, token, run_id, message_out=None):
 def loop_wait(url, token, run_id, timeout, message_out=None):
     deadline = time.monotonic() + timeout if timeout else None
     while True:
-        run = wait_once(url, token, run_id, message_out)
+        try:
+            run = wait_once(url, token, run_id, message_out)
+        except SystemExit as exc:  # unreachable: retry; HTTP errors keep 1
+            if exc.code != 3:
+                raise
+            run = {}
         state = run.get("state")
         if state in TERMINAL_STATES:
             return terminal_exit(state)
         if deadline is not None and time.monotonic() >= deadline:
             return 124
-        time.sleep(1)
+        time.sleep(2 if not run else 1)
 
 def build_parser():
     parser = argparse.ArgumentParser(prog="ajax delegate")
@@ -119,8 +120,8 @@ def build_parser():
     spawn.add_argument("--wait", action="store_true")
     spawn.add_argument("--timeout", type=float)
     spawn.add_argument("--message-out")
-    status = sub.add_parser("status")
-    status.add_argument("run")
+    for verb in ("status", "cancel"):
+        sub.add_parser(verb).add_argument("run")
     wait = sub.add_parser("wait")
     wait.add_argument("run")
     wait.add_argument("--timeout", type=float)
@@ -130,8 +131,6 @@ def build_parser():
     sgroup = send.add_mutually_exclusive_group(required=True)
     sgroup.add_argument("--text")
     sgroup.add_argument("--text-file")
-    cancel = sub.add_parser("cancel")
-    cancel.add_argument("run")
     sub.add_parser("list")
     return parser
 
@@ -148,23 +147,18 @@ def main(argv):
             if not run_id:
                 sys.stderr.write(json.dumps(response) + "\n")
                 return 1
-            return loop_wait(url, token, run_id, args.timeout,
-                             args.message_out)
+            return loop_wait(url, token, run_id, args.timeout, args.message_out)
         emit("run", response)
         return 0
-    if args.verb == "status":
-        emit("run", call(url, token, "status", {"run_id": args.run}))
+    if args.verb in ("status", "cancel"):
+        emit("run", call(url, token, args.verb, {"run_id": args.run}))
         return 0
     if args.verb == "wait":
-        return loop_wait(url, token, args.run, args.timeout,
-                         args.message_out)
+        return loop_wait(url, token, args.run, args.timeout, args.message_out)
     if args.verb == "send":
         body = {"run_id": args.run, "text": read_text(args.text,
                                                       args.text_file)}
         emit("run", call(url, token, "send", body))
-        return 0
-    if args.verb == "cancel":
-        emit("run", call(url, token, "cancel", {"run_id": args.run}))
         return 0
     emit("runs", call(url, token, "list", {}))
     return 0
@@ -185,9 +179,8 @@ def self_test():
     assert terminal_exit("completed") == 0
     assert terminal_exit("failed") == 1 and terminal_exit("cancelled") == 1
     saved_call = globals()["call"]
-    saved_env = (os.environ.get("AJAX_DELEGATE_URL"),
-                 os.environ.get("AJAX_DELEGATE_TOKEN"))
-    os.environ["AJAX_DELEGATE_URL"] = "https://127.0.0.1:1"
+    saved_env = (os.environ.get("AJAX_DELEGATE_URL"), os.environ.get("AJAX_DELEGATE_TOKEN"))
+    os.environ["AJAX_DELEGATE_URL"] = "http://127.0.0.1:1"
     os.environ["AJAX_DELEGATE_TOKEN"] = "t"
     calls, out = [], ".ajax-delegate-selftest.out"
     def fake(url, token, verb, body):
@@ -209,6 +202,21 @@ def self_test():
     with open(out) as handle:
         assert handle.read() == "done"
     os.remove(out)
+    os.environ["AJAX_DELEGATE_URL"] = "http://127.0.0.1:9"
+    os.environ["AJAX_DELEGATE_TOKEN"] = "t"
+    try:
+        main(["delegate", "list"])
+        raise AssertionError("expected SystemExit(3)")
+    except SystemExit as exc:
+        assert exc.code == 3
+    saved_sleep, saved_mono = time.sleep, time.monotonic
+    clock = [0.0]
+    time.monotonic = lambda: clock[0]
+    time.sleep = lambda s: clock.__setitem__(0, clock[0] + float(s))
+    try:
+        assert loop_wait("http://127.0.0.1:9", "t", "ab12", 3.0) == 124
+    finally:
+        time.sleep, time.monotonic = saved_sleep, saved_mono
     print("ok")
     return 0
 

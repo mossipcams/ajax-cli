@@ -1377,15 +1377,22 @@ fallback, acceptance).
   Cleanup and startup pruning count a child handle as owned when its parent is.
 - **One at a time.** With `shared` isolation a task runs one child. Later spawns are
   `queued` and start when the running child ends.
-- **Channel.** Task chat launches (not child launches) get `AJAX_DELEGATE_URL`
-  (`https://127.0.0.1:<port>`) and `AJAX_DELEGATE_TOKEN`. The token is an HS256 JWT
-  `{task}` signed with a dedicated key persisted as `web-delegate-signing-key` in the
-  web state dir. It has no expiry, because agent sessions outlive web restarts. The env
+- **Channel.** The delegate API is served by a dedicated listener bound to
+  127.0.0.1 only (not the web port, so the Cloudflare tunnel and LAN never see
+  it), plain HTTP, on a port persisted as `web-delegate-port` in the web state
+  dir and reused across restarts (a new port only if the old one is taken).
+  Task chat launches (not child launches) get `AJAX_DELEGATE_URL`
+  (`http://127.0.0.1:<that port>`) and `AJAX_DELEGATE_TOKEN`; requests need
+  `Authorization: Bearer <token>`. The token is an HS256 JWT `{task}` signed
+  with a dedicated key persisted as `web-delegate-signing-key` in the web state
+  dir. It has no expiry, because agent sessions outlive web restarts. The env
   is attached around the single `spawn_acp` call site through a thread-local read by
   the sandbox launch, so every harness transport gets it. Unsandboxed sidecar
   transports that spawn without `harness_launch` don't get it; the router then falls
   back to its own transport.
-- **Routes.** `POST /api/delegate/{spawn,status,wait,send,cancel,list}` require
+- **Routes.** The web port does not route `/api/delegate/*` and the browser
+  middleware has no delegate exception; the dedicated listener serves
+  `POST /api/delegate/{spawn,status,wait,send,cancel,list}` requiring
   `Authorization: Bearer <token>`. The browser cookie and Cloudflare checks don't
   apply, and a failed token check is a 401. The server acts only on runs of the
   token's task. It rejects tokens for child handles, so there is one level of
@@ -1393,8 +1400,10 @@ fallback, acceptance).
 - **Client.** `ajax delegate <verb>` is the stdlib Python script
   `ajax-core/src/adapters/ajax_delegate.py`. It's installed as `/usr/local/bin/ajax` in
   the agent image (the image tag hashes it), and the host binary's hidden `delegate`
-  subcommand runs the same script with `python3`. Exit codes: 0 completed, 1 failed or
-  cancelled, 3 not inside an Ajax task, 124 client timeout.
+  subcommand runs the same script with `python3`. Exit codes: 0 completed, 1
+  failed/cancelled or HTTP error, 3 not inside Ajax or channel unreachable
+  before a run exists (callers fall back); while waiting, an unreachable
+  channel is retried until --timeout. 124 timeout.
 - **Not yet.** A web restart doesn't resume the executor for `running` rows. Child
   worktrees, parallel children, child rows in the chat UI, alerts and completion
   follow-ups are later phases (`.planning/agent-plans/ajax-owned-child-runs.md`).
