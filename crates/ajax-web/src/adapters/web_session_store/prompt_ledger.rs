@@ -82,6 +82,20 @@ impl PromptLedger {
             .find(|entry| entry.client_message_id == client_message_id)
     }
 
+    fn entry_mut(&mut self, client_message_id: &str) -> Option<&mut PromptLedgerEntry> {
+        self.entries
+            .iter_mut()
+            .find(|entry| entry.client_message_id == client_message_id)
+    }
+
+    fn set_phase(&mut self, client_message_id: &str, phase: PromptPhase) -> bool {
+        let Some(entry) = self.entry_mut(client_message_id) else {
+            return false;
+        };
+        entry.phase = phase;
+        true
+    }
+
     pub fn owns_prompt(&self, client_message_id: &str) -> bool {
         !client_message_id.is_empty() && self.entry(client_message_id).is_some()
     }
@@ -100,11 +114,7 @@ impl PromptLedger {
         prompt_text: String,
         content_blocks: Vec<serde_json::Value>,
     ) {
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.client_message_id == client_message_id)
-        {
+        if let Some(entry) = self.entry_mut(&client_message_id) {
             entry.phase = PromptPhase::Queued;
             entry.transcript_text = transcript_text;
             entry.prompt_text = prompt_text;
@@ -130,34 +140,18 @@ impl PromptLedger {
         shim_offset: Option<u64>,
         transcript_cursor: u64,
     ) {
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.client_message_id == client_message_id)
-        {
+        if let Some(entry) = self.entry_mut(client_message_id) {
             entry.shim_offset = shim_offset;
             entry.transcript_cursor = Some(transcript_cursor);
         }
     }
 
     pub fn mark_dispatching(&mut self, client_message_id: &str) -> bool {
-        let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.client_message_id == client_message_id)
-        else {
-            return false;
-        };
-        entry.phase = PromptPhase::Dispatching;
-        true
+        self.set_phase(client_message_id, PromptPhase::Dispatching)
     }
 
     pub fn mark_completed(&mut self, client_message_id: &str) -> bool {
-        let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.client_message_id == client_message_id)
-        else {
+        let Some(entry) = self.entry_mut(client_message_id) else {
             return false;
         };
         entry.phase = PromptPhase::Completed;
@@ -170,15 +164,7 @@ impl PromptLedger {
     }
 
     pub fn mark_interrupted(&mut self, client_message_id: &str) -> bool {
-        let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.client_message_id == client_message_id)
-        else {
-            return false;
-        };
-        entry.phase = PromptPhase::Interrupted;
-        true
+        self.set_phase(client_message_id, PromptPhase::Interrupted)
     }
 
     pub fn remove_queued(&mut self) {
@@ -209,12 +195,16 @@ impl PromptLedger {
     }
 }
 
+fn unreadable<T, E>(result: Result<T, E>) -> Result<T, LedgerLoadError> {
+    result.map_err(|_| LedgerLoadError::Unreadable)
+}
+
 fn read_legacy(state_dir: &Path, handle: &str) -> Result<Option<PromptLedger>, LedgerLoadError> {
     let path = ledger_path(state_dir, handle);
     if !path.is_file() {
         return Ok(None);
     }
-    let contents = fs::read_to_string(&path).map_err(|_| LedgerLoadError::Unreadable)?;
+    let contents = unreadable(fs::read_to_string(&path))?;
     let disk: DiskLedger =
         serde_json::from_str(&contents).map_err(|_| LedgerLoadError::Malformed)?;
     if disk.kind != LEDGER_KIND {
@@ -236,21 +226,14 @@ pub fn try_load(
     state_dir: &Path,
     handle: &str,
 ) -> Result<PromptLedger, LedgerLoadError> {
-    let legacy = read_legacy(state_dir, handle)?;
-    if let Some(legacy) = legacy {
-        let run_id = super::ensure_run(store, state_dir, handle, "unknown")
-            .map_err(|_| LedgerLoadError::Unreadable)?;
-        let current = store
-            .prompts_for_run(&run_id)
-            .map_err(|_| LedgerLoadError::Unreadable)?;
+    if let Some(legacy) = read_legacy(state_dir, handle)? {
+        let run_id = unreadable(super::ensure_run(store, state_dir, handle, "unknown"))?;
+        let current = unreadable(store.prompts_for_run(&run_id))?;
         if current.is_empty() {
-            let commit = kernel::plan_commit(&run_id, &[], &legacy)
-                .map_err(|_| LedgerLoadError::Unreadable)?;
+            let commit = unreadable(kernel::plan_commit(&run_id, &[], &legacy))?;
             if legacy.entries.is_empty() || commit.is_some() {
                 if let Some(commit) = commit {
-                    store
-                        .commit_execution(&commit)
-                        .map_err(|_| LedgerLoadError::Unreadable)?;
+                    unreadable(store.commit_execution(&commit))?;
                 }
                 delete_legacy_file(state_dir, handle)?;
             } else {
@@ -260,28 +243,25 @@ pub fn try_load(
             migrate_legacy_file(state_dir, handle)?;
         }
     }
-    let run = super::load_run(store, state_dir, handle, "unknown")
-        .map_err(|_| LedgerLoadError::Unreadable)?;
-    match run {
-        None => Ok(PromptLedger::default()),
-        Some(run) => store
-            .prompts_for_run(&run.run_id)
-            .map_err(|_| LedgerLoadError::Unreadable)
-            .map(|prompts| kernel::ledger_from_prompts(&prompts)),
-    }
+    let Some(run) = unreadable(super::load_run(store, state_dir, handle, "unknown"))? else {
+        return Ok(PromptLedger::default());
+    };
+    let prompts = unreadable(store.prompts_for_run(&run.run_id))?;
+    Ok(kernel::ledger_from_prompts(&prompts))
 }
 
 fn delete_legacy_file(state_dir: &Path, handle: &str) -> Result<(), LedgerLoadError> {
     match fs::remove_file(ledger_path(state_dir, handle)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(LedgerLoadError::Unreadable),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(LedgerLoadError::Unreadable)
+        }
+        _ => Ok(()),
     }
 }
 
 fn migrate_legacy_file(state_dir: &Path, handle: &str) -> Result<(), LedgerLoadError> {
     let path = ledger_path(state_dir, handle);
-    if !path.try_exists().map_err(|_| LedgerLoadError::Unreadable)? {
+    if !unreadable(path.try_exists())? {
         return Ok(());
     }
     let base = path
@@ -297,11 +277,8 @@ fn migrate_legacy_file(state_dir: &Path, handle: &str) -> Result<(), LedgerLoadE
             format!("{base}.migrated.{suffix}")
         };
         let migrated = dir.join(name);
-        if !migrated
-            .try_exists()
-            .map_err(|_| LedgerLoadError::Unreadable)?
-        {
-            fs::rename(&path, &migrated).map_err(|_| LedgerLoadError::Unreadable)?;
+        if !unreadable(migrated.try_exists())? {
+            unreadable(fs::rename(&path, &migrated))?;
             return Ok(());
         }
         suffix += 1;
@@ -348,9 +325,8 @@ pub fn try_persist_with_events_and_rewrites<T: serde::Serialize>(
         .map_err(std::io::Error::other)?;
     let event_strings = events
         .iter()
-        .map(serde_json::to_string)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(std::io::Error::other)?;
+        .map(|event| serde_json::to_string(event).map_err(std::io::Error::other))
+        .collect::<std::io::Result<Vec<_>>>()?;
     let event_rewrites = rewrites
         .iter()
         .map(|(cursor, event)| {
@@ -408,27 +384,21 @@ pub fn persist(
 
 pub fn delete_ledger(state_dir: &Path, handle: &str) -> bool {
     let path = ledger_path(state_dir, handle);
-    let mut removed = false;
-    match fs::remove_file(&path) {
-        Ok(()) => removed = true,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+    let mut removed = match fs::remove_file(&path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => {
             tracing::warn!(%error, handle, "failed to delete web session prompt ledger");
             return false;
         }
-    }
-    let base = match path.file_name().and_then(|name| name.to_str()) {
-        Some(base) => base.to_owned(),
-        None => return removed,
     };
-    let Some(dir) = path.parent() else {
+    let Some((dir, base)) = path.parent().zip(path.file_name().and_then(|n| n.to_str())) else {
         return removed;
     };
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
-            let name = match entry.file_name().into_string() {
-                Ok(name) => name,
-                Err(_) => continue,
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
             };
             let is_migration = name == format!("{base}.migrated")
                 || name.starts_with(&format!("{base}.migrated."));

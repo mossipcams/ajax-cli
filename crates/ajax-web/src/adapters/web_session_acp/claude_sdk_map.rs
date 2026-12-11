@@ -3,55 +3,70 @@ use serde_json::Value;
 use super::agent_event::{AgentEvent, NativeEvent, NativeImage};
 use super::rpc_session::RpcMapping;
 
+fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+fn content_blocks(message: &Value) -> Option<&[Value]> {
+    let content = message.get("message")?.get("content")?;
+    content.as_array().map(Vec::as_slice)
+}
+
+fn tool_call(id: &str, title: String, name: &str, input: Option<&Value>) -> NativeEvent {
+    NativeEvent::ToolCall {
+        id: id.to_string(),
+        title,
+        kind: tool_kind_for_name(name),
+        status: "in_progress".to_string(),
+        raw_input: input.cloned(),
+    }
+}
+
+fn plan_event(entries: Vec<(String, String)>) -> AgentEvent {
+    AgentEvent::Native(NativeEvent::Plan(entries))
+}
+
+fn elicitation_request(message: &Value) -> Option<NativeEvent> {
+    let id = str_field(message, "id")?;
+    let schema = message.get("schema").filter(|s| s.is_object())?;
+    Some(NativeEvent::ElicitationRequest {
+        request_id: id.to_string(),
+        message: str_field(message, "message").unwrap_or("").to_string(),
+        schema: schema.clone(),
+    })
+}
+
 pub fn map_sdk_message(message: &Value, _session_id: &str) -> RpcMapping {
     let mut events = Vec::new();
-    let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
+    let kind = str_field(message, "type").unwrap_or("");
     let sub_agent = message
         .get("parent_tool_use_id")
         .is_some_and(|id| !id.is_null());
-    if sub_agent && !matches!(kind, "assistant" | "user") {
-        return RpcMapping {
-            events,
-            finished: false,
-            ended_aborted: false,
-        };
-    }
-    let (finished, ended_aborted) = match kind {
-        "stream_event" => map_stream_event(message, &mut events),
-        "assistant" => {
-            map_synthetic_assistant_text(message, sub_agent, &mut events);
-            map_assistant_tool_calls(message, sub_agent, &mut events);
-            (false, false)
-        }
-        "user" => {
-            map_user_tool_results(message, &mut events);
-            (false, false)
-        }
-        "result" => map_result(message, &mut events),
-        "elicitation_request" => {
-            if let (Some(id), Some(schema)) = (
-                message.get("id").and_then(Value::as_str),
-                message.get("schema").filter(|s| s.is_object()),
-            ) {
-                events.push(AgentEvent::Native(NativeEvent::ElicitationRequest {
-                    request_id: id.to_string(),
-                    message: message
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                    schema: schema.clone(),
-                }));
+    let (finished, ended_aborted) = if sub_agent && !matches!(kind, "assistant" | "user") {
+        (false, false)
+    } else {
+        match kind {
+            "stream_event" => map_stream_event(message, &mut events),
+            "assistant" => {
+                map_synthetic_assistant_text(message, sub_agent, &mut events);
+                map_assistant_tool_calls(message, sub_agent, &mut events);
+                (false, false)
             }
-            (false, false)
-        }
-        "ajax_plan" => {
-            if let Some(entries) = ajax_plan_entries(message) {
-                events.push(AgentEvent::Native(NativeEvent::Plan(entries)));
+            "user" => {
+                map_user_tool_results(message, &mut events);
+                (false, false)
             }
-            (false, false)
+            "result" => map_result(message, &mut events),
+            "elicitation_request" => {
+                events.extend(elicitation_request(message).map(AgentEvent::Native));
+                (false, false)
+            }
+            "ajax_plan" => {
+                events.extend(ajax_plan_entries(message).map(plan_event));
+                (false, false)
+            }
+            _ => (false, false),
         }
-        _ => (false, false),
     };
     RpcMapping {
         events,
@@ -62,12 +77,10 @@ pub fn map_sdk_message(message: &Value, _session_id: &str) -> RpcMapping {
 
 fn map_stream_event(message: &Value, events: &mut Vec<AgentEvent>) -> (bool, bool) {
     if let Some(event) = message.get("event") {
-        match event.get("type").and_then(Value::as_str) {
+        match str_field(event, "type") {
             Some("content_block_delta") => map_delta(event, events),
             Some("content_block_start") => {
-                if let Some(tool_call) = tool_call_started(event) {
-                    events.push(AgentEvent::Native(tool_call));
-                }
+                events.extend(tool_call_started(event).map(AgentEvent::Native));
             }
             _ => {}
         }
@@ -78,42 +91,25 @@ fn map_stream_event(message: &Value, events: &mut Vec<AgentEvent>) -> (bool, boo
 fn map_delta(event: &Value, events: &mut Vec<AgentEvent>) {
     let delta = event.get("delta");
     let Some(delta) = delta else { return };
-    match delta.get("type").and_then(Value::as_str) {
-        Some("text_delta") => {
-            let text = delta.get("text").and_then(Value::as_str).unwrap_or("");
-            if !text.is_empty() {
-                events.push(AgentEvent::Native(NativeEvent::AgentText(text.to_string())));
-            }
-        }
-        Some("thinking_delta") => {
-            let thinking = delta.get("thinking").and_then(Value::as_str).unwrap_or("");
-            if !thinking.is_empty() {
-                events.push(AgentEvent::Native(NativeEvent::AgentThought(
-                    thinking.to_string(),
-                )));
-            }
-        }
-        _ => {}
+    let (key, wrap): (&str, fn(String) -> NativeEvent) = match str_field(delta, "type") {
+        Some("text_delta") => ("text", NativeEvent::AgentText),
+        Some("thinking_delta") => ("thinking", NativeEvent::AgentThought),
+        _ => return,
+    };
+    let text = str_field(delta, key).unwrap_or_default();
+    if !text.is_empty() {
+        events.push(AgentEvent::Native(wrap(text.to_string())));
     }
 }
 
 fn tool_call_started(event: &Value) -> Option<NativeEvent> {
     let block = event.get("content_block")?;
-    if block.get("type").and_then(Value::as_str)? != "tool_use" {
+    if str_field(block, "type")? != "tool_use" {
         return None;
     }
-    let id = block.get("id").and_then(Value::as_str)?;
-    let name = block
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    Some(NativeEvent::ToolCall {
-        id: id.to_string(),
-        title: name.to_string(),
-        kind: tool_kind_for_name(name),
-        status: "in_progress".to_string(),
-        raw_input: block.get("input").cloned(),
-    })
+    let id = str_field(block, "id")?;
+    let name = str_field(block, "name").unwrap_or_default();
+    Some(tool_call(id, name.to_string(), name, block.get("input")))
 }
 
 fn tool_kind_for_name(name: &str) -> String {
@@ -130,60 +126,35 @@ fn tool_kind_for_name(name: &str) -> String {
 }
 
 fn map_assistant_tool_calls(message: &Value, sub_agent: bool, events: &mut Vec<AgentEvent>) {
-    let Some(blocks) = message
-        .get("message")
-        .and_then(|m| m.get("content"))
-        .and_then(Value::as_array)
-    else {
-        return;
-    };
-    for block in blocks {
-        if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+    for block in content_blocks(message).unwrap_or_default() {
+        if str_field(block, "type") != Some("tool_use") {
             continue;
         }
-        let Some(id) = block.get("id").and_then(Value::as_str) else {
+        let Some(id) = str_field(block, "id") else {
             continue;
         };
-        let name = block
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let name = str_field(block, "name").unwrap_or_default();
         let input = block.get("input");
-        events.push(AgentEvent::Native(NativeEvent::ToolCall {
-            id: id.to_string(),
-            title: tool_title(name, input),
-            kind: tool_kind_for_name(name),
-            status: "in_progress".to_string(),
-            raw_input: input.cloned(),
-        }));
+        let call = tool_call(id, tool_title(name, input), name, input);
+        events.push(AgentEvent::Native(call));
         if name == "TodoWrite" && !sub_agent {
-            if let Some(plan) = todo_write_plan(input) {
-                events.push(AgentEvent::Native(NativeEvent::Plan(plan)));
-            }
+            events.extend(todo_write_plan(input).map(plan_event));
         }
     }
 }
 
 fn map_synthetic_assistant_text(message: &Value, sub_agent: bool, events: &mut Vec<AgentEvent>) {
-    if sub_agent {
+    if sub_agent || message.get("error").is_some_and(|e| !e.is_null()) {
         return;
     }
-    if message.get("error").is_some_and(|e| !e.is_null()) {
+    let inner = message.get("message");
+    if inner.and_then(|m| str_field(m, "model")) != Some("<synthetic>") {
         return;
     }
-    let message = message.get("message");
-    if message.and_then(|m| m.get("model")).and_then(Value::as_str) != Some("<synthetic>") {
-        return;
-    }
-    let Some(blocks) = message
-        .and_then(|m| m.get("content"))
-        .and_then(Value::as_array)
-    else {
-        return;
-    };
-    let text: String = blocks
+    let text = content_blocks(message)
+        .unwrap_or_default()
         .iter()
-        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .filter_map(|block| str_field(block, "text"))
         .collect::<Vec<_>>()
         .join("\n");
     if !text.is_empty() {
@@ -198,27 +169,22 @@ fn todo_write_plan(input: Option<&Value>) -> Option<Vec<(String, String)>> {
             .iter()
             .map(|todo| {
                 (
-                    todo.get("content")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                    todo.get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
+                    str_field(todo, "content").unwrap_or("").to_string(),
+                    str_field(todo, "status").unwrap_or("").to_string(),
                 )
             })
             .collect(),
     )
 }
+
 fn ajax_plan_entries(message: &Value) -> Option<Vec<(String, String)>> {
     let entries = message.get("entries")?.as_array()?;
     Some(
         entries
             .iter()
             .filter_map(|entry| {
-                let content = entry.get("content")?.as_str()?;
-                let status = entry.get("status")?.as_str()?;
+                let content = str_field(entry, "content")?;
+                let status = str_field(entry, "status")?;
                 Some((content.to_string(), status.to_string()))
             })
             .collect(),
@@ -236,29 +202,18 @@ fn tool_title(name: &str, input: Option<&Value>) -> String {
         "Task" => "description",
         _ => "",
     };
-    let detail = input
-        .and_then(|input| input.get(key))
-        .and_then(Value::as_str)
-        .filter(|text| !text.is_empty());
-    match detail {
-        Some(detail) => format!("{name}: {detail}"),
-        None => name.to_string(),
+    match input.and_then(|input| str_field(input, key)) {
+        Some(detail) if !detail.is_empty() => format!("{name}: {detail}"),
+        _ => name.to_string(),
     }
 }
 
 fn map_user_tool_results(message: &Value, events: &mut Vec<AgentEvent>) {
-    let Some(blocks) = message
-        .get("message")
-        .and_then(|m| m.get("content"))
-        .and_then(Value::as_array)
-    else {
-        return;
-    };
-    for block in blocks {
-        if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+    for block in content_blocks(message).unwrap_or_default() {
+        if str_field(block, "type") != Some("tool_result") {
             continue;
         }
-        let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else {
+        let Some(id) = str_field(block, "tool_use_id") else {
             continue;
         };
         let status = if block
@@ -270,55 +225,42 @@ fn map_user_tool_results(message: &Value, events: &mut Vec<AgentEvent>) {
         } else {
             "completed".to_string()
         };
+        let (content, images) = tool_result_content(block);
         events.push(AgentEvent::Native(NativeEvent::ToolCallUpdate {
             id: id.to_string(),
             status,
-            content: Some(tool_result_text(block)),
-            images: tool_result_images(block),
+            content: Some(content),
+            images,
             raw_input: None,
         }));
     }
 }
 
-fn tool_result_text(block: &Value) -> String {
+fn tool_result_content(block: &Value) -> (String, Vec<NativeImage>) {
     match block.get("content") {
-        Some(Value::String(text)) => text.clone(),
-        Some(blocks @ Value::Array(_)) => blocks
-            .as_array()
-            .map(|blocks| {
-                blocks
-                    .iter()
-                    .filter_map(|b| b.get("text").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default(),
-        _ => String::new(),
+        Some(Value::String(text)) => (text.clone(), Vec::new()),
+        Some(Value::Array(blocks)) => (
+            blocks
+                .iter()
+                .filter_map(|block| str_field(block, "text"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            blocks.iter().filter_map(tool_result_image).collect(),
+        ),
+        _ => (String::new(), Vec::new()),
     }
-}
-
-fn tool_result_images(block: &Value) -> Vec<NativeImage> {
-    block
-        .get("content")
-        .and_then(Value::as_array)
-        .map(|blocks| blocks.iter().filter_map(tool_result_image).collect())
-        .unwrap_or_default()
 }
 
 fn tool_result_image(block: &Value) -> Option<NativeImage> {
-    if block.get("type").and_then(Value::as_str) != Some("image") {
+    if str_field(block, "type") != Some("image") {
         return None;
     }
     let (mime_type, data) = match block.get("source") {
-        Some(source) => (
-            source.get("media_type").and_then(Value::as_str)?,
-            source.get("data").and_then(Value::as_str)?,
-        ),
-        None => (
-            block.get("mimeType").and_then(Value::as_str)?,
-            block.get("data").and_then(Value::as_str)?,
-        ),
+        Some(source) => (source.get("media_type"), source.get("data")),
+        None => (block.get("mimeType"), block.get("data")),
     };
+    let mime_type = mime_type.and_then(Value::as_str)?;
+    let data = data.and_then(Value::as_str)?;
     (!mime_type.is_empty() && !data.is_empty()).then(|| NativeImage {
         data: data.to_string(),
         mime_type: mime_type.to_string(),
@@ -348,36 +290,29 @@ fn is_usage_limit_result(message: &Value, text: &str) -> bool {
 }
 
 fn map_result(message: &Value, events: &mut Vec<AgentEvent>) -> (bool, bool) {
-    let subtype = message
-        .get("subtype")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let subtype = str_field(message, "subtype").unwrap_or_default();
     let ended_aborted = subtype == "error_during_execution"
-        && message.get("terminal_reason").and_then(Value::as_str) == Some("aborted_streaming");
-    if message
+        && str_field(message, "terminal_reason") == Some("aborted_streaming");
+    let is_error = message
         .get("is_error")
         .and_then(Value::as_bool)
-        .unwrap_or(false)
-        && !ended_aborted
-    {
-        let result = message
-            .get("result")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let detail = if result.trim().is_empty() {
-            subtype
-        } else {
-            result
-        };
-        if is_usage_limit_result(message, result) {
-            events.push(AgentEvent::Native(NativeEvent::RateLimited {
-                message: detail.to_string(),
-            }));
-        } else {
-            events.push(AgentEvent::Native(NativeEvent::Error(format!(
-                "Claude run failed: {detail}"
-            ))));
-        }
+        .unwrap_or(false);
+    if !is_error || ended_aborted {
+        return (true, ended_aborted);
     }
+    let result = str_field(message, "result").unwrap_or_default();
+    let detail = if result.trim().is_empty() {
+        subtype
+    } else {
+        result
+    };
+    let event = if is_usage_limit_result(message, result) {
+        NativeEvent::RateLimited {
+            message: detail.to_string(),
+        }
+    } else {
+        NativeEvent::Error(format!("Claude run failed: {detail}"))
+    };
+    events.push(AgentEvent::Native(event));
     (true, ended_aborted)
 }
