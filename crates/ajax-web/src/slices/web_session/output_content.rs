@@ -1,7 +1,4 @@
-use agent_client_protocol::v1::schema::{
-    BlobResourceContents, ContentBlock, EmbeddedResourceResource, ImageContent, ResourceLink,
-    TextResourceContents,
-};
+use agent_client_protocol::v1::schema::{ContentBlock, EmbeddedResourceResource};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -42,11 +39,35 @@ pub enum OutputContentBlockWire {
 pub fn map_output_block(block: &ContentBlock) -> Option<OutputContentBlockWire> {
     match block {
         ContentBlock::Text(_) | ContentBlock::Audio(_) => None,
-        ContentBlock::Image(image) => Some(compact_image_wire(image)),
-        ContentBlock::ResourceLink(link) => Some(map_resource_link(link)),
+        ContentBlock::Image(image) => Some(OutputContentBlockWire::Image {
+            mime_type: image.mime_type.clone(),
+            uri: image.uri.clone(),
+            data: image.uri.is_none().then(|| image.data.clone()),
+        }),
+        ContentBlock::ResourceLink(link) => Some(OutputContentBlockWire::ResourceLink {
+            name: link.name.clone(),
+            uri: link.uri.clone(),
+            mime_type: link.mime_type.clone(),
+            title: link.title.clone(),
+            description: link.description.clone(),
+        }),
         ContentBlock::Resource(embedded) => match &embedded.resource {
-            EmbeddedResourceResource::TextResourceContents(text) => Some(map_text_resource(text)),
-            EmbeddedResourceResource::BlobResourceContents(blob) => Some(map_blob_resource(blob)),
+            EmbeddedResourceResource::TextResourceContents(text) => {
+                Some(OutputContentBlockWire::Resource {
+                    uri: text.uri.clone(),
+                    mime_type: text.mime_type.clone(),
+                    text: Some(text.text.clone()),
+                    blob: None,
+                })
+            }
+            EmbeddedResourceResource::BlobResourceContents(blob) => {
+                Some(OutputContentBlockWire::Resource {
+                    uri: blob.uri.clone(),
+                    mime_type: blob.mime_type.clone(),
+                    text: None,
+                    blob: None,
+                })
+            }
             _ => None,
         },
         _ => None,
@@ -59,7 +80,6 @@ pub fn map_output_block_to_tool(block: &ContentBlock) -> Option<ToolContent> {
 
 pub fn extract_output_block(value: &Value) -> Option<OutputContentBlockWire> {
     match value.get("type").and_then(Value::as_str) {
-        Some("text") | Some("audio") => None,
         Some("image") => {
             let mime_type = value
                 .get("mimeType")
@@ -74,26 +94,19 @@ pub fn extract_output_block(value: &Value) -> Option<OutputContentBlockWire> {
                 data: if uri.is_some() { None } else { data },
             })
         }
-        Some("resource_link") => {
-            let name = value.get("name").and_then(Value::as_str)?.to_string();
-            let uri = value.get("uri").and_then(Value::as_str)?.to_string();
-            Some(OutputContentBlockWire::ResourceLink {
-                name,
-                uri,
-                mime_type: optional_string(value, &["mimeType", "mime_type"]),
-                title: optional_string(value, &["title"]),
-                description: optional_string(value, &["description"]),
-            })
-        }
+        Some("resource_link") => Some(OutputContentBlockWire::ResourceLink {
+            name: value.get("name").and_then(Value::as_str)?.to_string(),
+            uri: value.get("uri").and_then(Value::as_str)?.to_string(),
+            mime_type: optional_string(value, &["mimeType", "mime_type"]),
+            title: optional_string(value, &["title"]),
+            description: optional_string(value, &["description"]),
+        }),
         Some("resource") => {
             let resource = value.get("resource").unwrap_or(value);
-            let uri = resource.get("uri").and_then(Value::as_str)?.to_string();
-            let mime_type = optional_string(resource, &["mimeType", "mime_type"]);
-            let text = optional_string(resource, &["text"]);
             Some(OutputContentBlockWire::Resource {
-                uri,
-                mime_type,
-                text,
+                uri: resource.get("uri").and_then(Value::as_str)?.to_string(),
+                mime_type: optional_string(resource, &["mimeType", "mime_type"]),
+                text: optional_string(resource, &["text"]),
                 blob: None,
             })
         }
@@ -102,10 +115,8 @@ pub fn extract_output_block(value: &Value) -> Option<OutputContentBlockWire> {
 }
 
 pub fn extract_tool_content_item(item: &Value) -> Option<ToolContent> {
-    if item.get("type").and_then(Value::as_str) == Some("diff") {
-        return None;
-    }
-    if item.get("type").and_then(Value::as_str) == Some("terminal") {
+    let kind = item.get("type").and_then(Value::as_str);
+    if matches!(kind, Some("diff" | "terminal")) {
         return None;
     }
     let block = item.get("content").unwrap_or(item);
@@ -117,46 +128,6 @@ pub fn extract_tool_content_item(item: &Value) -> Option<ToolContent> {
         })
 }
 
-fn compact_image_wire(image: &ImageContent) -> OutputContentBlockWire {
-    OutputContentBlockWire::Image {
-        mime_type: image.mime_type.clone(),
-        uri: image.uri.clone(),
-        data: if image.uri.is_some() {
-            None
-        } else {
-            Some(image.data.clone())
-        },
-    }
-}
-
-fn map_resource_link(link: &ResourceLink) -> OutputContentBlockWire {
-    OutputContentBlockWire::ResourceLink {
-        name: link.name.clone(),
-        uri: link.uri.clone(),
-        mime_type: link.mime_type.clone(),
-        title: link.title.clone(),
-        description: link.description.clone(),
-    }
-}
-
-fn map_text_resource(text: &TextResourceContents) -> OutputContentBlockWire {
-    OutputContentBlockWire::Resource {
-        uri: text.uri.clone(),
-        mime_type: text.mime_type.clone(),
-        text: Some(text.text.clone()),
-        blob: None,
-    }
-}
-
-fn map_blob_resource(blob: &BlobResourceContents) -> OutputContentBlockWire {
-    OutputContentBlockWire::Resource {
-        uri: blob.uri.clone(),
-        mime_type: blob.mime_type.clone(),
-        text: None,
-        blob: None,
-    }
-}
-
 fn optional_string(value: &Value, keys: &[&str]) -> Option<String> {
     keys.iter()
         .find_map(|key| value.get(*key))
@@ -166,15 +137,11 @@ fn optional_string(value: &Value, keys: &[&str]) -> Option<String> {
 }
 
 fn extract_text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Object(map) => map
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        _ => String::new(),
-    }
+    value
+        .as_str()
+        .or_else(|| value.get("text").and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_string()
 }
 
 impl ToolContent {

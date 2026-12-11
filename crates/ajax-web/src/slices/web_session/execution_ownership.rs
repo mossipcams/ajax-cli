@@ -53,70 +53,52 @@ impl ExecutionOwnership {
     }
 
     pub(crate) fn ensure_owner(&self) -> Result<(), String> {
-        self.try_claim()
-    }
-
-    fn try_claim(&self) -> Result<(), String> {
         let store = self.storage.registry_store();
         let pid = std::process::id() as i64;
         match store.claim_execution_owner(&self.boot_id, pid, now_unix_ms(), STALE_AFTER_MS) {
-            Ok(OwnerClaim::Acquired { .. }) => {
-                let _ = self.storage.owner_fence.set(self.boot_id.clone());
-                self.lost.store(false, Ordering::SeqCst);
-                self.consecutive_heartbeat_failures
-                    .store(0, Ordering::SeqCst);
-                self.recovered_handles.lock().unwrap().extend(
-                    super::orphan_sweep::sweep_once(
-                        &self.storage.registry_store(),
-                        &self.storage.state_dir,
-                        &self.boot_id,
-                    )
-                    .recovered_handles,
-                );
-                Ok(())
-            }
-            Ok(OwnerClaim::HeldBy {
-                boot_id: _,
-                pid: holder,
-            }) if holder == pid || !process_alive(holder) => {
+            Ok(OwnerClaim::Acquired { .. }) => self.record_acquired(),
+            Ok(OwnerClaim::HeldBy { pid: holder, .. })
+                if holder == pid || !super::os_process::exists(holder) =>
+            {
                 match store.claim_execution_owner(&self.boot_id, pid, now_unix_ms(), -1) {
-                    Ok(OwnerClaim::Acquired { .. }) => {
-                        let _ = self.storage.owner_fence.set(self.boot_id.clone());
-                        self.lost.store(false, Ordering::SeqCst);
-                        self.consecutive_heartbeat_failures
-                            .store(0, Ordering::SeqCst);
-                        self.recovered_handles.lock().unwrap().extend(
-                            super::orphan_sweep::sweep_once(
-                                &self.storage.registry_store(),
-                                &self.storage.state_dir,
-                                &self.boot_id,
-                            )
-                            .recovered_handles,
-                        );
-                        Ok(())
-                    }
+                    Ok(OwnerClaim::Acquired { .. }) => self.record_acquired(),
                     Ok(OwnerClaim::HeldBy { pid: holder, .. }) => Err(refused(holder)),
                     Err(error) => Err(unavailable(error)),
                 }
             }
-            Ok(OwnerClaim::HeldBy {
-                boot_id: _,
-                pid: holder,
-            }) => Err(refused(holder)),
+            Ok(OwnerClaim::HeldBy { pid: holder, .. }) => Err(refused(holder)),
             Err(error) => Err(unavailable(error)),
         }
     }
 
+    fn record_acquired(&self) -> Result<(), String> {
+        let _ = self.storage.owner_fence.set(self.boot_id.clone());
+        self.lost.store(false, Ordering::SeqCst);
+        self.consecutive_heartbeat_failures
+            .store(0, Ordering::SeqCst);
+        self.sweep_orphans();
+        Ok(())
+    }
+
+    fn sweep_orphans(&self) {
+        let mut handles = self.recovered_handles.lock().unwrap();
+        let swept = super::orphan_sweep::sweep_once(
+            &self.storage.registry_store(),
+            &self.storage.state_dir,
+            &self.boot_id,
+        );
+        handles.extend(swept.recovered_handles);
+    }
+
     pub(crate) fn check(&self) -> Result<(), String> {
-        if self.lost.load(Ordering::SeqCst) {
-            Err("execution ownership lost; reconnect to retry, or restart this host".to_string())
-        } else {
-            Ok(())
+        if !self.lost.load(Ordering::SeqCst) {
+            return Ok(());
         }
+        Err("execution ownership lost; reconnect to retry, or restart this host".to_string())
     }
     pub(crate) fn heartbeat(&self) {
         if self.lost.load(Ordering::SeqCst) {
-            match self.try_claim() {
+            match self.ensure_owner() {
                 Ok(()) => tracing::info!(target: "ajax_web", "chat execution ownership recovered"),
                 Err(error) => {
                     tracing::debug!(target: "ajax_web", %error, "chat execution ownership still lost")
@@ -124,22 +106,12 @@ impl ExecutionOwnership {
             }
             return;
         }
-        match self
-            .storage
-            .registry_store()
-            .heartbeat_execution_owner(&self.boot_id, now_unix_ms())
-        {
+        let owner = self.storage.registry_store();
+        match owner.heartbeat_execution_owner(&self.boot_id, now_unix_ms()) {
             Ok(true) => {
                 self.consecutive_heartbeat_failures
                     .store(0, Ordering::SeqCst);
-                self.recovered_handles.lock().unwrap().extend(
-                    super::orphan_sweep::sweep_once(
-                        &self.storage.registry_store(),
-                        &self.storage.state_dir,
-                        &self.boot_id,
-                    )
-                    .recovered_handles,
-                );
+                self.sweep_orphans();
             }
             Ok(false) => {
                 self.lost.store(true, Ordering::SeqCst);
@@ -192,21 +164,8 @@ fn random_boot_id() -> String {
     }
 }
 
-fn process_alive(pid: i64) -> bool {
-    #[cfg(unix)]
-    {
-        super::os_process::exists(pid)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        true
-    }
-}
-
 fn now_unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as i64)
-        .unwrap_or(0)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }

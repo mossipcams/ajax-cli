@@ -194,21 +194,13 @@ impl SessionEventEnvelope {
 }
 
 pub fn parse_client_cursor(query: Option<&str>) -> Option<usize> {
-    query?.split('&').find_map(|pair| {
-        let (key, value) = pair.split_once('=')?;
-        if key != "cursor" {
-            return None;
-        }
-        value.parse().ok()
-    })
+    query?
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("cursor=")?.parse().ok())
 }
 
 pub fn parse_tail_snapshot_flag(query: Option<&str>) -> bool {
-    query.is_some_and(|query| {
-        query
-            .split('&')
-            .any(|pair| pair.split_once('=') == Some(("snapshotTail", "1")))
-    })
+    query.is_some_and(|query| query.split('&').any(|pair| pair == "snapshotTail=1"))
 }
 
 #[cfg(test)]
