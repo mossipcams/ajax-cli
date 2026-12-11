@@ -740,11 +740,13 @@ The browser shell is not an offline-first Ajax client and must not introduce a
 second browser-side task model. Git, tmux, SQLite, supervised processes, and
 the Ajax backend remain authoritative for task state and operations. The
 primary iPhone target is normal iOS Safari; full Cockpit works without Home
-Screen install. Web Cockpit does not ship classic PWA packaging — no
-`manifest.webmanifest` or service worker. Its one install artifact is a
-180x180 apple-touch-icon served at `/icons/apple-touch-icon.png`. Optional Add to Home
-Screen (Safari-native; safe `apple-mobile-web-app-*` metadata only) enables
-Declarative Web Push phone pings on capable browsers.
+Screen install. Web Cockpit ships `/manifest.webmanifest` (`display:
+standalone`, stable `id: "/"`, the 180x180 icon as both `any` and `maskable`)
+alongside `apple-mobile-web-app-title` and `-status-bar-style`; the legacy
+`apple-mobile-web-app-capable` and `mobile-web-app-capable` tags are gone. There
+is no service worker or offline cache. Optional Add to Home Screen enables
+Declarative Web Push phone pings on capable browsers; the manifest keeps
+standalone launch on the path Apple's Home Screen push guidance documents.
 
 **Screen wake lock (iOS auto-lock):** while the Cockpit tab is visible in the
 foreground, `App.tsx` mounts `setupScreenWakeLock()` from
@@ -1100,12 +1102,12 @@ cookie formatting, `Set-Cookie` application, and request-cookie matching.
 reloads and saves the authoritative SQLite state, and delegates native command
 execution for browser-submitted actions.
 
-Classic PWA packaging surfaces are unsupported: no `manifest.webmanifest`,
-service worker, or offline cache. Safe standalone metadata
-(`apple-mobile-web-app-*`, theme-color) remains so operators can optionally Add
-to Home Screen for Declarative Web Push. The one icon, `/icons/apple-touch-icon.png`
-(source `web/public/icons/`, copied by Vite to `dist/icons/`), exists only for
-Home Screen. The shell loads `app.js` and `app.css` from a per-build directory,
+Service workers and offline caches are unsupported: task state comes from the
+server and Declarative Web Push needs no service worker. `/manifest.webmanifest`
+(source `web/public/`, copied by Vite to `dist/`) plus
+`apple-mobile-web-app-title`, `-status-bar-style`, and theme-color metadata let
+operators Add to Home Screen for Declarative Web Push. The one icon, `/icons/apple-touch-icon.png` (source `web/public/icons/`,
+copied by Vite to `dist/icons/`), exists only for Home Screen and the manifest. The shell loads `app.js` and `app.css` from a per-build directory,
 `/v/<app_version>/`, served with `Cache-Control: public, max-age=31536000,
 immutable`. `app_version` hashes every embedded asset, so the URL changes with
 the bytes and no cache layer (WebKit memory or disk cache, Cloudflare edge) can

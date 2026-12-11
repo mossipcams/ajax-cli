@@ -80,17 +80,11 @@ mod tests {
     #[test]
     fn retired_pwa_install_assets_are_absent() {
         let shell = browser_shell();
-        for retired in [
-            "href=\"/manifest.webmanifest\"",
-            "href=\"/icons/icon-192.png\"",
-        ] {
-            assert!(
-                !shell.contains(retired),
-                "browser shell should not advertise retired install asset: {retired}"
-            );
-        }
+        assert!(
+            !shell.contains("href=\"/icons/icon-192.png\""),
+            "browser shell should not advertise retired install icons"
+        );
         for path in [
-            "/manifest.webmanifest",
             "/sw.js",
             "/icons/icon-192.png",
             "/icons/icon-512.png",
@@ -98,6 +92,23 @@ mod tests {
         ] {
             assert!(static_asset(path).is_none(), "{path} should be absent");
         }
+    }
+
+    #[test]
+    fn shell_advertises_standalone_manifest_with_maskable_icon() {
+        let shell = browser_shell();
+        assert!(shell.contains("rel=\"manifest\" href=\"/manifest.webmanifest\""));
+
+        let asset = static_asset("/manifest.webmanifest").expect("manifest must exist");
+        assert_eq!(asset.content_type, "application/manifest+json");
+        let manifest: serde_json::Value = serde_json::from_slice(asset.body).unwrap();
+        assert_eq!(manifest["id"], "/");
+        assert_eq!(manifest["display"], "standalone");
+        let icons = manifest["icons"].as_array().unwrap();
+        for icon in icons {
+            assert!(static_asset(icon["src"].as_str().unwrap()).is_some());
+        }
+        assert!(icons.iter().any(|icon| icon["purpose"] == "maskable"));
     }
 
     #[test]
@@ -115,8 +126,6 @@ mod tests {
         for meta in [
             "name=\"color-scheme\"",
             "name=\"theme-color\"",
-            "name=\"mobile-web-app-capable\"",
-            "apple-mobile-web-app-capable",
             "apple-mobile-web-app-title",
             "apple-mobile-web-app-status-bar-style",
         ] {
@@ -125,6 +134,10 @@ mod tests {
                 "browser shell should include safe PWA metadata: {meta}"
             );
         }
+        assert!(
+            !shell.contains("web-app-capable"),
+            "manifest display: standalone replaces the legacy capable meta tags"
+        );
     }
 
     #[test]
