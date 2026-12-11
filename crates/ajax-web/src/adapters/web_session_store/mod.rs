@@ -38,6 +38,40 @@ impl<T> Default for StoredSession<T> {
     }
 }
 
+fn serialize_events<T: Serialize>(events: &[T]) -> io::Result<Vec<String>> {
+    events
+        .iter()
+        .map(serde_json::to_string)
+        .collect::<Result<_, _>>()
+        .map_err(io::Error::other)
+}
+
+fn apply_run_update(
+    store: &SqliteRegistryStore,
+    run_id: &str,
+    run_update: Option<RunUpdate>,
+) -> io::Result<()> {
+    store
+        .commit_execution(&ExecutionCommit {
+            run_id: run_id.to_owned(),
+            run_update,
+            ..Default::default()
+        })
+        .map(|_| ())
+        .map_err(io::Error::other)
+}
+
+fn remove_transcript(path: &Path, handle: &str) -> bool {
+    match fs::remove_file(path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => {
+            tracing::warn!(%error, handle, "failed to delete legacy web session transcript");
+            false
+        }
+    }
+}
+
 fn new_run(handle: &str, harness: &str, model: &str) -> NewRun {
     NewRun {
         run_id: format!("web-chat:{handle}"),
@@ -65,12 +99,7 @@ fn load_run(
     if path.try_exists()? {
         if run.is_none() {
             let legacy = legacy::read::<serde_json::Value>(state_dir, handle)?;
-            let events = legacy
-                .events
-                .iter()
-                .map(serde_json::to_string)
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(io::Error::other)?;
+            let events = serialize_events(&legacy.events)?;
             let first_seq = u64::try_from(legacy.dropped)
                 .ok()
                 .and_then(|n| n.checked_add(1))
@@ -180,19 +209,16 @@ pub fn record_child_identity(
         return Err(io::Error::other("forced child identity write failure"));
     }
     let run_id = ensure_run(store, state_dir, handle, harness)?;
-    store
-        .commit_execution(&ExecutionCommit {
-            run_id,
-            run_update: Some(RunUpdate {
-                child: Some(child.as_ref().map(|(pid, _)| (*pid, *pid))),
-                child_started: Some(child.map(|(_, token)| token)),
-                owner_boot_id: Some(Some(owner_boot_id.to_owned())),
-                ..Default::default()
-            }),
+    apply_run_update(
+        store,
+        &run_id,
+        Some(RunUpdate {
+            child: Some(child.as_ref().map(|(pid, _)| (*pid, *pid))),
+            child_started: Some(child.map(|(_, token)| token)),
+            owner_boot_id: Some(Some(owner_boot_id.to_owned())),
             ..Default::default()
-        })
-        .map(|_| ())
-        .map_err(io::Error::other)
+        }),
+    )
 }
 
 pub fn try_save_meta(
@@ -208,19 +234,16 @@ pub fn try_save_meta(
         return Err(io::Error::other("forced session metadata write failure"));
     }
     let run_id = ensure_run(store, state_dir, handle, harness)?;
-    store
-        .commit_execution(&ExecutionCommit {
-            run_id,
-            run_update: Some(RunUpdate {
-                harness: Some(harness.to_owned()),
-                native_session_id: Some(acp_session_id.map(str::to_owned)),
-                model: Some(model.to_owned()),
-                ..Default::default()
-            }),
+    apply_run_update(
+        store,
+        &run_id,
+        Some(RunUpdate {
+            harness: Some(harness.to_owned()),
+            native_session_id: Some(acp_session_id.map(str::to_owned)),
+            model: Some(model.to_owned()),
             ..Default::default()
-        })
-        .map_err(io::Error::other)?;
-    Ok(())
+        }),
+    )
 }
 
 pub fn clear_acp_session_id(
@@ -236,17 +259,14 @@ pub fn clear_acp_session_id(
     let Some(run) = load_run(store, state_dir, handle, harness)? else {
         return Ok(());
     };
-    store
-        .commit_execution(&ExecutionCommit {
-            run_id: run.run_id,
-            run_update: Some(RunUpdate {
-                native_session_id: Some(None),
-                ..Default::default()
-            }),
+    apply_run_update(
+        store,
+        &run.run_id,
+        Some(RunUpdate {
+            native_session_id: Some(None),
             ..Default::default()
-        })
-        .map_err(io::Error::other)?;
-    Ok(())
+        }),
+    )
 }
 
 pub fn save_acp_session_id(
@@ -261,17 +281,14 @@ pub fn save_acp_session_id(
         return Err(io::Error::other("forced session metadata write failure"));
     }
     let run_id = ensure_run(store, state_dir, handle, harness)?;
-    store
-        .commit_execution(&ExecutionCommit {
-            run_id,
-            run_update: Some(RunUpdate {
-                native_session_id: Some(Some(id.to_owned())),
-                ..Default::default()
-            }),
+    apply_run_update(
+        store,
+        &run_id,
+        Some(RunUpdate {
+            native_session_id: Some(Some(id.to_owned())),
             ..Default::default()
-        })
-        .map_err(io::Error::other)?;
-    Ok(())
+        }),
+    )
 }
 
 pub fn try_append_events<T: Serialize + DeserializeOwned>(
@@ -295,26 +312,20 @@ pub fn try_append_events_with_rewrites<T: Serialize + DeserializeOwned>(
     if new_events.is_empty() && rewrites.is_empty() {
         return Ok(());
     }
-    let events = new_events
-        .iter()
-        .map(serde_json::to_string)
-        .collect::<Result<_, _>>()
-        .map_err(io::Error::other)?;
+    let events = serialize_events(new_events)?;
+    let mut event_rewrites = Vec::with_capacity(rewrites.len());
+    for (cursor, event) in rewrites {
+        event_rewrites.push(EventRewrite {
+            seq: *cursor as u64 + 1,
+            payload: serde_json::to_string(event).map_err(io::Error::other)?,
+        });
+    }
     let run_id = ensure_run(store, state_dir, handle, harness)?;
     store
         .commit_execution(&ExecutionCommit {
             run_id: run_id.clone(),
             events,
-            event_rewrites: rewrites
-                .iter()
-                .map(|(cursor, event)| {
-                    serde_json::to_string(event).map(|payload| EventRewrite {
-                        seq: *cursor as u64 + 1,
-                        payload,
-                    })
-                })
-                .collect::<Result<_, _>>()
-                .map_err(io::Error::other)?,
+            event_rewrites,
             ..Default::default()
         })
         .map_err(io::Error::other)?;
@@ -352,11 +363,7 @@ pub fn try_replace_events_after<T: Serialize>(
     keep_through_seq: u64,
     replacement: &[T],
 ) -> io::Result<()> {
-    let payloads = replacement
-        .iter()
-        .map(serde_json::to_string)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(io::Error::other)?;
+    let payloads = serialize_events(replacement)?;
     let run_id = ensure_run(store, state_dir, handle, harness)?;
     store
         .truncate_and_append_events_after(&run_id, keep_through_seq, &payloads)
@@ -406,16 +413,13 @@ fn transcript_entry_handle(name: &str) -> Option<String> {
     if let Some(stem) = name.strip_suffix(".jsonl") {
         return Some(decode_handle(stem));
     }
-    if let Some((stem, digits)) = name.rsplit_once(".migrated.") {
-        if stem.ends_with(".jsonl")
-            && !digits.is_empty()
-            && digits.bytes().all(|b| b.is_ascii_digit())
-        {
-            return Some(decode_handle(&stem[..stem.len() - ".jsonl".len()]));
-        }
-        return None;
-    }
-    name.strip_suffix(".jsonl.migrated").map(decode_handle)
+    let Some((stem, digits)) = name.rsplit_once(".migrated.") else {
+        return name.strip_suffix(".jsonl.migrated").map(decode_handle);
+    };
+    let numbered = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    stem.strip_suffix(".jsonl")
+        .filter(|_| numbered)
+        .map(decode_handle)
 }
 
 pub fn delete_session(store: &SqliteRegistryStore, state_dir: &Path, handle: &str) -> bool {
@@ -431,44 +435,22 @@ pub fn delete_session(store: &SqliteRegistryStore, state_dir: &Path, handle: &st
         }
     };
 
-    let encoded = encode_handle(handle);
-    let path = session_path(state_dir, handle);
-    match fs::remove_file(&path) {
-        Ok(()) => deleted = true,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => {
-            tracing::warn!(%error, handle, "failed to delete legacy web session transcript")
-        }
-    }
-    let migrated_base = format!("{encoded}.jsonl.migrated");
+    deleted |= remove_transcript(&session_path(state_dir, handle), handle);
+    let migrated_base = format!("{}.jsonl.migrated", encode_handle(handle));
     let numbered_prefix = format!("{migrated_base}.");
     if let Ok(entries) = fs::read_dir(state_dir.join(WEB_SESSION_DIR)) {
         for entry in entries.filter_map(Result::ok) {
             let file_name = entry.file_name();
             let name = file_name.to_string_lossy();
-            if name != migrated_base && !name.starts_with(numbered_prefix.as_str()) {
-                continue;
-            }
-            match fs::remove_file(entry.path()) {
-                Ok(()) => deleted = true,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    tracing::warn!(%error, handle, "failed to delete legacy web session transcript")
-                }
+            if name == migrated_base || name.starts_with(numbered_prefix.as_str()) {
+                deleted |= remove_transcript(&entry.path(), handle);
             }
         }
     }
 
-    if images::delete_images_dir(state_dir, handle) {
-        deleted = true;
-    }
-
+    deleted |= images::delete_images_dir(state_dir, handle);
     let ledger_deleted = prompt_ledger::delete_ledger(state_dir, handle);
-    if database_failed {
-        false
-    } else {
-        deleted || ledger_deleted
-    }
+    !database_failed && (deleted || ledger_deleted)
 }
 
 pub fn session_path(state_dir: &Path, handle: &str) -> PathBuf {
