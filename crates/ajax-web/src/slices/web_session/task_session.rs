@@ -143,23 +143,6 @@ pub(crate) struct EvictionSnapshot {
 
 pub(super) struct HolderCount(pub(super) usize);
 
-impl HolderCount {
-    fn acquire(&mut self) {
-        self.0 += 1;
-    }
-
-    fn release(&mut self) -> bool {
-        if self.0 > 0 {
-            self.0 -= 1;
-        }
-        self.0 == 0
-    }
-
-    fn reset_to_one(&mut self) {
-        self.0 = 1;
-    }
-}
-
 pub(crate) struct TaskSessionState {
     pub(super) qualified_handle: String,
     pub(super) storage: SessionStorage,
@@ -259,11 +242,11 @@ impl TaskSessionState {
     }
 
     pub(super) fn acquire_holder(&mut self) {
-        self.holders.acquire();
+        self.holders.0 += 1;
     }
 
     pub(super) fn reset_holders_to_one(&mut self) {
-        self.holders.reset_to_one();
+        self.holders.0 = 1;
     }
 
     pub(super) fn filter_events_for_log(
@@ -383,10 +366,6 @@ impl TaskSessionState {
         Ok(())
     }
 
-    fn is_idle(&self) -> bool {
-        self.holders.0 == 0
-    }
-
     pub(super) fn busy(&self) -> bool {
         let client_busy = self
             .acp
@@ -441,8 +420,7 @@ impl TaskSessionState {
                 None => orphan_events.extend(terminal.events),
             }
         }
-        let host_exit_from_drain = outcome.host_exited;
-        let host_gone = self.acp.host_gone(host_exit_from_drain);
+        let host_gone = self.acp.host_gone(outcome.host_exited);
         events.extend(orphan_events);
         if self.prompts.suppress_exit_evidence || self.prompts.child_exit_reconciled {
             events.retain(|event| !is_acp_exit_error(event));
@@ -458,7 +436,7 @@ impl TaskSessionState {
             self.prompts.stop_deadline = None;
         }
         if host_gone && !self.prompts.child_exit_reconciled {
-            reconcile_unexpected_child_exit(self, host_exit_from_drain);
+            reconcile_unexpected_child_exit(self, outcome.host_exited);
         } else {
             try_finalize_active_prompt(self);
             if host_gone {
@@ -482,23 +460,19 @@ pub(crate) fn spawn_task_session(
     deferred_activity_pending: Option<super::task_session_directory::DeferredActivityPending>,
     ownership: std::sync::Arc<ExecutionOwnership>,
     live_activity: super::task_session_directory::LiveActivitySlot,
-) -> (
-    mpsc::Sender<TaskSessionCommand>,
-    tokio::task::JoinHandle<()>,
-) {
+) -> (TaskSessionSender, tokio::task::JoinHandle<()>) {
     let (tx, mut rx) = mpsc::channel(COMMAND_CAPACITY);
-    let handle = qualified_handle;
     let (prompt_ledger, ledger_unusable) = match web_session_store::prompt_ledger::try_load(
         &storage.registry_store(),
         &storage.state_dir,
-        &handle,
+        &qualified_handle,
     ) {
         Ok(ledger) => (ledger, None),
         Err(error) => (PromptLedger::default(), Some(error.to_string())),
     };
     let join = tokio::spawn(async move {
         let mut state = TaskSessionState::new(
-            handle,
+            qualified_handle,
             storage,
             report_activity,
             Some(live_activity),
@@ -508,9 +482,8 @@ pub(crate) fn spawn_task_session(
         );
         let persisted_running =
             persisted_chat_running_for(&state.storage.registry_store(), &state.qualified_handle);
-        let deferred_pending = deferred_activity_pending
-            .as_ref()
-            .is_some_and(|pending| pending(&state.qualified_handle));
+        let deferred_pending =
+            deferred_activity_pending.is_some_and(|pending| pending(&state.qualified_handle));
         let shim_adoptable = persisted_running
             && super::shim_adoption::adoptable(
                 &state.storage.registry_store(),
@@ -605,7 +578,8 @@ async fn handle_command(state: &mut TaskSessionState, command: TaskSessionComman
             let _ = reply.send(result);
         }
         TaskSessionCommand::Release { reply } => {
-            if state.holders.release() {
+            state.holders.0 = state.holders.0.saturating_sub(1);
+            if state.holders.0 == 0 {
                 state.last_released = Some(Instant::now());
             }
             let _ = reply.send(());
@@ -621,8 +595,7 @@ async fn handle_command(state: &mut TaskSessionState, command: TaskSessionComman
             let _ = reply.send(result);
         }
         TaskSessionCommand::Cancel { keep_queue, reply } => {
-            let result = cancel(state, keep_queue);
-            let _ = reply.send(result);
+            let _ = reply.send(cancel(state, keep_queue));
         }
         TaskSessionCommand::AnswerPermission {
             request_id,
@@ -702,8 +675,7 @@ async fn handle_command(state: &mut TaskSessionState, command: TaskSessionComman
         #[cfg(test)]
         TaskSessionCommand::ReadFrom { cursor, reply } => {
             state.pump();
-            let result = state.read_from(cursor);
-            let _ = reply.send(result);
+            let _ = reply.send(state.read_from(cursor));
         }
         TaskSessionCommand::CollectOutbound {
             cursor,
@@ -720,8 +692,7 @@ async fn handle_command(state: &mut TaskSessionState, command: TaskSessionComman
         }
         #[cfg(test)]
         TaskSessionCommand::ChildId { reply } => {
-            let id = state.acp.agent.client().map(|client| client.child_id());
-            let _ = reply.send(id);
+            let _ = reply.send(state.acp.agent.client().map(|client| client.child_id()));
         }
         #[cfg(test)]
         TaskSessionCommand::KillHostForTest { reply } => {
@@ -744,7 +715,7 @@ async fn handle_command(state: &mut TaskSessionState, command: TaskSessionComman
             )
             .is_ok_and(|stored| stored.acp_session_id.is_some());
             let _ = reply.send(EvictionSnapshot {
-                evictable: state.is_idle()
+                evictable: state.holders.0 == 0
                     && !state.busy()
                     && !state.evidence.activity_reporter.background_held()
                     && state.acp.restore_advertised
@@ -780,10 +751,7 @@ pub(crate) fn offload_tool_images(
             else {
                 continue;
             };
-            if uri.is_some() {
-                continue;
-            }
-            let Some(b64) = data.as_deref() else {
+            let (None, Some(b64)) = (&*uri, data.as_deref()) else {
                 continue;
             };
             let Some(file_name) =
