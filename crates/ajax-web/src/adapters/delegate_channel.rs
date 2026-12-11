@@ -4,7 +4,37 @@ use std::sync::OnceLock;
 
 pub(crate) const CHILD_SEPARATOR: char = '~';
 
+pub(crate) const DELEGATE_PORT_FILE: &str = "web-delegate-port";
+
 static CHANNEL: OnceLock<(String, Vec<u8>)> = OnceLock::new();
+
+pub(crate) fn bind_loopback(
+    state_dir: &std::path::Path,
+) -> std::io::Result<tokio::net::TcpListener> {
+    let saved_port = std::fs::read_to_string(state_dir.join(DELEGATE_PORT_FILE))
+        .ok()
+        .and_then(|value| value.trim().parse::<u16>().ok());
+    let listener = match saved_port.and_then(|port| bind_socket(port).ok()) {
+        Some(listener) => listener,
+        None => bind_socket(0)?,
+    };
+    std::fs::create_dir_all(state_dir)?;
+    std::fs::write(
+        state_dir.join(DELEGATE_PORT_FILE),
+        listener.local_addr()?.port().to_string(),
+    )?;
+    Ok(listener)
+}
+
+fn bind_socket(port: u16) -> std::io::Result<tokio::net::TcpListener> {
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.set_reuseaddr(true)?;
+    socket.bind(std::net::SocketAddr::from((
+        std::net::Ipv4Addr::LOCALHOST,
+        port,
+    )))?;
+    socket.listen(1024)
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Claims {
@@ -141,5 +171,75 @@ mod tests {
         assert!(current_launch_env().is_empty());
         assert_eq!(with_launch_env(env.clone(), current_launch_env), env);
         assert!(current_launch_env().is_empty());
+    }
+
+    fn scratch_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.subsec_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "ajax-web-delegate-channel-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::remove_dir_all(&dir).ok();
+        dir
+    }
+
+    #[tokio::test]
+    async fn bind_loopback_binds_localhost_and_writes_port_file() {
+        let dir = scratch_dir("bind-first");
+        let listener = bind_loopback(&dir).expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        assert!(addr.ip().is_loopback());
+        assert_ne!(addr.port(), 0);
+        let saved = std::fs::read_to_string(dir.join(DELEGATE_PORT_FILE)).expect("port file");
+        assert_eq!(saved.trim(), addr.port().to_string());
+        drop(listener);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn bind_loopback_reuses_saved_port_after_drop() {
+        let dir = scratch_dir("bind-reuse");
+        let first = bind_loopback(&dir).expect("first bind");
+        let first_port = first.local_addr().expect("local_addr").port();
+        drop(first);
+        let second = bind_loopback(&dir).expect("second bind");
+        assert_eq!(second.local_addr().expect("local_addr").port(), first_port);
+        drop(second);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn bind_loopback_with_garbage_port_file_binds_and_rewrites() {
+        let dir = scratch_dir("bind-garbage");
+        std::fs::create_dir_all(&dir).expect("create dir");
+        std::fs::write(dir.join(DELEGATE_PORT_FILE), "not-a-port").expect("write garbage");
+        let listener = bind_loopback(&dir).expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        assert!(addr.ip().is_loopback());
+        let saved = std::fs::read_to_string(dir.join(DELEGATE_PORT_FILE)).expect("port file");
+        assert_eq!(saved.trim(), addr.port().to_string());
+        drop(listener);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn bind_loopback_reuses_port_after_connection_time_wait() {
+        let dir = scratch_dir("bind-time-wait");
+        let first = bind_loopback(&dir).expect("first bind");
+        let first_port = first.local_addr().expect("local_addr").port();
+        let client = tokio::net::TcpStream::connect(("127.0.0.1", first_port))
+            .await
+            .expect("connect");
+        let (accepted, _addr) = first.accept().await.expect("accept");
+        drop(accepted);
+        drop(client);
+        drop(first);
+        let second = bind_loopback(&dir).expect("second bind");
+        assert_eq!(second.local_addr().expect("local_addr").port(), first_port);
+        drop(second);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

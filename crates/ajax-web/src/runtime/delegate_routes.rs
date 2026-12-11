@@ -11,19 +11,43 @@ use std::time::Duration;
 use super::state::WebAppState;
 use super::RuntimeBridge;
 
-#[derive(Clone)]
-pub(crate) struct DelegateCaller(pub String);
+pub(crate) fn delegate_router<C, B>(state: WebAppState<C, B>) -> axum::Router
+where
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
+{
+    axum::Router::new()
+        .route(
+            "/api/delegate/{verb}",
+            axum::routing::post(axum_delegate::<C, B>),
+        )
+        .with_state(state)
+}
 
 pub(crate) async fn axum_delegate<C, B>(
     State(state): State<WebAppState<C, B>>,
     Path(verb): Path<String>,
-    axum::Extension(caller): axum::Extension<DelegateCaller>,
+    headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> AxumResponse
 where
     C: CommandRunner + Clone + Send + Sync + 'static,
     B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
 {
+    let token = headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::to_string);
+    let Some(handle) = token
+        .as_deref()
+        .and_then(crate::adapters::delegate_channel::verify_configured)
+    else {
+        return crate::adapters::http::json_value_response(
+            401,
+            serde_json::json!({ "ok": false, "error": "delegate token required" }),
+        );
+    };
     let payload: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
         Err(_) => {
@@ -41,11 +65,11 @@ where
             .list_tasks()
             .into_iter()
             .find(|task| {
-                task.qualified_handle() == caller.0
+                task.qualified_handle() == handle
                     && task.lifecycle_status != LifecycleStatus::Removed
             })
             .map(|task| crate::slices::web_session::ParentTask {
-                handle: caller.0.clone(),
+                handle: handle.clone(),
                 worktree_path: task.worktree_path.clone(),
             })
     };

@@ -61,15 +61,11 @@ use state::TLS_HANDSHAKE_TIMEOUT;
 pub(crate) enum ApiAccess {
     Public,
     BrowserSessionRequired,
-    DelegateToken,
 }
 
 pub(crate) fn api_access_policy(method: &str, path: &str) -> ApiAccess {
     if !path.starts_with("/api/") {
         return ApiAccess::Public;
-    }
-    if method == "POST" && path.starts_with("/api/delegate/") {
-        return ApiAccess::DelegateToken;
     }
     match (method, path) {
         ("GET", "/api/health") | ("POST", "/api/session") => ApiAccess::Public,
@@ -140,10 +136,6 @@ where
         )
         .route("/api/actions", post(axum_action::<C, B>))
         .route("/api/operations", post(axum_action::<C, B>))
-        .route(
-            "/api/delegate/{verb}",
-            post(delegate_routes::axum_delegate::<C, B>),
-        )
         .route(
             "/api/training/status",
             get(|State(state): State<WebAppState<C, B>>| async move {
@@ -243,10 +235,6 @@ where
 {
     let identity = tls::load_or_create_identity(&state.state_dir)?;
     let address = resolve_bind_address(host, port)?;
-    crate::adapters::delegate_channel::configure(
-        format!("https://127.0.0.1:{port}"),
-        &crate::adapters::browser_session::load_or_create_delegate_signing_key(&state.state_dir)?,
-    );
     log_web_listening(host, port);
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -258,6 +246,26 @@ where
     spawn_sandbox_volume_sweep(&state.state_dir);
 
     let result = runtime.block_on(async move {
+        let delegate_listener = crate::adapters::delegate_channel::bind_loopback(&state.state_dir)
+            .map_err(|error| WebError::CommandFailed(format!("delegate bind failed: {error}")))?;
+        crate::adapters::delegate_channel::configure(
+            format!(
+                "http://127.0.0.1:{}",
+                delegate_listener
+                    .local_addr()
+                    .map_err(|error| {
+                        WebError::CommandFailed(format!("delegate bind failed: {error}"))
+                    })?
+                    .port()
+            ),
+            &crate::adapters::browser_session::load_or_create_delegate_signing_key(&state.state_dir)?,
+        );
+        let delegate_app = delegate_routes::delegate_router(state.clone());
+        tokio::spawn(async move {
+            if let Err(error) = axum::serve(delegate_listener, delegate_app).await {
+                tracing::warn!(target: "ajax_web", %error, "delegate listener stopped");
+            }
+        });
         let mut terminate = shutdown::terminate_signal();
         spawn_background_loops(&state);
         headless::spawn_startup_dispatch(&state);
@@ -462,7 +470,7 @@ pub(crate) fn browser_session_json_response(session: &BrowserSession) -> AxumRes
 
 async fn require_browser_session<C, B>(
     State(state): State<WebAppState<C, B>>,
-    mut request: AxumRequest,
+    request: AxumRequest,
     next: Next,
 ) -> AxumResponse
 where
@@ -472,30 +480,6 @@ where
     let path = request.uri().path();
     if api_access_policy(request.method().as_str(), path) == ApiAccess::Public {
         return next.run(request).await;
-    }
-    if api_access_policy(request.method().as_str(), path) == ApiAccess::DelegateToken {
-        let token = request
-            .headers()
-            .get("authorization")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer ").map(str::to_string));
-        match token
-            .as_deref()
-            .and_then(crate::adapters::delegate_channel::verify_configured)
-        {
-            Some(handle) => {
-                request
-                    .extensions_mut()
-                    .insert(delegate_routes::DelegateCaller(handle));
-                return next.run(request).await;
-            }
-            None => {
-                return json_value_response(
-                    401,
-                    serde_json::json!({ "ok": false, "error": "delegate token required" }),
-                );
-            }
-        }
     }
     if let Some(config) = state.cloudflare_access.as_ref() {
         if let Err(error) = config.verify_headers(request.headers()) {
