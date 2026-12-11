@@ -9,6 +9,7 @@ mod cockpit_actions;
 mod cockpit_backend;
 mod cockpit_snapshot;
 mod context;
+mod delegate_client;
 mod dispatch;
 mod execution_dispatch;
 mod render;
@@ -119,6 +120,10 @@ pub fn run_with_args(
         std::process::exit(session_shim::run_session_shim_command(subcommand)?);
     }
 
+    if let Some(("delegate", subcommand)) = matches.subcommand() {
+        std::process::exit(delegate_client::run(subcommand)?);
+    }
+
     if let Some(("__agent-event", subcommand)) = matches.subcommand() {
         return agent_event::run_agent_event_command(subcommand);
     }
@@ -187,6 +192,10 @@ pub fn run_with_args_to_writer(
 
     if let Some(("session-shim", subcommand)) = matches.subcommand() {
         std::process::exit(session_shim::run_session_shim_command(subcommand)?);
+    }
+
+    if let Some(("delegate", subcommand)) = matches.subcommand() {
+        std::process::exit(delegate_client::run(subcommand)?);
     }
 
     if let Some(("__agent-event", subcommand)) = matches.subcommand() {
