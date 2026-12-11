@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::SessionServerEvent;
 
-pub(crate) const TAIL_EVENT_LIMIT: usize = 1000;
+pub(crate) const TAIL_EVENT_LIMIT: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReplayPlan {

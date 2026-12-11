@@ -206,6 +206,19 @@ fn open_permission_older_than_tail_limit_stays_inside_transcript() {
 }
 
 #[test]
+fn cold_attach_sends_only_a_small_recent_window_of_a_long_transcript() {
+    let mut events = notes("old", 800);
+    events.push(user_note("go"));
+    events.extend(notes("agent", 199));
+    let log = log_of(events);
+    let (snapshot, _) = attach(&log, None);
+    let transcript = snapshot_events(&snapshot);
+    assert_eq!(transcript.len(), 200);
+    assert_eq!(snapshot.transcript_from, Some(800));
+    assert_eq!(snapshot.transcript_floor, Some(0));
+}
+
+#[test]
 fn reset_tail_snaps_back_to_user_message_boundary() {
     let mut events = vec![user_note("go")];
     events.extend(notes("agent", TAIL_EVENT_LIMIT + 9));

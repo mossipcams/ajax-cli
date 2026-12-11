@@ -84,7 +84,7 @@ model, Cursor runs `CURSOR_DEFAULT_MODEL` and every other harness (Codex's ACP a
   or `session/load` never sends `session/new`.
 - Protocol v2 reset snapshots carry an optional `transcript` array of retained
   event envelopes in chronological cursor order, limited to the newest tail of
-  the retained transcript: `TAIL_EVENT_LIMIT` = 1000 events, extended back when a
+  the retained transcript: `TAIL_EVENT_LIMIT` = 200 events, extended back when a
   permission or elicitation request is still open so it stays addressable, then
   snapped back to the nearest preceding user message within one more limit. The
   snapshot `cursor` remains the next cursor after that tail projection. An empty
