@@ -134,10 +134,11 @@ mod tests {
         "training",
         "web_session",
     ];
-    const ADAPTERS: [&str; 15] = [
+    const ADAPTERS: [&str; 16] = [
         "assets",
         "browser_session",
         "cloudflare_access",
+        "delegate_channel",
         "health",
         "http",
         "program",

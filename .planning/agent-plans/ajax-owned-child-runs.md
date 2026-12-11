@@ -81,6 +81,11 @@ policy in Rust, or MCP as the only interface.
       sessions, delegate channel), `architecture.md` invariant line.
 
 ### Phase 2 — execute seam
+- [ ] 2-pre **Blocking live check.** From inside a sandboxed task chat, run
+      `ajax delegate list` and confirm it reaches the web server. This session's sandbox
+      could not reach Ajax at `https://127.0.0.1:8787`: a plain-HTTP listener answered
+      `401 WWW-Authenticate: Bearer`. If agents can't reach it either, `AJAX_DELEGATE_URL`
+      must point somewhere they can reach.
 - [ ] 2a Router repo (handoff task, since that repo is read-only from Ajax sandboxes):
       in `lifecycle_hooks.execute`, when `AJAX_DELEGATE_TOKEN` is set and `ajax` is
       on PATH, run `ajax delegate spawn --wait --harness <tool> --model <model>
@@ -107,6 +112,13 @@ overlapping-scope check at spawn.
 `agent_notification` with the report path, heartbeats. Swarm comes out of this.
 
 ## Verification
+Phase 1 gate (2026-12-11): `npm run verify:arch` passed (after 1g); workspace clippy
+`--all-targets --all-features -D warnings` passed; workspace nextest 3256/3257 passed. The
+one failure was the missing guard that 1g fixed, and `ajax-web architecture` passes 26/26
+since then. `npm run rust:bylaw` was not run because `cargo-bylaw` isn't installed in
+this sandbox. The `ajax delegate` client and host subcommand were checked end to end
+against a mock HTTP server: spawn --wait → exit 0 with the message written, 401 → exit 1,
+no token → exit 3.
 - Per packet: crate-scoped `cargo nextest run -p <crate> <filter>` + clippy for the crate.
 - Phase gate: `npm run verify:arch`, workspace clippy `--all-targets`, workspace nextest
   (parent, background).
