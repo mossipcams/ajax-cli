@@ -10,7 +10,8 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), RegistrySnapshotErr
         return Err(RegistrySnapshotError::LegacySqlitePayloadSchema);
     }
     if user_version == SQLITE_SCHEMA_VERSION {
-        return ensure_agent_runs_columns(connection);
+        ensure_agent_runs_columns(connection)?;
+        return ensure_delegate_runs_table(connection);
     }
 
     if sqlite_user_version(connection)? == 9 {
@@ -25,6 +26,7 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), RegistrySnapshotErr
     }
     create_current_schema(connection)?;
     ensure_agent_runs_columns(connection)?;
+    ensure_delegate_runs_table(connection)?;
     connection
         .pragma_update(None, "user_version", SQLITE_SCHEMA_VERSION)
         .map_err(database_error)
@@ -51,6 +53,34 @@ fn ensure_agent_runs_columns(connection: &Connection) -> Result<(), RegistrySnap
                 .map_err(database_error)?;
         }
     }
+    Ok(())
+}
+
+fn ensure_delegate_runs_table(connection: &Connection) -> Result<(), RegistrySnapshotError> {
+    connection
+        .execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS delegate_runs (
+                run_id TEXT PRIMARY KEY NOT NULL,
+                task_handle TEXT NOT NULL,
+                parent_run_id TEXT,
+                session_handle TEXT NOT NULL,
+                harness TEXT NOT NULL,
+                model TEXT NOT NULL,
+                scope_json TEXT NOT NULL DEFAULT '[]',
+                routing_json TEXT NOT NULL DEFAULT '{}',
+                isolation TEXT NOT NULL DEFAULT 'shared',
+                state TEXT NOT NULL,
+                report_path TEXT,
+                artifacts_json TEXT NOT NULL DEFAULT '{}',
+                created_unix_ms INTEGER NOT NULL,
+                updated_unix_ms INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS delegate_runs_task ON delegate_runs(task_handle);
+            "#,
+        )
+        .map_err(database_error)?;
     Ok(())
 }
 

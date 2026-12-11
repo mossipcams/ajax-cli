@@ -1,0 +1,115 @@
+# Ajax owns child runs; the router stays pure policy
+
+Status: **approved by request** (2026-12-11, "Plan and implement"). Phase 1 and the
+Ajax half of phase 2 are in progress on `ajax/swarms`. Phases 3–5 are planned only.
+
+## Problem
+
+Ajax chat and the model router each run their own agent runtime (ACP client,
+permissions, transcripts, crash recovery, sandbox). A router delegate is a process the
+agent starts inside its sandbox, and Ajax only sees "a background shell exists"
+(`web_session::background_jobs` process-tree probe). So Ajax can't watch, approve,
+stop or alert on a child run.
+
+## Split
+
+- **Router (Python, `~/Projects/ajax-model-router`)**: harness/model choice, scope,
+  verify, fallback chain, snapshots and deltas, report parsing, acceptance. Unchanged
+  except how the `execute` stage launches the delegate.
+- **Ajax (Rust)**: starts and stops child runs, sandboxing, permissions, transcripts,
+  run state, alerts, concurrency, worktrees.
+- **Agent**: `ajax delegate spawn …`, then reviews the result.
+
+## Decisions
+
+1. **Run table.** New `delegate_runs` table in the registry DB, added with
+   `CREATE TABLE IF NOT EXISTS` from the same always-run hook as
+   `ensure_agent_runs_columns`, so there's no `user_version` bump. One row per child: run_id, task_handle
+   (parent task), parent_run_id (NULL = child of the task's primary chat), session_handle,
+   harness, model, scope_json, routing_json, isolation, state
+   (`queued|running|completed|failed|cancelled`), report_path, artifacts_json (final
+   message, error), created/updated ms. Only children have rows. The primary run is the
+   task's own chat session, which `agent_runs` already records.
+2. **A child is a chat session.** Session handle `<parent qualified handle>~<run_id>`.
+   It is acquired through `TaskSessionDirectory::acquire` and prompted with
+   `submit_prompt`, which are the same launch, sandbox, transcript and permission paths
+   as a task chat. `owned_session_handles` (the one place that decides sweep and prune
+   ownership) adds the session handles of child rows whose parent task is owned.
+   Activity reports for child handles are already a no-op
+   (`record_task_activity_in_place` returns `Ok(false)` for unknown handles).
+3. **Agent-facing API is a CLI over one token-scoped HTTP channel.**
+   - Routes: `POST /api/delegate/{spawn,status,wait,send,cancel,list}`. They use a new
+     `ApiAccess::DelegateToken` policy: `Authorization: Bearer <token>`, and no browser
+     cookie is accepted.
+   - Token: HS256 JWT `{task: <qualified handle>}` signed with the server's persisted
+     browser-session secret (`jsonwebtoken` is already a dependency). The server only
+     acts on runs whose `task_handle` equals the token's task.
+   - Chat launches of a **task** session get `AJAX_DELEGATE_URL` and
+     `AJAX_DELEGATE_TOKEN` in the agent env. Child sessions get neither, and the server
+     also rejects a spawn whose token task is a child handle, which keeps it to one level.
+   - Client: one Python script, `ajax_delegate.py` in ajax-core adapters. It's
+     installed in the agent image as `/usr/local/bin/ajax`, which only knows the
+     `delegate` verb (the image has no Ajax binary). The host `ajax delegate …`
+     subcommand runs the same embedded script with `python3`, so there's one
+     implementation. The image tag hash covers the script.
+   - Limits: one running child per task in `shared` isolation. Later spawns are
+     `queued` and start when the running child ends.
+4. **Fallback is a new attempt.** The router's existing `fallback_chain` loop calls
+   `execute` again, and each attempt is a new child run on the next harness. Swapping
+   the harness in place inside one child session is deferred to phase 3.
+5. **Isolation per run.** Phase 2 supports `shared` only. `worktree` is phase 4.
+6. **Completion.** Phase 2 has `delegate wait`, which long-polls server-side in ≤30 s
+   slices with the client looping. Push to the parent through `agent_notification` is
+   phase 5.
+
+Not doing: Ajax parsing agent stdout, trusting sandbox-written event files, routing
+policy in Rust, or MCP as the only interface.
+
+## Phases and checklist
+
+### Phase 1 — contract (Ajax repo)
+- [ ] 1a `delegate_runs` table + `SqliteRegistryStore` CRUD with inline tests
+      (`ajax-core/src/registry/sqlite/{migrations,delegate_runs,mod}.rs`).
+- [ ] 1b delegate token mint/verify + `ApiAccess::DelegateToken` policy
+      (`ajax-web/src/adapters/delegate_token.rs`, `runtime/mod.rs`).
+- [ ] 1c env injection of `AJAX_DELEGATE_URL`/`AJAX_DELEGATE_TOKEN` at task chat launch.
+- [ ] 1d `/api/delegate/*` routes + child-run executor slice
+      (`ajax-web/src/slices/delegate_runs/`), owned-handle extension, queue start.
+- [ ] 1e `ajax_delegate.py` client, image install + tag hash, host `ajax delegate`.
+- [ ] 1f docs: `durable-execution.md` (table), `web-session-behavior.md` (child
+      sessions, delegate channel), `architecture.md` invariant line.
+
+### Phase 2 — execute seam
+- [ ] 2a Router repo (handoff task, since that repo is read-only from Ajax sandboxes):
+      in `lifecycle_hooks.execute`, when `AJAX_DELEGATE_TOKEN` is set and `ajax` is
+      on PATH, run `ajax delegate spawn --wait --harness <tool> --model <model>
+      --prompt-file <prompt> --message-out <raw_log>.message --scope … --timeout …`.
+      Then use its existing `extract_report_text` → `report.yaml`. Keep the git guard,
+      the stage contract and the acpx fallback outside Ajax.
+- [ ] 2b After 2a merges: replace the `background_jobs` process-tree hold with "task has
+      a queued/running delegate run", and delete the process-tree probe if nothing else
+      needs it.
+
+### Phase 3 — phone (planned)
+Child rows in the parent chat that open as full chats (`/api/tasks/<child handle>`
+resolves through the run table). Approvals already work because a child is a
+TaskSession. Push alerts when a child waits on permission, stalls, or fails. In-place
+harness swap for fallback.
+
+### Phase 4 — parallel (planned)
+Child worktrees branched from the parent (`isolation: worktree`), a concurrency limit of
+2–3 with a queue, applying an accepted child's diff back to the parent, and an
+overlapping-scope check at spawn.
+
+### Phase 5 — coordination (planned)
+`delegate send` between runs, completion follow-ups to the parent via
+`agent_notification` with the report path, heartbeats. Swarm comes out of this.
+
+## Verification
+- Per packet: crate-scoped `cargo nextest run -p <crate> <filter>` + clippy for the crate.
+- Phase gate: `npm run verify:arch`, workspace clippy `--all-targets`, workspace nextest
+  (parent, background).
+
+## Deviations / log
+- 2026-12-11: router repo is read-only inside Ajax sandboxes → 2a ships as a handoff
+  task in `ajax-model-router`, not in this branch.
