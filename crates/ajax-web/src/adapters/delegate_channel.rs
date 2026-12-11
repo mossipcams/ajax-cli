@@ -63,6 +63,22 @@ pub(crate) fn launch_env(task_handle: &str) -> Vec<(String, String)> {
     ]
 }
 
+thread_local! {
+    static LAUNCH_ENV: std::cell::RefCell<Vec<(String, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn with_launch_env<T>(env: Vec<(String, String)>, run: impl FnOnce() -> T) -> T {
+    let previous = LAUNCH_ENV.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), env));
+    let result = run();
+    LAUNCH_ENV.with(|slot| *slot.borrow_mut() = previous);
+    result
+}
+
+pub(crate) fn current_launch_env() -> Vec<(String, String)> {
+    LAUNCH_ENV.with(|slot| slot.borrow().clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,5 +118,13 @@ mod tests {
         assert!(is_child_handle("~"));
         assert!(!is_child_handle("repo/task-123"));
         assert!(!is_child_handle(""));
+    }
+
+    #[test]
+    fn with_launch_env_sets_then_restores() {
+        let env = vec![("K".to_string(), "V".to_string())];
+        assert!(current_launch_env().is_empty());
+        assert_eq!(with_launch_env(env.clone(), current_launch_env), env);
+        assert!(current_launch_env().is_empty());
     }
 }

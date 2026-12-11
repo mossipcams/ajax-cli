@@ -63,8 +63,14 @@ pub(super) async fn acquire(
             return Ok(());
         }
         reject_foreign_live_child(state)?;
-        let (new_client, report) =
-            spawn_acp(agent, worktree_path, model, resume_id.as_deref()).await?;
+        let (new_client, report) = spawn_acp(
+            &state.qualified_handle,
+            agent,
+            worktree_path,
+            model,
+            resume_id.as_deref(),
+        )
+        .await?;
         install_replaced_client(state, new_client, &report, model)?;
         state.acquire_holder();
         return Ok(());
@@ -89,7 +95,14 @@ pub(super) async fn acquire(
         .as_deref()
         .filter(|_| stored.harness == agent_client_name(agent));
     reject_foreign_live_child(state)?;
-    let (client, report) = spawn_acp(agent, worktree_path, model, resume_id).await?;
+    let (client, report) = spawn_acp(
+        &state.qualified_handle,
+        agent,
+        worktree_path,
+        model,
+        resume_id,
+    )
+    .await?;
 
     state.acp.agent.install(client);
     if let Err(error) = state.record_child_identity() {
@@ -268,7 +281,14 @@ pub(super) async fn respawn(
     let agent = state.agent;
     release_live_client(state, resume_id.is_none(), "respawn")?;
     reject_foreign_live_child(state)?;
-    let (new_client, report) = spawn_acp(agent, worktree_path, model, resume_id.as_deref()).await?;
+    let (new_client, report) = spawn_acp(
+        &state.qualified_handle,
+        agent,
+        worktree_path,
+        model,
+        resume_id.as_deref(),
+    )
+    .await?;
     install_replaced_client(state, new_client, &report, model)?;
     Ok(state.generation)
 }
@@ -280,10 +300,11 @@ pub(super) async fn reset_harness_context(
     agent: AgentClient,
 ) -> Result<u64, SessionError> {
     reject_foreign_live_child(state)?;
-    let (new_client, report) = match spawn_acp(agent, worktree_path, model, None).await {
-        Ok(spawned) => spawned,
-        Err(error) => return Err(switch_spawn_failed(state, agent, error)),
-    };
+    let (new_client, report) =
+        match spawn_acp(&state.qualified_handle, agent, worktree_path, model, None).await {
+            Ok(spawned) => spawned,
+            Err(error) => return Err(switch_spawn_failed(state, agent, error)),
+        };
 
     if let Err(error) = retire_previous_client(state) {
         discard_staged_client(new_client);
@@ -405,7 +426,8 @@ pub(super) async fn clear_session_context(
     })?;
 
     reject_foreign_live_child(state)?;
-    let (new_client, report) = spawn_acp(agent, worktree_path, &model, None).await?;
+    let (new_client, report) =
+        spawn_acp(&state.qualified_handle, agent, worktree_path, &model, None).await?;
     let defer_session_id = agent == AgentClient::Claude;
 
     if let Err(error) = web_session_store::try_save_meta(
@@ -593,6 +615,7 @@ fn replace_resume_id(
 }
 
 async fn spawn_acp(
+    handle: &str,
     agent: AgentClient,
     worktree_path: &Path,
     model: &str,
@@ -600,9 +623,15 @@ async fn spawn_acp(
 ) -> Result<(SessionClient, SessionSpawnReport), SessionError> {
     let worktree = worktree_path.to_path_buf();
     let resume = resume_id.map(str::to_string);
+    let handle = handle.to_string();
     tokio::task::block_in_place(|| {
-        SessionClient::spawn_with_operator_pin(agent, &worktree, model, resume.as_deref())
-            .map_err(SessionError::classify_spawn)
+        crate::adapters::delegate_channel::with_launch_env(
+            crate::adapters::delegate_channel::launch_env(&handle),
+            || {
+                SessionClient::spawn_with_operator_pin(agent, &worktree, model, resume.as_deref())
+                    .map_err(SessionError::classify_spawn)
+            },
+        )
     })
 }
 
