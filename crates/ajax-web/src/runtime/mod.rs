@@ -72,18 +72,20 @@ pub(crate) fn api_access_policy(method: &str, path: &str) -> ApiAccess {
     }
 }
 
+type TrainingVerb = fn(&dyn training::TrainingCommandRunner, &[u8]) -> Response;
+
 pub fn axum_app<C, B>(state: WebAppState<C, B>) -> Router
 where
     C: CommandRunner + Clone + Send + Sync + 'static,
     B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
 {
     let session_state = state.clone();
-    Router::new()
+    let mut app = Router::new()
         .route("/", get(axum_browser_shell::<C, B>))
         .route("/index.html", get(axum_browser_shell::<C, B>))
-        .route("/app.css", get(axum_app_css))
-        .route("/app.js", get(axum_app_js))
-        .route("/terminal.js", get(axum_terminal_js))
+        .route("/app.css", get(axum_static_asset))
+        .route("/app.js", get(axum_static_asset))
+        .route("/terminal.js", get(axum_static_asset))
         .route("/v/{version}/{file}", get(axum_versioned_asset))
         .route("/manifest.webmanifest", get(axum_manifest))
         .route("/icons/apple-touch-icon.png", get(axum_apple_touch_icon))
@@ -135,84 +137,44 @@ where
             get(axum_task_get::<C, B>).post(axum_task_post::<C, B>),
         )
         .route("/api/actions", post(axum_action::<C, B>))
-        .route("/api/operations", post(axum_action::<C, B>))
-        .route(
-            "/api/training/status",
-            get(|State(state): State<WebAppState<C, B>>| async move {
-                axum_training_verb(&state, Bytes::new(), |runner, _body| {
-                    training::status_response(runner)
-                })
-                .await
-            }),
-        )
-        .route(
-            "/api/training/models",
-            get(|State(state): State<WebAppState<C, B>>| async move {
-                axum_training_verb(&state, Bytes::new(), |runner, _body| {
-                    training::models_response(runner)
-                })
-                .await
-            }),
-        )
-        .route(
-            "/api/training/start",
-            post(
-                |State(state): State<WebAppState<C, B>>, body: Bytes| async move {
-                    axum_training_verb(&state, body, training::start_response).await
-                },
-            ),
-        )
-        .route(
-            "/api/training/stop",
-            post(
-                |State(state): State<WebAppState<C, B>>, body: Bytes| async move {
-                    axum_training_verb(&state, body, training::stop_response).await
-                },
-            ),
-        )
-        .route(
-            "/api/training/serve",
-            post(
-                |State(state): State<WebAppState<C, B>>, body: Bytes| async move {
-                    axum_training_verb(&state, body, training::serve_response).await
-                },
-            ),
-        )
-        .route(
-            "/api/training/models/switch",
-            post(
-                |State(state): State<WebAppState<C, B>>, body: Bytes| async move {
-                    axum_training_verb(&state, body, training::switch_response).await
-                },
-            ),
-        )
-        .route(
-            "/api/training/datasets",
-            get(|State(state): State<WebAppState<C, B>>| async move {
-                axum_training_verb(&state, Bytes::new(), |runner, _body| {
-                    training::datasets_response(runner)
-                })
-                .await
-            }),
-        )
-        .route(
-            "/api/training/evals",
-            get(|State(state): State<WebAppState<C, B>>| async move {
-                axum_training_verb(&state, Bytes::new(), |runner, _body| {
-                    training::evals_response(runner)
-                })
-                .await
-            }),
-        )
-        .route(
+        .route("/api/operations", post(axum_action::<C, B>));
+    let training_get: [(&str, TrainingVerb); 4] = [
+        ("/api/training/status", |r, _| training::status_response(r)),
+        ("/api/training/models", |r, _| training::models_response(r)),
+        ("/api/training/datasets", |r, _| {
+            training::datasets_response(r)
+        }),
+        ("/api/training/evals", |r, _| training::evals_response(r)),
+    ];
+    let training_post: [(&str, TrainingVerb); 5] = [
+        ("/api/training/start", training::start_response),
+        ("/api/training/stop", training::stop_response),
+        ("/api/training/serve", training::serve_response),
+        ("/api/training/models/switch", training::switch_response),
+        (
             "/api/training/datasets/select",
+            training::select_dataset_response,
+        ),
+    ];
+    for (path, verb) in training_get {
+        app = app.route(
+            path,
+            get(move |State(state): State<WebAppState<C, B>>| async move {
+                axum_training_verb(&state, Bytes::new(), verb).await
+            }),
+        );
+    }
+    for (path, verb) in training_post {
+        app = app.route(
+            path,
             post(
-                |State(state): State<WebAppState<C, B>>, body: Bytes| async move {
-                    axum_training_verb(&state, body, training::select_dataset_response).await
+                move |State(state): State<WebAppState<C, B>>, body: Bytes| async move {
+                    axum_training_verb(&state, body, verb).await
                 },
             ),
-        )
-        .fallback(axum_fallback)
+        );
+    }
+    app.fallback(axum_fallback)
         .layer(from_fn_with_state(
             session_state,
             require_browser_session::<C, B>,
@@ -345,33 +307,24 @@ where
         let mut interval = tokio::time::interval(period);
         loop {
             interval.tick().await;
-            let (tier, deliver_push) = background_refresh_plan(
-                tick_state.browser_connected(),
-                tick_state.push.has_subscriptions(),
-            );
-            let _ = refresh_cockpit_and_cache(&tick_state, tier, deliver_push).await;
+            let browser_connected = tick_state.browser_connected();
+            let has_subscriptions = tick_state.push.has_subscriptions();
+            let deliver_push = !browser_connected && has_subscriptions;
+            let _ = refresh_cockpit_and_cache(&tick_state, RefreshTier::Full, deliver_push).await;
         }
     });
 }
 
-fn background_refresh_plan(
-    browser_connected: bool,
-    has_subscriptions: bool,
-) -> (RefreshTier, bool) {
-    (RefreshTier::Full, !browser_connected && has_subscriptions)
-}
+type AcceptedTls = (
+    tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+    SocketAddr,
+);
 
 pub(crate) struct TlsListener {
     listener: tokio::net::TcpListener,
     acceptor: tokio_rustls::TlsAcceptor,
-    accepted_tls_tx: tokio::sync::mpsc::Sender<(
-        tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
-        SocketAddr,
-    )>,
-    accepted_tls_rx: tokio::sync::mpsc::Receiver<(
-        tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
-        SocketAddr,
-    )>,
+    accepted_tls_tx: tokio::sync::mpsc::Sender<AcceptedTls>,
+    accepted_tls_rx: tokio::sync::mpsc::Receiver<AcceptedTls>,
 }
 
 impl Listener for TlsListener {
@@ -452,11 +405,7 @@ async fn require_browser_session<C, B>(
     State(state): State<WebAppState<C, B>>,
     request: AxumRequest,
     next: Next,
-) -> AxumResponse
-where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
+) -> AxumResponse {
     let path = request.uri().path();
     if api_access_policy(request.method().as_str(), path) == ApiAccess::Public {
         return next.run(request).await;
@@ -482,16 +431,8 @@ fn cloudflare_access_error_response(error: CloudflareAccessError) -> AxumRespons
     )
 }
 
-async fn axum_app_css(headers: HeaderMap) -> AxumResponse {
-    static_asset_response("/app.css", &headers)
-}
-
-async fn axum_app_js(headers: HeaderMap) -> AxumResponse {
-    static_asset_response("/app.js", &headers)
-}
-
-async fn axum_terminal_js(headers: HeaderMap) -> AxumResponse {
-    static_asset_response("/terminal.js", &headers)
+async fn axum_static_asset(uri: Uri, headers: HeaderMap) -> AxumResponse {
+    static_asset_response(uri.path(), &headers)
 }
 
 async fn axum_versioned_asset(
@@ -555,18 +496,27 @@ async fn axum_version() -> AxumResponse {
     )
 }
 
-async fn axum_push_vapid<C, B>(State(state): State<WebAppState<C, B>>) -> AxumResponse
-where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
+fn rejected_json_body(error: JsonRejection) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "ok": false, "error": error.body_text() })),
+    )
+}
+
+fn push_error_body(error: String, client_error: bool) -> (StatusCode, Json<serde_json::Value>) {
+    let status = if client_error {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    let body = Json(serde_json::json!({ "ok": false, "error": error }));
+    (status, body)
+}
+
+async fn axum_push_vapid<C, B>(State(state): State<WebAppState<C, B>>) -> AxumResponse {
     match state.push.vapid_public_key_base64() {
         Ok(public_key) => Json(serde_json::json!({ "public_key": public_key })).into_response(),
-        Err(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "ok": false, "error": error })),
-        )
-            .into_response(),
+        Err(error) => push_error_body(error, false).into_response(),
     }
 }
 
@@ -574,49 +524,22 @@ async fn axum_push_subscribe<C, B>(
     State(state): State<WebAppState<C, B>>,
     headers: HeaderMap,
     body: Result<Json<push::PushSubscription>, JsonRejection>,
-) -> AxumResponse
-where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
-    let Json(subscription) = match body {
-        Ok(subscription) => subscription,
-        Err(error) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "ok": false, "error": error.body_text() })),
-            )
-                .into_response();
-        }
+) -> AxumResponse {
+    let subscription = match body {
+        Ok(Json(subscription)) => subscription,
+        Err(error) => return rejected_json_body(error).into_response(),
     };
     let navigate = match push::navigation_url(&headers) {
         Ok(navigate) => navigate,
-        Err(error) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "ok": false, "error": error })),
-            )
-                .into_response();
-        }
+        Err(error) => return push_error_body(error, true).into_response(),
     };
     match state.push.upsert_subscription(subscription, &navigate) {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(error) => {
-            let status = if error.contains("subscription")
-                || error.contains("endpoint")
-                || error.contains("Origin")
-                || error.contains("Host")
-                || error.contains("navigate")
-            {
-                StatusCode::BAD_REQUEST
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            };
-            (
-                status,
-                Json(serde_json::json!({ "ok": false, "error": error })),
-            )
-                .into_response()
+            let client_error = ["subscription", "endpoint", "Origin", "Host", "navigate"]
+                .iter()
+                .any(|marker| error.contains(marker));
+            push_error_body(error, client_error).into_response()
         }
     }
 }
@@ -624,28 +547,14 @@ where
 async fn axum_push_unsubscribe<C, B>(
     State(state): State<WebAppState<C, B>>,
     body: Result<Json<push::UnsubscribeRequest>, JsonRejection>,
-) -> AxumResponse
-where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
-    let Json(request) = match body {
-        Ok(request) => request,
-        Err(error) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "ok": false, "error": error.body_text() })),
-            )
-                .into_response();
-        }
+) -> AxumResponse {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(error) => return rejected_json_body(error).into_response(),
     };
     match state.push.apply_unsubscribe(&request) {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Err(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "ok": false, "error": error })),
-        )
-            .into_response(),
+        Err(error) => push_error_body(error, false).into_response(),
     }
 }
 
@@ -653,20 +562,10 @@ async fn axum_push_test<C, B>(
     State(state): State<WebAppState<C, B>>,
     headers: HeaderMap,
     body: Result<Json<push::PushTestRequest>, JsonRejection>,
-) -> AxumResponse
-where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
-    let Json(request) = match body {
-        Ok(request) => request,
-        Err(error) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "ok": false, "error": error.body_text() })),
-            )
-                .into_response();
-        }
+) -> AxumResponse {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(error) => return rejected_json_body(error).into_response(),
     };
     match push::schedule_test_push(&state.push, &headers, request) {
         Ok(()) => (
@@ -675,33 +574,22 @@ where
         )
             .into_response(),
         Err(error) => {
-            let status = if error.contains("subscription") || error.contains("endpoint") {
-                StatusCode::BAD_REQUEST
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            };
-            (
-                status,
-                Json(serde_json::json!({ "ok": false, "error": error })),
-            )
-                .into_response()
+            let client_error = error.contains("subscription") || error.contains("endpoint");
+            push_error_body(error, client_error).into_response()
         }
     }
 }
 
 async fn axum_server_restart() -> AxumResponse {
-    handle_server_restart().into_axum_response()
+    server::schedule_process_restart();
+    json_value_response(200, serde_json::json!({ "ok": true, "restarting": true }))
 }
 
 async fn axum_training_verb<C, B>(
     state: &WebAppState<C, B>,
     body: Bytes,
-    verb: fn(&dyn training::TrainingCommandRunner, &[u8]) -> Response,
-) -> AxumResponse
-where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
+    verb: TrainingVerb,
+) -> AxumResponse {
     let runner = Arc::clone(&state.training_runner);
     match tokio::task::spawn_blocking(move || verb(runner.as_ref(), &body)).await {
         Ok(response) => response.into_axum_response(),
@@ -711,25 +599,13 @@ where
         ),
     }
 }
-fn handle_server_restart() -> Response {
-    server::schedule_process_restart();
-    Response {
-        status_code: 200,
-        content_type: "application/json; charset=utf-8",
-        body: br#"{"ok":true,"restarting":true}"#.to_vec(),
-    }
-}
 
 #[derive(Deserialize)]
 struct DevDeployRequest {
     task_handle: String,
 }
 
-async fn axum_dev_deploy_status<C, B>(State(state): State<WebAppState<C, B>>) -> AxumResponse
-where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
+async fn axum_dev_deploy_status<C, B>(State(state): State<WebAppState<C, B>>) -> AxumResponse {
     let status = dev_deploy::lock_slot(&state.dev_deploy).status();
     json_value_response(200, serde_json::json!({ "ok": true, "deploy": status }))
 }
@@ -737,28 +613,20 @@ where
 async fn axum_dev_deploy_start<C, B>(
     State(state): State<WebAppState<C, B>>,
     body: Bytes,
-) -> AxumResponse
-where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
+) -> AxumResponse {
     handle_dev_deploy_start(&state, &body).into_axum_response()
 }
 
-fn handle_dev_deploy_start<C, B>(state: &WebAppState<C, B>, body: &[u8]) -> Response
-where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
-    let request: DevDeployRequest = match serde_json::from_slice(body) {
-        Ok(request) => request,
-        Err(_) => {
-            return json_response(
-                400,
-                serde_json::json!({ "ok": false, "error": "invalid JSON body" }),
-            )
-            .unwrap_or_else(|error| response_from_web_error(error, None));
-        }
+fn json_response_or_error(status_code: u16, value: serde_json::Value) -> Response {
+    json_response(status_code, value).unwrap_or_else(|error| response_from_web_error(error, None))
+}
+
+fn handle_dev_deploy_start<C, B>(state: &WebAppState<C, B>, body: &[u8]) -> Response {
+    let Ok(request) = serde_json::from_slice::<DevDeployRequest>(body) else {
+        return json_response_or_error(
+            400,
+            serde_json::json!({ "ok": false, "error": "invalid JSON body" }),
+        );
     };
 
     let source = {
@@ -771,11 +639,10 @@ where
                     dev_deploy::DevDeployError::TaskNotFound(_) => 404,
                     _ => 400,
                 };
-                return json_response(
+                return json_response_or_error(
                     status,
                     serde_json::json!({ "ok": false, "error": error.to_string() }),
-                )
-                .unwrap_or_else(|error| response_from_web_error(error, None));
+                );
             }
         }
     };
@@ -783,11 +650,10 @@ where
     let script = match dev_deploy::resolve_restart_script(&source.worktree_path) {
         Ok(script) => script,
         Err(error) => {
-            return json_response(
+            return json_response_or_error(
                 500,
                 serde_json::json!({ "ok": false, "error": error.to_string() }),
-            )
-            .unwrap_or_else(|error| response_from_web_error(error, None));
+            );
         }
     };
 
@@ -799,11 +665,10 @@ where
             } else {
                 400
             };
-            return json_response(
+            return json_response_or_error(
                 status,
                 serde_json::json!({ "ok": false, "error": error.to_string() }),
-            )
-            .unwrap_or_else(|error| response_from_web_error(error, None));
+            );
         }
     }
 
@@ -814,7 +679,7 @@ where
     });
 
     let status = dev_deploy::lock_slot(&state.dev_deploy).status();
-    json_response(
+    json_response_or_error(
         202,
         serde_json::json!({
             "ok": true,
@@ -822,7 +687,6 @@ where
             "message": "Test in Dev started for the shared Ajax Dev slot"
         }),
     )
-    .unwrap_or_else(|error| response_from_web_error(error, None))
 }
 
 async fn axum_fallback(uri: Uri) -> AxumResponse {
