@@ -48,7 +48,7 @@ jobs:
   publish-binary:
     name: Publish macOS binary
     needs: release-please
-    runs-on: macos-15
+    runs-on: macos-26
     permissions:
       contents: write
 
