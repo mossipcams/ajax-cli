@@ -52,16 +52,8 @@ impl CloudflareAccessConfig {
         if issuer.is_none() && audience.is_none() && jwks.is_none() && jwks_file.is_none() {
             return Ok(None);
         }
-        let issuer = issuer.ok_or_else(|| {
-            WebError::CommandFailed(
-                "Cloudflare Access config requires AJAX_CF_ACCESS_ISSUER".to_string(),
-            )
-        })?;
-        let audience = audience.ok_or_else(|| {
-            WebError::CommandFailed(
-                "Cloudflare Access config requires AJAX_CF_ACCESS_AUD".to_string(),
-            )
-        })?;
+        let issuer = issuer.ok_or_else(|| missing("AJAX_CF_ACCESS_ISSUER"))?;
+        let audience = audience.ok_or_else(|| missing("AJAX_CF_ACCESS_AUD"))?;
         let jwks_json = match (jwks, jwks_file) {
             (Some(json), _) => json,
             (None, Some(path)) => fs::read_to_string(&path).map_err(|error| {
@@ -69,12 +61,7 @@ impl CloudflareAccessConfig {
                     "failed to read AJAX_CF_ACCESS_JWKS_FILE {path}: {error}"
                 ))
             })?,
-            (None, None) => {
-                return Err(WebError::CommandFailed(
-                    "Cloudflare Access config requires AJAX_CF_ACCESS_JWKS or AJAX_CF_ACCESS_JWKS_FILE"
-                        .to_string(),
-                ));
-            }
+            (None, None) => return Err(missing("AJAX_CF_ACCESS_JWKS or AJAX_CF_ACCESS_JWKS_FILE")),
         };
         let allowed_emails = optional_env("AJAX_CF_ACCESS_ALLOWED_EMAILS")?
             .and_then(|value| parse_allowed_emails(&value));
@@ -219,6 +206,10 @@ fn optional_env(name: &str) -> Result<Option<String>, WebError> {
     }
 }
 
+fn missing(name: &str) -> WebError {
+    WebError::CommandFailed(format!("Cloudflare Access config requires {name}"))
+}
+
 fn parse_allowed_emails(value: &str) -> Option<BTreeSet<String>> {
     let emails = value
         .split(',')
@@ -232,9 +223,6 @@ fn jwk_algorithm(jwk: &jsonwebtoken::jwk::Jwk) -> Option<Algorithm> {
     match jwk.common.key_algorithm {
         Some(KeyAlgorithm::RS256) => Some(Algorithm::RS256),
         Some(_) => None,
-        None => match jwk.algorithm {
-            AlgorithmParameters::RSA(_) => Some(Algorithm::RS256),
-            _ => None,
-        },
+        None => matches!(jwk.algorithm, AlgorithmParameters::RSA(_)).then_some(Algorithm::RS256),
     }
 }

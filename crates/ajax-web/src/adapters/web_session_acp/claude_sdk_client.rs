@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -31,12 +31,10 @@ fn claude_usage_hook(session: &mut RpcSession) -> Option<AgentEvent> {
         .and_then(|data| {
             let used = data.get("totalTokens")?.as_u64()?;
             let size = data.get("maxTokens")?.as_u64()?;
-            (used > 0 && size > 0).then_some((used, size))
-        });
-    Some(match usage {
-        Some((used, size)) => AgentEvent::Native(NativeEvent::Usage { used, size }),
-        None => AgentEvent::Native(NativeEvent::UsageUnknown),
-    })
+            (used > 0 && size > 0).then_some(NativeEvent::Usage { used, size })
+        })
+        .unwrap_or(NativeEvent::UsageUnknown);
+    Some(AgentEvent::Native(usage))
 }
 pub struct ClaudeSdkClient {
     core: RpcClientCore,
@@ -61,11 +59,10 @@ impl ClaudeSdkClient {
         let mut process = JsonlProcess::spawn(program, program_args, cwd)
             .map_err(|e| format!("failed to spawn claude sdk sidecar: {e}"))?;
         let mut fields = json!({ "cwd": cwd.to_string_lossy() });
-        if let Some(model) = model {
-            fields["model"] = json!(model);
-        }
-        if let Some(resume) = resume {
-            fields["resume"] = json!(resume);
+        for (key, value) in [("model", model), ("resume", resume)] {
+            if let Some(value) = value {
+                fields[key] = json!(value);
+            }
         }
         let init_id = process.send("init", fields)?;
         let (data, pending) =
@@ -82,23 +79,17 @@ impl ClaudeSdkClient {
                 .into_iter()
                 .flatten()
                 .filter_map(|entry| {
-                    let value = entry.get("value")?.as_str()?;
+                    let id = entry.get("value")?.as_str()?;
+                    let name = entry.get("displayName").and_then(Value::as_str);
                     Some(RpcModel {
-                        id: value.to_string(),
-                        name: entry
-                            .get("displayName")
-                            .and_then(Value::as_str)
-                            .unwrap_or(value)
-                            .to_string(),
+                        id: id.to_string(),
+                        name: name.unwrap_or(id).to_string(),
                         provider: "claude".to_string(),
                         reasoning: false,
                     })
                 })
                 .collect(),
-            thinking_levels: EFFORT_LEVELS
-                .iter()
-                .map(|level| level.to_string())
-                .collect(),
+            thinking_levels: EFFORT_LEVELS.map(String::from).to_vec(),
             commands: init_commands(&data),
             context_window: None,
             pending,
@@ -147,11 +138,21 @@ impl ClaudeSdkClient {
         &self.core
     }
 
+    fn lock(&self) -> MutexGuard<'_, ClaudeState> {
+        self.state.lock().expect("claude_sdk_client mutex poisoned")
+    }
+
+    fn send_command(&self, command: &str, fields: Value) -> Result<(), String> {
+        self.core
+            .with_session(|s| s.request(command, fields, Duration::from_secs(10)))??;
+        Ok(())
+    }
+
     pub fn config_options(&self) -> Vec<super::NeutralConfigOption> {
-        let state = self.state.lock().expect("claude_sdk_client mutex poisoned");
+        let state = self.lock();
         let mut options = Vec::new();
         if !state.models.is_empty() {
-            let choices: Vec<super::NeutralConfigChoice> = state
+            let choices = state
                 .models
                 .iter()
                 .map(|(value, name)| super::NeutralConfigChoice {
@@ -171,7 +172,7 @@ impl ClaudeSdkClient {
                 },
             });
         }
-        let choices: Vec<super::NeutralConfigChoice> = EFFORT_LEVELS
+        let choices = EFFORT_LEVELS
             .iter()
             .map(|level| super::NeutralConfigChoice {
                 value: (*level).to_string(),
@@ -193,32 +194,19 @@ impl ClaudeSdkClient {
     }
 
     pub fn applied_model(&self) -> String {
-        self.state
-            .lock()
-            .expect("claude_sdk_client mutex poisoned")
-            .current_model
-            .clone()
+        self.lock().current_model.clone()
     }
 
     pub fn set_model(&self, value: &str) -> Result<(), String> {
         let unknown = {
-            let state = self.state.lock().expect("claude_sdk_client mutex poisoned");
+            let state = self.lock();
             !state.models.is_empty() && !state.models.iter().any(|(m, _)| m == value)
         };
         if unknown {
             return Err(format!("unknown model: {value}"));
         }
-        self.core.with_session(|s| {
-            s.request(
-                "set_model",
-                json!({ "model": value }),
-                Duration::from_secs(10),
-            )
-        })??;
-        self.state
-            .lock()
-            .expect("claude_sdk_client mutex poisoned")
-            .current_model = value.to_string();
+        self.send_command("set_model", json!({ "model": value }))?;
+        self.lock().current_model = value.to_string();
         Ok(())
     }
 
@@ -226,17 +214,8 @@ impl ClaudeSdkClient {
         if !EFFORT_LEVELS.contains(&level) {
             return Err(format!("unknown effort level: {level}"));
         }
-        self.core.with_session(|s| {
-            s.request(
-                "set_effort",
-                json!({ "level": level }),
-                Duration::from_secs(10),
-            )
-        })??;
-        self.state
-            .lock()
-            .expect("claude_sdk_client mutex poisoned")
-            .current_effort = level.to_string();
+        self.send_command("set_effort", json!({ "level": level }))?;
+        self.lock().current_effort = level.to_string();
         Ok(())
     }
 
