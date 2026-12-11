@@ -27,7 +27,11 @@ pub fn prune_stale_persisted_sessions(
 ) -> Vec<String> {
     web_session_store::list_persisted_handles(&storage.registry_store(), &storage.state_dir)
         .into_iter()
-        .filter(|handle| !owned.contains(handle))
+        .filter(|handle| {
+            !owned.contains(handle)
+                && !crate::adapters::delegate_channel::parent_handle(handle)
+                    .is_some_and(|parent| owned.contains(parent))
+        })
         .filter(|handle| {
             web_session_store::delete_session(&storage.registry_store(), &storage.state_dir, handle)
         })

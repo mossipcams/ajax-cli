@@ -12,6 +12,15 @@ struct Claims {
     task: String,
 }
 
+pub(crate) fn parent_handle(handle: &str) -> Option<&str> {
+    let (parent, _) = handle.split_once(CHILD_SEPARATOR)?;
+    if parent.is_empty() {
+        None
+    } else {
+        Some(parent)
+    }
+}
+
 pub(crate) fn is_child_handle(handle: &str) -> bool {
     handle.contains(CHILD_SEPARATOR)
 }
@@ -118,6 +127,13 @@ mod tests {
         assert!(is_child_handle("~"));
         assert!(!is_child_handle("repo/task-123"));
         assert!(!is_child_handle(""));
+    }
+
+    #[test]
+    fn parent_handle_splits_at_first_separator() {
+        assert_eq!(parent_handle("web/fix~ab12"), Some("web/fix"));
+        assert_eq!(parent_handle("web/fix"), None);
+        assert_eq!(parent_handle("~ab"), None);
     }
 
     #[test]

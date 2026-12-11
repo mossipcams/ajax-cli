@@ -80,6 +80,30 @@ fn issue_977_startup_prunes_only_unowned_persisted_sessions() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+#[test]
+fn issue_977_owned_child_handles_survive_startup_prune() {
+    let dir = scratch_dir("startup-prune-child");
+    let parent = "web/fix-login";
+    let child = format!("{parent}~ab12");
+    let orphan_child = "web/stale-dropped~cd34";
+    web_session_store::append_events(&dir, &child, &[note("keep")]);
+    web_session_store::append_events(&dir, orphan_child, &[note("drop")]);
+    let owned = HashSet::from([parent.to_string()]);
+    let storage = SessionStorage::under(dir.clone());
+
+    assert_eq!(
+        prune_stale_persisted_sessions(&storage, &owned),
+        vec![orphan_child.to_string()]
+    );
+    assert!(prune_stale_persisted_sessions(&storage, &owned).is_empty());
+    assert_eq!(transcript(&dir, &child), vec![note("keep")]);
+    assert!(
+        transcript(&dir, orphan_child).is_empty(),
+        "unowned child transcript must be deleted at startup"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
 
 #[test]
 fn issue_977_removed_tasks_are_not_session_owners() {
