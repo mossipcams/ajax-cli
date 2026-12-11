@@ -14,7 +14,9 @@ pub fn desired_pin_to_apply_steps(
     super::config_options::map_pin_to_apply_steps(options, desired, model_pins_at_spawn)
 }
 use agent_client_protocol::v1::schema::SessionConfigOptionValue;
-use agent_client_protocol::v1::schema::{SessionConfigOption, SetSessionConfigOptionResponse};
+use agent_client_protocol::v1::schema::{
+    SessionConfigKind, SessionConfigOption, SessionConfigValueId, SetSessionConfigOptionResponse,
+};
 use agent_client_protocol::{v1::ConnectionTo, Agent};
 use serde_json::Value;
 
@@ -36,6 +38,18 @@ impl ApplyModelOutcome {
     }
 }
 
+fn outcome(
+    applied_model: String,
+    config_options: Option<Vec<SessionConfigOption>>,
+    error: Option<String>,
+) -> ApplyModelOutcome {
+    ApplyModelOutcome {
+        applied_model,
+        config_options,
+        error,
+    }
+}
+
 pub async fn apply_config_option(
     connection: &ConnectionTo<Agent>,
     session_id: &str,
@@ -51,40 +65,18 @@ pub async fn apply_config_option(
     };
     let options = stored.as_deref().unwrap_or(&[]);
     if let Err(error) = validate_config_change(options, config_id, &step.value) {
-        return ApplyModelOutcome {
-            applied_model: applied,
-            config_options: stored,
-            error: Some(error),
-        };
+        return outcome(applied, stored, Some(error));
     }
     if step_matches_current(options, &step) {
-        return ApplyModelOutcome {
-            applied_model: applied,
-            config_options: stored,
-            error: None,
-        };
+        return outcome(applied, stored, None);
     }
-    match apply_in_band(
-        connection,
-        session_id,
-        std::slice::from_ref(&step),
-        stored.clone(),
-    )
-    .await
-    {
-        Ok((next, options)) => {
-            replace_config_options(&mut stored, options);
-            ApplyModelOutcome {
-                applied_model: next,
-                config_options: stored,
-                error: None,
-            }
+    let steps = std::slice::from_ref(&step);
+    match apply_in_band(connection, session_id, steps, &mut stored).await {
+        Ok(next) => outcome(next, stored, None),
+        Err(error) => {
+            let error = format!("config option {config_id} was refused — {error}");
+            outcome(applied, stored, Some(error))
         }
-        Err(error) => ApplyModelOutcome {
-            applied_model: applied.clone(),
-            config_options: stored,
-            error: Some(format!("config option {config_id} was refused — {error}")),
-        },
     }
 }
 
@@ -99,23 +91,22 @@ pub async fn apply_session_config_option(
         config_id: config_id.to_string(),
         value: value.clone(),
     };
-    let mut outcome =
+    let mut result =
         apply_config_option(connection, session_id, config_id, value, config_options).await;
-    if outcome.error.is_none() {
-        let unconfirmed = !apply_steps_needing_send(
-            outcome.config_options.as_deref().unwrap_or(&[]),
+    if result.error.is_none()
+        && !apply_steps_needing_send(
+            result.config_options.as_deref().unwrap_or(&[]),
             std::slice::from_ref(&step),
         )
-        .is_empty();
-        if unconfirmed {
-            outcome.error = Some(unconfirmed_change_error(
-                config_id,
-                &config_value_text(&step.value),
-                &outcome.applied_model,
-            ));
-        }
+        .is_empty()
+    {
+        result.error = Some(unconfirmed_change_error(
+            config_id,
+            &config_value_text(&step.value),
+            &result.applied_model,
+        ));
     }
-    outcome
+    result
 }
 
 fn unconfirmed_change_error(config_id: &str, requested: &str, applied: &str) -> String {
@@ -182,9 +173,9 @@ async fn apply_in_band(
     connection: &ConnectionTo<Agent>,
     session_id: &str,
     steps: &[ConfigApplyStep],
-    config_options: Option<Vec<SessionConfigOption>>,
-) -> Result<(String, Vec<SessionConfigOption>), String> {
-    let mut latest = config_options.unwrap_or_default();
+    stored: &mut Option<Vec<SessionConfigOption>>,
+) -> Result<String, String> {
+    let mut latest = stored.clone().unwrap_or_default();
     const MAX_ROUNDS: usize = 8;
     for _ in 0..MAX_ROUNDS {
         let pending = apply_steps_needing_send(&latest, steps);
@@ -197,7 +188,43 @@ async fn apply_in_band(
         }
     }
     let applied = read_model_applied(Some(&latest)).unwrap_or_default();
-    Ok((applied, latest))
+    replace_config_options(stored, latest);
+    Ok(applied)
+}
+
+async fn unspecified_pin(
+    connection: &ConnectionTo<Agent>,
+    session_id: &str,
+    mut stored: Option<Vec<SessionConfigOption>>,
+    mut applied: String,
+    model_pins_at_spawn: bool,
+) -> ApplyModelOutcome {
+    if !model_pins_at_spawn || pin_satisfied(stored.as_deref(), "", model_pins_at_spawn) {
+        return outcome(applied, stored, None);
+    }
+    if model_config_advertised(stored.as_deref()) {
+        let options = stored.as_deref().unwrap_or(&[]);
+        let steps = match desired_pin_to_apply_steps(options, "", model_pins_at_spawn) {
+            Ok(steps) => steps,
+            Err(error) => return outcome(applied, stored, Some(error)),
+        };
+        if !apply_steps_needing_send(options, &steps).is_empty() {
+            match apply_in_band(connection, session_id, &steps, &mut stored).await {
+                Ok(next) => applied = next,
+                Err(error) => {
+                    let error = format!(
+                        "session model defaulted to {applied} — could not clear Fast: {error}"
+                    );
+                    return outcome(applied, stored, Some(error));
+                }
+            }
+        }
+    }
+    if pin_satisfied(stored.as_deref(), "", model_pins_at_spawn) {
+        return outcome(applied, stored, None);
+    }
+    let error = format!("session model defaulted to {applied} — Ajax expects non-Fast default");
+    outcome(applied, stored, Some(error))
 }
 
 pub async fn apply_model_pin(
@@ -210,81 +237,20 @@ pub async fn apply_model_pin(
 ) -> ApplyModelOutcome {
     let mut stored = config_options.map(|options| options.to_vec());
     let mut applied = read_applied_model(session_result, stored.as_deref());
-
     if is_unspecified_model(desired_model) {
-        if model_pins_at_spawn && !pin_satisfied(stored.as_deref(), "", model_pins_at_spawn) {
-            if model_config_advertised(stored.as_deref()) {
-                match desired_pin_to_apply_steps(
-                    stored.as_deref().unwrap_or(&[]),
-                    "",
-                    model_pins_at_spawn,
-                ) {
-                    Ok(steps) => {
-                        if !apply_steps_needing_send(stored.as_deref().unwrap_or(&[]), &steps)
-                            .is_empty()
-                        {
-                            match apply_in_band(connection, session_id, &steps, stored.clone())
-                                .await
-                            {
-                                Ok((next, options)) => {
-                                    applied = next;
-                                    replace_config_options(&mut stored, options);
-                                }
-                                Err(error) => {
-                                    return ApplyModelOutcome {
-                                        applied_model: applied.clone(),
-                                        config_options: stored,
-                                        error: Some(format!(
-                                            "session model defaulted to {applied} — could not clear Fast: {error}"
-                                        )),
-                                    };
-                                }
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        return ApplyModelOutcome {
-                            applied_model: applied.clone(),
-                            config_options: stored,
-                            error: Some(error),
-                        };
-                    }
-                }
-            }
-            if !pin_satisfied(stored.as_deref(), "", model_pins_at_spawn) {
-                return ApplyModelOutcome {
-                    applied_model: applied.clone(),
-                    config_options: stored,
-                    error: Some(format!(
-                        "session model defaulted to {applied} — Ajax expects non-Fast default"
-                    )),
-                };
-            }
-        }
-        return ApplyModelOutcome {
-            applied_model: applied,
-            config_options: stored,
-            error: None,
-        };
+        return unspecified_pin(connection, session_id, stored, applied, model_pins_at_spawn).await;
     }
 
     let raw = desired_model.unwrap_or_default().trim();
     if pin_satisfied(stored.as_deref(), raw, model_pins_at_spawn) {
-        return ApplyModelOutcome {
-            applied_model: applied,
-            config_options: stored,
-            error: None,
-        };
+        return outcome(applied, stored, None);
     }
 
     if !model_config_advertised(stored.as_deref()) {
-        return ApplyModelOutcome {
-            applied_model: applied.clone(),
-            config_options: stored,
-            error: Some(format!(
-                "session model {raw} could not be verified — harness did not advertise model controls"
-            )),
-        };
+        let error = format!(
+            "session model {raw} could not be verified — harness did not advertise model controls"
+        );
+        return outcome(applied, stored, Some(error));
     }
 
     if !model_pins_at_spawn {
@@ -293,7 +259,7 @@ pub async fn apply_model_pin(
             model_option(stored.as_deref().unwrap_or(&[])),
         ) {
             if !selection.options.is_empty() && applied != selection.model {
-                let outcome = apply_config_option(
+                let result = apply_config_option(
                     connection,
                     session_id,
                     model.id.0.as_ref(),
@@ -301,17 +267,14 @@ pub async fn apply_model_pin(
                     stored.as_deref(),
                 )
                 .await;
-                applied = outcome.applied_model;
-                stored = outcome.config_options;
-                if outcome.error.is_some() || applied != selection.model {
-                    let error = outcome
+                applied = result.applied_model;
+                stored = result.config_options;
+                if result.error.is_some() || applied != selection.model {
+                    let error = result
                         .error
                         .unwrap_or_else(|| format!("harness is running {applied}"));
-                    return ApplyModelOutcome {
-                        applied_model: applied,
-                        config_options: stored,
-                        error: Some(format!("session model {raw} was refused — {error}")),
-                    };
+                    let error = format!("session model {raw} was refused — {error}");
+                    return outcome(applied, stored, Some(error));
                 }
             }
         }
@@ -320,58 +283,30 @@ pub async fn apply_model_pin(
     let options = stored.as_deref().unwrap_or(&[]);
     let steps = match desired_pin_to_apply_steps(options, raw, model_pins_at_spawn) {
         Ok(steps) => steps,
+        Err(error) if error.contains("invalid") => return outcome(applied, stored, Some(error)),
         Err(error) => {
-            return ApplyModelOutcome {
-                applied_model: applied.clone(),
-                config_options: stored,
-                error: Some(if error.contains("invalid") {
-                    error
-                } else {
-                    format!("session model {raw} was refused — {error}")
-                }),
-            };
+            let error = format!("session model {raw} was refused — {error}");
+            return outcome(applied, stored, Some(error));
         }
     };
 
     if apply_steps_needing_send(options, &steps).is_empty() {
-        return ApplyModelOutcome {
-            applied_model: applied,
-            config_options: stored,
-            error: None,
-        };
+        return outcome(applied, stored, None);
     }
 
-    match apply_in_band(connection, session_id, &steps, stored.clone()).await {
-        Ok((next, options)) => {
-            applied = next;
-            replace_config_options(&mut stored, options);
-        }
+    match apply_in_band(connection, session_id, &steps, &mut stored).await {
+        Ok(next) => applied = next,
         Err(error) => {
-            return ApplyModelOutcome {
-                applied_model: applied.clone(),
-                config_options: stored,
-                error: Some(format!("session model {raw} was refused — {error}")),
-            };
+            let error = format!("session model {raw} was refused — {error}");
+            return outcome(applied, stored, Some(error));
         }
     }
 
     if pin_satisfied(stored.as_deref(), raw, model_pins_at_spawn) {
-        ApplyModelOutcome {
-            applied_model: applied,
-            config_options: stored,
-            error: None,
-        }
-    } else {
-        ApplyModelOutcome {
-            applied_model: applied.clone(),
-            config_options: stored,
-            error: Some(if applied.is_empty() {
-                format!("session model {raw} could not be verified — harness did not report an applied model")
-            } else {
-                format!("session model {raw} was refused — harness is running {applied}")
-            }),
-        }
+        return outcome(applied, stored, None);
     }
+    let error = unconfirmed_change_error("model", raw, &applied);
+    outcome(applied, stored, Some(error))
 }
 
 pub(super) fn sync_live_model_config(
@@ -384,25 +319,10 @@ pub(super) fn sync_live_model_config(
     }
     if let Some(option) = config_options
         .iter_mut()
-        .find(|option| super::config_options::model_option(std::slice::from_ref(option)).is_some())
+        .find(|option| model_option(std::slice::from_ref(option)).is_some())
     {
-        if let agent_client_protocol::v1::schema::SessionConfigKind::Select(select) =
-            &mut option.kind
-        {
-            select.current_value = agent_client_protocol::v1::schema::SessionConfigValueId::from(
-                applied_model.to_string(),
-            );
-        }
-    } else if let Some(option) = config_options
-        .iter_mut()
-        .find(|option| option.id.0.as_ref() == "model")
-    {
-        if let agent_client_protocol::v1::schema::SessionConfigKind::Select(select) =
-            &mut option.kind
-        {
-            select.current_value = agent_client_protocol::v1::schema::SessionConfigValueId::from(
-                applied_model.to_string(),
-            );
+        if let SessionConfigKind::Select(select) = &mut option.kind {
+            select.current_value = SessionConfigValueId::from(applied_model.to_string());
         }
     }
     sync_session_result_config_options(session_result, config_options);

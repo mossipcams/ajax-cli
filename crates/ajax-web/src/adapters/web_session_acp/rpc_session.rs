@@ -148,11 +148,19 @@ impl RpcSession {
         Ok(())
     }
 
+    fn finish_run(&mut self) {
+        self.run_active = false;
+        self.prompt_id = None;
+        self.ended_aborted = false;
+        self.pending_error = None;
+        self.tool_inputs.clear();
+    }
+
     pub fn abort(&mut self) -> Result<(), String> {
         if !self.abortable() {
             return Err("no active prompt run to abort".to_owned());
         }
-        let _id = self.process.send("abort", json!({}))?;
+        self.process.send("abort", json!({}))?;
         Ok(())
     }
 
@@ -171,38 +179,36 @@ impl RpcSession {
 
         loop {
             match self.process.try_recv() {
+                Ok(JsonlRecord::Record(value))
+                    if value.get("type").and_then(Value::as_str) == Some("response")
+                        && value.get("id").and_then(Value::as_str) == Some(id.as_str()) =>
+                {
+                    return match value.get("success").and_then(Value::as_bool) {
+                        Some(false) => Err(value
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| {
+                                format!("request {command_type} failed with no error field")
+                            })),
+                        _ => Ok(value.get("data").cloned().unwrap_or(Value::Null)),
+                    };
+                }
+                Ok(JsonlRecord::Record(value)) => self.queued.push_back(value),
+                Ok(JsonlRecord::Error(text)) => {
+                    return Err(format!(
+                        "request {command_type} hit a transport error: {text}"
+                    ));
+                }
+                Ok(JsonlRecord::Exited) => {
+                    self.exited = true;
+                    return Err(format!(
+                        "child exited during request {command_type}; stderr tail: {}",
+                        self.process.stderr_tail()
+                    ));
+                }
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => break,
-                Ok(record) => match record {
-                    JsonlRecord::Record(value)
-                        if value.get("type").and_then(Value::as_str) == Some("response")
-                            && value.get("id").and_then(Value::as_str) == Some(id.as_str()) =>
-                    {
-                        return match value.get("success").and_then(Value::as_bool) {
-                            Some(false) => Err(value
-                                .get("error")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| {
-                                    format!("request {command_type} failed with no error field")
-                                })),
-                            _ => Ok(value.get("data").cloned().unwrap_or(Value::Null)),
-                        };
-                    }
-                    JsonlRecord::Record(value) => self.queued.push_back(value),
-                    JsonlRecord::Error(text) => {
-                        return Err(format!(
-                            "request {command_type} hit a transport error: {text}"
-                        ));
-                    }
-                    JsonlRecord::Exited => {
-                        self.exited = true;
-                        return Err(format!(
-                            "child exited during request {command_type}; stderr tail: {}",
-                            self.process.stderr_tail()
-                        ));
-                    }
-                },
             }
 
             if Instant::now() >= deadline {
@@ -218,23 +224,14 @@ impl RpcSession {
     }
 
     pub fn next_step(&mut self, timeout: Duration) -> RpcStep {
-        if self.exited {
-            self.exited = false;
-            self.run_active = false;
+        if std::mem::take(&mut self.exited) {
             self.unprompted_turn = false;
-            self.prompt_id = None;
-            self.ended_aborted = false;
-            self.pending_error = None;
-            self.tool_inputs.clear();
+            self.finish_run();
             return RpcStep::Exited;
         }
 
         if let Some(aborted) = self.deferred_finish.take() {
-            self.run_active = false;
-            self.prompt_id = None;
-            self.ended_aborted = false;
-            self.pending_error = None;
-            self.tool_inputs.clear();
+            self.finish_run();
             return RpcStep::RunFinished { aborted };
         }
 
@@ -248,12 +245,8 @@ impl RpcSession {
             match record {
                 JsonlRecord::Error(text) => return RpcStep::Error(text),
                 JsonlRecord::Exited => {
-                    self.run_active = false;
                     self.unprompted_turn = false;
-                    self.prompt_id = None;
-                    self.ended_aborted = false;
-                    self.pending_error = None;
-                    self.tool_inputs.clear();
+                    self.finish_run();
                     return RpcStep::Exited;
                 }
                 JsonlRecord::Record(value) => {
@@ -276,19 +269,13 @@ impl RpcSession {
 
         let mut mapping: RpcMapping = (self.mapper)(value, self.session_id());
         carry_tool_inputs(&mut self.tool_inputs, &mut mapping.events);
-        if mapping.ended_aborted {
-            self.ended_aborted = true;
-        }
+        self.ended_aborted |= mapping.ended_aborted;
         fold_pending_error(&mut self.pending_error, value, &mut mapping);
         if mapping.finished {
             self.unprompted_turn = false;
             let aborted = self.ended_aborted;
             if mapping.events.is_empty() {
-                self.run_active = false;
-                self.prompt_id = None;
-                self.ended_aborted = false;
-                self.pending_error = None;
-                self.tool_inputs.clear();
+                self.finish_run();
                 return Some(RpcStep::RunFinished { aborted });
             }
             self.deferred_finish = Some(aborted);
@@ -318,13 +305,9 @@ impl RpcSession {
                 let detail = value
                     .get("error")
                     .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| "prompt failed with no error field".to_owned());
-                self.run_active = false;
-                self.prompt_id = None;
-                self.ended_aborted = false;
-                self.pending_error = None;
-                self.tool_inputs.clear();
+                    .unwrap_or("prompt failed with no error field")
+                    .to_owned();
+                self.finish_run();
                 Some(RpcStep::PromptRejected(detail))
             }
             _ => {
@@ -334,16 +317,10 @@ impl RpcSession {
                     .get("command")
                     .and_then(Value::as_str)
                     .is_some_and(|command| command != "prompt");
-                if handled || command_run {
-                    self.run_active = false;
-                    self.prompt_id = None;
-                    self.ended_aborted = false;
-                    self.pending_error = None;
-                    self.tool_inputs.clear();
-                    Some(RpcStep::RunFinished { aborted: false })
-                } else {
-                    None
-                }
+                (handled || command_run).then(|| {
+                    self.finish_run();
+                    RpcStep::RunFinished { aborted: false }
+                })
             }
         }
     }
@@ -356,14 +333,10 @@ impl RpcSession {
         loop {
             match self.process.try_recv() {
                 Ok(record) => return Some(record),
-                Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => return None,
+                Err(mpsc::TryRecvError::Empty) if Instant::now() >= deadline => return None,
+                Err(mpsc::TryRecvError::Empty) => std::thread::sleep(POLL_INTERVAL),
             }
-
-            if Instant::now() >= deadline {
-                return None;
-            }
-            std::thread::sleep(POLL_INTERVAL);
         }
     }
 }
@@ -378,15 +351,13 @@ pub(super) fn fold_pending_error(
         Some(PiRunError::Clear | PiRunError::Failed(_)) => *pending = None,
         Some(PiRunError::Notice(_)) | None => {}
     }
-    if mapping.finished {
-        if let Some(text) = pending.take() {
-            let event = if is_limit_error_text(&text) {
-                NativeEvent::RateLimited { message: text }
-            } else {
-                NativeEvent::Error(text)
-            };
-            mapping.events.push(AgentEvent::Native(event));
-        }
+    if let Some(text) = mapping.finished.then(|| pending.take()).flatten() {
+        let event = if is_limit_error_text(&text) {
+            NativeEvent::RateLimited { message: text }
+        } else {
+            NativeEvent::Error(text)
+        };
+        mapping.events.push(AgentEvent::Native(event));
     }
 }
 
@@ -397,10 +368,8 @@ pub(super) fn carry_tool_inputs(memo: &mut HashMap<String, Value>, events: &mut 
         };
         match native {
             NativeEvent::ToolCall { id, raw_input, .. } => {
-                if let Some(input) = raw_input.as_ref() {
-                    if input.is_object() {
-                        memo.insert(id.clone(), input.clone());
-                    }
+                if let Some(input) = raw_input.as_ref().filter(|input| input.is_object()) {
+                    memo.insert(id.clone(), input.clone());
                 }
             }
             NativeEvent::ToolCallUpdate {
@@ -408,11 +377,10 @@ pub(super) fn carry_tool_inputs(memo: &mut HashMap<String, Value>, events: &mut 
                 status,
                 raw_input,
                 ..
-            } => match raw_input.as_ref() {
-                Some(input) if input.is_object() => {
+            } => {
+                if let Some(input) = raw_input.as_ref().filter(|input| input.is_object()) {
                     memo.insert(id.clone(), input.clone());
-                }
-                None => {
+                } else if raw_input.is_none() {
                     if let Some(input) = memo.get(id).cloned().filter(|v| v.is_object()) {
                         *raw_input = Some(input);
                         if status == "completed" || status == "failed" {
@@ -420,8 +388,7 @@ pub(super) fn carry_tool_inputs(memo: &mut HashMap<String, Value>, events: &mut 
                         }
                     }
                 }
-                _ => {}
-            },
+            }
             _ => {}
         }
     }

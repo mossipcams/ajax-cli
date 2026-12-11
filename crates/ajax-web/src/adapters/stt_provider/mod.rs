@@ -1,10 +1,10 @@
 use serde::Deserialize;
 use std::{
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
         mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError},
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
     },
     thread::{self, JoinHandle},
 };
@@ -96,14 +96,6 @@ fn encode_sidecar_start_frame(config: &ProviderSessionConfig) -> Result<Vec<u8>,
     Ok(frame)
 }
 
-fn encode_sidecar_finalize_frame() -> Vec<u8> {
-    vec![SIDECAR_FRAME_KIND_FINALIZE]
-}
-
-fn encode_sidecar_cancel_frame() -> Vec<u8> {
-    vec![SIDECAR_FRAME_KIND_CANCEL]
-}
-
 #[derive(Debug, Deserialize)]
 struct SidecarEventLine {
     #[serde(rename = "type")]
@@ -114,26 +106,22 @@ struct SidecarEventLine {
     text: Option<String>,
 }
 
+fn require_field<T>(value: Option<T>, message: &str) -> Result<T, ProviderError> {
+    value.ok_or_else(|| ProviderError::Protocol(message.to_string()))
+}
+
 pub fn parse_sidecar_event_line(line: &[u8]) -> Result<ProviderEvent, ProviderError> {
     let parsed: SidecarEventLine = serde_json::from_slice(line)
         .map_err(|error| ProviderError::Protocol(format!("invalid sidecar event JSON: {error}")))?;
     match parsed.event_type.as_str() {
         "stt.ready" => Ok(ProviderEvent::Ready),
         "stt.partial" => Ok(ProviderEvent::Partial {
-            sequence: parsed.sequence.ok_or_else(|| {
-                ProviderError::Protocol("stt.partial missing sequence".to_string())
-            })?,
-            text: parsed
-                .text
-                .ok_or_else(|| ProviderError::Protocol("stt.partial missing text".to_string()))?,
+            sequence: require_field(parsed.sequence, "stt.partial missing sequence")?,
+            text: require_field(parsed.text, "stt.partial missing text")?,
         }),
         "stt.final" => Ok(ProviderEvent::Final {
-            sequence: parsed
-                .sequence
-                .ok_or_else(|| ProviderError::Protocol("stt.final missing sequence".to_string()))?,
-            text: parsed
-                .text
-                .ok_or_else(|| ProviderError::Protocol("stt.final missing text".to_string()))?,
+            sequence: require_field(parsed.sequence, "stt.final missing sequence")?,
+            text: require_field(parsed.text, "stt.final missing text")?,
         }),
         "stt.speech_started" => Ok(ProviderEvent::SpeechStarted),
         "stt.speech_ended" => Ok(ProviderEvent::SpeechEnded),
@@ -144,14 +132,10 @@ pub fn parse_sidecar_event_line(line: &[u8]) -> Result<ProviderEvent, ProviderEr
     }
 }
 
-fn spawn_frame_writer(stdin: ChildStdin, rx: Receiver<Vec<u8>>) -> JoinHandle<()> {
+fn spawn_frame_writer(mut stdin: ChildStdin, rx: Receiver<Vec<u8>>) -> JoinHandle<()> {
     thread::spawn(move || {
-        let mut stdin = stdin;
         while let Ok(frame) = rx.recv() {
-            if stdin.write_all(&frame).is_err() {
-                break;
-            }
-            if stdin.flush().is_err() {
+            if stdin.write_all(&frame).is_err() || stdin.flush().is_err() {
                 break;
             }
         }
@@ -163,75 +147,45 @@ fn spawn_event_reader(
     tx: SyncSender<ProviderEvent>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            match reader.read_until(b'\n', &mut line) {
-                Ok(0) => break,
-                Ok(_) => {
-                    while line
-                        .last()
-                        .is_some_and(|byte| matches!(byte, b'\n' | b'\r'))
-                    {
-                        line.pop();
-                    }
-                    if line.is_empty() {
-                        continue;
-                    }
-                    let event = match parse_sidecar_event_line(&line) {
-                        Ok(event) => event,
-                        Err(error) => ProviderEvent::Error {
-                            message: error.to_string(),
-                        },
-                    };
-                    if tx.send(event).is_err() {
-                        break;
-                    }
-                }
-                Err(_) => break,
+        for line in BufReader::new(stdout).split(b'\n') {
+            let Ok(mut line) = line else { break };
+            let Some(last_kept) = line.iter().rposition(|byte| *byte != b'\r') else {
+                continue;
+            };
+            line.truncate(last_kept + 1);
+            let event =
+                parse_sidecar_event_line(&line).unwrap_or_else(|error| ProviderEvent::Error {
+                    message: error.to_string(),
+                });
+            if tx.send(event).is_err() {
+                break;
             }
         }
     })
 }
 
-fn split_command_line(command: &str) -> Result<(String, Vec<String>), ProviderError> {
+fn spawn_provider_command(command: &str) -> Result<Child, ProviderError> {
     let mut parts = command.split_whitespace();
     let program = parts
         .next()
         .ok_or_else(|| ProviderError::StartupFailed("provider command is empty".to_string()))?;
-    Ok((program.to_string(), parts.map(str::to_string).collect()))
-}
-
-fn spawn_provider_command(command: &str) -> Result<Child, ProviderError> {
-    let (program, args) = split_command_line(command)?;
-    Command::new(&program)
-        .args(&args)
+    Command::new(program)
+        .args(parts)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| map_spawn_error(&program, error))
-}
-
-fn map_spawn_error(program: &str, error: io::Error) -> ProviderError {
-    ProviderError::StartupFailed(format!(
-        "failed to start STT provider command `{program}`: {error}"
-    ))
+        .map_err(|error| {
+            ProviderError::StartupFailed(format!(
+                "failed to start STT provider command `{program}`: {error}"
+            ))
+        })
 }
 
 struct PersistentWorker {
     child: Child,
     frame_tx: SyncSender<Vec<u8>>,
     events: Arc<Mutex<Receiver<ProviderEvent>>>,
-    reader: Option<JoinHandle<()>>,
-    writer: Option<JoinHandle<()>>,
-}
-
-impl PersistentWorker {
-    fn is_alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
-    }
 }
 
 pub struct MoonshineProvider {
@@ -275,31 +229,28 @@ impl MoonshineProvider {
             ProviderError::StartupFailed("provider stdout pipe unavailable".to_string())
         })?;
         let (tx, rx) = sync_channel(SIDECAR_EVENT_QUEUE_BOUND);
-        let reader = spawn_event_reader(stdout, tx);
-        let frame_capacity = (self.max_buffered_audio_ms / 20).max(1) as usize;
-        let (frame_tx, frame_rx) = sync_channel(frame_capacity);
-        let writer = spawn_frame_writer(stdin, frame_rx);
+        spawn_event_reader(stdout, tx);
+        let (frame_tx, frame_rx) = sync_channel((self.max_buffered_audio_ms / 20).max(1) as usize);
+        spawn_frame_writer(stdin, frame_rx);
         self.worker = Some(PersistentWorker {
             child,
             frame_tx,
             events: Arc::new(Mutex::new(rx)),
-            reader: Some(reader),
-            writer: Some(writer),
         });
         self.worker_spawns = self.worker_spawns.saturating_add(1);
         Ok(())
     }
 
     fn ensure_worker(&mut self) -> Result<(), ProviderError> {
-        let needs_spawn = match self.worker.as_mut() {
-            None => true,
-            Some(worker) => !worker.is_alive(),
+        let alive = match self.worker.as_mut() {
+            Some(worker) => matches!(worker.child.try_wait(), Ok(None)),
+            None => false,
         };
-        if needs_spawn {
-            drop(self.worker.take());
-            self.spawn_worker()?;
+        if alive {
+            return Ok(());
         }
-        Ok(())
+        drop(self.worker.take());
+        self.spawn_worker()
     }
 
     pub fn start_session(
@@ -310,9 +261,6 @@ impl MoonshineProvider {
             return Err(ProviderError::Unavailable("provider shut down".to_string()));
         }
         config.phrase_end_silence_ms = self.phrase_end_silence_ms;
-        self.command.as_ref().ok_or_else(|| {
-            ProviderError::Unavailable("no STT provider command configured".to_string())
-        })?;
         self.ensure_worker()?;
         let worker = self
             .worker
@@ -352,40 +300,27 @@ impl MoonshineSession {
         if self.closed || self.finalizing {
             return Err(ProviderError::SessionClosed);
         }
-        let frame = encode_sidecar_audio_frame(self.next_sequence, &pcm)?;
-        self.write_frame(&frame)?;
+        self.write_frame(&encode_sidecar_audio_frame(self.next_sequence, &pcm)?)?;
         self.next_sequence = self.next_sequence.wrapping_add(1);
         Ok(())
     }
 
     pub fn poll_event(&mut self) -> Option<ProviderEvent> {
-        let events = self
-            .events
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match events.try_recv() {
+        let events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+        let received = events.try_recv();
+        drop(events);
+        match received {
             Ok(event) => {
-                drop(events);
-                if matches!(event, ProviderEvent::Completed) {
-                    self.completed = true;
-                }
+                self.completed |= matches!(event, ProviderEvent::Completed);
                 Some(event)
             }
             Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) if self.sidecar_ended => None,
             Err(TryRecvError::Disconnected) => {
-                drop(events);
-                if self.sidecar_ended {
-                    None
-                } else {
-                    self.sidecar_ended = true;
-                    if self.completed {
-                        None
-                    } else {
-                        Some(ProviderEvent::Error {
-                            message: "stt sidecar exited".to_string(),
-                        })
-                    }
-                }
+                self.sidecar_ended = true;
+                (!self.completed).then(|| ProviderEvent::Error {
+                    message: "stt sidecar exited".to_string(),
+                })
             }
         }
     }
@@ -398,7 +333,7 @@ impl MoonshineSession {
         if self.closed || self.finalizing {
             return Ok(());
         }
-        self.write_frame(&encode_sidecar_finalize_frame())?;
+        self.write_frame(&[SIDECAR_FRAME_KIND_FINALIZE])?;
         self.finalizing = true;
         Ok(())
     }
@@ -407,10 +342,8 @@ impl MoonshineSession {
         if self.closed {
             return;
         }
-        let _ = self
-            .frame_tx
-            .as_ref()
-            .map(|tx| tx.try_send(encode_sidecar_cancel_frame()));
+        let cancel_frame = vec![SIDECAR_FRAME_KIND_CANCEL];
+        let _ = self.frame_tx.as_ref().map(|tx| tx.try_send(cancel_frame));
         if let Ok(events) = self.events.lock() {
             while events.try_recv().is_ok() {}
         }
@@ -438,8 +371,6 @@ impl Drop for PersistentWorker {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = self.writer.take();
-        let _ = self.reader.take();
     }
 }
 
