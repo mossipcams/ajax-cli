@@ -1,0 +1,264 @@
+use ajax_core::adapters::CommandRunner;
+use ajax_core::models::{AgentClient, LifecycleStatus};
+use ajax_core::registry::Registry;
+use axum::{
+    body::Bytes,
+    extract::{Path, State},
+    response::Response as AxumResponse,
+};
+use std::time::Duration;
+
+use super::state::WebAppState;
+use super::RuntimeBridge;
+
+#[derive(Clone)]
+pub(crate) struct DelegateCaller(pub String);
+
+pub(crate) async fn axum_delegate<C, B>(
+    State(state): State<WebAppState<C, B>>,
+    Path(verb): Path<String>,
+    axum::Extension(caller): axum::Extension<DelegateCaller>,
+    body: Bytes,
+) -> AxumResponse
+where
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
+{
+    let payload: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(value) => value,
+        Err(_) => {
+            return crate::adapters::http::json_value_response(
+                400,
+                serde_json::json!({ "ok": false, "error": "invalid JSON body" }),
+            );
+        }
+    };
+    let parent = {
+        let guard = state.shared();
+        guard
+            .context
+            .registry
+            .list_tasks()
+            .into_iter()
+            .find(|task| {
+                task.qualified_handle() == caller.0
+                    && task.lifecycle_status != LifecycleStatus::Removed
+            })
+            .map(|task| crate::slices::web_session::ParentTask {
+                handle: caller.0.clone(),
+                worktree_path: task.worktree_path.clone(),
+            })
+    };
+    let Some(parent) = parent else {
+        return crate::adapters::http::json_value_response(
+            404,
+            serde_json::json!({ "ok": false, "error": "task not found" }),
+        );
+    };
+    let directory = &state.task_session_directory;
+    match verb.as_str() {
+        "spawn" => {
+            let harness = match payload.get("harness").and_then(serde_json::Value::as_str) {
+                Some("claude") => AgentClient::Claude,
+                Some("codex") => AgentClient::Codex,
+                Some("cursor") => AgentClient::Cursor,
+                Some("pi") => AgentClient::Pi,
+                _ => {
+                    return crate::adapters::http::json_value_response(
+                        400,
+                        serde_json::json!({ "ok": false, "error": "invalid harness" }),
+                    );
+                }
+            };
+            let Some(prompt) = payload.get("prompt").and_then(serde_json::Value::as_str) else {
+                return crate::adapters::http::json_value_response(
+                    400,
+                    serde_json::json!({ "ok": false, "error": "prompt required" }),
+                );
+            };
+            let scope = match payload.get("scope") {
+                Some(serde_json::Value::Array(items)) => items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_string)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let routing = payload
+                .get("routing")
+                .filter(|value| value.is_object())
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            let report_path = payload
+                .get("report_path")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            let request = crate::slices::web_session::SpawnRequest {
+                harness,
+                model: payload
+                    .get("model")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("auto")
+                    .to_string(),
+                prompt: prompt.to_string(),
+                scope,
+                routing,
+                report_path,
+            };
+            match crate::slices::web_session::spawn_delegate_run(directory, &parent, request).await
+            {
+                Ok(run) => crate::adapters::http::json_value_response(
+                    200,
+                    serde_json::json!({ "ok": true, "run": run_json(&run) }),
+                ),
+                Err(error) => crate::adapters::http::json_value_response(
+                    409,
+                    serde_json::json!({ "ok": false, "error": error }),
+                ),
+            }
+        }
+        "status" => {
+            let Some(run_id) = payload.get("run_id").and_then(serde_json::Value::as_str) else {
+                return crate::adapters::http::json_value_response(
+                    400,
+                    serde_json::json!({ "ok": false, "error": "run_id required" }),
+                );
+            };
+            match crate::slices::web_session::delegate_run_status(directory, &parent.handle, run_id)
+            {
+                Ok(Some(run)) => crate::adapters::http::json_value_response(
+                    200,
+                    serde_json::json!({ "ok": true, "run": run_json(&run) }),
+                ),
+                Ok(None) => crate::adapters::http::json_value_response(
+                    404,
+                    serde_json::json!({ "ok": false, "error": "run not found" }),
+                ),
+                Err(error) => crate::adapters::http::json_value_response(
+                    409,
+                    serde_json::json!({ "ok": false, "error": error }),
+                ),
+            }
+        }
+        "wait" => {
+            let Some(run_id) = payload.get("run_id").and_then(serde_json::Value::as_str) else {
+                return crate::adapters::http::json_value_response(
+                    400,
+                    serde_json::json!({ "ok": false, "error": "run_id required" }),
+                );
+            };
+            let timeout_seconds = payload
+                .get("timeout_seconds")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(25)
+                .clamp(1, 30) as u64;
+            match crate::slices::web_session::wait_delegate_run(
+                directory,
+                &parent.handle,
+                run_id,
+                Duration::from_secs(timeout_seconds),
+            )
+            .await
+            {
+                Ok(Some(run)) => crate::adapters::http::json_value_response(
+                    200,
+                    serde_json::json!({ "ok": true, "run": run_json(&run) }),
+                ),
+                Ok(None) => crate::adapters::http::json_value_response(
+                    404,
+                    serde_json::json!({ "ok": false, "error": "run not found" }),
+                ),
+                Err(error) => crate::adapters::http::json_value_response(
+                    409,
+                    serde_json::json!({ "ok": false, "error": error }),
+                ),
+            }
+        }
+        "send" => {
+            let Some(run_id) = payload.get("run_id").and_then(serde_json::Value::as_str) else {
+                return crate::adapters::http::json_value_response(
+                    400,
+                    serde_json::json!({ "ok": false, "error": "run_id required" }),
+                );
+            };
+            let Some(text) = payload.get("text").and_then(serde_json::Value::as_str) else {
+                return crate::adapters::http::json_value_response(
+                    400,
+                    serde_json::json!({ "ok": false, "error": "text required" }),
+                );
+            };
+            match crate::slices::web_session::send_delegate_run(
+                directory,
+                &parent.handle,
+                run_id,
+                text.to_string(),
+            )
+            .await
+            {
+                Ok(()) => crate::adapters::http::json_value_response(
+                    200,
+                    serde_json::json!({ "ok": true }),
+                ),
+                Err(error) => crate::adapters::http::json_value_response(
+                    409,
+                    serde_json::json!({ "ok": false, "error": error }),
+                ),
+            }
+        }
+        "cancel" => {
+            let Some(run_id) = payload.get("run_id").and_then(serde_json::Value::as_str) else {
+                return crate::adapters::http::json_value_response(
+                    400,
+                    serde_json::json!({ "ok": false, "error": "run_id required" }),
+                );
+            };
+            match crate::slices::web_session::cancel_delegate_run(directory, &parent.handle, run_id)
+                .await
+            {
+                Ok(Some(run)) => crate::adapters::http::json_value_response(
+                    200,
+                    serde_json::json!({ "ok": true, "run": run_json(&run) }),
+                ),
+                Ok(None) => crate::adapters::http::json_value_response(
+                    404,
+                    serde_json::json!({ "ok": false, "error": "run not found" }),
+                ),
+                Err(error) => crate::adapters::http::json_value_response(
+                    409,
+                    serde_json::json!({ "ok": false, "error": error }),
+                ),
+            }
+        }
+        "list" => match crate::slices::web_session::list_delegate_runs(directory, &parent.handle) {
+            Ok(runs) => crate::adapters::http::json_value_response(
+                200,
+                serde_json::json!({ "ok": true, "runs": runs.iter().map(run_json).collect::<Vec<_>>() }),
+            ),
+            Err(error) => crate::adapters::http::json_value_response(
+                409,
+                serde_json::json!({ "ok": false, "error": error }),
+            ),
+        },
+        _ => crate::adapters::http::json_value_response(
+            404,
+            serde_json::json!({ "ok": false, "error": "unknown delegate verb" }),
+        ),
+    }
+}
+
+fn run_json(run: &ajax_core::registry::DelegateRun) -> serde_json::Value {
+    serde_json::json!({
+        "run_id": run.run_id,
+        "task_handle": run.task_handle,
+        "session_handle": run.session_handle,
+        "harness": run.harness,
+        "model": run.model,
+        "state": run.state.as_str(),
+        "isolation": run.isolation,
+        "report_path": run.report_path,
+        "scope": serde_json::from_str::<serde_json::Value>(&run.scope_json).unwrap_or(serde_json::json!([])),
+        "artifacts": serde_json::from_str::<serde_json::Value>(&run.artifacts_json).unwrap_or(serde_json::json!([])),
+        "created_unix_ms": run.created_unix_ms,
+        "updated_unix_ms": run.updated_unix_ms,
+    })
+}

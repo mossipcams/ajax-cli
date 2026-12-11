@@ -38,6 +38,7 @@ use crate::adapters::http::{
 };
 
 mod bridge;
+mod delegate_routes;
 mod headless;
 mod operation_outcomes;
 mod operator_input;
@@ -60,11 +61,15 @@ use state::TLS_HANDSHAKE_TIMEOUT;
 pub(crate) enum ApiAccess {
     Public,
     BrowserSessionRequired,
+    DelegateToken,
 }
 
 pub(crate) fn api_access_policy(method: &str, path: &str) -> ApiAccess {
     if !path.starts_with("/api/") {
         return ApiAccess::Public;
+    }
+    if method == "POST" && path.starts_with("/api/delegate/") {
+        return ApiAccess::DelegateToken;
     }
     match (method, path) {
         ("GET", "/api/health") | ("POST", "/api/session") => ApiAccess::Public,
@@ -135,6 +140,10 @@ where
         )
         .route("/api/actions", post(axum_action::<C, B>))
         .route("/api/operations", post(axum_action::<C, B>))
+        .route(
+            "/api/delegate/{verb}",
+            post(delegate_routes::axum_delegate::<C, B>),
+        )
         .route(
             "/api/training/status",
             get(|State(state): State<WebAppState<C, B>>| async move {
@@ -453,7 +462,7 @@ pub(crate) fn browser_session_json_response(session: &BrowserSession) -> AxumRes
 
 async fn require_browser_session<C, B>(
     State(state): State<WebAppState<C, B>>,
-    request: AxumRequest,
+    mut request: AxumRequest,
     next: Next,
 ) -> AxumResponse
 where
@@ -463,6 +472,30 @@ where
     let path = request.uri().path();
     if api_access_policy(request.method().as_str(), path) == ApiAccess::Public {
         return next.run(request).await;
+    }
+    if api_access_policy(request.method().as_str(), path) == ApiAccess::DelegateToken {
+        let token = request
+            .headers()
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer ").map(str::to_string));
+        match token
+            .as_deref()
+            .and_then(crate::adapters::delegate_channel::verify_configured)
+        {
+            Some(handle) => {
+                request
+                    .extensions_mut()
+                    .insert(delegate_routes::DelegateCaller(handle));
+                return next.run(request).await;
+            }
+            None => {
+                return json_value_response(
+                    401,
+                    serde_json::json!({ "ok": false, "error": "delegate token required" }),
+                );
+            }
+        }
     }
     if let Some(config) = state.cloudflare_access.as_ref() {
         if let Err(error) = config.verify_headers(request.headers()) {
