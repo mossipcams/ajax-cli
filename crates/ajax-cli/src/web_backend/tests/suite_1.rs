@@ -59,8 +59,11 @@ fn http_router_serves_static_css_and_js() {
 fn http_router_does_not_serve_retired_pwa_install_assets() {
     let context = CommandContext::new(Config::default(), InMemoryRegistry::default());
 
+    let manifest = handle_http_request("GET", "/manifest.webmanifest", "", &context).unwrap();
+    assert_eq!(manifest.status_code, 200);
+    assert_eq!(manifest.content_type, "application/manifest+json");
+
     for path in [
-        "/manifest.webmanifest",
         "/sw.js",
         "/icons/icon-192.png",
         "/icons/icon-512.png",
