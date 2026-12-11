@@ -236,7 +236,7 @@ where
     let address = resolve_bind_address(host, port)?;
     crate::adapters::delegate_channel::configure(
         format!("https://127.0.0.1:{port}"),
-        state.browser_session.signing_secret(),
+        &crate::adapters::browser_session::load_or_create_delegate_signing_key(&state.state_dir)?,
     );
     log_web_listening(host, port);
 
