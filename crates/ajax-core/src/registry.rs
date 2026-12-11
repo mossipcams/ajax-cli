@@ -159,19 +159,9 @@ impl Registry for InMemoryRegistry {
         task_id: &TaskId,
         status: GitStatus,
     ) -> Result<(), RegistryError> {
-        let Some(task) = self.tasks.get_mut(task_id) else {
-            return Err(RegistryError::TaskNotFound(task_id.clone()));
-        };
-
-        task.apply_git_status(status);
-        refresh_task_annotations(task);
-        self.events.push(RegistryEvent::new(
-            task_id.clone(),
-            RegistryEventKind::SubstrateChanged,
-            "git evidence changed",
-        ));
-
-        Ok(())
+        self.apply_substrate_change(task_id, "git evidence changed", |task| {
+            task.apply_git_status(status)
+        })
     }
 
     fn update_tmux_status(
@@ -179,19 +169,9 @@ impl Registry for InMemoryRegistry {
         task_id: &TaskId,
         status: Option<TmuxStatus>,
     ) -> Result<(), RegistryError> {
-        let Some(task) = self.tasks.get_mut(task_id) else {
-            return Err(RegistryError::TaskNotFound(task_id.clone()));
-        };
-
-        task.apply_tmux_status(status);
-        refresh_task_annotations(task);
-        self.events.push(RegistryEvent::new(
-            task_id.clone(),
-            RegistryEventKind::SubstrateChanged,
-            "tmux evidence changed",
-        ));
-
-        Ok(())
+        self.apply_substrate_change(task_id, "tmux evidence changed", |task| {
+            task.apply_tmux_status(status)
+        })
     }
 
     fn update_task_window_status(
@@ -199,19 +179,9 @@ impl Registry for InMemoryRegistry {
         task_id: &TaskId,
         status: Option<TaskWindowStatus>,
     ) -> Result<(), RegistryError> {
-        let Some(task) = self.tasks.get_mut(task_id) else {
-            return Err(RegistryError::TaskNotFound(task_id.clone()));
-        };
-
-        task.apply_task_window_status(status);
-        refresh_task_annotations(task);
-        self.events.push(RegistryEvent::new(
-            task_id.clone(),
-            RegistryEventKind::SubstrateChanged,
-            "task evidence changed",
-        ));
-
-        Ok(())
+        self.apply_substrate_change(task_id, "task evidence changed", |task| {
+            task.apply_task_window_status(status)
+        })
     }
 
     fn apply_live_observation(
@@ -279,6 +249,29 @@ impl Registry for InMemoryRegistry {
 
 fn refresh_task_annotations(task: &mut Task) {
     task.annotations = crate::attention::annotate(task);
+}
+
+impl InMemoryRegistry {
+    fn apply_substrate_change(
+        &mut self,
+        task_id: &TaskId,
+        message: &str,
+        apply: impl FnOnce(&mut Task),
+    ) -> Result<(), RegistryError> {
+        let Some(task) = self.tasks.get_mut(task_id) else {
+            return Err(RegistryError::TaskNotFound(task_id.clone()));
+        };
+
+        apply(task);
+        refresh_task_annotations(task);
+        self.events.push(RegistryEvent::new(
+            task_id.clone(),
+            RegistryEventKind::SubstrateChanged,
+            message,
+        ));
+
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

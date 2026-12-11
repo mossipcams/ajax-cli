@@ -24,116 +24,76 @@ pub fn parse_cursor_model_intent(raw: &str) -> Option<CursorModelIntent> {
     }
     if raw.contains('|') {
         let selection = parse_model_selection(raw)?;
-        let mut effort = None;
-        let mut fast = None;
-        let mut thinking = None;
-        for (key, value) in &selection.options {
-            match key.as_str() {
-                "effort" => effort = Some(value.clone()),
-                "fast" => fast = Some(value == "true"),
-                "thinking" => thinking = Some(value == "true"),
-                _ => {}
-            }
-        }
-        return Some(CursorModelIntent {
-            base: selection.model,
-            effort,
-            fast,
-            thinking,
-        });
+        return Some(intent_from_options(selection.model, selection.options));
     }
     if let Some((base, bracket)) = raw.split_once('[') {
         let bracket = bracket.strip_suffix(']')?;
-        let mut effort = None;
-        let mut fast = None;
-        let mut thinking = None;
-        for part in bracket.split(',') {
-            let (key, value) = part.split_once('=')?;
-            match key.trim() {
-                "effort" => effort = Some(value.trim().to_string()),
-                "fast" => fast = Some(value.trim() == "true"),
-                "thinking" => thinking = Some(value.trim() == "true"),
-                _ => {}
-            }
-        }
-        return Some(CursorModelIntent {
-            base: base.to_string(),
-            effort,
-            fast,
-            thinking,
-        });
+        let options = bracket
+            .split(',')
+            .map(|part| {
+                let (key, value) = part.split_once('=')?;
+                Some((key.trim().to_string(), value.trim().to_string()))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        return Some(intent_from_options(base.to_string(), options));
     }
 
     let fast = raw.ends_with("-fast");
-    let stem = if fast {
-        &raw[..raw.len().saturating_sub(5)]
-    } else {
-        raw
-    };
-
+    let stem = raw.strip_suffix("-fast").unwrap_or(raw);
+    let mut options = vec![("fast".to_string(), fast.to_string())];
     if let Some(rest) = stem.strip_prefix("cursor-grok-") {
         for effort in CURSOR_EFFORT_SUFFIXES {
             if let Some(version) = rest.strip_suffix(&format!("-{effort}")) {
-                return Some(CursorModelIntent {
-                    base: format!("grok-{version}"),
-                    effort: Some(effort.to_string()),
-                    fast: Some(fast),
-                    thinking: None,
-                });
+                options.push(("effort".to_string(), effort.to_string()));
+                return Some(intent_from_options(format!("grok-{version}"), options));
             }
         }
     }
-
-    if let Some((prefix, effort)) = stem.rsplit_once('-') {
-        if prefix.ends_with("-thinking") && CURSOR_EFFORT_SUFFIXES.contains(&effort) {
-            return Some(CursorModelIntent {
-                base: prefix.to_string(),
-                effort: Some(effort.to_string()),
-                fast: Some(fast),
-                thinking: Some(true),
-            });
-        }
-    }
-
     for effort in CURSOR_EFFORT_SUFFIXES {
         if let Some(base) = stem.strip_suffix(&format!("-{effort}")) {
-            return Some(CursorModelIntent {
-                base: base.to_string(),
-                effort: Some(effort.to_string()),
-                fast: Some(fast),
-                thinking: None,
-            });
+            options.push(("effort".to_string(), effort.to_string()));
+            if base.ends_with("-thinking") {
+                options.push(("thinking".to_string(), "true".to_string()));
+            }
+            return Some(intent_from_options(base.to_string(), options));
         }
     }
 
-    Some(CursorModelIntent {
-        base: stem.to_string(),
+    Some(intent_from_options(stem.to_string(), options))
+}
+
+fn intent_from_options(base: String, options: Vec<(String, String)>) -> CursorModelIntent {
+    let mut intent = CursorModelIntent {
+        base,
         effort: None,
-        fast: Some(fast),
+        fast: None,
         thinking: None,
-    })
+    };
+    for (key, value) in options {
+        match key.as_str() {
+            "effort" => intent.effort = Some(value),
+            "fast" => intent.fast = Some(value == "true"),
+            "thinking" => intent.thinking = Some(value == "true"),
+            _ => {}
+        }
+    }
+    intent
 }
 
 pub fn canonical_cursor_model_intent(intent: &CursorModelIntent) -> CursorModelIntent {
-    if intent.base.ends_with("-thinking") {
-        CursorModelIntent {
-            base: intent
-                .base
-                .strip_suffix("-thinking")
-                .unwrap_or(&intent.base)
-                .to_string(),
+    match intent.base.strip_suffix("-thinking") {
+        Some(base) => CursorModelIntent {
+            base: base.to_string(),
             effort: intent.effort.clone(),
             fast: intent.fast,
             thinking: Some(true),
-        }
-    } else {
-        intent.clone()
+        },
+        None => intent.clone(),
     }
 }
 
 pub fn cursor_bracket_token_from_intent(intent: &CursorModelIntent) -> String {
     let canonical = canonical_cursor_model_intent(intent);
-    let fast = canonical.fast.unwrap_or(false);
     let mut options = Vec::new();
     if canonical.thinking == Some(true) {
         options.push("thinking=true".to_string());
@@ -141,7 +101,7 @@ pub fn cursor_bracket_token_from_intent(intent: &CursorModelIntent) -> String {
     if let Some(effort) = &canonical.effort {
         options.push(format!("effort={effort}"));
     }
-    options.push(format!("fast={fast}"));
+    options.push(format!("fast={}", canonical.fast.unwrap_or(false)));
     format!("{}[{}]", canonical.base, options.join(","))
 }
 
@@ -151,16 +111,14 @@ pub fn cursor_model_intents_match(
 ) -> bool {
     let desired = canonical_cursor_model_intent(desired);
     let applied = canonical_cursor_model_intent(applied);
-    if desired.base != applied.base || desired.effort != applied.effort {
-        return false;
-    }
-    desired.thinking.unwrap_or(false) == applied.thinking.unwrap_or(false)
+    desired.base == applied.base
+        && desired.effort == applied.effort
+        && desired.thinking.unwrap_or(false) == applied.thinking.unwrap_or(false)
         && desired.fast.unwrap_or(false) == applied.fast.unwrap_or(false)
 }
 
 fn compose_cursor_catalog_id_from_intent(intent: &CursorModelIntent) -> String {
     let canonical = canonical_cursor_model_intent(intent);
-    let fast = canonical.fast.unwrap_or(false);
     let mut id = if let Some(version) = canonical.base.strip_prefix("grok-") {
         format!("cursor-grok-{version}")
     } else {
@@ -170,10 +128,9 @@ fn compose_cursor_catalog_id_from_intent(intent: &CursorModelIntent) -> String {
         id.push_str("-thinking");
     }
     if let Some(effort) = &canonical.effort {
-        id.push('-');
-        id.push_str(effort);
+        id.push_str(&format!("-{effort}"));
     }
-    if fast {
+    if canonical.fast.unwrap_or(false) {
         id.push_str("-fast");
     }
     id
@@ -181,10 +138,7 @@ fn compose_cursor_catalog_id_from_intent(intent: &CursorModelIntent) -> String {
 
 pub fn cursor_catalog_to_acp_spawn_token(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed == CURSOR_DEFAULT_SPAWN_MODEL {
-        return trimmed.to_string();
-    }
-    if trimmed.contains('|') || trimmed.contains('[') {
+    if trimmed != CURSOR_DEFAULT_SPAWN_MODEL && (trimmed.contains('|') || trimmed.contains('[')) {
         return parse_cursor_model_intent(trimmed)
             .map(|intent| compose_cursor_catalog_id_from_intent(&intent))
             .unwrap_or_else(|| trimmed.to_string());
@@ -228,10 +182,7 @@ impl ModelSelection {
     pub fn encode(&self) -> String {
         let mut out = self.model.clone();
         for (key, value) in &self.options {
-            out.push('|');
-            out.push_str(key);
-            out.push('=');
-            out.push_str(value);
+            out.push_str(&format!("|{key}={value}"));
         }
         out
     }
@@ -331,24 +282,8 @@ pub fn acp_launch_for_agent(client: AgentClient) -> Option<AcpLaunch> {
     }
 }
 
-pub fn acp_adapter_packages() -> Vec<(AgentClient, &'static str, &'static str)> {
-    [
-        AgentClient::Codex,
-        AgentClient::Claude,
-        AgentClient::Pi,
-        AgentClient::Cursor,
-    ]
-    .into_iter()
-    .filter_map(|client| {
-        let launch = acp_launch_for_agent(client)?;
-        let package = launch.acp_package?;
-        Some((client, launch.candidates[0].0, package))
-    })
-    .collect()
-}
-
-fn programs_for_transport(
-    transport: HarnessTransport,
+fn matching_launches(
+    pick: impl Fn(&AcpLaunch) -> Option<(&'static str, &'static str)>,
 ) -> Vec<(AgentClient, &'static str, &'static str)> {
     [
         AgentClient::Codex,
@@ -358,14 +293,22 @@ fn programs_for_transport(
     ]
     .into_iter()
     .filter_map(|client| {
-        let launch = acp_launch_for_agent(client)?;
-        if launch.transport == transport {
-            Some((client, launch.candidates[0].0, launch.install_hint))
-        } else {
-            None
-        }
+        let (program, detail) = pick(&acp_launch_for_agent(client)?)?;
+        Some((client, program, detail))
     })
     .collect()
+}
+
+pub fn acp_adapter_packages() -> Vec<(AgentClient, &'static str, &'static str)> {
+    matching_launches(|launch| Some((launch.candidates[0].0, launch.acp_package?)))
+}
+
+fn programs_for_transport(
+    transport: HarnessTransport,
+) -> Vec<(AgentClient, &'static str, &'static str)> {
+    matching_launches(|launch| {
+        (launch.transport == transport).then_some((launch.candidates[0].0, launch.install_hint))
+    })
 }
 
 pub fn rpc_harness_programs() -> Vec<(AgentClient, &'static str, &'static str)> {
@@ -392,12 +335,9 @@ pub fn acp_spawn_model_for_argv(launch: AcpLaunch, model: Option<&str>) -> Optio
         return Some(cursor_catalog_to_acp_spawn_token(raw));
     }
     if is_unspecified_acp_model(model) {
-        None
-    } else {
-        model
-            .map(str::trim)
-            .and_then(|raw| parse_model_selection(raw).map(|selection| selection.model))
+        return None;
     }
+    parse_model_selection(model.map(str::trim)?).map(|selection| selection.model)
 }
 
 pub fn acp_args_for_candidate(
@@ -412,16 +352,10 @@ pub fn acp_args_for_candidate(
     let Some(model) = acp_spawn_model_for_argv(launch, model) else {
         return args;
     };
-    match args.iter().position(|arg| arg == "acp") {
-        Some(acp_at) => {
-            args.insert(acp_at, "--model".to_string());
-            args.insert(acp_at + 1, model);
-        }
-        None => {
-            args.push("--model".to_string());
-            args.push(model);
-        }
-    }
+    let insert_at = args.iter().position(|arg| arg == "acp");
+    let insert_at = insert_at.unwrap_or(args.len());
+    args.insert(insert_at, "--model".to_string());
+    args.insert(insert_at + 1, model);
     args
 }
 
@@ -429,19 +363,15 @@ pub fn cursor_unspecified_spawn_satisfied(applied_model: &str) -> bool {
     let Some(applied_intent) = parse_cursor_model_intent(applied_model) else {
         return false;
     };
-    if applied_intent.base.starts_with("composer-") && applied_intent.fast.unwrap_or(false) {
+    let unsupported_base =
+        applied_intent.base.starts_with("composer-") || applied_intent.base.starts_with("grok-");
+    if applied_intent.fast.unwrap_or(false) && unsupported_base {
         return false;
     }
-    if applied_intent.base.starts_with("grok-") && applied_intent.fast.unwrap_or(false) {
-        return false;
-    }
-    if let Some(spawn_intent) = parse_cursor_model_intent(CURSOR_DEFAULT_SPAWN_MODEL) {
-        if cursor_model_intents_match(&spawn_intent, &applied_intent) {
-            return true;
-        }
-    }
-    parse_cursor_model_intent(CURSOR_DEFAULT_MODEL)
-        .is_some_and(|catalog_intent| cursor_model_intents_match(&catalog_intent, &applied_intent))
+    [CURSOR_DEFAULT_SPAWN_MODEL, CURSOR_DEFAULT_MODEL]
+        .into_iter()
+        .filter_map(parse_cursor_model_intent)
+        .any(|intent| cursor_model_intents_match(&intent, &applied_intent))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -457,19 +387,14 @@ pub fn agent_launch_spec(
     launch: &AgentLaunch,
 ) -> CommandSpec {
     let program = program.into();
-    let cursor_model = launch
-        .model
-        .clone()
-        .unwrap_or_else(|| CURSOR_DEFAULT_MODEL.to_string());
+    let model = launch.model.as_deref().unwrap_or(CURSOR_DEFAULT_MODEL);
+    let cursor_model = model.to_string();
     let mut args = match client {
         AgentClient::Codex => {
             vec!["--cd".to_string(), launch.worktree_path.clone()]
         }
         AgentClient::Claude => vec!["--dangerously-skip-permissions".to_string()],
-        AgentClient::Cursor if program == "cursor" => {
-            vec!["agent".to_string(), "--model".to_string(), cursor_model]
-        }
-        AgentClient::Other if program == "cursor" => {
+        AgentClient::Cursor | AgentClient::Other if program == "cursor" => {
             vec!["agent".to_string(), "--model".to_string(), cursor_model]
         }
         AgentClient::Cursor | AgentClient::Pi | AgentClient::Other => Vec::new(),

@@ -1,6 +1,6 @@
 use crate::models::{
     AgentRuntimeStatus, LifecycleStatus, LiveObservation, LiveStatusClass, LiveStatusKind,
-    SideFlag, Task,
+    RuntimeHealth, SideFlag, Task,
 };
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +23,13 @@ pub enum AttentionBand {
     Idle,
 }
 
+fn is_review_boundary(lifecycle: LifecycleStatus) -> bool {
+    matches!(
+        lifecycle,
+        LifecycleStatus::Reviewable | LifecycleStatus::Mergeable
+    )
+}
+
 pub fn attention_band(status: &OperatorStatus, lifecycle: LifecycleStatus) -> AttentionBand {
     if status.status == TaskStatus::Error {
         return AttentionBand::NeedsYou;
@@ -30,16 +37,10 @@ pub fn attention_band(status: &OperatorStatus, lifecycle: LifecycleStatus) -> At
     if status.status == TaskStatus::Waiting && status.actionable {
         return AttentionBand::NeedsYou;
     }
-    if matches!(
-        lifecycle,
-        LifecycleStatus::Reviewable | LifecycleStatus::Mergeable
-    ) {
+    if is_review_boundary(lifecycle) {
         return AttentionBand::Review;
     }
-    if status.status == TaskStatus::Running {
-        return AttentionBand::Active;
-    }
-    if status.status == TaskStatus::Waiting {
+    if matches!(status.status, TaskStatus::Running | TaskStatus::Waiting) {
         return AttentionBand::Active;
     }
     AttentionBand::Idle
@@ -64,61 +65,25 @@ pub struct OperatorStatus {
     pub actionable: bool,
 }
 
+fn status(status: TaskStatus, actionable: bool, explanation: impl Into<String>) -> OperatorStatus {
+    OperatorStatus {
+        status,
+        explanation: Some(explanation.into()),
+        actionable,
+    }
+}
+
+fn plain(status: TaskStatus) -> OperatorStatus {
+    OperatorStatus {
+        status,
+        explanation: None,
+        actionable: false,
+    }
+}
+
 pub fn derive_operator_status(task: &Task) -> OperatorStatus {
-    derive_task_status(task)
-}
-
-fn err(explanation: impl Into<String>) -> OperatorStatus {
-    OperatorStatus {
-        status: TaskStatus::Error,
-        explanation: Some(explanation.into()),
-        actionable: true,
-    }
-}
-
-fn run(explanation: impl Into<String>) -> OperatorStatus {
-    OperatorStatus {
-        status: TaskStatus::Running,
-        explanation: Some(explanation.into()),
-        actionable: false,
-    }
-}
-
-fn ping(explanation: impl Into<String>) -> OperatorStatus {
-    OperatorStatus {
-        status: TaskStatus::Waiting,
-        explanation: Some(explanation.into()),
-        actionable: true,
-    }
-}
-
-fn soft(explanation: impl Into<String>) -> OperatorStatus {
-    OperatorStatus {
-        status: TaskStatus::Waiting,
-        explanation: Some(explanation.into()),
-        actionable: false,
-    }
-}
-
-fn idle() -> OperatorStatus {
-    OperatorStatus {
-        status: TaskStatus::Idle,
-        explanation: None,
-        actionable: false,
-    }
-}
-
-fn unknown() -> OperatorStatus {
-    OperatorStatus {
-        status: TaskStatus::Unknown,
-        explanation: None,
-        actionable: false,
-    }
-}
-
-fn derive_task_status(task: &Task) -> OperatorStatus {
     if task.lifecycle_status == LifecycleStatus::TeardownIncomplete {
-        return err("Teardown incomplete");
+        return status(TaskStatus::Error, true, "Teardown incomplete");
     }
 
     let resources_expected = !matches!(
@@ -130,48 +95,46 @@ fn derive_task_status(task: &Task) -> OperatorStatus {
     );
 
     if resources_expected {
-        if let Some(explanation) = canonical_missing_substrate_explanation(task) {
-            return err(explanation);
+        if let Some(explanation) = missing_substrate_explanation(task) {
+            return status(TaskStatus::Error, true, explanation);
         }
         if task.runtime_projection.observation_error.is_some() {
-            return err("Status unavailable");
+            return status(TaskStatus::Error, true, "Status unavailable");
         }
         if let Some(explanation) = canonical_checkout_mismatch_explanation(task) {
-            return err(explanation);
+            return status(TaskStatus::Error, true, explanation);
         }
     }
 
     if let Some(live) = task.live_status.as_ref() {
         if let Some(explanation) = canonical_error_explanation(live.kind) {
-            return err(explanation);
+            return status(TaskStatus::Error, true, explanation);
         }
     }
     if task.has_side_flag(SideFlag::TestsFailed) {
-        return err("Tests failed");
+        return status(TaskStatus::Error, true, "Tests failed");
     }
     if task.has_side_flag(SideFlag::Conflicted) {
-        return err("Merge conflict");
+        return status(TaskStatus::Error, true, "Merge conflict");
     }
     if task.has_side_flag(SideFlag::AgentDead) || task.agent_status == AgentRuntimeStatus::Dead {
-        return err("Agent unavailable");
+        return status(TaskStatus::Error, true, "Agent unavailable");
     }
     if task.lifecycle_status == LifecycleStatus::Error {
-        return err("Task failed");
+        return status(TaskStatus::Error, true, "Task failed");
     }
 
-    if let Some(live) = task.live_status.as_ref() {
-        if let Some(explanation) = live_running_explanation(live) {
-            return run(explanation);
-        }
+    if let Some(explanation) = task.live_status.as_ref().and_then(live_running_explanation) {
+        return status(TaskStatus::Running, false, explanation);
     }
     if task.agent_status == AgentRuntimeStatus::Running
         || task.has_side_flag(SideFlag::AgentRunning)
     {
-        return run("Agent working");
+        return status(TaskStatus::Running, false, "Agent working");
     }
 
     if !resources_expected {
-        return idle();
+        return plain(TaskStatus::Idle);
     }
 
     let live_acknowledged = live_evidence_is_acknowledged(task);
@@ -180,36 +143,28 @@ fn derive_task_status(task: &Task) -> OperatorStatus {
             if let Some(explanation) =
                 crate::agent_status::operator_explanation_for_summary(&live.summary)
             {
-                return soft(explanation);
+                return status(TaskStatus::Waiting, false, explanation);
             }
             if let Some((explanation, actionable)) = canonical_waiting_explanation(live.kind) {
-                return if actionable {
-                    ping(explanation)
-                } else {
-                    soft(explanation)
-                };
+                return status(TaskStatus::Waiting, actionable, explanation);
             }
         }
     }
 
-    if matches!(
-        task.lifecycle_status,
-        LifecycleStatus::Reviewable | LifecycleStatus::Mergeable
-    ) && !workflow_boundary_is_acknowledged(task)
-    {
-        return soft("Ready for review");
+    if is_review_boundary(task.lifecycle_status) && !workflow_boundary_is_acknowledged(task) {
+        return status(TaskStatus::Waiting, false, "Ready for review");
     }
     if !live_acknowledged
         && (task.has_side_flag(SideFlag::NeedsInput)
             || task.agent_status == AgentRuntimeStatus::Waiting)
     {
-        return ping("Waiting for input");
+        return status(TaskStatus::Waiting, true, "Waiting for input");
     }
     if !live_acknowledged && task.agent_status == AgentRuntimeStatus::Blocked {
-        return err("Agent blocked");
+        return status(TaskStatus::Error, true, "Agent blocked");
     }
     if !live_acknowledged && task.agent_status == AgentRuntimeStatus::Done {
-        return soft("Response ready");
+        return status(TaskStatus::Waiting, false, "Response ready");
     }
 
     if matches!(
@@ -218,12 +173,12 @@ fn derive_task_status(task: &Task) -> OperatorStatus {
     ) && has_no_status_evidence(task)
     {
         if task.skip_interactive_agent() {
-            return idle();
+            return plain(TaskStatus::Idle);
         }
-        return unknown();
+        return plain(TaskStatus::Unknown);
     }
 
-    idle()
+    plain(TaskStatus::Idle)
 }
 
 pub const AGENT_PROCESS_ALIVE_KEY: &str = "agent_process_alive_at";
@@ -308,40 +263,26 @@ fn canonical_checkout_mismatch_explanation(task: &Task) -> Option<String> {
     task.checkout_mismatch_explanation()
 }
 
-fn canonical_missing_substrate_explanation(task: &Task) -> Option<&'static str> {
-    missing_substrate_label(task).map(|label| match label {
-        "worktree missing" => "Worktree missing",
-        "branch missing" => "Branch missing",
-        "tmux session missing" => "Tmux session missing",
-        "task window missing" => "Task window missing",
-        _ => "Runtime resource missing",
-    })
-}
-
-fn missing_substrate_label(task: &Task) -> Option<&'static str> {
-    if task.has_side_flag(SideFlag::WorktreeMissing)
-        || task.runtime_projection.health == crate::models::RuntimeHealth::MissingWorktree
-    {
-        return Some("worktree missing");
+fn missing_substrate_explanation(task: &Task) -> Option<&'static str> {
+    let health = task.runtime_projection.health;
+    if task.has_side_flag(SideFlag::WorktreeMissing) || health == RuntimeHealth::MissingWorktree {
+        return Some("Worktree missing");
     }
     if task.has_side_flag(SideFlag::BranchMissing) {
-        return Some("branch missing");
+        return Some("Branch missing");
     }
     let skip_ia = task.skip_interactive_agent();
     if !skip_ia
-        && (task.has_side_flag(SideFlag::TmuxMissing)
-            || task.runtime_projection.health == crate::models::RuntimeHealth::MissingSession)
+        && (task.has_side_flag(SideFlag::TmuxMissing) || health == RuntimeHealth::MissingSession)
     {
-        return Some("tmux session missing");
+        return Some("Tmux session missing");
     }
-    if task.runtime_projection.health == crate::models::RuntimeHealth::WrongTaskWindowPath {
-        return Some("task window missing");
-    }
-    if !skip_ia
-        && (task.has_side_flag(SideFlag::TaskWindowMissing)
-            || task.runtime_projection.health == crate::models::RuntimeHealth::MissingTaskWindow)
+    if health == RuntimeHealth::WrongTaskWindowPath
+        || (!skip_ia
+            && (task.has_side_flag(SideFlag::TaskWindowMissing)
+                || health == RuntimeHealth::MissingTaskWindow))
     {
-        return Some("task window missing");
+        return Some("Task window missing");
     }
     None
 }

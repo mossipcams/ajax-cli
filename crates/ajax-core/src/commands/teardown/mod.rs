@@ -14,52 +14,48 @@ use std::{
     time::SystemTime,
 };
 
+fn has_arg(command: &CommandSpec, needle: &str) -> bool {
+    command.args.iter().any(|arg| arg == needle)
+}
+
 pub fn mark_task_cleanup_step_completed<R: Registry>(
     context: &mut CommandContext<R>,
     qualified_handle: &str,
     command: &CommandSpec,
 ) -> Result<bool, CommandError> {
     let task = find_task(context, qualified_handle)?.clone();
+    let worktree_path = task.worktree_path.display().to_string();
 
     if command.program == "tmux"
         && command
             .args
             .first()
             .is_some_and(|arg| arg == "kill-session")
-        && command
-            .args
-            .iter()
-            .any(|arg| arg == &tmux_session_target(&task.tmux_session))
+        && has_arg(command, &tmux_session_target(&task.tmux_session))
     {
-        context
-            .registry
-            .update_tmux_status(
-                &task.id,
-                Some(TmuxStatus {
-                    exists: false,
-                    session_name: task.tmux_session.clone(),
-                }),
-            )
+        let status = TmuxStatus {
+            exists: false,
+            session_name: task.tmux_session.clone(),
+        };
+        let window =
+            TaskWindowStatus::missing(task.task_window.clone(), task.worktree_path.clone());
+        let registry = &mut context.registry;
+        registry
+            .update_tmux_status(&task.id, Some(status))
             .map_err(CommandError::Registry)?;
-        context
-            .registry
-            .update_task_window_status(
-                &task.id,
-                Some(TaskWindowStatus::missing(
-                    task.task_window.clone(),
-                    task.worktree_path.clone(),
-                )),
-            )
+        registry
+            .update_task_window_status(&task.id, Some(window))
             .map_err(CommandError::Registry)?;
         return Ok(true);
     }
 
-    if is_fast_worktree_remove_command(command)
-        && command
-            .args
-            .get(4)
-            .is_some_and(|arg| arg == &task.worktree_path.display().to_string())
-    {
+    let removes_worktree = (is_fast_worktree_remove_command(command)
+        && command.args.get(4) == Some(&worktree_path))
+        || (command.program == "git"
+            && has_arg(command, "worktree")
+            && has_arg(command, "remove")
+            && has_arg(command, &worktree_path));
+    if removes_worktree {
         if let Some(mut git_status) = task.git_status.clone() {
             git_status.worktree_exists = false;
             git_status.dirty = false;
@@ -77,43 +73,14 @@ pub fn mark_task_cleanup_step_completed<R: Registry>(
         return Ok(true);
     }
 
-    if command.program == "git"
-        && command.args.iter().any(|arg| arg == "worktree")
-        && command.args.iter().any(|arg| arg == "remove")
-        && command
-            .args
-            .iter()
-            .any(|arg| arg == &task.worktree_path.display().to_string())
-    {
-        if let Some(mut git_status) = task.git_status.clone() {
-            git_status.worktree_exists = false;
-            git_status.dirty = false;
-            git_status.untracked_files = 0;
-            git_status.conflicted = false;
-            context
-                .registry
-                .update_git_status(&task.id, git_status)
-                .map_err(CommandError::Registry)?;
-        } else if let Some(task) = context.registry.get_task_mut(&task.id) {
-            task.add_side_flag(SideFlag::WorktreeMissing);
-            task.remove_side_flag(SideFlag::Dirty);
-            task.remove_side_flag(SideFlag::Conflicted);
-        }
-        return Ok(true);
-    }
-
-    if (is_delete_branch_substrate_command(command)
-        && command.args.get(4).is_some_and(|arg| arg == &task.branch))
+    let deletes_branch = (is_delete_branch_substrate_command(command)
+        && command.args.get(4) == Some(&task.branch))
         || (command.program == "git"
-            && command.args.iter().any(|arg| arg == "push")
-            && command.args.iter().any(|arg| arg == "--delete")
-            && command.args.iter().any(|arg| arg == &task.branch))
-        || (command.program == "git"
-            && command.args.iter().any(|arg| arg == "branch")
-            && (command.args.iter().any(|arg| arg == "-d")
-                || command.args.iter().any(|arg| arg == "-D"))
-            && command.args.iter().any(|arg| arg == &task.branch))
-    {
+            && has_arg(command, &task.branch)
+            && ((has_arg(command, "push") && has_arg(command, "--delete"))
+                || (has_arg(command, "branch")
+                    && (has_arg(command, "-d") || has_arg(command, "-D")))));
+    if deletes_branch {
         if let Some(mut git_status) = task.git_status.clone() {
             git_status.branch_exists = false;
             git_status.current_branch = None;
@@ -135,21 +102,17 @@ pub fn mark_task_cleanup_step_completed<R: Registry>(
 }
 
 pub fn is_fast_worktree_remove_command(command: &CommandSpec) -> bool {
-    command.program == "sh"
-        && command.args.first().is_some_and(|arg| arg == "-c")
-        && command
-            .args
-            .get(2)
-            .is_some_and(|arg| arg == "ajax-fast-worktree-remove")
+    is_shell_substrate_command(command, "ajax-fast-worktree-remove")
 }
 
 pub fn is_delete_branch_substrate_command(command: &CommandSpec) -> bool {
+    is_shell_substrate_command(command, "ajax-delete-branch")
+}
+
+fn is_shell_substrate_command(command: &CommandSpec, label: &str) -> bool {
     command.program == "sh"
         && command.args.first().is_some_and(|arg| arg == "-c")
-        && command
-            .args
-            .get(2)
-            .is_some_and(|arg| arg == "ajax-delete-branch")
+        && command.args.get(2).is_some_and(|arg| arg == label)
 }
 
 pub fn clean_task_plan<R: Registry>(
@@ -166,20 +129,18 @@ pub fn clean_task_plan<R: Registry>(
     }
 
     let safety = cleanup_safety(task);
-
     match safety.classification {
         SafetyClassification::Safe => {
-            plan.commands = native_cleanup_commands(context, task)?;
+            plan.commands = native_teardown_commands(context, task, false)?;
         }
         SafetyClassification::NeedsConfirmation | SafetyClassification::Dangerous => {
             plan.requires_confirmation = true;
-            plan.commands = native_cleanup_commands(context, task)?;
+            plan.commands = native_teardown_commands(context, task, false)?;
         }
         SafetyClassification::Blocked => {
             plan.blocked_reasons = safety.reasons;
         }
     }
-
     Ok(plan)
 }
 
@@ -197,7 +158,7 @@ pub fn remove_task_plan<R: Registry>(
     }
 
     plan.requires_confirmation = true;
-    plan.commands = native_remove_commands(context, task)?;
+    plan.commands = native_teardown_commands(context, task, true)?;
 
     Ok(plan)
 }
@@ -208,9 +169,10 @@ pub fn ensure_cleanup_git_status<R: Registry>(
     runner: &mut impl CommandRunner,
 ) -> Result<(), CommandError> {
     let task = find_task(context, qualified_handle)?.clone();
-    let merged = task.lifecycle_status == LifecycleStatus::Merged
-        || task.lifecycle_status == LifecycleStatus::Cleanable
-        || task.git_status.as_ref().is_some_and(|status| status.merged);
+    let merged = matches!(
+        task.lifecycle_status,
+        LifecycleStatus::Merged | LifecycleStatus::Cleanable
+    ) || task.git_status.as_ref().is_some_and(|status| status.merged);
     super::refresh_git_evidence(context, qualified_handle, runner, merged)
 }
 
@@ -261,7 +223,7 @@ pub fn sweep_cleanup_plan<R: Registry>(context: &CommandContext<R>) -> CommandPl
         .into_iter()
         .filter(|task| super::projection::is_visible_task(task))
         .filter(|task| cleanup_safety(task).classification == SafetyClassification::Safe)
-        .filter_map(|task| native_cleanup_commands(context, task).ok())
+        .filter_map(|task| native_teardown_commands(context, task, false).ok())
         .flatten()
         .collect();
     plan.commands.extend(sweep_trash_commands(context));
@@ -281,27 +243,6 @@ pub fn sweep_cleanup_candidates<R: Registry>(context: &CommandContext<R>) -> Vec
 }
 
 pub fn sweep_trash_commands<R: Registry>(context: &CommandContext<R>) -> Vec<CommandSpec> {
-    worktree_roots(context)
-        .into_iter()
-        .map(|worktree_root| sweep_trash_command(&worktree_root))
-        .collect()
-}
-
-fn native_cleanup_commands<R: Registry>(
-    context: &CommandContext<R>,
-    task: &Task,
-) -> Result<Vec<CommandSpec>, CommandError> {
-    native_teardown_commands(context, task, false)
-}
-
-fn native_remove_commands<R: Registry>(
-    context: &CommandContext<R>,
-    task: &Task,
-) -> Result<Vec<CommandSpec>, CommandError> {
-    native_teardown_commands(context, task, true)
-}
-
-fn worktree_roots<R: Registry>(context: &CommandContext<R>) -> Vec<PathBuf> {
     context
         .registry
         .list_tasks()
@@ -309,6 +250,7 @@ fn worktree_roots<R: Registry>(context: &CommandContext<R>) -> Vec<PathBuf> {
         .filter_map(|task| task.worktree_path.parent().map(Path::to_path_buf))
         .collect::<BTreeSet<_>>()
         .into_iter()
+        .map(|worktree_root| sweep_trash_command(&worktree_root))
         .collect()
 }
 
@@ -337,17 +279,13 @@ fn native_teardown_commands<R: Registry>(
     let task_only = context.task_only_drop_verification(task)?;
     let preserve_checkout = task_only.is_some();
     commands.extend(task_only);
+    let git_status = task.git_status.as_ref();
 
-    if !preserve_checkout
-        && task
-            .git_status
-            .as_ref()
-            .is_none_or(|status| status.worktree_exists)
-    {
+    if !preserve_checkout && git_status.is_none_or(|status| status.worktree_exists) {
         context.ensure_task_worktree_removable(task)?;
         let worktree_path = task.worktree_path.display().to_string();
         let needs_force = force
-            || task.git_status.as_ref().is_some_and(|status| {
+            || git_status.is_some_and(|status| {
                 status.dirty
                     || status.untracked_files > 0
                     || status.conflicted
@@ -361,17 +299,8 @@ fn native_teardown_commands<R: Registry>(
         };
         commands.push(command);
     }
-    if !preserve_checkout
-        && task
-            .git_status
-            .as_ref()
-            .is_none_or(|status| status.branch_exists)
-    {
-        let needs_force = force
-            || task
-                .git_status
-                .as_ref()
-                .is_some_and(|status| !status.merged);
+    if !preserve_checkout && git_status.is_none_or(|status| status.branch_exists) {
+        let needs_force = force || git_status.is_some_and(|status| !status.merged);
         let command = git.delete_branch_substrate(&repo_path, &task.branch, needs_force);
         commands.push(command);
     }
@@ -396,9 +325,8 @@ impl<R: Registry> CommandContext<R> {
             return false;
         }
 
-        let canonical_repo = match std::fs::canonicalize(repo_path) {
-            Ok(path) => path,
-            Err(_) => return false,
+        let Ok(canonical_repo) = std::fs::canonicalize(repo_path) else {
+            return false;
         };
         let recorded = Path::new(&task.worktree_path);
         let normalized_recorded =

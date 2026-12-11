@@ -1,12 +1,12 @@
 use crate::{
     models::{
-        AgentRuntimeStatus, Annotation, Evidence, LifecycleStatus, LiveStatusKind, OperatorAction,
-        RuntimeHealth, SideFlag, Task,
+        AgentRuntimeStatus, Evidence, LifecycleStatus, LiveStatusKind, OperatorAction,
+        RuntimeHealth, SafetyClassification, SideFlag, Task,
     },
     operation::{has_open_pull_request, task_operation_eligibility, TaskOperation},
     policy::merge_safety,
     runtime_refresh::ci_monitor::{self, CiAttemptStatus},
-    ui_state::derive_operator_status,
+    ui_state::{derive_operator_status, TaskStatus},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -26,8 +26,7 @@ pub fn operator_action(task: &Task) -> OperatorActionPlan {
     }
 
     let derived_annotations = crate::attention::annotate(task);
-    let annotations = derived_annotations.as_slice();
-    let primary_annotation = annotations
+    let primary_annotation = derived_annotations
         .iter()
         .min_by_key(|annotation| annotation.severity);
     let available_actions = available_operator_actions(task);
@@ -41,7 +40,7 @@ pub fn operator_action(task: &Task) -> OperatorActionPlan {
         available_actions.first().copied().unwrap_or(candidate)
     };
     let mut reason = primary_annotation
-        .map(annotation_reason)
+        .map(|annotation| evidence_label(&annotation.evidence).to_string())
         .unwrap_or_else(|| fallback_operator_reason(task).to_string());
 
     if available_actions.contains(&OperatorAction::Resume) {
@@ -56,10 +55,6 @@ pub fn operator_action(task: &Task) -> OperatorActionPlan {
         reason,
         available_actions,
     }
-}
-
-fn annotation_reason(annotation: &Annotation) -> String {
-    evidence_label(&annotation.evidence).to_string()
 }
 
 pub(crate) fn evidence_label(evidence: &Evidence) -> &'static str {
@@ -128,8 +123,7 @@ fn fallback_operator_action(task: &Task) -> OperatorAction {
         LifecycleStatus::Mergeable if !has_open_pull_request(task) => OperatorAction::Ship,
         LifecycleStatus::Reviewable
             if !has_open_pull_request(task)
-                && merge_safety(task).classification
-                    == crate::models::SafetyClassification::Safe =>
+                && merge_safety(task).classification == SafetyClassification::Safe =>
         {
             OperatorAction::Ship
         }
@@ -152,46 +146,38 @@ fn fallback_operator_reason(task: &Task) -> &'static str {
         return "repair";
     }
     match fallback_operator_action(task) {
-        OperatorAction::Ship => "ship",
-        OperatorAction::Review => "review",
-        OperatorAction::Drop => "drop",
         OperatorAction::Repair => primary_blocker_reason(task).unwrap_or("repair"),
         OperatorAction::Resume | OperatorAction::Start => {
             match derive_operator_status(task).status {
-                crate::ui_state::TaskStatus::Running => "monitor",
-                crate::ui_state::TaskStatus::Waiting => "needs_input",
-                crate::ui_state::TaskStatus::Error => {
-                    primary_blocker_reason(task).unwrap_or("resolve_blocker")
-                }
-                crate::ui_state::TaskStatus::Idle | crate::ui_state::TaskStatus::Unknown => {
-                    "resume"
-                }
+                TaskStatus::Running => "monitor",
+                TaskStatus::Waiting => "needs_input",
+                TaskStatus::Error => primary_blocker_reason(task).unwrap_or("resolve_blocker"),
+                TaskStatus::Idle | TaskStatus::Unknown => "resume",
             }
         }
+        action => action.as_str(),
     }
 }
 
+const REPAIR_RESUME_DROP: [OperatorAction; 3] = [
+    OperatorAction::Repair,
+    OperatorAction::Resume,
+    OperatorAction::Drop,
+];
+
 pub fn available_operator_actions(task: &Task) -> Vec<OperatorAction> {
-    if is_adoptable_branch_move(task) {
+    if task.has_adoptable_branch_move() && !task.has_missing_non_branch_substrate() {
         return if task.has_missing_branch() {
             vec![OperatorAction::Repair, OperatorAction::Drop]
         } else {
-            vec![
-                OperatorAction::Repair,
-                OperatorAction::Resume,
-                OperatorAction::Drop,
-            ]
+            REPAIR_RESUME_DROP.to_vec()
         };
     }
     if !task.has_missing_substrate()
         && (task.has_checkout_mismatch()
             || task.runtime_projection.health == RuntimeHealth::CheckoutMismatch)
     {
-        return vec![
-            OperatorAction::Repair,
-            OperatorAction::Resume,
-            OperatorAction::Drop,
-        ];
+        return REPAIR_RESUME_DROP.to_vec();
     }
 
     let worktree_repairable = task.has_missing_worktree() && !task.has_missing_branch();
@@ -200,22 +186,20 @@ pub fn available_operator_actions(task: &Task) -> Vec<OperatorAction> {
         return vec![OperatorAction::Drop];
     }
 
-    if task.has_missing_substrate() && !has_only_shell_substrate_gap(task) {
+    if task.has_missing_substrate() && task.has_missing_git_substrate() {
         return vec![OperatorAction::Repair, OperatorAction::Drop];
     }
 
-    let mut actions =
-        if task.has_missing_substrate() || task.runtime_projection.observation_error.is_some() {
-            vec![OperatorAction::Repair]
-        } else {
-            Vec::new()
-        };
-    let ci_failed = task
+    let mut actions = Vec::new();
+    if task.has_missing_substrate() || task.runtime_projection.observation_error.is_some() {
+        actions.push(OperatorAction::Repair);
+    }
+    let ship_blocked = task
         .live_status
         .as_ref()
         .is_some_and(|status| status.kind == LiveStatusKind::CiFailed)
-        || ci_monitor::load_state(task).status == CiAttemptStatus::Failed;
-    let ship_blocked = ci_failed || has_open_pull_request(task);
+        || ci_monitor::load_state(task).status == CiAttemptStatus::Failed
+        || has_open_pull_request(task);
     actions.extend(
         [
             (TaskOperation::Open, OperatorAction::Resume),
@@ -232,95 +216,60 @@ pub fn available_operator_actions(task: &Task) -> Vec<OperatorAction> {
     actions
 }
 
-fn has_only_shell_substrate_gap(task: &Task) -> bool {
-    !task.has_missing_git_substrate()
-}
-
-fn is_adoptable_branch_move(task: &Task) -> bool {
-    task.has_adoptable_branch_move() && !task.has_missing_non_branch_substrate()
-}
-
 fn task_is_known_invalid(task: &Task) -> bool {
-    if is_adoptable_branch_move(task) {
+    if task.has_adoptable_branch_move() && !task.has_missing_non_branch_substrate() {
         return false;
     }
     let ignores_tmux = task.skip_interactive_agent();
+    let tmux_missing = task
+        .tmux_status
+        .as_ref()
+        .is_some_and(|status| !status.exists);
+    let window_missing = task
+        .task_window_status
+        .as_ref()
+        .is_some_and(|status| !status.exists || !status.points_at_expected_path);
     (!ignores_tmux
         && (task.has_side_flag(SideFlag::TmuxMissing)
-            || task.has_side_flag(SideFlag::TaskWindowMissing)))
+            || task.has_side_flag(SideFlag::TaskWindowMissing)
+            || tmux_missing
+            || window_missing))
         || task.has_side_flag(SideFlag::WorktreeMissing)
         || task.has_side_flag(SideFlag::BranchMissing)
-        || (!ignores_tmux
-            && task
-                .tmux_status
-                .as_ref()
-                .is_some_and(|status| !status.exists))
         || task
             .git_status
             .as_ref()
             .is_some_and(|status| !status.worktree_exists || !status.branch_exists)
-        || (!ignores_tmux
-            && task
-                .task_window_status
-                .as_ref()
-                .is_some_and(|status| !status.exists || !status.points_at_expected_path))
-        || task
-            .live_status
-            .as_ref()
-            .is_some_and(|live| match live.kind {
-                LiveStatusKind::TmuxMissing => {
-                    !ignores_tmux
-                        && !task
-                            .tmux_status
-                            .as_ref()
-                            .is_some_and(|status| status.exists)
-                }
-                LiveStatusKind::TaskWindowMissing => {
-                    !ignores_tmux
-                        && !task
-                            .task_window_status
-                            .as_ref()
-                            .is_some_and(|status| status.exists && status.points_at_expected_path)
-                }
-                LiveStatusKind::WorktreeMissing => !task
-                    .git_status
-                    .as_ref()
-                    .is_some_and(|status| status.worktree_exists),
-                _ => false,
-            })
+        || task.live_status.as_ref().is_some_and(|live| {
+            live.kind.is_missing_substrate()
+                && !durable_facts_refute_live_missing(task, live.kind)
+                && (live.kind == LiveStatusKind::WorktreeMissing || !ignores_tmux)
+        })
 }
 
 pub fn primary_blocker_reason(task: &Task) -> Option<&'static str> {
-    if let Some(live) = task.live_status.as_ref() {
-        if !durable_facts_refute_live_missing(task, live.kind) {
-            if let Some(reason) = blocker_reason_for_live(live.kind) {
-                return Some(reason);
-            }
+    if let Some(reason) = task
+        .live_status
+        .as_ref()
+        .filter(|live| !durable_facts_refute_live_missing(task, live.kind))
+        .and_then(|live| blocker_reason_for_live(live.kind))
+    {
+        return Some(reason);
+    }
+    const SIDE_FLAG_BLOCKERS: [(SideFlag, &str); 8] = [
+        (SideFlag::NeedsInput, "agent needs input"),
+        (SideFlag::Conflicted, "git conflicts detected"),
+        (SideFlag::TestsFailed, "tests failed"),
+        (SideFlag::AgentDead, "agent appears dead"),
+        (SideFlag::TaskWindowMissing, "task window missing"),
+        (SideFlag::TmuxMissing, "tmux session missing"),
+        (SideFlag::WorktreeMissing, "worktree missing"),
+        (SideFlag::BranchMissing, "branch missing"),
+    ];
+    for (flag, reason) in SIDE_FLAG_BLOCKERS {
+        if task.has_side_flag(flag) {
+            return Some(reason);
         }
-    }
-    if task.has_side_flag(SideFlag::NeedsInput) {
-        return Some("agent needs input");
-    }
-    if task.has_side_flag(SideFlag::Conflicted) {
-        return Some("git conflicts detected");
-    }
-    if task.has_side_flag(SideFlag::TestsFailed) {
-        return Some("tests failed");
-    }
-    if task.has_side_flag(SideFlag::AgentDead) {
-        return Some("agent appears dead");
-    }
-    if task.has_side_flag(SideFlag::TaskWindowMissing) {
-        return Some("task window missing");
-    }
-    if task.has_side_flag(SideFlag::TmuxMissing) {
-        return Some("tmux session missing");
-    }
-    if task.has_side_flag(SideFlag::WorktreeMissing) {
-        return Some("worktree missing");
-    }
-    if task.has_side_flag(SideFlag::BranchMissing) {
-        return Some("branch missing");
     }
     match task.agent_status {
         AgentRuntimeStatus::Waiting => Some("agent is waiting"),

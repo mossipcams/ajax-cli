@@ -16,17 +16,12 @@ pub fn is_delegated_waiting_summary(summary: &str) -> bool {
 
 pub fn operator_explanation_for_summary(summary: &str) -> Option<&'static str> {
     let trimmed = summary.trim();
-    if trimmed.eq_ignore_ascii_case(SUMMARY_WAITING_ON_DELEGATED)
-        || trimmed.eq_ignore_ascii_case(EXPLANATION_WAITING_ON_DELEGATED)
-    {
-        Some(EXPLANATION_WAITING_ON_DELEGATED)
-    } else if trimmed.eq_ignore_ascii_case(SUMMARY_DELEGATED_STILL_ACTIVE)
-        || trimmed.eq_ignore_ascii_case(EXPLANATION_DELEGATED_STILL_ACTIVE)
-    {
-        Some(EXPLANATION_DELEGATED_STILL_ACTIVE)
-    } else {
-        None
-    }
+    [
+        EXPLANATION_WAITING_ON_DELEGATED,
+        EXPLANATION_DELEGATED_STILL_ACTIVE,
+    ]
+    .into_iter()
+    .find(|explanation| trimmed.eq_ignore_ascii_case(explanation))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -146,52 +141,32 @@ fn select_run_activity<'a>(
     fresh: &'a [&'a StatusObservation],
     run_id: &str,
 ) -> Option<RunActivityResult> {
-    let run_obs: Vec<&StatusObservation> = fresh
+    let mut non_exit: Vec<&StatusObservation> = fresh
         .iter()
         .copied()
-        .filter(|o| o.run_id == run_id)
+        .filter(|o| o.run_id == run_id && o.source != ObservationSource::ProcessExit)
         .collect();
-    if run_obs.is_empty() {
-        return None;
-    }
-
-    let by_observed_at = {
-        let mut buckets: Vec<(&SystemTime, Vec<&StatusObservation>)> = Vec::new();
-        for obs in &run_obs {
-            if let Some(slot) = buckets.iter_mut().find(|(at, _)| *at == &obs.observed_at) {
-                slot.1.push(obs);
-            } else {
-                buckets.push((&obs.observed_at, vec![obs]));
-            }
-        }
-        buckets
-    };
-    for (_, slot) in by_observed_at {
-        let non_exit: Vec<&StatusObservation> = slot
-            .iter()
-            .copied()
-            .filter(|o| o.source != ObservationSource::ProcessExit)
-            .collect();
-        let distinct_classes: BTreeSet<ActivityClass> =
-            non_exit.iter().map(|o| o.kind.class()).collect();
-        let distinct_sources: BTreeSet<ObservationSource> =
-            non_exit.iter().map(|o| o.source).collect();
-        if distinct_classes.len() > 1 && distinct_sources.len() > 1 {
+    non_exit.sort_by_key(|o| o.observed_at);
+    for same_instant in non_exit.chunk_by(|a, b| a.observed_at == b.observed_at) {
+        let classes: BTreeSet<ActivityClass> =
+            same_instant.iter().map(|o| o.kind.class()).collect();
+        let sources: BTreeSet<ObservationSource> = same_instant.iter().map(|o| o.source).collect();
+        if classes.len() > 1 && sources.len() > 1 {
             return Some(RunActivityResult::Conflict);
         }
     }
 
-    let chosen = run_obs
+    let chosen = fresh
         .iter()
         .copied()
+        .filter(|o| o.run_id == run_id)
         .min_by_key(|o| {
             (
                 o.source.rank(),
                 Reverse(o.observed_at),
-                reversal(state_rank(o.kind)),
+                u8::MAX - state_rank(o.kind),
             )
-        })
-        .expect("non-empty run observations");
+        })?;
     Some(RunActivityResult::Activity {
         kind: chosen.kind,
         source: chosen.source,
@@ -208,141 +183,113 @@ fn state_rank(kind: ActivityKind) -> u8 {
     }
 }
 
-fn reversal(rank: u8) -> u8 {
-    u8::MAX - rank
+fn is_run_active(activity: &Option<RunActivityResult>) -> bool {
+    match activity {
+        Some(RunActivityResult::Conflict) => true,
+        Some(RunActivityResult::Activity { kind, .. }) => {
+            matches!(
+                kind.class(),
+                ActivityClass::Running | ActivityClass::Waiting
+            )
+        }
+        None => false,
+    }
 }
 
-fn is_run_active(activity: &Option<RunActivityResult>) -> bool {
-    matches!(
-        activity,
-        Some(RunActivityResult::Activity {
-            kind,
-            ..
-        }) if matches!(kind.class(), ActivityClass::Running | ActivityClass::Waiting)
-    ) || matches!(activity, Some(RunActivityResult::Conflict))
+fn status_projection(
+    live: LiveObservation,
+    phase: ParentPhase,
+    process_alive: bool,
+    evidence: Option<(ObservationSource, SystemTime)>,
+) -> StatusProjection {
+    StatusProjection {
+        live,
+        phase,
+        process_alive,
+        selected_observed_at: evidence.map(|(_, observed_at)| observed_at),
+        selected_source: evidence.map(|(source, _)| source),
+    }
 }
 
 pub fn reduce_agent_status(input: ReduceInput<'_>) -> StatusProjection {
     let now = input.now;
     let primary = input.primary_run_id.as_str();
-    let process_alive = input
-        .process_liveness
-        .is_some_and(|liveness| liveness.is_fresh_at(now));
-
+    let process_alive = input.process_liveness.is_some_and(|l| l.is_fresh_at(now));
     let fresh: Vec<&StatusObservation> = input
         .observations
         .iter()
         .filter(|o| o.expires_at >= now)
         .collect();
-
     let primary_activity = select_run_activity(&fresh, primary);
-
-    let child_ids: BTreeSet<String> = fresh
+    let any_child_non_terminal = fresh
         .iter()
         .filter(|o| o.run_id != primary && o.parent_run_id.as_deref() == Some(primary))
-        .map(|o| o.run_id.clone())
-        .collect();
-    let child_activities: Vec<Option<RunActivityResult>> = child_ids
-        .iter()
-        .map(|rid| select_run_activity(&fresh, rid))
-        .collect();
-    let any_child_non_terminal = child_activities.iter().any(is_run_active);
-
-    let unknown = || StatusProjection {
-        live: LiveObservation::new(LiveStatusKind::Unknown, "unknown agent status"),
-        phase: ParentPhase::Unknown,
-        process_alive,
-        selected_observed_at: None,
-        selected_source: None,
-    };
+        .any(|child| is_run_active(&select_run_activity(&fresh, &child.run_id)));
 
     match primary_activity {
-        None => {
-            if any_child_non_terminal {
-                StatusProjection {
-                    live: LiveObservation::new(
-                        LiveStatusKind::WaitingForInput,
-                        SUMMARY_WAITING_ON_DELEGATED,
-                    ),
-                    phase: ParentPhase::WaitingOnDelegated,
-                    process_alive,
-                    selected_observed_at: None,
-                    selected_source: None,
-                }
-            } else {
-                unknown()
-            }
-        }
-        Some(RunActivityResult::Conflict) => unknown(),
+        None if any_child_non_terminal => status_projection(
+            LiveObservation::new(
+                LiveStatusKind::WaitingForInput,
+                SUMMARY_WAITING_ON_DELEGATED,
+            ),
+            ParentPhase::WaitingOnDelegated,
+            process_alive,
+            None,
+        ),
         Some(RunActivityResult::Activity {
             kind,
             source,
             observed_at,
-        }) => match kind.class() {
-            ActivityClass::Running => {
-                let live = match kind {
-                    ActivityKind::CommandRunning => {
-                        LiveObservation::new(LiveStatusKind::CommandRunning, "command running")
-                    }
-                    ActivityKind::TestsRunning => {
-                        LiveObservation::new(LiveStatusKind::TestsRunning, "tests running")
-                    }
-                    _ => LiveObservation::new(LiveStatusKind::AgentRunning, "agent running"),
-                };
-                StatusProjection {
-                    live,
-                    phase: ParentPhase::ActivelyWorking,
-                    process_alive,
-                    selected_observed_at: Some(observed_at),
-                    selected_source: Some(source),
+        }) => {
+            let (live_kind, summary, phase) = match kind.class() {
+                ActivityClass::Running => {
+                    let (live_kind, summary) = match kind {
+                        ActivityKind::CommandRunning => {
+                            (LiveStatusKind::CommandRunning, "command running")
+                        }
+                        ActivityKind::TestsRunning => {
+                            (LiveStatusKind::TestsRunning, "tests running")
+                        }
+                        _ => (LiveStatusKind::AgentRunning, "agent running"),
+                    };
+                    (live_kind, summary, ParentPhase::ActivelyWorking)
                 }
-            }
-            ActivityClass::Waiting => {
-                let (live_kind, summary) = match kind {
-                    ActivityKind::WaitingApproval => {
-                        (LiveStatusKind::WaitingForApproval, "waiting for approval")
-                    }
-                    _ => (LiveStatusKind::WaitingForInput, "waiting for input"),
-                };
-                StatusProjection {
-                    live: LiveObservation::new(live_kind, summary),
-                    phase: ParentPhase::WaitingForUser,
-                    process_alive,
-                    selected_observed_at: Some(observed_at),
-                    selected_source: Some(source),
+                ActivityClass::Waiting => {
+                    let (live_kind, summary) = match kind {
+                        ActivityKind::WaitingApproval => {
+                            (LiveStatusKind::WaitingForApproval, "waiting for approval")
+                        }
+                        _ => (LiveStatusKind::WaitingForInput, "waiting for input"),
+                    };
+                    (live_kind, summary, ParentPhase::WaitingForUser)
                 }
-            }
-            ActivityClass::Terminal => {
-                if any_child_non_terminal {
-                    StatusProjection {
-                        live: LiveObservation::new(
-                            LiveStatusKind::WaitingForInput,
-                            SUMMARY_DELEGATED_STILL_ACTIVE,
-                        ),
-                        phase: ParentPhase::CompletedLocallyChildrenActive,
-                        process_alive,
-                        selected_observed_at: Some(observed_at),
-                        selected_source: Some(source),
-                    }
-                } else if kind == ActivityKind::Failed {
-                    StatusProjection {
-                        live: LiveObservation::new(LiveStatusKind::CommandFailed, "agent failed"),
-                        phase: ParentPhase::FullyCompleted,
-                        process_alive,
-                        selected_observed_at: Some(observed_at),
-                        selected_source: Some(source),
-                    }
-                } else {
-                    StatusProjection {
-                        live: LiveObservation::new(LiveStatusKind::Done, "done"),
-                        phase: ParentPhase::FullyCompleted,
-                        process_alive,
-                        selected_observed_at: Some(observed_at),
-                        selected_source: Some(source),
-                    }
+                ActivityClass::Terminal if any_child_non_terminal => (
+                    LiveStatusKind::WaitingForInput,
+                    SUMMARY_DELEGATED_STILL_ACTIVE,
+                    ParentPhase::CompletedLocallyChildrenActive,
+                ),
+                ActivityClass::Terminal if kind == ActivityKind::Failed => (
+                    LiveStatusKind::CommandFailed,
+                    "agent failed",
+                    ParentPhase::FullyCompleted,
+                ),
+                ActivityClass::Terminal => {
+                    (LiveStatusKind::Done, "done", ParentPhase::FullyCompleted)
                 }
-            }
-        },
+            };
+            status_projection(
+                LiveObservation::new(live_kind, summary),
+                phase,
+                process_alive,
+                Some((source, observed_at)),
+            )
+        }
+        _ => status_projection(
+            LiveObservation::new(LiveStatusKind::Unknown, "unknown agent status"),
+            ParentPhase::Unknown,
+            process_alive,
+            None,
+        ),
     }
 }
 
