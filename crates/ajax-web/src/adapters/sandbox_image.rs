@@ -1,7 +1,7 @@
 use std::{
     env, fs, io,
     io::Write,
-    os::unix::fs::DirBuilderExt,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::atomic::{AtomicBool, Ordering},
@@ -11,7 +11,7 @@ use std::{
 mod prune;
 
 use ajax_core::adapters::{
-    docker_sandbox::{build_argv, image_tag, resolve_docker, DOCKERFILE},
+    docker_sandbox::{build_argv, image_tag, resolve_docker, DELEGATE_CLIENT, DOCKERFILE},
     sandbox::sandbox_enabled,
 };
 use nix::unistd::{getgid, getuid};
@@ -119,6 +119,13 @@ fn prepare_context(context: &Path, pi_acp: Option<&Path>) -> io::Result<()> {
         }
     }
     fs::DirBuilder::new().mode(0o700).create(context)?;
+    let mut client = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o755)
+        .open(context.join("ajax"))?;
+    client.write_all(DELEGATE_CLIENT.as_bytes())?;
     if let Some(source) = pi_acp.filter(|source| source.exists()) {
         let status = Command::new("cp")
             .arg("-a")
@@ -292,6 +299,7 @@ mod tests {
         let calls = calls.into_inner();
         assert_eq!(calls.len(), 4);
         let expected = build_argv(TAG, UID, GID, Path::new(HOME), &context);
+
         assert_eq!(calls[2].0, expected);
         assert_eq!(calls[2].1.as_deref(), Some(DOCKERFILE.as_bytes()));
         assert_eq!(
@@ -386,6 +394,15 @@ mod tests {
         let none = dir.join("no-source");
         prepare_context(&none, None).expect("context without any source");
         assert!(!none.join("pi-acp").exists());
+
+        let client = fs::read(none.join("ajax")).expect("delegate client");
+        assert_eq!(client, DELEGATE_CLIENT.as_bytes());
+        let mode = fs::metadata(none.join("ajax"))
+            .expect("delegate client metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o755);
     }
 
     fn listing_listing(stdout: &[u8]) -> Output {

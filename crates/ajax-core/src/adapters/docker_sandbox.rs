@@ -14,6 +14,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 pub const DOCKERFILE: &str = include_str!("agent.Dockerfile");
+pub const DELEGATE_CLIENT: &str = include_str!("ajax_delegate.py");
 
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0100_0000_01b3;
@@ -50,7 +51,9 @@ pub fn stable_hash(bytes: &[u8]) -> u64 {
 }
 
 pub fn image_tag() -> String {
-    format!("ajax-agent:{:016x}", stable_hash(DOCKERFILE.as_bytes()))
+    let mut bytes = DOCKERFILE.as_bytes().to_vec();
+    bytes.extend_from_slice(DELEGATE_CLIENT.as_bytes());
+    format!("ajax-agent:{:016x}", stable_hash(&bytes))
 }
 
 pub fn task_key(cwd: &Path) -> String {
@@ -440,6 +443,12 @@ mod tests {
         assert!(digest
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    }
+
+    #[test]
+    fn image_tag_hash_includes_the_delegate_client() {
+        let old_format = format!("ajax-agent:{:016x}", stable_hash(DOCKERFILE.as_bytes()));
+        assert_ne!(image_tag(), old_format);
     }
 
     #[test]

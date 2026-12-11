@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""ajax delegate -- agent-facing client for Ajax delegate-run endpoints.
+
+Usage:
+  ajax delegate spawn --harness H [--model M] (--prompt TEXT | --prompt-file PATH)
+                      [--scope PATH]... [--routing JSON] [--report PATH]
+                      [--wait] [--timeout SECONDS] [--message-out PATH]
+  ajax delegate status RUN
+  ajax delegate wait RUN [--timeout SECONDS] [--message-out PATH]
+  ajax delegate send RUN (--text T | --text-file PATH)
+  ajax delegate cancel RUN
+  ajax delegate list
+
+Environment: AJAX_DELEGATE_URL, AJAX_DELEGATE_TOKEN.
+"""
+import argparse
+import json
+import os
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.request
+
+TERMINAL_STATES = ("completed", "failed", "cancelled")
+
+def env_or_exit():
+    url = os.environ.get("AJAX_DELEGATE_URL")
+    token = os.environ.get("AJAX_DELEGATE_TOKEN")
+    if not url or not token:
+        sys.stderr.write("ajax delegate: not running inside an Ajax task "
+                         "(AJAX_DELEGATE_TOKEN unset)\n")
+        sys.exit(3)
+    return url.rstrip("/"), token
+
+def call(url, token, verb, body):
+    req = urllib.request.Request(
+        url + "/api/delegate/" + verb,
+        data=json.dumps(body).encode(),
+        headers={"Authorization": "Bearer " + token,
+                 "content-type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(
+            req, context=ssl._create_unverified_context()
+        ) as resp:
+            return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = json.loads(exc.read().decode()).get("error")
+        except Exception:
+            detail = None
+        sys.stderr.write("ajax delegate: %s\n" % (detail or exc.code))
+        sys.exit(1)
+
+def read_text(value, file_path):
+    if file_path is not None:
+        with open(file_path) as handle:
+            return handle.read()
+    return value
+
+def build_spawn(args):
+    return {
+        "harness": args.harness,
+        "model": args.model or "auto",
+        "prompt": read_text(args.prompt, args.prompt_file),
+        "scope": args.scope or [],
+        "routing": json.loads(args.routing) if args.routing else {},
+        "report_path": args.report,
+    }
+
+def terminal_exit(state):
+    return 0 if state == "completed" else 1
+
+def write_message(run, path):
+    art = run.get("artifacts") or {}
+    message = art["message"] if art.get("message") is not None else (
+        art["error"] if art.get("error") is not None else "")
+    with open(path, "w") as handle:
+        handle.write(message)
+
+def emit(key, response):
+    print(json.dumps(response.get(key)))
+
+def wait_once(url, token, run_id, message_out=None):
+    response = call(url, token, "wait",
+                    {"run_id": run_id, "timeout_seconds": 25})
+    run = response.get("run") or {}
+    if run.get("state") in TERMINAL_STATES and message_out:
+        write_message(run, message_out)
+    emit("run", response)
+    return run
+
+def loop_wait(url, token, run_id, timeout, message_out=None):
+    deadline = time.monotonic() + timeout if timeout else None
+    while True:
+        run = wait_once(url, token, run_id, message_out)
+        state = run.get("state")
+        if state in TERMINAL_STATES:
+            return terminal_exit(state)
+        if deadline is not None and time.monotonic() >= deadline:
+            return 124
+        time.sleep(1)
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="ajax delegate")
+    sub = parser.add_subparsers(dest="verb", required=True)
+    spawn = sub.add_parser("spawn")
+    spawn.add_argument("--harness", required=True,
+                       choices=["claude", "codex", "cursor", "pi"])
+    spawn.add_argument("--model")
+    group = spawn.add_mutually_exclusive_group(required=True)
+    group.add_argument("--prompt")
+    group.add_argument("--prompt-file")
+    spawn.add_argument("--scope", action="append", default=[])
+    spawn.add_argument("--routing")
+    spawn.add_argument("--report")
+    spawn.add_argument("--wait", action="store_true")
+    spawn.add_argument("--timeout", type=float)
+    spawn.add_argument("--message-out")
+    status = sub.add_parser("status")
+    status.add_argument("run")
+    wait = sub.add_parser("wait")
+    wait.add_argument("run")
+    wait.add_argument("--timeout", type=float)
+    wait.add_argument("--message-out")
+    send = sub.add_parser("send")
+    send.add_argument("run")
+    sgroup = send.add_mutually_exclusive_group(required=True)
+    sgroup.add_argument("--text")
+    sgroup.add_argument("--text-file")
+    cancel = sub.add_parser("cancel")
+    cancel.add_argument("run")
+    sub.add_parser("list")
+    return parser
+
+def main(argv):
+    if not argv or argv[0] != "delegate":
+        sys.stderr.write((__doc__ or "").strip() + "\n")
+        return 2
+    args = build_parser().parse_args(argv[1:])
+    url, token = env_or_exit()
+    if args.verb == "spawn":
+        response = call(url, token, "spawn", build_spawn(args))
+        if args.wait:
+            run_id = (response.get("run") or {}).get("run_id")
+            if not run_id:
+                sys.stderr.write(json.dumps(response) + "\n")
+                return 1
+            return loop_wait(url, token, run_id, args.timeout,
+                             args.message_out)
+        emit("run", response)
+        return 0
+    if args.verb == "status":
+        emit("run", call(url, token, "status", {"run_id": args.run}))
+        return 0
+    if args.verb == "wait":
+        return loop_wait(url, token, args.run, args.timeout,
+                         args.message_out)
+    if args.verb == "send":
+        body = {"run_id": args.run, "text": read_text(args.text,
+                                                      args.text_file)}
+        emit("run", call(url, token, "send", body))
+        return 0
+    if args.verb == "cancel":
+        emit("run", call(url, token, "cancel", {"run_id": args.run}))
+        return 0
+    emit("runs", call(url, token, "list", {}))
+    return 0
+
+def self_test():
+    args = argparse.Namespace(harness="pi", model=None, prompt="hi",
+                              prompt_file=None, scope=["a", "b"],
+                              routing=None, report="/r.json")
+    body = build_spawn(args)
+    assert (body["model"], body["prompt"], body["scope"],
+            body["routing"]) == ("auto", "hi", ["a", "b"], {})
+    args = argparse.Namespace(harness="codex", model="m1", prompt=None,
+                              prompt_file=None, scope=None,
+                              routing='{"k": 1}', report=None)
+    body = build_spawn(args)
+    assert body["model"] == "m1" and body["routing"] == {"k": 1}
+    assert body["scope"] == []
+    assert terminal_exit("completed") == 0
+    assert terminal_exit("failed") == 1 and terminal_exit("cancelled") == 1
+    saved_call = globals()["call"]
+    saved_env = (os.environ.get("AJAX_DELEGATE_URL"),
+                 os.environ.get("AJAX_DELEGATE_TOKEN"))
+    os.environ["AJAX_DELEGATE_URL"] = "https://127.0.0.1:1"
+    os.environ["AJAX_DELEGATE_TOKEN"] = "t"
+    calls, out = [], ".ajax-delegate-selftest.out"
+    def fake(url, token, verb, body):
+        calls.append((verb, body))
+        if verb == "spawn":
+            return {"run": {"run_id": "ab12", "state": "running"}}
+        return {"run": {"run_id": "ab12", "state": "completed",
+                        "artifacts": {"message": "done"}}}
+    globals()["call"] = fake
+    try:
+        code = main(["delegate", "spawn", "--harness", "pi", "--prompt",
+                     "hi", "--wait", "--message-out", out])
+    finally:
+        globals()["call"] = saved_call
+        os.environ["AJAX_DELEGATE_URL"] = saved_env[0] or ""
+        os.environ["AJAX_DELEGATE_TOKEN"] = saved_env[1] or ""
+    assert code == 0 and calls[-1][0] == "wait"
+    assert calls[-1][1]["run_id"] == "ab12"
+    with open(out) as handle:
+        assert handle.read() == "done"
+    os.remove(out)
+    print("ok")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(self_test() if sys.argv[1:2] == ["--self-test"]
+             else main(sys.argv[1:]))

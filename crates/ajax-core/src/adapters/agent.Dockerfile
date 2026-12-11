@@ -75,6 +75,7 @@ RUN if [ -d /tmp/ctx/pi-acp ]; then \
       && cp -a /tmp/ctx/pi-acp "$R/pi-acp" \
       && ln -s "$R/pi-acp/dist/index.js" /usr/local/bin/pi-acp; \
     fi \
+  && if [ -f /tmp/ctx/ajax ]; then install -m 755 /tmp/ctx/ajax /usr/local/bin/ajax; fi \
  && rm -rf /tmp/ctx
 
 RUN mkdir -p /opt/cargo/bin /opt/cursor \
