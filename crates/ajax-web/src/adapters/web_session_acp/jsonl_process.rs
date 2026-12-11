@@ -347,6 +347,7 @@ pub(super) fn read_stdout_lines_bounded(
         }
     }
 
+    ajax_core::adapters::docker_sandbox::forget_docker_ready();
     let _ = sender.send(JsonlRecord::Exited);
 }
 

@@ -319,6 +319,13 @@ pub fn check_ready_once(
     Ok(())
 }
 
+pub fn forget_docker_ready() {
+    DOCKER_READY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+}
+
 const RESERVED_CPUS: usize = 2;
 
 static AGENT_CPUSET: OnceLock<Option<String>> = OnceLock::new();
@@ -780,6 +787,25 @@ mod tests {
         );
 
         assert_eq!(check_ready(IMAGE, |_| Ok(output(0))), Ok(()));
+    }
+
+    #[test]
+    fn forgetting_readiness_makes_a_stopped_daemon_visible_again() {
+        let docker = Path::new("/ajax-test-forget-ready/docker");
+        let down = |_: &[&str]| Err(io::Error::other("no socket"));
+
+        assert_eq!(
+            check_ready_once(docker, "srv", IMAGE, |_| Ok(output(0))),
+            Ok(())
+        );
+        assert_eq!(check_ready_once(docker, "srv", IMAGE, down), Ok(()));
+
+        forget_docker_ready();
+
+        assert_eq!(
+            check_ready_once(docker, "srv", IMAGE, down),
+            Err(DAEMON_UNREACHABLE.to_string())
+        );
     }
 
     #[test]
