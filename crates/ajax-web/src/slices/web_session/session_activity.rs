@@ -27,30 +27,21 @@ pub enum SessionActivity {
 
 impl SessionActivity {
     pub(super) fn observation(self) -> LiveObservation {
-        match self {
-            Self::TurnStarted => {
-                LiveObservation::new(LiveStatusKind::AgentRunning, "Agent working")
-            }
-            Self::AwaitingOperator => {
-                LiveObservation::new(LiveStatusKind::WaitingForApproval, "Waiting for approval")
-            }
-            Self::TurnEnded => LiveObservation::new(LiveStatusKind::Done, "Response ready"),
-            Self::TurnFailed => LiveObservation::new(LiveStatusKind::Blocked, "Agent stopped"),
-            Self::RateLimited => LiveObservation::new(LiveStatusKind::RateLimited, "Rate limited"),
-            Self::CommandRunning => {
-                LiveObservation::new(LiveStatusKind::CommandRunning, "Running command")
-            }
-            Self::TestsRunning => {
-                LiveObservation::new(LiveStatusKind::TestsRunning, "Running tests")
-            }
-            Self::AwaitingInput => {
-                LiveObservation::new(LiveStatusKind::WaitingForInput, "Waiting for input")
-            }
-            Self::BackgroundRunning => LiveObservation::new(
+        let (kind, summary) = match self {
+            Self::TurnStarted => (LiveStatusKind::AgentRunning, "Agent working"),
+            Self::AwaitingOperator => (LiveStatusKind::WaitingForApproval, "Waiting for approval"),
+            Self::TurnEnded => (LiveStatusKind::Done, "Response ready"),
+            Self::TurnFailed => (LiveStatusKind::Blocked, "Agent stopped"),
+            Self::RateLimited => (LiveStatusKind::RateLimited, "Rate limited"),
+            Self::CommandRunning => (LiveStatusKind::CommandRunning, "Running command"),
+            Self::TestsRunning => (LiveStatusKind::TestsRunning, "Running tests"),
+            Self::AwaitingInput => (LiveStatusKind::WaitingForInput, "Waiting for input"),
+            Self::BackgroundRunning => (
                 LiveStatusKind::AgentRunning,
                 ajax_core::ui_state::SUMMARY_BACKGROUND_WORK_RUNNING,
             ),
-        }
+        };
+        LiveObservation::new(kind, summary)
     }
 }
 
@@ -235,12 +226,9 @@ impl SessionActivityReporter {
             projection.phase,
             ParentPhase::CompletedLocallyChildrenActive | ParentPhase::WaitingOnDelegated
         );
-        let activity = match (held, self.state.turn()) {
-            (_, RootTurnState::Failed(FailureKind::RateLimited)) => SessionActivity::RateLimited,
-            (
-                true,
-                RootTurnState::Settled | RootTurnState::Cancelled | RootTurnState::Failed(_),
-            ) => SessionActivity::BackgroundRunning,
+        let activity = match self.state.turn() {
+            RootTurnState::Failed(FailureKind::RateLimited) => SessionActivity::RateLimited,
+            _ if held && self.turn_finished() => SessionActivity::BackgroundRunning,
             _ => match projection.live.kind {
                 LiveStatusKind::AgentRunning => SessionActivity::TurnStarted,
                 LiveStatusKind::CommandRunning => SessionActivity::CommandRunning,

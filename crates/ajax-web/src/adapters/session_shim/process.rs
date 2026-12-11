@@ -71,15 +71,12 @@ pub(crate) fn serve(args: ShimArgs, teardown: Teardown) -> io::Result<i32> {
         let state = Arc::clone(&state);
         thread::spawn(move || pump_harness_stdout(stdout, &state))
     };
-    let status = match supervise(&mut child, &listener, &state, &paths.socket, teardown) {
-        Ok(status) => status,
-        Err(error) => {
+    let status =
+        supervise(&mut child, &listener, &state, &paths.socket, teardown).inspect_err(|_| {
             let _ = child.kill();
             let _ = child.wait();
             close_attached(&state);
-            return Err(error);
-        }
-    };
+        })?;
     let drained = wait_until(|| pump.is_finished(), STDOUT_DRAIN_GRACE);
     close_attached(&state);
     if drained {
@@ -111,7 +108,6 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn bind_socket(socket: &Path) -> io::Result<UnixListener> {
     match UnixListener::bind(socket) {
-        Ok(listener) => Ok(listener),
         Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
             if UnixStream::connect(socket).is_ok() {
                 return Err(io::Error::new(
@@ -122,7 +118,7 @@ fn bind_socket(socket: &Path) -> io::Result<UnixListener> {
             fs::remove_file(socket)?;
             UnixListener::bind(socket)
         }
-        Err(error) => Err(error),
+        bound => bound,
     }
 }
 
@@ -208,8 +204,7 @@ fn handle_client(stream: UnixStream, state: &ShimState) -> io::Result<()> {
     if let Ok(token) = attached.as_ref() {
         state.relay.detach(*token);
     }
-    result?;
-    attached.map(|_| ())
+    result.and(attached.map(|_| ()))
 }
 
 fn attach(state: &ShimState, stream: &UnixStream, offset: u64) -> io::Result<ClientToken> {
@@ -264,17 +259,10 @@ fn read_client_line(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
 
 fn pump_harness_stdout(stdout: ChildStdout, state: &ShimState) -> io::Result<()> {
     let mut reader = BufReader::new(stdout);
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        if reader.read_until(b'\n', &mut line)? == 0 {
-            return Ok(());
-        }
-        if line.last() == Some(&b'\n') {
-            line.pop();
-        }
+    while let Some(line) = read_client_line(&mut reader)? {
         state.relay.append_and_deliver(&line)?;
     }
+    Ok(())
 }
 
 fn close_attached(state: &ShimState) {

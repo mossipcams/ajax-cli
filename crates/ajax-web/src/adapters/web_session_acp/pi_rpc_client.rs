@@ -19,6 +19,7 @@ pub struct PiRpcClient {
     catalog: Box<Mutex<Catalog>>,
 }
 
+#[derive(Default)]
 struct Catalog {
     models: Vec<ModelEntry>,
     thinking_levels: Vec<String>,
@@ -33,41 +34,26 @@ struct ModelEntry {
     provider: String,
 }
 
-fn current_model_value(
-    models: &[ModelEntry],
-    current_model_id: Option<&str>,
-    current_model_provider: Option<&str>,
-) -> String {
-    let current = models
+fn current_model_value(catalog: &Catalog) -> String {
+    let id = catalog.current_model_id.as_deref();
+    let provider = catalog.current_model_provider.as_deref();
+    let current = catalog
+        .models
         .iter()
-        .find(|m| {
-            current_model_id == Some(m.id.as_str())
-                && current_model_provider.is_none_or(|p| p == m.provider)
-        })
-        .or_else(|| models.first())
+        .find(|m| id == Some(m.id.as_str()) && provider.is_none_or(|p| p == m.provider))
+        .or_else(|| catalog.models.first())
         .expect("models was checked non-empty");
     format!("{}/{}", current.provider, current.id)
 }
 
-fn current_level_value(levels: &[String], current_level: Option<&str>) -> String {
-    levels
-        .iter()
-        .find(|level| current_level == Some(level.as_str()))
-        .or_else(|| levels.first())
-        .expect("levels was checked non-empty")
-        .clone()
-}
-
 fn pi_usage_hook(session: &mut RpcSession) -> Option<AgentEvent> {
     let data = session
-        .request("get_session_stats", serde_json::json!({}), USAGE_TIMEOUT)
+        .request("get_session_stats", json!({}), USAGE_TIMEOUT)
         .ok()?;
     let context = data.get("contextUsage")?;
-    let tokens = context.get("tokens")?.as_u64()?;
-    let window = context.get("contextWindow")?.as_u64()?;
     Some(AgentEvent::Native(NativeEvent::Usage {
-        used: tokens,
-        size: window,
+        used: context.get("tokens")?.as_u64()?,
+        size: context.get("contextWindow")?.as_u64()?,
     }))
 }
 
@@ -76,38 +62,28 @@ pub(super) fn builtin_command(message: &str) -> Option<(&'static str, Value)> {
     if trimmed == "/compact" {
         return Some(("compact", json!({})));
     }
-    if let Some(rest) = trimmed.strip_prefix("/compact ") {
-        let instructions = rest.trim();
-        let fields = if instructions.is_empty() {
-            json!({})
-        } else {
-            json!({ "customInstructions": instructions })
-        };
-        return Some(("compact", fields));
+    if let Some(instructions) = trimmed.strip_prefix("/compact ").map(str::trim) {
+        return Some(match instructions {
+            "" => ("compact", json!({})),
+            _ => ("compact", json!({ "customInstructions": instructions })),
+        });
     }
-    if let Some(name) = trimmed.strip_prefix("/name ") {
-        let name = name.trim();
-        if !name.is_empty() {
-            return Some(("set_session_name", json!({ "name": name })));
-        }
-    }
-    None
+    let name = trimmed.strip_prefix("/name ").map(str::trim)?;
+    (!name.is_empty()).then_some(("set_session_name", json!({ "name": name })))
 }
 
 impl PiRpcClient {
+    fn new(core: RpcClientCore, catalog: Catalog) -> Self {
+        PiRpcClient {
+            core,
+            catalog: Box::new(Mutex::new(catalog)),
+        }
+    }
+
     pub(crate) fn adopt(process: JsonlProcess, session_id: String) -> Self {
         let session = RpcSession::adopt(map_record, process, session_id).with_image_type_tag();
         let core = RpcClientCore::adopt(session, ADOPTED_PROMPT_REQUEST_ID, Some(pi_usage_hook));
-        PiRpcClient {
-            core,
-            catalog: Box::new(Mutex::new(Catalog {
-                models: Vec::new(),
-                thinking_levels: Vec::new(),
-                current_model_id: None,
-                current_model_provider: None,
-                current_thinking_level: None,
-            })),
-        }
+        Self::new(core, Catalog::default())
     }
 
     pub fn spawn(
@@ -119,8 +95,7 @@ impl PiRpcClient {
     ) -> Result<PiRpcClient, String> {
         let mut args: Vec<String> = vec!["--mode".into(), "rpc".into(), "-na".into()];
         if let Some(id) = resume_session_id {
-            args.push("--session-id".into());
-            args.push(id.to_string());
+            args.extend(["--session-id".to_string(), id.to_string()]);
         }
         args.extend_from_slice(extra_args);
 
@@ -140,37 +115,29 @@ impl PiRpcClient {
                 provider: m.provider.clone(),
             })
             .collect();
-        let thinking_levels = hs.thinking_levels.clone();
-        let current_model_id = hs.model_id.clone();
         let current_model_provider = state_model_provider.or_else(|| {
             models
                 .iter()
-                .find(|m| current_model_id.as_deref() == Some(m.id.as_str()))
+                .find(|m| hs.model_id.as_deref() == Some(m.id.as_str()))
                 .map(|m| m.provider.clone())
         });
-        let current_thinking_level = hs.thinking_level.clone();
-
-        let commands: Vec<NativeCommand> = hs
+        let commands = hs
             .commands
             .iter()
             .map(NativeCommand::from_rpc_command)
             .collect();
+        let catalog = Catalog {
+            models,
+            thinking_levels: hs.thinking_levels.clone(),
+            current_model_id: hs.model_id.clone(),
+            current_model_provider,
+            current_thinking_level: hs.thinking_level.clone(),
+        };
 
         let session = RpcSession::new(process, hs, map_record).with_image_type_tag();
-
         let core = RpcClientCore::new(session, Some(pi_usage_hook));
         core.set_available_commands(commands);
-
-        Ok(PiRpcClient {
-            core,
-            catalog: Box::new(Mutex::new(Catalog {
-                models,
-                thinking_levels,
-                current_model_id,
-                current_model_provider,
-                current_thinking_level,
-            })),
-        })
+        Ok(Self::new(core, catalog))
     }
 
     pub(super) fn core(&self) -> &RpcClientCore {
@@ -182,21 +149,17 @@ impl PiRpcClient {
         let mut options = Vec::new();
 
         if !c.models.is_empty() {
-            let choices: Vec<super::NeutralConfigChoice> = c
+            let choices = c
                 .models
                 .iter()
-                .map(|m| {
-                    let value = format!("{}/{}", m.provider, m.id);
-                    let name = if m.name.is_empty() {
+                .map(|m| super::NeutralConfigChoice {
+                    value: format!("{}/{}", m.provider, m.id),
+                    name: if m.name.is_empty() {
                         m.id.clone()
                     } else {
                         m.name.clone()
-                    };
-                    super::NeutralConfigChoice {
-                        value,
-                        name,
-                        description: None,
-                    }
+                    },
+                    description: None,
                 })
                 .collect();
             options.push(super::NeutralConfigOption {
@@ -205,18 +168,14 @@ impl PiRpcClient {
                 description: None,
                 category: Some(super::NeutralConfigCategory::Model),
                 kind: super::NeutralConfigKind::Select {
-                    current_value: current_model_value(
-                        &c.models,
-                        c.current_model_id.as_deref(),
-                        c.current_model_provider.as_deref(),
-                    ),
+                    current_value: current_model_value(&c),
                     choices,
                 },
             });
         }
 
         if !c.thinking_levels.is_empty() {
-            let choices: Vec<super::NeutralConfigChoice> = c
+            let choices = c
                 .thinking_levels
                 .iter()
                 .map(|level| super::NeutralConfigChoice {
@@ -225,16 +184,20 @@ impl PiRpcClient {
                     description: None,
                 })
                 .collect();
+            let current = c
+                .thinking_levels
+                .iter()
+                .find(|level| c.current_thinking_level.as_deref() == Some(level.as_str()))
+                .or_else(|| c.thinking_levels.first())
+                .expect("levels was checked non-empty")
+                .clone();
             options.push(super::NeutralConfigOption {
                 id: "thought_level".to_string(),
                 name: "Thinking".to_string(),
                 description: None,
                 category: Some(super::NeutralConfigCategory::ThoughtLevel),
                 kind: super::NeutralConfigKind::Select {
-                    current_value: current_level_value(
-                        &c.thinking_levels,
-                        c.current_thinking_level.as_deref(),
-                    ),
+                    current_value: current,
                     choices,
                 },
             });
@@ -245,13 +208,16 @@ impl PiRpcClient {
 
     pub fn applied_model(&self) -> String {
         let g = self.catalog.lock().expect("pi_rpc_client mutex poisoned");
-        if g.models.is_empty() {
-            return String::new();
-        }
         match (&g.current_model_id, &g.current_model_provider) {
-            (Some(id), Some(provider)) => format!("{provider}/{id}"),
+            (Some(id), Some(provider)) if !g.models.is_empty() => format!("{provider}/{id}"),
             _ => String::new(),
         }
+    }
+
+    fn send_command(&self, command: &str, fields: Value) -> Result<(), String> {
+        self.core
+            .with_session(|s| s.request(command, fields, Duration::from_secs(10)))??;
+        Ok(())
     }
 
     pub fn set_model(&self, value: &str) -> Result<(), String> {
@@ -259,13 +225,8 @@ impl PiRpcClient {
             return Err("model must be provider/id".to_string());
         };
 
-        self.core.with_session(|s| {
-            s.request(
-                "set_model",
-                serde_json::json!({ "provider": provider, "modelId": model_id }),
-                Duration::from_secs(10),
-            )
-        })??;
+        let fields = json!({ "provider": provider, "modelId": model_id });
+        self.send_command("set_model", fields)?;
         let mut g = self.catalog.lock().expect("pi_rpc_client mutex poisoned");
 
         g.current_model_id = Some(model_id.to_string());
@@ -274,16 +235,11 @@ impl PiRpcClient {
     }
 
     pub fn set_thinking_level(&self, level: &str) -> Result<(), String> {
-        self.core.with_session(|s| {
-            s.request(
-                "set_thinking_level",
-                serde_json::json!({ "level": level }),
-                Duration::from_secs(10),
-            )
-        })??;
-        let mut g = self.catalog.lock().expect("pi_rpc_client mutex poisoned");
-
-        g.current_thinking_level = Some(level.to_string());
+        self.send_command("set_thinking_level", json!({ "level": level }))?;
+        self.catalog
+            .lock()
+            .expect("pi_rpc_client mutex poisoned")
+            .current_thinking_level = Some(level.to_string());
         Ok(())
     }
 
@@ -292,20 +248,16 @@ impl PiRpcClient {
         message: &str,
         images: &[NativeImage],
     ) -> Result<u64, String> {
-        if images.is_empty() {
-            if let Some((command, fields)) = builtin_command(message) {
-                return self.core.begin_command(command, fields);
-            }
-            return self.core.begin_prompt(message);
+        if !images.is_empty() {
+            return self.core.begin_prompt_with_images(message, images);
         }
-        self.core.begin_prompt_with_images(message, images)
+        match builtin_command(message) {
+            Some((command, fields)) => self.core.begin_command(command, fields),
+            None => self.core.begin_prompt(message),
+        }
     }
 
-    pub fn respond_dialog(
-        &self,
-        request_id: &str,
-        fields: serde_json::Value,
-    ) -> Result<(), String> {
+    pub fn respond_dialog(&self, request_id: &str, fields: Value) -> Result<(), String> {
         self.core
             .respond("extension_ui_response", request_id, fields)
     }
