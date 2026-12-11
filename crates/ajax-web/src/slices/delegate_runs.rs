@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use ajax_core::{
     models::AgentClient,
     registry::{DelegateRun, DelegateRunState},

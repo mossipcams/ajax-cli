@@ -52,7 +52,6 @@ pub use prepare_session::prepare_task_session;
 
 pub use acp_map::{map_acp_client_request, map_acp_session_notification, map_acp_session_update};
 pub(crate) use ci_agent_delivery::{deliver as deliver_agent_notification, deliver_remediation};
-#[allow(unused_imports)]
 pub(crate) use delegate_runs::{
     cancel as cancel_delegate_run, list as list_delegate_runs, send as send_delegate_run,
     spawn as spawn_delegate_run, status as delegate_run_status, wait as wait_delegate_run,
