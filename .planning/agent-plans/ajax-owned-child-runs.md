@@ -1,7 +1,8 @@
 # Ajax owns child runs; the router stays pure policy
 
-Status: **approved by request** (2026-12-11, "Plan and implement"). Phase 1 and the
-Ajax half of phase 2 are in progress on `ajax/swarms`. Phases 3–5 are planned only.
+Status: **approved by request** (2026-12-11, "Plan and implement"). Phase 1 is done on
+`ajax/swarms` (Ajax side). 2a is handed off to the router repo; 2b waits for 2a. Phases 3–5
+are planned only.
 
 ## Problem
 
@@ -68,15 +69,15 @@ policy in Rust, or MCP as the only interface.
 ## Phases and checklist
 
 ### Phase 1 — contract (Ajax repo)
-- [ ] 1a `delegate_runs` table + `SqliteRegistryStore` CRUD with inline tests
+- [x] 1a `delegate_runs` table + `SqliteRegistryStore` CRUD with inline tests
       (`ajax-core/src/registry/sqlite/{migrations,delegate_runs,mod}.rs`).
-- [ ] 1b delegate token mint/verify + `ApiAccess::DelegateToken` policy
+- [x] 1b delegate token mint/verify + `ApiAccess::DelegateToken` policy
       (`ajax-web/src/adapters/delegate_token.rs`, `runtime/mod.rs`).
-- [ ] 1c env injection of `AJAX_DELEGATE_URL`/`AJAX_DELEGATE_TOKEN` at task chat launch.
-- [ ] 1d `/api/delegate/*` routes + child-run executor slice
+- [x] 1c env injection of `AJAX_DELEGATE_URL`/`AJAX_DELEGATE_TOKEN` at task chat launch.
+- [x] 1d `/api/delegate/*` routes + child-run executor slice
       (`ajax-web/src/slices/delegate_runs/`), owned-handle extension, queue start.
-- [ ] 1e `ajax_delegate.py` client, image install + tag hash, host `ajax delegate`.
-- [ ] 1f docs: `durable-execution.md` (table), `web-session-behavior.md` (child
+- [x] 1e `ajax_delegate.py` client, image install + tag hash, host `ajax delegate`.
+- [x] 1f docs: `durable-execution.md` (table), `web-session-behavior.md` (child
       sessions, delegate channel), `architecture.md` invariant line.
 
 ### Phase 2 — execute seam
@@ -111,5 +112,19 @@ overlapping-scope check at spawn.
   (parent, background).
 
 ## Deviations / log
+- 2026-12-11: the token key is a dedicated persisted file (`web-delegate-signing-key`), not
+  the browser-session token (security review). Tokens have no `exp`, because agent
+  sessions outlive web restarts.
+- 2026-12-11: the launch env reaches all four transports through a thread-local around the
+  single `spawn_acp` call site (`delegate_channel::with_launch_env`). Unsandboxed
+  sidecar spawns that bypass `harness_launch` don't get it, and the router falls back
+  to acpx there.
+- 2026-12-11: child ownership uses the handle string (`parent_handle`) instead of a DB
+  read. `SqliteRegistryStore::delegate_session_handles` is currently unused; delete it
+  if phase 3 doesn't need it.
+- Follow-ups: (1) on web restart, mark `running` rows failed or resume them, because today
+  `wait` sees `running` until the client times out; (2) pin the server TLS cert in the
+  client (`AJAX_DELEGATE_CERT_SHA256`) instead of the unverified context (security
+  review, accepted for loopback).
 - 2026-12-11: router repo is read-only inside Ajax sandboxes → 2a ships as a handoff
   task in `ajax-model-router`, not in this branch.
