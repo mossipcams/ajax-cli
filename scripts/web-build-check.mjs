@@ -82,9 +82,11 @@ if (existsSync(join(distDir, "index.html"))) {
     "built index.html dropped the __AJAX_APP_VERSION__ placeholder",
   );
   check(
-    !html.includes('href="/manifest.webmanifest"'),
-    "built index.html should not advertise a web manifest",
+    html.includes('<link rel="manifest" href="/manifest.webmanifest">'),
+    "built index.html must advertise the web manifest at /manifest.webmanifest",
   );
+  check(existsSync(join(distDir, "manifest.webmanifest")), "missing dist/manifest.webmanifest");
+  check(!existsSync(join(distDir, "sw.js")), "dist must not ship a service worker");
   check(
     html.includes('<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">'),
     "built index.html must advertise the apple-touch-icon at /icons/apple-touch-icon.png",

@@ -98,7 +98,6 @@ async fn axum_router_serves_static_shell_and_cockpit_json() {
         .contains("Ajax Cockpit"));
 
     for path in [
-        "/manifest.webmanifest",
         "/sw.js",
         "/icons/icon-192.png",
         "/icons/icon-512.png",
@@ -188,6 +187,19 @@ async fn apple_touch_icon_is_served_as_png() {
     assert_eq!(response.headers()["cache-control"], "no-cache");
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert!(body.starts_with(b"\x89PNG\r\n\x1a\n"));
+}
+
+#[tokio::test]
+async fn web_manifest_is_served_publicly() {
+    let context = CommandContext::new(Config::default(), InMemoryRegistry::default());
+    let (_state, _cookie, app) = app_with(context, TestBridge::default(), "axum-web-manifest");
+
+    let response = get_public(&app, "/manifest.webmanifest").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["content-type"],
+        "application/manifest+json"
+    );
 }
 
 #[tokio::test]
