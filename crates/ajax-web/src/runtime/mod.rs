@@ -234,6 +234,10 @@ where
 {
     let identity = tls::load_or_create_identity(&state.state_dir)?;
     let address = resolve_bind_address(host, port)?;
+    crate::adapters::delegate_channel::configure(
+        format!("https://127.0.0.1:{port}"),
+        state.browser_session.signing_secret(),
+    );
     log_web_listening(host, port);
 
     let runtime = tokio::runtime::Builder::new_multi_thread()

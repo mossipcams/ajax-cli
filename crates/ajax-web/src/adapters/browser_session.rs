@@ -49,6 +49,10 @@ impl BrowserSession {
         &self.token
     }
 
+    pub(crate) fn signing_secret(&self) -> &[u8] {
+        self.token.as_bytes()
+    }
+
     pub(crate) fn cookie_pair(&self) -> String {
         format!("{BROWSER_SESSION_COOKIE_NAME}={}", self.token)
     }
