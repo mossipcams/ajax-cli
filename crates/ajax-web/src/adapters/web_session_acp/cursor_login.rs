@@ -74,70 +74,39 @@ impl CursorLogin {
     }
 
     pub fn phase(&self) -> CursorLoginPhase {
-        self.state
-            .lock()
-            .expect("login state lock poisoned")
-            .phase
-            .clone()
+        self.lock().phase.clone()
     }
 
     pub fn start(&self) -> CursorLoginPhase {
-        let (flow, cancel_flag) = {
-            let mut state = self.lock();
-            if matches!(
-                state.phase,
-                CursorLoginPhase::Waiting { .. } | CursorLoginPhase::Verifying
-            ) {
-                return state.phase.clone();
-            }
-            state.flow_id += 1;
-            let cancel_flag = Arc::new(AtomicBool::new(false));
-            state.cancel_flag = cancel_flag.clone();
-            (state.flow_id, cancel_flag)
-        };
+        let mut state = self.lock();
+        if in_flight(&state.phase) {
+            return state.phase.clone();
+        }
+        state.flow_id += 1;
+        state.cancel_flag = Arc::new(AtomicBool::new(false));
+        let (flow, cancel_flag) = (state.flow_id, Arc::clone(&state.cancel_flag));
+        drop(state);
 
-        let (program, args, cwd) = match sidecar_launch("login", self.store_path.as_deref()) {
-            Ok(launch) => launch,
-            Err(error) => {
-                self.fail_flow(flow, error);
-                return self.phase();
-            }
-        };
-        let process = match JsonlProcess::spawn_unsandboxed(&program, &args, &cwd) {
+        let process = match self.spawn_sidecar("login") {
             Ok(process) => process,
-            Err(error) => {
-                self.fail_flow(flow, format!("cursor login spawn failed: {error}"));
-                return self.phase();
-            }
+            Err(error) => return self.fail_flow(flow, error),
         };
 
-        watch_sidecar(
-            Arc::clone(&self.state),
-            flow,
-            cancel_flag,
-            process,
-            self.timeout,
-        );
+        watch_sidecar(&self.state, flow, cancel_flag, process, self.timeout);
         self.phase()
     }
 
     pub fn cancel(&self) -> CursorLoginPhase {
-        {
-            let state = self.lock();
-            if matches!(
-                state.phase,
-                CursorLoginPhase::Waiting { .. } | CursorLoginPhase::Verifying
-            ) {
-                state.cancel_flag.store(true, Ordering::Relaxed);
-            }
+        let state = self.lock();
+        if in_flight(&state.phase) {
+            state.cancel_flag.store(true, Ordering::Relaxed);
         }
+        drop(state);
         self.phase()
     }
 
     pub fn status(&self) -> Result<CursorCredentialStatus, String> {
-        let (program, args, cwd) = sidecar_launch("status", self.store_path.as_deref())?;
-        let process = JsonlProcess::spawn_unsandboxed(&program, &args, &cwd)
-            .map_err(|error| format!("cursor status spawn failed: {error}"))?;
+        let process = self.spawn_sidecar("status")?;
         let deadline = Instant::now() + STATUS_TIMEOUT;
         loop {
             match process.try_recv() {
@@ -154,10 +123,8 @@ impl CursorLogin {
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     if Instant::now() >= deadline {
-                        return Err(format!(
-                            "cursor status timed out after {} ms",
-                            STATUS_TIMEOUT.as_millis()
-                        ));
+                        let ms = STATUS_TIMEOUT.as_millis();
+                        return Err(format!("cursor status timed out after {ms} ms"));
                     }
                     std::thread::sleep(POLL_INTERVAL);
                 }
@@ -172,11 +139,19 @@ impl CursorLogin {
         self.state.lock().expect("login state lock poisoned")
     }
 
-    fn fail_flow(&self, flow: u64, message: String) {
+    fn spawn_sidecar(&self, mode: &str) -> Result<JsonlProcess, String> {
+        let (program, args, cwd) = sidecar_launch(mode, self.store_path.as_deref())?;
+        JsonlProcess::spawn_unsandboxed(&program, &args, &cwd)
+            .map_err(|error| format!("cursor {mode} spawn failed: {error}"))
+    }
+
+    fn fail_flow(&self, flow: u64, message: String) -> CursorLoginPhase {
         let mut state = self.lock();
         if state.flow_id == flow {
             state.phase = CursorLoginPhase::Failed { message };
         }
+        drop(state);
+        self.phase()
     }
 }
 
@@ -203,83 +178,48 @@ fn sidecar_launch(
     Ok((program, args, cwd))
 }
 
-fn is_terminal(phase: &CursorLoginPhase) -> bool {
+fn in_flight(phase: &CursorLoginPhase) -> bool {
     matches!(
         phase,
-        CursorLoginPhase::Succeeded { .. } | CursorLoginPhase::Failed { .. }
+        CursorLoginPhase::Waiting { .. } | CursorLoginPhase::Verifying
     )
 }
 
 fn apply_phase(state: &Mutex<Inner>, flow: u64, next: CursorLoginPhase) {
     let mut guard = state.lock().expect("login state lock poisoned");
-    if guard.flow_id != flow || is_terminal(&guard.phase) {
-        return;
+    let terminal = matches!(
+        guard.phase,
+        CursorLoginPhase::Succeeded { .. } | CursorLoginPhase::Failed { .. }
+    );
+    if guard.flow_id == flow && !terminal {
+        guard.phase = next;
     }
-    guard.phase = next;
 }
 
 fn watch_sidecar(
-    state: Arc<Mutex<Inner>>,
+    state: &Arc<Mutex<Inner>>,
     flow: u64,
     cancel_flag: Arc<AtomicBool>,
     mut process: JsonlProcess,
     timeout: Duration,
 ) {
+    let state = Arc::clone(state);
     std::thread::spawn(move || {
         let deadline = Instant::now() + timeout;
         let mut stdin_closed = false;
         loop {
             match process.try_recv() {
-                Ok(JsonlRecord::Record(value)) => match value.get("type").and_then(Value::as_str) {
-                    Some("url") => apply_phase(
-                        &state,
-                        flow,
-                        CursorLoginPhase::Waiting {
-                            url: value
-                                .get("url")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_string(),
-                        },
-                    ),
-                    Some("verifying") => {
-                        apply_phase(&state, flow, CursorLoginPhase::Verifying);
+                Ok(JsonlRecord::Record(value)) => {
+                    if let Some(phase) = phase_from_record(&value) {
+                        apply_phase(&state, flow, phase);
                     }
-                    Some("succeeded") => apply_phase(
-                        &state,
-                        flow,
-                        CursorLoginPhase::Succeeded {
-                            email: value
-                                .get("email")
-                                .and_then(|v| v.as_str().map(String::from)),
-                            expires_at_ms: value.get("expiresAtMs").and_then(Value::as_u64),
-                        },
-                    ),
-                    Some("failed") => apply_phase(
-                        &state,
-                        flow,
-                        CursorLoginPhase::Failed {
-                            message: value
-                                .get("error")
-                                .and_then(Value::as_str)
-                                .unwrap_or("cursor login failed")
-                                .to_string(),
-                        },
-                    ),
-                    _ => {}
-                },
-                Ok(JsonlRecord::Error(_)) => {}
+                }
                 Ok(JsonlRecord::Exited) => {
-                    apply_phase(
-                        &state,
-                        flow,
-                        CursorLoginPhase::Failed {
-                            message: "cursor login exited unexpectedly".to_string(),
-                        },
-                    );
+                    let message = "cursor login exited unexpectedly".to_string();
+                    apply_phase(&state, flow, CursorLoginPhase::Failed { message });
                     break;
                 }
-                Err(mpsc::TryRecvError::Empty) | Err(mpsc::TryRecvError::Disconnected) => {}
+                Ok(JsonlRecord::Error(_)) | Err(_) => {}
             }
 
             if !stdin_closed && cancel_flag.load(Ordering::Relaxed) {
@@ -287,13 +227,8 @@ fn watch_sidecar(
                 stdin_closed = true;
             }
             if Instant::now() >= deadline {
-                apply_phase(
-                    &state,
-                    flow,
-                    CursorLoginPhase::Failed {
-                        message: format!("cursor login timed out after {} ms", timeout.as_millis()),
-                    },
-                );
+                let message = format!("cursor login timed out after {} ms", timeout.as_millis());
+                apply_phase(&state, flow, CursorLoginPhase::Failed { message });
                 process.close_stdin();
                 break;
             }
@@ -303,21 +238,36 @@ fn watch_sidecar(
     });
 }
 
+fn phase_from_record(value: &Value) -> Option<CursorLoginPhase> {
+    match value.get("type").and_then(Value::as_str)? {
+        "url" => Some(CursorLoginPhase::Waiting {
+            url: text_field(value, "url").unwrap_or_default(),
+        }),
+        "verifying" => Some(CursorLoginPhase::Verifying),
+        "succeeded" => Some(CursorLoginPhase::Succeeded {
+            email: text_field(value, "email"),
+            expires_at_ms: value.get("expiresAtMs").and_then(Value::as_u64),
+        }),
+        "failed" => Some(CursorLoginPhase::Failed {
+            message: text_field(value, "error")
+                .unwrap_or_else(|| "cursor login failed".to_string()),
+        }),
+        _ => None,
+    }
+}
+
+fn text_field(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(String::from)
+}
+
 fn status_from_value(value: &Value) -> CursorCredentialStatus {
-    let present = value
-        .get("present")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let present = value.get("present").and_then(Value::as_bool);
     CursorCredentialStatus {
-        present,
+        present: present.unwrap_or(false),
         valid: value.get("valid").and_then(Value::as_bool),
-        email: value
-            .get("email")
-            .and_then(|v| v.as_str().map(String::from)),
+        email: text_field(value, "email"),
         expires_at_ms: value.get("expiresAtMs").and_then(Value::as_u64),
-        error: value
-            .get("error")
-            .and_then(|v| v.as_str().map(String::from)),
+        error: text_field(value, "error"),
     }
 }
 
