@@ -36,28 +36,37 @@ async fn run_queued_prompts(
         return Err(error);
     }
 
+    let outcome = wait_idle(directory, &target.handle, &target.model, max_wait).await;
+
+    directory.release(&target.handle).await;
+    outcome
+}
+
+pub(super) async fn wait_idle(
+    directory: &Arc<TaskSessionDirectory>,
+    handle: &str,
+    model: &str,
+    max_wait: Duration,
+) -> Result<(), String> {
     let deadline = Instant::now() + max_wait;
     let mut idle_polls = 0usize;
-    let outcome = loop {
-        let done = directory.unfinished_prompt_count(&target.handle) == 0
+    loop {
+        let done = directory.unfinished_prompt_count(handle) == 0
             && directory
-                .attach_snapshot(&target.handle, target.model.clone(), None)
+                .attach_snapshot(handle, model.to_string(), None)
                 .await
                 .snapshot
                 .turn_state
                 != "busy";
         idle_polls = if done { idle_polls + 1 } else { 0 };
         if idle_polls >= 2 {
-            break Ok(());
+            return Ok(());
         }
         if Instant::now() >= deadline {
-            break Err(format!("headless dispatch timed out for {}", target.handle));
+            return Err(format!("headless dispatch timed out for {handle}"));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
-    };
-
-    directory.release(&target.handle).await;
-    outcome
+    }
 }
 
 pub(crate) async fn run_all(
