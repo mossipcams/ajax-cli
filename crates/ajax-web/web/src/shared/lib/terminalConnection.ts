@@ -1,10 +1,6 @@
 import { attemptSessionExpiryNavigation, createTerminalClientId, isRenewalNetworkFailure, openTaskTerminalSocket, renewBrowserSession } from "./api";
 
-export type TerminalConnectionStatus =
-  | "connecting"
-  | "connected"
-  | "reconnecting"
-  | "unavailable";
+export type TerminalConnectionStatus = "connecting" | "connected" | "reconnecting" | "unavailable";
 
 interface TerminalConnectionEvents {
   onOutput(text: string): void;
@@ -33,13 +29,11 @@ export function connectTaskTerminal(
   let reconnectAttempts = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let everOpened = false;
-  let dialOpened = false;
   let dialOpenedAt: number | undefined;
   let unstableOpenFailures = 0;
   let sessionRenewTried = false;
   let attachFailed = false;
   let disposed = false;
-  let supersedingDial = false;
   let status: TerminalConnectionStatus = "connecting";
   let lastDialSeeded = true;
   const clientId = createTerminalClientId();
@@ -51,41 +45,28 @@ export function connectTaskTerminal(
     events.onStatus(next);
   };
 
-  const readBlobArrayBuffer = async (blob: Blob): Promise<ArrayBuffer> => {
-    if ("arrayBuffer" in blob && typeof blob.arrayBuffer === "function") {
-      return blob.arrayBuffer();
-    }
-    return new Promise((resolve, reject) => {
+  const bytesFromBinaryBlob = async (blob: Blob): Promise<Uint8Array> => {
+    if (typeof blob.arrayBuffer === "function") return new Uint8Array(await blob.arrayBuffer());
+    const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
       const reader = new FileReader();
       reader.addEventListener("load", () => resolve(reader.result as ArrayBuffer));
       reader.addEventListener("error", () => reject(reader.error));
       reader.readAsArrayBuffer(blob);
     });
+    return new Uint8Array(buffer);
   };
 
   const bytesFromBinaryDataSync = (data: unknown): Uint8Array | null => {
     if (data instanceof ArrayBuffer) return new Uint8Array(data);
-    if (ArrayBuffer.isView(data)) {
-      return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-    }
-    if (
-      data != null &&
-      typeof data === "object" &&
-      Object.prototype.toString.call(data) === "[object ArrayBuffer]"
-    ) {
-      return new Uint8Array(data as ArrayBuffer);
-    }
-    return null;
-  };
-
-  const bytesFromBinaryBlob = async (blob: Blob): Promise<Uint8Array> => {
-    return new Uint8Array(await readBlobArrayBuffer(blob));
+    if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    if (Object.prototype.toString.call(data) !== "[object ArrayBuffer]") return null;
+    return new Uint8Array(data as ArrayBuffer);
   };
 
   const handleJsonControlFrame = (text: string): boolean => {
     let payload: { type?: string; data?: string; error?: unknown };
     try {
-      payload = JSON.parse(text) as { type?: string; data?: string; error?: unknown };
+      payload = JSON.parse(text);
     } catch {
       return false;
     }
@@ -103,6 +84,11 @@ export function connectTaskTerminal(
     return false;
   };
 
+  const emitBinaryFrame = (bytes: Uint8Array) => {
+    if (bytes.length > 0 && bytes[0] === 0x7b && handleJsonControlFrame(new TextDecoder().decode(bytes))) return;
+    events.onOutput(outputDecoder.decode(bytes, { stream: true }));
+  };
+
   const onSocketMessage = (event: MessageEvent) => {
     const raw = event.data;
 
@@ -115,11 +101,7 @@ export function connectTaskTerminal(
 
     const syncBytes = bytesFromBinaryDataSync(raw);
     if (syncBytes) {
-      if (syncBytes.length > 0 && syncBytes[0] === 0x7b ) {
-        const asText = new TextDecoder().decode(syncBytes);
-        if (handleJsonControlFrame(asText)) return;
-      }
-      events.onOutput(outputDecoder.decode(syncBytes, { stream: true }));
+      emitBinaryFrame(syncBytes);
       return;
     }
 
@@ -128,28 +110,19 @@ export function connectTaskTerminal(
         events.onOutput(String(raw));
         return;
       }
-      const binaryBytes = await bytesFromBinaryBlob(raw);
-      if (binaryBytes.length > 0 && binaryBytes[0] === 0x7b ) {
-        const asText = new TextDecoder().decode(binaryBytes);
-        if (handleJsonControlFrame(asText)) return;
-      }
-      events.onOutput(outputDecoder.decode(binaryBytes, { stream: true }));
+      emitBinaryFrame(await bytesFromBinaryBlob(raw));
     })();
   };
 
   const scheduleReconnect = (stableOpen = false) => {
     if (disposed) return;
     setStatus("reconnecting");
-    const immediateAfterOpen =
-      stableOpen && document.visibilityState === "visible" && reconnectAttempts === 0;
-    const delay = immediateAfterOpen
-      ? 0
-      : Math.min(RECONNECT_MAX_DELAY_MS, 1000 * 2 ** reconnectAttempts);
+    const dialImmediately = stableOpen && document.visibilityState === "visible" && reconnectAttempts === 0;
+    const delay = dialImmediately ? 0 : Math.min(RECONNECT_MAX_DELAY_MS, 1000 * 2 ** reconnectAttempts);
     reconnectAttempts += 1;
     if (reconnectTimer) clearTimeout(reconnectTimer);
     reconnectTimer = setTimeout(() => {
-      if (disposed) return;
-      if (document.visibilityState !== "visible") return;
+      if (disposed || document.visibilityState !== "visible") return;
       connect(false);
     }, delay);
   };
@@ -166,29 +139,18 @@ export function connectTaskTerminal(
     connect(seedHistory);
   };
 
-  const reconnectNow = () => {
-    unstableOpenFailures = 0;
-    redialNow(true);
-  };
-
   function connect(seedHistory: boolean) {
     lastDialSeeded = seedHistory;
-    dialOpened = false;
     dialOpenedAt = undefined;
     const priorSocket = socket;
     const dialSocket = openTaskTerminalSocket(handle, seedHistory, clientId);
     socket = dialSocket;
     dialSocket.binaryType = "arraybuffer";
-    if (priorSocket) {
-      supersedingDial = true;
-      priorSocket.close();
-      supersedingDial = false;
-    }
+    if (priorSocket) priorSocket.close();
     dialSocket.addEventListener("open", () => {
       if (socket !== dialSocket) return;
       const isReconnect = everOpened;
       everOpened = true;
-      dialOpened = true;
       dialOpenedAt = Date.now();
       sessionRenewTried = false;
       attachFailed = false;
@@ -198,28 +160,23 @@ export function connectTaskTerminal(
     dialSocket.addEventListener("message", onSocketMessage);
     dialSocket.addEventListener("error", () => {});
     dialSocket.addEventListener("close", () => {
-      if (socket !== dialSocket) return;
-      if (supersedingDial) return;
-      if (disposed) return;
+      if (socket !== dialSocket || disposed) return;
       if (attachFailed) {
         setStatus("unavailable");
         return;
       }
-      const stableOpen =
-        dialOpenedAt !== undefined && Date.now() - dialOpenedAt >= STABLE_OPEN_MS;
-      if (dialOpened) {
-        if (stableOpen) {
-          unstableOpenFailures = 0;
-          reconnectAttempts = 0;
-        } else {
-          unstableOpenFailures += 1;
-          if (unstableOpenFailures >= IMMEDIATE_FAILURE_LIMIT) {
-            setStatus("unavailable");
-            return;
-          }
+      const stableOpen = dialOpenedAt !== undefined && Date.now() - dialOpenedAt >= STABLE_OPEN_MS;
+      if (stableOpen) {
+        unstableOpenFailures = 0;
+        reconnectAttempts = 0;
+      } else if (dialOpenedAt !== undefined) {
+        unstableOpenFailures += 1;
+        if (unstableOpenFailures >= IMMEDIATE_FAILURE_LIMIT) {
+          setStatus("unavailable");
+          return;
         }
       }
-      if (!dialOpened && !sessionRenewTried) {
+      if (dialOpenedAt === undefined && !sessionRenewTried) {
         sessionRenewTried = true;
         setStatus("reconnecting");
         void renewBrowserSession().then(
@@ -242,9 +199,7 @@ export function connectTaskTerminal(
   }
 
   const onVisibility = () => {
-    if (document.visibilityState === "visible" && status === "reconnecting") {
-      redialNow(false);
-    }
+    if (document.visibilityState === "visible" && status === "reconnecting") redialNow(false);
   };
   document.addEventListener("visibilitychange", onVisibility);
 
@@ -265,7 +220,10 @@ export function connectTaskTerminal(
       if (!socket || socket.readyState !== WebSocket.OPEN) return;
       socket.send(JSON.stringify({ type: "resize", cols, rows }));
     },
-    reconnectNow,
+    reconnectNow() {
+      unstableOpenFailures = 0;
+      redialNow(true);
+    },
     dispose() {
       disposed = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
