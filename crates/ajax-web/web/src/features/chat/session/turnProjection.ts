@@ -18,19 +18,20 @@ function bumpRevision(state: ChatSessionReducerState): ChatSessionReducerState {
   };
 }
 
+function withView(
+  state: ChatSessionReducerState,
+  view: Partial<ChatSessionReducerState["view"]>,
+): ChatSessionReducerState {
+  return bumpRevision({ ...state, view: { ...state.view, ...view } });
+}
+
 function push(state: ChatSessionReducerState, item: DraftItem): ChatSessionReducerState {
   const seq = state.seq + 1;
-  return bumpRevision({
-    ...state,
-    seq,
-    view: {
-      ...state.view,
-      conversation: [
-        ...state.view.conversation,
-        { ...item, id: `e${seq}` } as ConversationItem,
-      ],
-    },
-  });
+  const conversation = [
+    ...state.view.conversation,
+    { ...item, id: `e${seq}` } as ConversationItem,
+  ];
+  return withView({ ...state, seq }, { conversation });
 }
 
 function replaceAt(
@@ -40,10 +41,7 @@ function replaceAt(
 ): ChatSessionReducerState {
   const conversation = state.view.conversation.slice();
   conversation[index] = item;
-  return bumpRevision({
-    ...state,
-    view: { ...state.view, conversation },
-  });
+  return withView(state, { conversation });
 }
 
 function mergeContentBlocks(
@@ -82,17 +80,7 @@ function upsertMessage(
   const index = state.view.conversation.findIndex((row) => row.id === item.itemId);
   if (index >= 0) {
     const existing = state.view.conversation[index];
-    if (existing.kind === "prose" && item.kind === "prose") {
-      const contentBlocks = mergeContentBlocks(existing.contentBlocks, item.contentBlocks);
-      if (existing.text === item.text && contentBlocks === existing.contentBlocks) return state;
-      return replaceAt(state, index, {
-        ...existing,
-        text: item.text,
-        ...(contentBlocks ? { contentBlocks } : {}),
-        messageId: item.messageId ?? existing.messageId,
-      });
-    }
-    if (existing.kind === "thought" && item.kind === "thought") {
+    if ((existing.kind === "prose" || existing.kind === "thought") && existing.kind === item.kind) {
       const contentBlocks = mergeContentBlocks(existing.contentBlocks, item.contentBlocks);
       if (existing.text === item.text && contentBlocks === existing.contentBlocks) return state;
       return replaceAt(state, index, {
@@ -103,42 +91,26 @@ function upsertMessage(
       });
     }
   }
-  if (item.kind === "prose") {
-    return bumpRevision({
-      ...state,
-      view: {
-        ...state.view,
-        conversation: [
-          ...state.view.conversation,
-          {
-            kind: "prose",
-            id: item.itemId,
-            role: item.role,
-            text: item.text,
-            ...(item.contentBlocks ? { contentBlocks: item.contentBlocks } : {}),
-            messageId: item.messageId,
-          },
-        ],
-        turn: { ...state.view.turn, proseOpen: true },
-      },
-    });
-  }
-  return bumpRevision({
-    ...state,
-    view: {
-      ...state.view,
-      conversation: [
-        ...state.view.conversation,
-        {
+  const row: ConversationItem =
+    item.kind === "prose"
+      ? {
+          kind: "prose",
+          id: item.itemId,
+          role: item.role,
+          text: item.text,
+          ...(item.contentBlocks ? { contentBlocks: item.contentBlocks } : {}),
+          messageId: item.messageId,
+        }
+      : {
           kind: "thought",
           id: item.itemId,
           text: item.text,
           ...(item.contentBlocks ? { contentBlocks: item.contentBlocks } : {}),
           messageId: item.messageId,
-        },
-      ],
-      turn: { ...state.view.turn, proseOpen: true },
-    },
+        };
+  return withView(state, {
+    conversation: [...state.view.conversation, row],
+    turn: { ...state.view.turn, proseOpen: true },
   });
 }
 
@@ -211,65 +183,37 @@ export function applyTurnEvent(
   event: ChatSessionEvent,
 ): ChatSessionReducerState {
   switch (event.type) {
-    case "agent_message": {
-      if (!event.text && !event.contentBlocks?.length) return state;
-      if (!event.itemId) {
-        const pushed = push(state, {
-          kind: "prose",
-          role: "agent",
-          text: event.text,
-          ...(event.contentBlocks ? { contentBlocks: event.contentBlocks } : {}),
-          messageId: event.messageId,
-        });
-        return bumpRevision({
-          ...pushed,
-          view: {
-            ...pushed.view,
-            turn: { busy: true, proseOpen: true },
-          },
-        });
-      }
-      const next = upsertMessage(state, {
-        kind: "prose",
-        role: "agent",
-        text: event.text,
-        contentBlocks: event.contentBlocks,
-        itemId: event.itemId,
-        messageId: event.messageId,
-      });
-      return bumpRevision({
-        ...next,
-        view: { ...next.view, turn: { ...next.view.turn, busy: true } },
-      });
-    }
+    case "agent_message":
     case "thought_message": {
       if (!event.text && !event.contentBlocks?.length) return state;
+      const prose = event.type === "agent_message";
       if (!event.itemId) {
-        const pushed = push(state, {
-          kind: "thought",
-          text: event.text,
-          ...(event.contentBlocks ? { contentBlocks: event.contentBlocks } : {}),
-          messageId: event.messageId,
-        });
-        return bumpRevision({
-          ...pushed,
-          view: {
-            ...pushed.view,
-            turn: { busy: true, proseOpen: true },
-          },
-        });
+        const item: DraftItem = prose
+          ? {
+              kind: "prose",
+              role: "agent",
+              text: event.text,
+              ...(event.contentBlocks ? { contentBlocks: event.contentBlocks } : {}),
+              messageId: event.messageId,
+            }
+          : {
+              kind: "thought",
+              text: event.text,
+              ...(event.contentBlocks ? { contentBlocks: event.contentBlocks } : {}),
+              messageId: event.messageId,
+            };
+        return withView(push(state, item), { turn: { busy: true, proseOpen: true } });
       }
-      const next = upsertMessage(state, {
-        kind: "thought",
+      const draft = {
         text: event.text,
         contentBlocks: event.contentBlocks,
         itemId: event.itemId,
         messageId: event.messageId,
-      });
-      return bumpRevision({
-        ...next,
-        view: { ...next.view, turn: { ...next.view.turn, busy: true } },
-      });
+      };
+      const next = prose
+        ? upsertMessage(state, { kind: "prose", role: "agent", ...draft })
+        : upsertMessage(state, { kind: "thought", ...draft });
+      return withView(next, { turn: { ...next.view.turn, busy: true } });
     }
     case "user_message":
       return upsertOrPushUser(
@@ -280,7 +224,6 @@ export function applyTurnEvent(
         event.contentBlocks,
       );
     case "host_note":
-      return push(state, { kind: "note", tone: "info", text: event.text });
     case "system_message":
       return push(state, { kind: "note", tone: "info", text: event.text });
     case "prompt_accepted": {
@@ -290,9 +233,8 @@ export function applyTurnEvent(
           item.pending === true &&
           item.clientMessageId === event.clientMessageId,
       );
-      if (index < 0) return state;
       const item = state.view.conversation[index];
-      if (item.kind !== "prose") return state;
+      if (item?.kind !== "prose") return state;
       return replaceAt(state, index, { ...item, pending: false });
     }
     default:
@@ -321,20 +263,11 @@ export function applyOptimisticPrompt(
     text,
     ...(clientMessageId ? { clientMessageId, pending: true } : {}),
   });
-  return bumpRevision({
-    ...next,
-    view: { ...next.view, turn: { ...next.view.turn, busy: true } },
-  });
+  return withView(next, { turn: { ...next.view.turn, busy: true } });
 }
 
 export function settleTurn(state: ChatSessionReducerState): ChatSessionReducerState {
-  return bumpRevision({
-    ...state,
-    view: {
-      ...state.view,
-      turn: { busy: false, proseOpen: false },
-    },
-  });
+  return withView(state, { turn: { busy: false, proseOpen: false } });
 }
 
 function settleOpenToolCalls(
@@ -350,7 +283,7 @@ function settleOpenToolCalls(
     return { ...item, call: { ...item.call, status, endedAt: item.call.endedAt ?? now } };
   });
   if (!changed) return state;
-  return bumpRevision({ ...state, view: { ...state.view, conversation } });
+  return withView(state, { conversation });
 }
 
 function scanTurnTail(conversation: ConversationItem[]): {
@@ -364,10 +297,7 @@ function scanTurnTail(conversation: ConversationItem[]): {
     if (item.kind === "prose" && item.role === "user") {
       return { userPromptText: item.text, errorNoteId, hasAgentProse: false };
     }
-    if (item.kind === "note" && item.tone === "error") {
-      errorNoteId = item.id;
-      continue;
-    }
+    if (item.kind === "note" && item.tone === "error") errorNoteId = item.id;
     if (item.kind === "prose" && item.role === "agent" && item.text.trim()) {
       return { userPromptText: null, errorNoteId, hasAgentProse: true };
     }
@@ -391,22 +321,14 @@ export function failedTurnPromptToRestore(
 export function clearPendingPrompts(state: ChatSessionReducerState): ChatSessionReducerState {
   const { conversation } = state.view;
   let failedIndex = -1;
-  for (let index = conversation.length - 1; index >= 0; index -= 1) {
-    const item = conversation[index];
-    if (item.kind === "prose" && item.role === "user" && item.pending === true) {
-      failedIndex = index;
-      break;
-    }
-  }
+  conversation.forEach((item, index) => {
+    if (item.kind === "prose" && item.role === "user" && item.pending === true) failedIndex = index;
+  });
   if (failedIndex === -1) return state;
-  return bumpRevision({
-    ...state,
-    view: {
-      ...state.view,
-      conversation: conversation.map((item, index) =>
-        index === failedIndex && item.kind === "prose" ? { ...item, pending: false } : item,
-      ),
-    },
+  return withView(state, {
+    conversation: conversation.map((item, index) =>
+      index === failedIndex && item.kind === "prose" ? { ...item, pending: false } : item,
+    ),
   });
 }
 
@@ -422,22 +344,10 @@ export function applyTurnEnd(
   const turnEnded = failed ? clearPendingPrompts(completed) : completed;
   const settled = settleOpenToolCalls(settleTurn(turnEnded), failed ? "failed" : "cancelled");
   if (failed && !turnAlreadyReported(settled)) {
-    const seq = settled.seq + 1;
-    return bumpRevision({
-      ...settled,
-      seq,
-      view: {
-        ...settled.view,
-        conversation: [
-          ...settled.view.conversation,
-          {
-            kind: "note",
-            id: `e${seq}`,
-            tone: "error",
-            text: "The agent stopped without a response. Check the selected model or try again.",
-          },
-        ],
-      },
+    return push(settled, {
+      kind: "note",
+      tone: "error",
+      text: "The agent stopped without a response. Check the selected model or try again.",
     });
   }
   return settled;

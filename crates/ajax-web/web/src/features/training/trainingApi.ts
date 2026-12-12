@@ -140,34 +140,27 @@ export interface TrainingEvals {
   champion: TrainingChampion | null;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
 
-function optionalStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((entry): entry is string => typeof entry === "string");
-}
+const optionalString = (value: unknown): string | null =>
+  typeof value === "string" ? value : null;
 
-function optionalString(value: unknown): string | null {
-  return typeof value === "string" ? value : null;
-}
+const optionalNumber = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? value : null;
 
-function optionalNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
+const optionalStringArray = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
+
+const parseDevice = (value: unknown): TrainingDevice | null =>
+  value === "gpu" || value === "cpu" ? value : null;
 
 function numberRecord(value: unknown): Record<string, number> {
-  if (!isRecord(value)) return {};
   const record: Record<string, number> = {};
-  for (const [key, entry] of Object.entries(value)) {
+  for (const [key, entry] of Object.entries(isRecord(value) ? value : {})) {
     if (typeof entry === "number" && Number.isFinite(entry)) record[key] = entry;
   }
   return record;
-}
-
-function parseDevice(value: unknown): TrainingDevice | null {
-  return value === "gpu" || value === "cpu" ? value : null;
 }
 
 function parsePipeline(value: unknown): TrainingPipeline | null {
@@ -204,9 +197,7 @@ function parseDatasets(payload: unknown): TrainingDatasetsResponse {
     throw new ApiError("incompatible", "invalid training datasets payload");
   }
   return {
-    datasets: payload.datasets
-      .map(parseDataset)
-      .filter((entry): entry is TrainingDataset => entry !== null),
+    datasets: payload.datasets.map(parseDataset).filter((e): e is TrainingDataset => e !== null),
     promoted_run_id: optionalString(payload.promoted_run_id),
     promoted_record_present: payload.promoted_record_present === true,
   };
@@ -248,9 +239,7 @@ function parseEvals(payload: unknown): TrainingEvals {
     throw new ApiError("incompatible", "invalid training evals payload");
   }
   return {
-    evals: payload.evals
-      .map(parseEval)
-      .filter((entry): entry is TrainingEval => entry !== null),
+    evals: payload.evals.map(parseEval).filter((e): e is TrainingEval => e !== null),
     champion: parseChampion(payload.champion),
   };
 }
@@ -276,46 +265,36 @@ function parseStatus(payload: unknown): TrainingStatus {
   const run = isRecord(payload.run) ? payload.run : null;
   const generation = isRecord(payload.generation) ? payload.generation : null;
   const progress = run && isRecord(run.progress) ? run.progress : null;
-
   return {
     ok: true,
     state: payload.state,
     runtime_up: typeof payload.runtime_up === "boolean" ? payload.runtime_up : null,
-    active_profile:
-      typeof payload.active_profile === "string" ? payload.active_profile : null,
+    active_profile: optionalString(payload.active_profile),
     profiles: optionalStringArray(payload.profiles),
-    run: run
-      ? {
-          kind: typeof run.kind === "string" ? run.kind : "",
-          started: typeof run.started === "string" ? run.started : "",
-          running: Boolean(run.running),
-          external: run.external === true,
-          progress: progress
-            ? {
-                step: typeof progress.step === "number" ? progress.step : 0,
-                total: typeof progress.total === "number" ? progress.total : null,
-                loss: typeof progress.loss === "number" ? progress.loss : null,
-                eta_s: typeof progress.eta_s === "number" ? progress.eta_s : null,
-              }
-            : null,
-          log_tail: optionalStringArray(run.log_tail),
-        }
-      : null,
-    generation: generation
-      ? {
-          rows: typeof generation.rows === "number" ? generation.rows : null,
-          target: typeof generation.target === "number" ? generation.target : null,
-          phase: typeof generation.phase === "string" ? generation.phase : null,
-          running: Boolean(generation.running),
-        }
-      : null,
+    run: run && {
+      kind: optionalString(run.kind) ?? "",
+      started: optionalString(run.started) ?? "",
+      running: Boolean(run.running),
+      external: run.external === true,
+      progress: progress && {
+        step: typeof progress.step === "number" ? progress.step : 0,
+        total: typeof progress.total === "number" ? progress.total : null,
+        loss: typeof progress.loss === "number" ? progress.loss : null,
+        eta_s: typeof progress.eta_s === "number" ? progress.eta_s : null,
+      },
+      log_tail: optionalStringArray(run.log_tail),
+    },
+    generation: generation && {
+      rows: typeof generation.rows === "number" ? generation.rows : null,
+      target: typeof generation.target === "number" ? generation.target : null,
+      phase: optionalString(generation.phase),
+      running: Boolean(generation.running),
+    },
     profile_details: parseProfileDetails(payload.profile_details),
     device: parseDevice(payload.device),
     pipeline: parsePipeline(payload.pipeline),
     checkpoint_eval: payload.checkpoint_eval === true,
-    eval_progress: Array.isArray(payload.eval_progress)
-      ? payload.eval_progress.filter(isEvalProgress)
-      : [],
+    eval_progress: Array.isArray(payload.eval_progress) ? payload.eval_progress.filter(isEvalProgress) : [],
   };
 }
 
@@ -331,13 +310,14 @@ function isEvalProgress(value: unknown): value is TrainingEvalProgress {
 }
 
 async function getTraining(path: string): Promise<unknown> {
-  const response = await protectedFetch(path, {
-    cache: "no-store",
-    credentials: "same-origin",
-    headers: { ...AJAX_PROTECTED_HEADERS },
-    signal: AbortSignal.timeout(GET_REQUEST_TIMEOUT_MS),
-  });
-  return readTrainingResponse(response);
+  return readTrainingResponse(
+    await protectedFetch(path, {
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: { ...AJAX_PROTECTED_HEADERS },
+      signal: AbortSignal.timeout(GET_REQUEST_TIMEOUT_MS),
+    }),
+  );
 }
 
 async function readTrainingResponse(response: Response): Promise<unknown> {
@@ -350,23 +330,22 @@ async function readTrainingResponse(response: Response): Promise<unknown> {
   }
   if (!response.ok) {
     const message =
-      isRecord(payload) && typeof payload.error === "string"
-        ? payload.error
-        : `HTTP ${response.status}`;
+      isRecord(payload) && typeof payload.error === "string" ? payload.error : `HTTP ${response.status}`;
     throw new ApiError(response.status === 409 ? "conflict" : "http", message, response.status);
   }
   return payload;
 }
 
 async function postTraining(path: string, body: unknown): Promise<void> {
-  const response = await protectedFetch(path, {
-    method: "POST",
-    headers: { ...AJAX_PROTECTED_HEADERS, "content-type": "application/json" },
-    cache: "no-store",
-    credentials: "same-origin",
-    body: JSON.stringify(body),
-  });
-  await readTrainingResponse(response);
+  await readTrainingResponse(
+    await protectedFetch(path, {
+      method: "POST",
+      headers: { ...AJAX_PROTECTED_HEADERS, "content-type": "application/json" },
+      cache: "no-store",
+      credentials: "same-origin",
+      body: JSON.stringify(body),
+    }),
+  );
 }
 
 export async function fetchTrainingStatus(): Promise<TrainingStatus> {
