@@ -250,7 +250,7 @@ pub(super) fn derive_tool_locations(
         .unwrap_or_default()
 }
 
-pub(super) fn target_from_raw_input(raw_input: Option<&Value>) -> Option<String> {
+fn target_from_raw_input(raw_input: Option<&Value>) -> Option<String> {
     let Value::Object(map) = raw_input? else {
         return None;
     };
