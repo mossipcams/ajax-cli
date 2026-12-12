@@ -179,3 +179,21 @@ fn sdk_module_resolves_from_npm_root_fixtures() {
         );
     }
 }
+
+#[test]
+fn respawn_from_persisted_default_effort_pin_issue_1815() {
+    with_fake_sdk(|cwd| {
+        let (client, report) = spawn_claude_sdk(cwd, "default|effort=xhigh", None).expect("spawn");
+        assert!(
+            report.model_apply_error.is_none(),
+            "{:?}",
+            report.model_apply_error
+        );
+        assert_eq!(client.applied_model(), "default");
+        assert_eq!(
+            effort(&report.config_options.expect("config options")),
+            "xhigh",
+            "issue #1815: the persisted effort must be re-applied on respawn"
+        );
+    });
+}

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use super::agent_event::{AgentEvent, NativeCommand, NativeEvent};
 use super::claude_sdk_client::{
-    sidecar_launch_args, ClaudeSdkClient, DEFAULT_EFFORT, EFFORT_LEVELS,
+    adopted_selection, sidecar_launch_args, ClaudeSdkClient, DEFAULT_EFFORT, EFFORT_LEVELS,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -416,4 +416,21 @@ fn cancel_abort_busy_and_sdk_initiated_cases() {
         .core()
         .cancel()
         .expect("Stop during an SDK-initiated turn must reach the harness");
+}
+
+#[test]
+fn adopted_client_restores_stored_pin_issue_1815() {
+    for (pin, model, effort) in [
+        ("default|effort=xhigh", "default", "xhigh"),
+        ("haiku|effort=low", "haiku", "low"),
+        ("auto", "default", DEFAULT_EFFORT),
+        ("default|effort=bogus", "default", DEFAULT_EFFORT),
+        ("", "default", DEFAULT_EFFORT),
+    ] {
+        assert_eq!(
+            adopted_selection(pin),
+            (model.to_string(), effort.to_string()),
+            "issue #1815: adopted Claude session must show the stored pin {pin:?}"
+        );
+    }
 }
