@@ -101,11 +101,24 @@ policy in Rust, or MCP as the only interface.
       a queued/running delegate run", and delete the process-tree probe if nothing else
       needs it.
 
-### Phase 3 — phone (planned)
-Child rows in the parent chat that open as full chats (`/api/tasks/<child handle>`
-resolves through the run table). Approvals already work because a child is a
-TaskSession. Push alerts when a child waits on permission, stalls, or fails. In-place
-harness swap for fallback.
+### Phase 3 — phone (Ajax side done 2026-12-12)
+- [x] 2c restart resume: `running` rows re-driven after the startup claim; never double-submits.
+- [x] 3a server: child handles resolve through `delegate_runs` for the session WebSocket,
+      transcript/images and task detail. `GET /api/tasks/<task>/runs` lists children.
+- [x] 3b phone: `Delegated runs` panel in Task details; child rows open `#/session/<child>`;
+      the child sheet shows `Delegated by` and no task tools; Back returns to the parent.
+      Screenshotted at 393×659 with mocked APIs.
+- [x] 3c attention: a child awaiting approval or input marks the parent (dashboard attention
+      plus the existing push); child work in progress marks the parent `CommandRunning`; other
+      child activity is dropped. This also stops child events from taking the
+      unknown-handle registry-reload path.
+- [x] 3d cleanup: harness-name parsing reuses `model_change::agent_client_from_name`;
+      unused `delegate_session_handles` deleted.
+- [ ] In-place harness swap for fallback. Deferred, because the router's fallback chain
+      already spawns a new child per attempt.
+- Not done: a live-overlay (instant) copy of child attention, because
+  `task_session_directory.rs` is at the 1000-line cap; the registry path drives push and
+  the dashboard.
 
 ### Phase 4 — parallel (planned)
 Child worktrees branched from the parent (`isolation: worktree`), a concurrency limit of

@@ -1404,9 +1404,25 @@ fallback, acceptance).
   failed/cancelled or HTTP error, 3 not inside Ajax or channel unreachable
   before a run exists (callers fall back); while waiting, an unreachable
   channel is retried until --timeout. 124 timeout.
-- **Not yet.** A web restart doesn't resume the executor for `running` rows. Child
-  worktrees, parallel children, child rows in the chat UI, alerts and completion
-  follow-ups are later phases (`.planning/agent-plans/ajax-owned-child-runs.md`).
+- **Restart.** On startup, right after the ownership claim, Ajax re-drives every `running`
+  row and starts queued ones. `drive` submits the prompt only when the child session has no
+  user message and no unfinished prompt, so a restart never sends a child's work order twice.
+- **Opening a child.** A child opens in the normal chat route (`#/session/<task>~<run_id>`).
+  `GET /api/tasks/<child>` returns the parent's detail rewritten for the child: title from
+  the work order, the child's harness, no actions, `parent_handle` and `run`. The session
+  WebSocket, transcript and image routes resolve the child handle through `delegate_runs`
+  to the parent's worktree and the child's harness and model. `GET /api/tasks/<task>/runs`
+  lists a task's children.
+- **Phone.** The parent's Task details sheet has a `Delegated runs` panel (status dot, title,
+  harness; each row opens the child chat). A child's sheet shows `Delegated by` and read-only
+  details, with no task tools. Back from a child returns to the parent in its preferred view.
+- **Attention.** Child session activity is remapped before it reaches the registry. A child
+  awaiting approval or input marks the parent the same way, so the parent lists as needing
+  you and the existing attention push fires. Child work in progress marks the parent
+  `CommandRunning`, because it is blocked in `ajax delegate wait`. A child's turn end,
+  failure and rate limit are dropped, because the parent's wait returns and the parent
+  reports its own state.
+- **Not yet.** Child worktrees and parallel children, in-place harness swap for fallback, and completion follow-ups pushed into the parent chat are later phases (`.planning/agent-plans/ajax-owned-child-runs.md`).
 
 ## Task actions from Ajax chat
 
