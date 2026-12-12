@@ -17,13 +17,34 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object";
 }
 
+function isCursor(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function nullableField<K extends string>(key: K, value: unknown): Partial<Record<K, string | null>> {
+  if (value !== null && typeof value !== "string") return {};
+  return { [key]: value } as Partial<Record<K, string | null>>;
+}
+
+function parseOptional<T>(value: unknown, parse: (candidate: unknown) => T | null) {
+  return value === undefined ? undefined : parse(value);
+}
+
+function parseCursorField(value: unknown): number | null | undefined {
+  if (value === undefined) return undefined;
+  return isCursor(value) ? value : null;
+}
+
 function parseTranscriptError(value: unknown): string | undefined | null {
   if (value === undefined || value === null) return undefined;
   return typeof value === "string" ? value : null;
 }
 
+function isPlanEntry(entry: unknown): entry is { content: string; status: string } {
+  return isRecord(entry) && typeof entry.content === "string" && typeof entry.status === "string";
+}
+
 function parsePayload(payload: Record<string, unknown>): WebSessionServerEvent | null {
-  if (typeof payload.type !== "string") return null;
   switch (payload.type) {
     case "ready":
       return {
@@ -53,12 +74,8 @@ function parsePayload(payload: Record<string, unknown>): WebSessionServerEvent |
       return {
         type: "artifact",
         kind: payload.kind,
-        ...(payload.title === null || typeof payload.title === "string"
-          ? { title: payload.title as string | null }
-          : {}),
-        ...(payload.body === null || typeof payload.body === "string"
-          ? { body: payload.body as string | null }
-          : {}),
+        ...nullableField("title", payload.title),
+        ...nullableField("body", payload.body),
       };
     case "tool_call": {
       if (
@@ -85,12 +102,7 @@ function parsePayload(payload: Record<string, unknown>): WebSessionServerEvent |
     }
     case "plan": {
       if (!Array.isArray(payload.entries)) return null;
-      const entries = payload.entries.filter(
-        (entry): entry is { content: string; status: string } =>
-          isRecord(entry) &&
-          typeof entry.content === "string" &&
-          typeof entry.status === "string",
-      );
+      const entries = payload.entries.filter(isPlanEntry);
       if (entries.length !== payload.entries.length) return null;
       return { type: "plan", entries };
     }
@@ -104,12 +116,8 @@ function parsePayload(payload: Record<string, unknown>): WebSessionServerEvent |
       return {
         type: "permission_request",
         requestId: payload.requestId,
-        ...(payload.title === null || typeof payload.title === "string"
-          ? { title: payload.title as string | null }
-          : {}),
-        ...(payload.detail === null || typeof payload.detail === "string"
-          ? { detail: payload.detail as string | null }
-          : {}),
+        ...nullableField("title", payload.title),
+        ...nullableField("detail", payload.detail),
       };
     case "permission_resolved":
       if (typeof payload.requestId !== "string" || typeof payload.approved !== "boolean") {
@@ -142,9 +150,7 @@ function parsePayload(payload: Record<string, unknown>): WebSessionServerEvent |
     case "turn_end":
       return {
         type: "turn_end",
-        ...(payload.stopReason === null || typeof payload.stopReason === "string"
-          ? { stopReason: payload.stopReason as string | null }
-          : {}),
+        ...nullableField("stopReason", payload.stopReason),
       };
     case "error":
       if (typeof payload.message !== "string") return null;
@@ -155,114 +161,72 @@ function parsePayload(payload: Record<string, unknown>): WebSessionServerEvent |
 }
 
 function parseEventFrame(payload: Record<string, unknown>): SessionTranscriptEvent | null {
-  if (
-    payload.type !== "event" ||
-    payload.protocolVersion !== SESSION_PROTOCOL_VERSION ||
-    typeof payload.cursor !== "number" ||
-    !Number.isSafeInteger(payload.cursor) ||
-    payload.cursor < 0 ||
-    !isRecord(payload.payload)
-  ) {
-    return null;
-  }
+  if (payload.type !== "event" || payload.protocolVersion !== SESSION_PROTOCOL_VERSION) return null;
+  if (!isCursor(payload.cursor) || !isRecord(payload.payload)) return null;
   const event = parsePayload(payload.payload);
   return event ? { cursor: payload.cursor, event } : null;
 }
 
-export function parseTranscriptPage(payload: unknown): TranscriptPage | null {
-  if (
-    !isRecord(payload) ||
-    Array.isArray(payload) ||
-    payload.protocolVersion !== SESSION_PROTOCOL_VERSION ||
-    !Array.isArray(payload.events) ||
-    typeof payload.from !== "number" ||
-    !Number.isSafeInteger(payload.from) ||
-    payload.from < 0 ||
-    typeof payload.floor !== "number" ||
-    !Number.isSafeInteger(payload.floor) ||
-    payload.floor < 0 ||
-    payload.floor > payload.from
-  ) {
-    return null;
-  }
+function parseEventList(values: unknown[], from: number, to = Number.POSITIVE_INFINITY) {
   const events: SessionTranscriptEvent[] = [];
   let previousCursor = -1;
-  for (const value of payload.events) {
+  for (const value of values) {
     if (!isRecord(value)) return null;
     const parsed = parseEventFrame(value);
-    if (!parsed || parsed.cursor <= previousCursor || parsed.cursor < payload.from) return null;
+    if (!parsed || parsed.cursor <= previousCursor || parsed.cursor < from) return null;
+    if (parsed.cursor >= to) return null;
     previousCursor = parsed.cursor;
     events.push(parsed);
   }
-  return { events, from: payload.from, floor: payload.floor };
+  return events;
 }
 
-function parseSnapshotTranscript(
-  payload: Record<string, unknown>,
-  snapshotCursor: number,
-): SessionTranscriptEvent[] | null | undefined {
-  if (payload.transcript === undefined) return undefined;
-  if (!Array.isArray(payload.transcript)) return null;
-  const transcript: SessionTranscriptEvent[] = [];
-  let previousCursor = -1;
-  for (const value of payload.transcript) {
-    if (!isRecord(value)) return null;
-    const parsed = parseEventFrame(value);
-    if (!parsed || parsed.cursor <= previousCursor || parsed.cursor >= snapshotCursor) return null;
-    previousCursor = parsed.cursor;
-    transcript.push(parsed);
+export function parseTranscriptPage(payload: unknown): TranscriptPage | null {
+  if (!isRecord(payload) || Array.isArray(payload)) return null;
+  if (payload.protocolVersion !== SESSION_PROTOCOL_VERSION) return null;
+  if (!Array.isArray(payload.events) || !isCursor(payload.from) || !isCursor(payload.floor)) {
+    return null;
   }
-  return transcript;
+  if (payload.floor > payload.from) return null;
+  const events = parseEventList(payload.events, payload.from);
+  return events ? { events, from: payload.from, floor: payload.floor } : null;
+}
+
+function parseSnapshotTranscript(payload: Record<string, unknown>, snapshotCursor: number) {
+  const transcript = payload.transcript;
+  if (transcript === undefined) return undefined;
+  return Array.isArray(transcript) ? parseEventList(transcript, 0, snapshotCursor) : null;
+}
+
+function parsePendingPermission(value: unknown) {
+  if (!isRecord(value) || typeof value.requestId !== "string") return null;
+  return {
+    requestId: value.requestId,
+    ...nullableField("title", value.title),
+    ...nullableField("detail", value.detail),
+  };
+}
+
+function parsePendingElicitation(value: unknown) {
+  if (!isRecord(value)) return null;
+  if (typeof value.requestId !== "string" || typeof value.message !== "string") return null;
+  return { requestId: value.requestId, message: value.message, schema: value.schema };
 }
 
 export function parseServerFrame(raw: string): ParsedServerFrame | null {
   try {
     const payload = JSON.parse(raw) as unknown;
-    if (!isRecord(payload) || typeof payload.type !== "string") return null;
+    if (!isRecord(payload)) return null;
 
     if (payload.type === "snapshot") {
-      if (
-        payload.protocolVersion !== SESSION_PROTOCOL_VERSION ||
-        typeof payload.cursor !== "number" ||
-        !Number.isSafeInteger(payload.cursor) ||
-        payload.cursor < 0 ||
-        typeof payload.model !== "string" ||
-        typeof payload.reset !== "boolean" ||
-        (payload.turnState !== "idle" && payload.turnState !== "busy")
-      ) {
-        return null;
-      }
-      const pending =
-        payload.pendingPermission === undefined
-          ? undefined
-          : isRecord(payload.pendingPermission) &&
-              typeof payload.pendingPermission.requestId === "string"
-            ? {
-                requestId: payload.pendingPermission.requestId,
-                ...(payload.pendingPermission.title === null ||
-                typeof payload.pendingPermission.title === "string"
-                  ? { title: payload.pendingPermission.title as string | null }
-                  : {}),
-                ...(payload.pendingPermission.detail === null ||
-                typeof payload.pendingPermission.detail === "string"
-                  ? { detail: payload.pendingPermission.detail as string | null }
-                  : {}),
-              }
-            : null;
-      if (payload.pendingPermission !== undefined && !pending) return null;
-      const pendingElicitation =
-        payload.pendingElicitation === undefined
-          ? undefined
-          : isRecord(payload.pendingElicitation) &&
-              typeof payload.pendingElicitation.requestId === "string" &&
-              typeof payload.pendingElicitation.message === "string"
-            ? {
-                requestId: payload.pendingElicitation.requestId,
-                message: payload.pendingElicitation.message,
-                schema: payload.pendingElicitation.schema,
-              }
-            : null;
-      if (payload.pendingElicitation !== undefined && !pendingElicitation) return null;
+      if (payload.protocolVersion !== SESSION_PROTOCOL_VERSION) return null;
+      if (!isCursor(payload.cursor) || typeof payload.model !== "string") return null;
+      if (typeof payload.reset !== "boolean") return null;
+      if (payload.turnState !== "idle" && payload.turnState !== "busy") return null;
+      const pending = parseOptional(payload.pendingPermission, parsePendingPermission);
+      if (pending === null) return null;
+      const pendingElicitation = parseOptional(payload.pendingElicitation, parsePendingElicitation);
+      if (pendingElicitation === null) return null;
       const sessionConfigOptions = parseLiveConfigOptions(payload.sessionConfigOptions);
       const availableCommands = parseLiveAvailableCommands(payload.availableCommands);
       const promptCapabilities = parseLivePromptCapabilities(payload.promptCapabilities);
@@ -270,36 +234,19 @@ export function parseServerFrame(raw: string): ParsedServerFrame | null {
       if (transcriptError === null) return null;
       const transcript = parseSnapshotTranscript(payload, payload.cursor);
       if (transcript === null || (transcript !== undefined && !payload.reset)) return null;
-      let transcriptFrom: number | undefined;
-      const rawTranscriptFrom = payload.transcriptFrom;
-      if (rawTranscriptFrom !== undefined) {
-        if (
-          typeof rawTranscriptFrom !== "number" ||
-          !Number.isSafeInteger(rawTranscriptFrom) ||
-          rawTranscriptFrom < 0
-        ) {
-          return null;
-        }
-        if (transcript === undefined) return null;
+      const transcriptFrom = parseCursorField(payload.transcriptFrom);
+      const transcriptFloor = parseCursorField(payload.transcriptFloor);
+      if (transcriptFrom === null || transcriptFloor === null) return null;
+      if (transcript === undefined) {
+        if (transcriptFrom !== undefined || transcriptFloor !== undefined) return null;
+      } else {
         const firstCursor = transcript.length > 0 ? transcript[0].cursor : payload.cursor;
-        if (rawTranscriptFrom > firstCursor || rawTranscriptFrom > payload.cursor) return null;
-        transcriptFrom = rawTranscriptFrom;
-      }
-      let transcriptFloor: number | undefined;
-      const rawTranscriptFloor = payload.transcriptFloor;
-      if (rawTranscriptFloor !== undefined) {
-        if (
-          typeof rawTranscriptFloor !== "number" ||
-          !Number.isSafeInteger(rawTranscriptFloor) ||
-          rawTranscriptFloor < 0
-        ) {
+        if (transcriptFrom !== undefined && transcriptFrom > Math.min(firstCursor, payload.cursor)) {
           return null;
         }
-        if (transcript === undefined) return null;
-        if (transcriptFrom !== undefined && rawTranscriptFloor > transcriptFrom) {
-          return null;
+        if (transcriptFloor !== undefined && transcriptFrom !== undefined) {
+          if (transcriptFloor > transcriptFrom) return null;
         }
-        transcriptFloor = rawTranscriptFloor;
       }
       return {
         kind: "snapshot",

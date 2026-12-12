@@ -59,21 +59,29 @@ function classifyStatus(status: number): ApiErrorKind {
   return "http";
 }
 
-function getOptions(timeoutMs: number = GET_REQUEST_TIMEOUT_MS, querySignal?: AbortSignal): RequestInit {
-  const signal = querySignal
-    ? AbortSignal.any([AbortSignal.timeout(timeoutMs), querySignal])
-    : AbortSignal.timeout(timeoutMs);
+const AJAX_FOREGROUND_HEADER = "X-Ajax-Foreground";
+
+export const AJAX_PROTECTED_HEADERS = { "X-Requested-With": "XMLHttpRequest" };
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function protectedInit(init: RequestInit = {}): RequestInit {
   return {
     cache: "no-store",
     credentials: "same-origin",
     headers: { ...AJAX_PROTECTED_HEADERS },
-    signal,
+    ...init,
   };
 }
 
-const AJAX_FOREGROUND_HEADER = "X-Ajax-Foreground";
-
-export const AJAX_PROTECTED_HEADERS = { "X-Requested-With": "XMLHttpRequest" };
+function getOptions(timeoutMs: number = GET_REQUEST_TIMEOUT_MS, querySignal?: AbortSignal): RequestInit {
+  const signal = querySignal
+    ? AbortSignal.any([AbortSignal.timeout(timeoutMs), querySignal])
+    : AbortSignal.timeout(timeoutMs);
+  return protectedInit({ signal });
+}
 
 function documentIsForeground(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "visible";
@@ -82,23 +90,11 @@ function documentIsForeground(): boolean {
 function cockpitGetOptions(timeoutMs: number = GET_REQUEST_TIMEOUT_MS): RequestInit {
   const options = getOptions(timeoutMs);
   if (!documentIsForeground()) return options;
-  return {
-    ...options,
-    headers: {
-      ...AJAX_PROTECTED_HEADERS,
-      [AJAX_FOREGROUND_HEADER]: "1",
-    },
-  };
+  return { ...options, headers: { ...AJAX_PROTECTED_HEADERS, [AJAX_FOREGROUND_HEADER]: "1" } };
 }
 
 function sessionRenewOptions(): RequestInit {
-  return {
-    method: "POST",
-    cache: "no-store",
-    credentials: "same-origin",
-    headers: { ...AJAX_PROTECTED_HEADERS },
-    signal: AbortSignal.timeout(GET_REQUEST_TIMEOUT_MS),
-  };
+  return protectedInit({ method: "POST", signal: AbortSignal.timeout(GET_REQUEST_TIMEOUT_MS) });
 }
 
 let browserSessionRenewal: Promise<void> | null = null;
@@ -106,23 +102,28 @@ let browserSessionRenewal: Promise<void> | null = null;
 const SESSION_RECOVERY_GUARD_KEY = "ajax.pwa.session-expiry-recovered";
 let sessionExpiryNavigationStarted = false;
 
+function claimSessionRecovery(): boolean {
+  try {
+    if (sessionStorage.getItem(SESSION_RECOVERY_GUARD_KEY)) return true;
+    sessionStorage.setItem(SESSION_RECOVERY_GUARD_KEY, "1");
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 function clearSessionRecoveryGuard(): void {
   sessionExpiryNavigationStarted = false;
   try {
-    if (sessionStorage.getItem(SESSION_RECOVERY_GUARD_KEY)) {
-      sessionStorage.removeItem(SESSION_RECOVERY_GUARD_KEY);
-    }
+    if (sessionStorage.getItem(SESSION_RECOVERY_GUARD_KEY)) sessionStorage.removeItem(SESSION_RECOVERY_GUARD_KEY);
   } catch {
+    return;
   }
 }
 
 export function attemptSessionExpiryNavigation(): boolean {
   if (sessionExpiryNavigationStarted) return false;
-  try {
-    if (sessionStorage.getItem(SESSION_RECOVERY_GUARD_KEY)) return false;
-    sessionStorage.setItem(SESSION_RECOVERY_GUARD_KEY, "1");
-  } catch {
-  }
+  if (claimSessionRecovery()) return false;
   sessionExpiryNavigationStarted = true;
   try {
     window.location.replace(window.location.href);
@@ -145,24 +146,15 @@ async function readJson(response: Response): Promise<unknown> {
 export async function renewBrowserSession(): Promise<void> {
   if (!browserSessionRenewal) {
     browserSessionRenewal = (async () => {
-      let response: Response;
-      try {
-        response = await fetch("/api/session", sessionRenewOptions());
-      } catch (error) {
+      const response = await fetch("/api/session", sessionRenewOptions()).catch((error) => {
         throw rejectedProtectedFetch(error);
-      }
+      });
       if (!response.ok) {
         throw new ApiError("stale-session", `HTTP ${response.status}`, response.status);
       }
       const payload = await readJson(response);
-      const renewed =
-        typeof payload === "object" && payload !== null && "ok" in payload && payload.ok === true;
-      if (!renewed) {
-        throw new ApiError(
-          "stale-session",
-          errorMessage(payload, "browser session renewal failed"),
-          response.status,
-        );
+      if (!(isObject(payload) && payload.ok === true)) {
+        throw new ApiError("stale-session", errorMessage(payload, "browser session renewal failed"), response.status);
       }
     })().finally(() => {
       browserSessionRenewal = null;
@@ -205,11 +197,9 @@ export async function fetchProtectedWithSessionRenewal(
     if (!shouldRetryRejectedFetch(error, init)) throw rejectedProtectedFetch(error);
     await new Promise((resolve) => setTimeout(resolve, RESUME_NETWORK_RETRY_MS));
     if (init.signal?.aborted) throw rejectedProtectedFetch(error);
-    try {
-      response = await firstFetch(path, init);
-    } catch (retryError) {
+    response = await firstFetch(path, init).catch((retryError) => {
       throw rejectedProtectedFetch(retryError);
-    }
+    });
   }
   rejectAuthProxyRedirect(response);
   if (response.status !== 401 && !response.redirected) {
@@ -217,25 +207,34 @@ export async function fetchProtectedWithSessionRenewal(
     return response;
   }
 
-  try {
-    await renewBrowserSession();
-  } catch (error) {
+  await renewBrowserSession().catch((error) => {
     if (!isRenewalNetworkFailure(error)) attemptSessionExpiryNavigation();
     throw error;
-  }
-  try {
-    const retryResponse = await fetch(path, init);
-    rejectAuthProxyRedirect(retryResponse);
-    if (retryResponse.status === 401 || retryResponse.redirected) {
-      attemptSessionExpiryNavigation();
-      throw new ApiError("stale-session", "HTTP 401", 401);
-    }
-    if (retryResponse.ok) clearSessionRecoveryGuard();
-    return retryResponse;
-  } catch (error) {
+  });
+  const retryResponse = await fetch(path, init).catch((error) => {
     if (error instanceof ApiError) throw error;
     throw rejectedProtectedFetch(error);
+  });
+  rejectAuthProxyRedirect(retryResponse);
+  if (retryResponse.status === 401 || retryResponse.redirected) {
+    attemptSessionExpiryNavigation();
+    throw new ApiError("stale-session", "HTTP 401", 401);
   }
+  if (retryResponse.ok) clearSessionRecoveryGuard();
+  return retryResponse;
+}
+
+function errorMessage(payload: unknown, fallback: string): string {
+  return isObject(payload) && typeof payload.error === "string" ? payload.error : fallback;
+}
+
+function httpError(response: Response, payload?: unknown): ApiError {
+  return new ApiError(classifyStatus(response.status), errorMessage(payload, `HTTP ${response.status}`), response.status);
+}
+
+function requireObject(value: unknown, message: string): Record<string, unknown> {
+  if (!isObject(value)) throw new ApiError("incompatible", message);
+  return value;
 }
 
 async function getJson(
@@ -244,58 +243,36 @@ async function getJson(
   querySignal?: AbortSignal,
 ): Promise<unknown> {
   const response = await fetchProtectedWithSessionRenewal(path, getOptions(timeoutMs, querySignal));
-  if (!response.ok) {
-    throw new ApiError(classifyStatus(response.status), `HTTP ${response.status}`, response.status);
-  }
+  if (!response.ok) throw httpError(response);
   return readJson(response);
 }
 
-async function getJsonPreferringErrorBody(
-  path: string,
-  timeoutMs: number,
-): Promise<unknown> {
+async function getJsonPreferringErrorBody(path: string, timeoutMs: number): Promise<unknown> {
   const response = await fetchProtectedWithSessionRenewal(path, getOptions(timeoutMs));
-  if (!response.ok) {
-    const payload = await readJson(response);
-    throw new ApiError(
-      classifyStatus(response.status),
-      errorMessage(payload, `HTTP ${response.status}`),
-      response.status,
-    );
-  }
+  if (!response.ok) throw httpError(response, await readJson(response));
   return readJson(response);
 }
 
 export async function fetchCockpit(): Promise<BrowserCockpitView> {
   const response = await fetchProtectedWithSessionRenewal("/api/cockpit", cockpitGetOptions());
-  if (!response.ok) {
-    throw new ApiError(classifyStatus(response.status), `HTTP ${response.status}`, response.status);
-  }
+  if (!response.ok) throw httpError(response);
   return assertCockpit(await readJson(response));
 }
 
 export async function fetchDetail(handle: string): Promise<BrowserTaskDetail> {
-  const value = await getJsonPreferringErrorBody(
-    `/api/tasks/${encodeURIComponent(handle)}`,
-    GET_REQUEST_TIMEOUT_MS,
-  );
+  const value = await getJsonPreferringErrorBody(`/api/tasks/${encodeURIComponent(handle)}`, GET_REQUEST_TIMEOUT_MS);
   return assertDetail(value);
 }
 
 export async function fetchTaskPullRequests(handle: string): Promise<PullRequestView[]> {
-  const value = await getJsonPreferringErrorBody(
-    `/api/tasks/${encodeURIComponent(handle)}/pull-requests`,
-    DIFF_REQUEST_TIMEOUT_MS,
+  const value = requireObject(
+    await getJsonPreferringErrorBody(`/api/tasks/${encodeURIComponent(handle)}/pull-requests`, DIFF_REQUEST_TIMEOUT_MS),
+    "invalid pull-requests payload",
   );
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    !("pull_requests" in value) ||
-    !Array.isArray((value as { pull_requests: unknown }).pull_requests)
-  ) {
+  if (!Array.isArray(value.pull_requests)) {
     throw new ApiError("incompatible", "invalid pull-requests payload");
   }
-  return (value as { pull_requests: PullRequestView[] }).pull_requests;
+  return value.pull_requests as PullRequestView[];
 }
 
 export async function fetchTaskDiff(
@@ -307,15 +284,15 @@ export async function fetchTaskDiff(
   else if (options.pr !== undefined) params.set("pr", String(options.pr));
   const query = params.toString();
   const path = `/api/tasks/${encodeURIComponent(handle)}/diff${query ? `?${query}` : ""}`;
-  const value = await getJsonPreferringErrorBody(path, DIFF_REQUEST_TIMEOUT_MS);
-  if (typeof value !== "object" || value === null || !("files" in value) || !("source" in value)) {
+  const value = requireObject(await getJsonPreferringErrorBody(path, DIFF_REQUEST_TIMEOUT_MS), "invalid diff payload");
+  if (!("files" in value && "source" in value)) {
     throw new ApiError("incompatible", "invalid diff payload");
   }
-  return value as TaskDiffView;
+  return value as unknown as TaskDiffView;
 }
+
 export async function fetchVersion(): Promise<VersionResponse> {
-  const value = await getJson("/api/version");
-  return value as VersionResponse;
+  return (await getJson("/api/version")) as VersionResponse;
 }
 
 interface HealthWorst {
@@ -360,91 +337,53 @@ export async function fetchHealthStatus(): Promise<{ report: HealthStatus; rttMs
 }
 
 export async function fetchPushVapidPublicKey(): Promise<PushVapidResponse> {
-  const value = await getJson("/api/push/vapid");
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    !("public_key" in value) ||
-    typeof (value as PushVapidResponse).public_key !== "string"
-  ) {
+  const value = requireObject(await getJson("/api/push/vapid"), "invalid push vapid payload");
+  if (typeof value.public_key !== "string") {
     throw new ApiError("incompatible", "invalid push vapid payload");
   }
-  return value as PushVapidResponse;
+  return value as unknown as PushVapidResponse;
 }
 
 export async function sendPushSubscribe(subscription: PushTestSubscription): Promise<void> {
-  const { response, payload } = await postJson("/api/push/subscribe", {
+  await postJsonOk("/api/push/subscribe", {
     endpoint: subscription.endpoint,
     keys: subscription.keys,
   });
-  if (!response.ok) {
-    throw new ApiError(
-      classifyStatus(response.status),
-      errorMessage(payload, `HTTP ${response.status}`),
-      response.status,
-    );
-  }
 }
 
 export async function sendPushUnsubscribe(
   endpoint?: string,
   options: { all?: boolean } = {},
 ): Promise<void> {
-  const body = options.all
-    ? { all: true }
-    : endpoint
-      ? { endpoint }
-      : { all: true };
-  const response = await fetchProtectedWithSessionRenewal("/api/push/subscribe", {
-    method: "DELETE",
-    headers: { ...AJAX_PROTECTED_HEADERS, "content-type": "application/json" },
-    cache: "no-store",
-    credentials: "same-origin",
-    body: JSON.stringify(body),
-  });
-  const payload = await readJson(response);
-  if (!response.ok) {
-    throw new ApiError(
-      classifyStatus(response.status),
-      errorMessage(payload, `HTTP ${response.status}`),
-      response.status,
-    );
-  }
+  const body = options.all || !endpoint ? { all: true } : { endpoint };
+  await postJsonOk("/api/push/subscribe", body, "DELETE");
 }
 
 export async function sendPushTest(subscription: PushTestSubscription): Promise<void> {
-  const { response, payload } = await postJson("/api/push/test", subscription);
-  if (!response.ok) {
-    throw new ApiError(
-      classifyStatus(response.status),
-      errorMessage(payload, `HTTP ${response.status}`),
-      response.status,
-    );
-  }
+  await postJsonOk("/api/push/test", subscription);
 }
 
-async function postJson(path: string, body: unknown): Promise<{ response: Response; payload: unknown }> {
-  const response = await fetchProtectedWithSessionRenewal(path, {
-    method: "POST",
-    headers: { ...AJAX_PROTECTED_HEADERS, "content-type": "application/json" },
-    cache: "no-store",
-    credentials: "same-origin",
-    body: JSON.stringify(body),
-  });
+async function postJson(
+  path: string,
+  body: unknown,
+  method = "POST",
+): Promise<{ response: Response; payload: unknown }> {
+  const response = await fetchProtectedWithSessionRenewal(
+    path,
+    protectedInit({
+      method,
+      headers: { ...AJAX_PROTECTED_HEADERS, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  );
   const payload = await readJson(response);
   return { response, payload };
 }
 
-function errorMessage(payload: unknown, fallback: string): string {
-  if (
-    typeof payload === "object" &&
-    payload !== null &&
-    "error" in payload &&
-    typeof payload.error === "string"
-  ) {
-    return payload.error;
-  }
-  return fallback;
+async function postJsonOk(path: string, body: unknown, method = "POST"): Promise<unknown> {
+  const { response, payload } = await postJson(path, body, method);
+  if (!response.ok) throw httpError(response, payload);
+  return payload;
 }
 
 function operationErrorCode(payload: OperationResponse): string | null {
@@ -457,21 +396,21 @@ interface MutationResult {
   error?: ApiError;
 }
 
+function operationError(response: Response, payload: OperationResponse): ApiError {
+  return new ApiError(
+    classifyStatus(response.status),
+    payload.error || `HTTP ${response.status}`,
+    response.status,
+    payload,
+    operationErrorCode(payload),
+  );
+}
+
 async function postMutation(path: string, req: unknown): Promise<MutationResult> {
   const { response, payload: rawPayload } = await postJson(path, req);
   const payload = assertOperationResponse(rawPayload);
   if (response.ok) return { ok: true, response: payload };
-  return {
-    ok: false,
-    response: payload,
-    error: new ApiError(
-      classifyStatus(response.status),
-      payload.error || `HTTP ${response.status}`,
-      response.status,
-      payload,
-      operationErrorCode(payload),
-    ),
-  };
+  return { ok: false, response: payload, error: operationError(response, payload) };
 }
 
 export async function postOperation(req: OperationRequest): Promise<MutationResult> {
@@ -499,23 +438,15 @@ export interface TaskSandboxState {
 }
 
 function parseTaskSandbox(value: unknown): TaskSandboxState {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    typeof (value as TaskSandboxState).enabled !== "boolean" ||
-    typeof (value as TaskSandboxState).lockedByEnv !== "boolean"
-  ) {
+  const { enabled, lockedByEnv } = requireObject(value, "invalid sandbox payload");
+  if (typeof enabled !== "boolean" || typeof lockedByEnv !== "boolean") {
     throw new ApiError("incompatible", "invalid sandbox payload");
   }
-  const { enabled, lockedByEnv } = value as TaskSandboxState;
   return { enabled, lockedByEnv };
 }
 
 export async function fetchTaskSandbox(handle: string): Promise<TaskSandboxState> {
-  const value = await getJsonPreferringErrorBody(
-    `/api/tasks/${encodeURIComponent(handle)}/sandbox`,
-    GET_REQUEST_TIMEOUT_MS,
-  );
+  const value = await getJsonPreferringErrorBody(`/api/tasks/${encodeURIComponent(handle)}/sandbox`, GET_REQUEST_TIMEOUT_MS);
   return parseTaskSandbox(value);
 }
 
@@ -530,16 +461,7 @@ export async function fetchTaskRuns(handle: string): Promise<DelegateRunView[]> 
 }
 
 export async function setTaskSandbox(handle: string, enabled: boolean): Promise<TaskSandboxState> {
-  const { response, payload } = await postJson(`/api/tasks/${encodeURIComponent(handle)}/sandbox`, {
-    enabled,
-  });
-  if (!response.ok) {
-    throw new ApiError(
-      classifyStatus(response.status),
-      errorMessage(payload, `HTTP ${response.status}`),
-      response.status,
-    );
-  }
+  const payload = await postJsonOk(`/api/tasks/${encodeURIComponent(handle)}/sandbox`, { enabled });
   return parseTaskSandbox(payload);
 }
 
@@ -557,15 +479,8 @@ async function peekVersion(): Promise<string | null> {
     const response = await fetchProtectedWithSessionRenewal("/api/version", getOptions());
     if (!response.ok) return null;
     const value = await readJson(response);
-    if (
-      typeof value === "object" &&
-      value !== null &&
-      "version" in value &&
-      typeof (value as VersionResponse).version === "string"
-    ) {
-      return (value as VersionResponse).version;
-    }
-    return null;
+    if (!isObject(value) || !("version" in value)) return null;
+    return typeof value.version === "string" ? value.version : null;
   } catch {
     return null;
   }
@@ -589,17 +504,15 @@ export async function waitForServerRestart(options?: {
     if (!healthy) {
       restartObserved = true;
       consecutiveHealthy = 0;
-    } else if (!restartObserved) {
-      if (previousVersion != null) {
-        const current = await peekVersion();
-        if (current !== null && current !== previousVersion) {
-          restartObserved = true;
-          consecutiveHealthy = 1;
-        }
-      }
-    } else {
+    } else if (restartObserved) {
       consecutiveHealthy += 1;
       if (consecutiveHealthy >= 2) return true;
+    } else if (previousVersion != null) {
+      const current = await peekVersion();
+      if (current !== null && current !== previousVersion) {
+        restartObserved = true;
+        consecutiveHealthy = 1;
+      }
     }
 
     await new Promise((resolve) => setTimeout(resolve, pollMs));
@@ -610,57 +523,30 @@ export async function waitForServerRestart(options?: {
 export async function restartServer(): Promise<OperationResponse> {
   const { response, payload: rawPayload } = await postJson("/api/server/restart", {});
   const payload = assertOperationResponse(rawPayload);
-  if (!response.ok) {
-    throw new ApiError(
-      classifyStatus(response.status),
-      payload.error || `HTTP ${response.status}`,
-      response.status,
-      payload,
-      operationErrorCode(payload),
-    );
-  }
+  if (!response.ok) throw operationError(response, payload);
   return payload;
 }
 
 export async function fetchUpdateOverview(): Promise<UpdateOverview> {
-  const value = await getJsonPreferringErrorBody("/api/update", UPDATE_CHECK_TIMEOUT_MS);
-  if (typeof value !== "object" || value === null || !("status" in value)) {
-    throw new ApiError("incompatible", "invalid update payload");
-  }
-  return value as UpdateOverview;
+  const value = requireObject(await getJsonPreferringErrorBody("/api/update", UPDATE_CHECK_TIMEOUT_MS), "invalid update payload");
+  if (!("status" in value)) throw new ApiError("incompatible", "invalid update payload");
+  return value as unknown as UpdateOverview;
 }
 
 export async function startUpdate(channel: UpdateChannel): Promise<void> {
-  const { response, payload } = await postJson("/api/update", { channel });
-  if (!response.ok) {
-    throw new ApiError(
-      classifyStatus(response.status),
-      errorMessage(payload, `HTTP ${response.status}`),
-      response.status,
-    );
-  }
+  await postJsonOk("/api/update", { channel });
 }
 
 export async function fetchAgentAuthStatus(): Promise<AgentAuthReport> {
-  const value = await getJson("/api/agent-auth");
-  return value as AgentAuthReport;
+  return (await getJson("/api/agent-auth")) as AgentAuthReport;
 }
 
 export async function fetchCursorLoginPhase(): Promise<CursorLoginPhase> {
-  const value = await getJson("/api/cursor/auth/login");
-  return value as CursorLoginPhase;
+  return (await getJson("/api/cursor/auth/login")) as CursorLoginPhase;
 }
 
 async function postCursorLogin(path: string): Promise<CursorLoginPhase> {
-  const { response, payload } = await postJson(path, {});
-  if (!response.ok) {
-    throw new ApiError(
-      classifyStatus(response.status),
-      errorMessage(payload, `HTTP ${response.status}`),
-      response.status,
-    );
-  }
-  return payload as CursorLoginPhase;
+  return (await postJsonOk(path, {})) as CursorLoginPhase;
 }
 
 export async function startCursorLogin(): Promise<CursorLoginPhase> {
@@ -672,8 +558,7 @@ export async function cancelCursorLogin(): Promise<CursorLoginPhase> {
 }
 
 export async function fetchDevDeploy(querySignal?: AbortSignal): Promise<DevDeployResponse> {
-  const value = await getJson("/api/dev-deploy", GET_REQUEST_TIMEOUT_MS, querySignal);
-  return value as DevDeployResponse;
+  return (await getJson("/api/dev-deploy", GET_REQUEST_TIMEOUT_MS, querySignal)) as DevDeployResponse;
 }
 
 export async function startDevDeploy(taskHandle: string): Promise<DevDeployResponse> {

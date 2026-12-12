@@ -55,11 +55,7 @@ export function createSpeechInputModel(): SpeechInputModel {
 }
 
 function normalizeStandaloneCommand(text: string): string {
-  return text
-    .trim()
-    .toLowerCase()
-    .replace(/^[\s\u00a0]+|[\s\u00a0]+$/g, "")
-    .replace(/[\s.!,?…。，、；：！？｡､]+$/u, "");
+  return text.trim().toLowerCase().replace(/[\s.!,?…。，、；：！？｡､]+$/u, "");
 }
 
 export function isStandalonePause(text: string): boolean {
@@ -71,20 +67,6 @@ export function isStandaloneStartOver(text: string): boolean {
   return normalized === "start over" || normalized === "start fresh";
 }
 
-function buildFinalTranscript(
-  finalSegments: Record<number, string>,
-  throughExclusive: number,
-): string {
-  const parts: string[] = [];
-  for (let sequence = 0; sequence < throughExclusive; sequence += 1) {
-    const part = finalSegments[sequence];
-    if (part !== undefined && part.length > 0) {
-      parts.push(part);
-    }
-  }
-  return parts.join(" ").trim();
-}
-
 function advanceContiguousFinals(
   finalSegments: Record<number, string>,
   nextExpectedSequence: number,
@@ -93,18 +75,30 @@ function advanceContiguousFinals(
   while (finalSegments[next] !== undefined) {
     next += 1;
   }
-  return {
-    nextExpectedSequence: next,
-    finalTranscript: buildFinalTranscript(finalSegments, next),
-  };
-}
-
-function allowsNewStart(model: SpeechInputModel): boolean {
-  return model.state === "idle" || model.state === "error";
+  const parts: string[] = [];
+  for (let sequence = 0; sequence < next; sequence += 1) {
+    const part = finalSegments[sequence];
+    if (part) {
+      parts.push(part);
+    }
+  }
+  return { nextExpectedSequence: next, finalTranscript: parts.join(" ").trim() };
 }
 
 function isActiveSession(model: SpeechInputModel, sessionId: string): boolean {
   return model.sessionId === sessionId;
+}
+
+function idleSpeechModel(model: SpeechInputModel): SpeechInputModel {
+  return {
+    ...model,
+    state: "idle",
+    sessionId: undefined,
+    partialTranscript: "",
+    pauseDeadlineMs: undefined,
+    pauseTimerToken: undefined,
+    errorMessage: undefined,
+  };
 }
 
 export function speechReducer(
@@ -113,7 +107,7 @@ export function speechReducer(
 ): SpeechInputModel {
   switch (action.type) {
     case "start":
-      if (!allowsNewStart(model)) {
+      if (model.state !== "idle" && model.state !== "error") {
         return model;
       }
       return {
@@ -133,11 +127,7 @@ export function speechReducer(
       if (model.state !== "connecting" || !isActiveSession(model, action.sessionId)) {
         return model;
       }
-      return {
-        ...model,
-        state: "listening",
-        pauseGracePeriodMs: action.pauseGracePeriodMs,
-      };
+      return { ...model, state: "listening", pauseGracePeriodMs: action.pauseGracePeriodMs };
 
     case "partial":
       if (model.state !== "listening" || !isActiveSession(model, action.sessionId)) {
@@ -152,7 +142,6 @@ export function speechReducer(
 
       const canAcceptControl =
         model.state === "listening" || model.state === "pause_pending";
-      const canAcceptOrdinary = model.state === "listening";
 
       if (isStandalonePause(action.text)) {
         if (!canAcceptControl) {
@@ -180,10 +169,7 @@ export function speechReducer(
           nextExpectedSequence: action.sequence + 1,
         };
       }
-      if (!canAcceptOrdinary) {
-        return model;
-      }
-      if (model.finalSegments[action.sequence] !== undefined) {
+      if (model.state !== "listening" || model.finalSegments[action.sequence] !== undefined) {
         return model;
       }
       const finalSegments = {
@@ -204,11 +190,7 @@ export function speechReducer(
       if (model.state !== "pause_pending" || !isActiveSession(model, action.sessionId)) {
         return model;
       }
-      return {
-        ...model,
-        state: "listening",
-        pauseDeadlineMs: undefined,
-      };
+      return { ...model, state: "listening", pauseDeadlineMs: undefined };
 
     case "pause_elapsed":
       if (
@@ -218,11 +200,7 @@ export function speechReducer(
       ) {
         return model;
       }
-      return {
-        ...model,
-        state: "finalizing",
-        pauseDeadlineMs: undefined,
-      };
+      return { ...model, state: "finalizing", pauseDeadlineMs: undefined };
 
     case "request_stop":
       if (
@@ -231,40 +209,19 @@ export function speechReducer(
       ) {
         return model;
       }
-      return {
-        ...model,
-        state: "finalizing",
-        pauseDeadlineMs: undefined,
-        pauseTimerToken: undefined,
-      };
+      return { ...model, state: "finalizing", pauseDeadlineMs: undefined, pauseTimerToken: undefined };
 
     case "finalization_complete":
       if (model.state !== "finalizing" || !isActiveSession(model, action.sessionId)) {
         return model;
       }
-      return {
-        ...model,
-        state: "idle",
-        sessionId: undefined,
-        partialTranscript: "",
-        pauseDeadlineMs: undefined,
-        pauseTimerToken: undefined,
-        errorMessage: undefined,
-      };
+      return idleSpeechModel(model);
 
     case "cancel":
       if (!isActiveSession(model, action.sessionId)) {
         return model;
       }
-      return {
-        ...model,
-        state: "idle",
-        sessionId: undefined,
-        partialTranscript: "",
-        pauseDeadlineMs: undefined,
-        pauseTimerToken: undefined,
-        errorMessage: undefined,
-      };
+      return idleSpeechModel(model);
 
     case "error":
       if (!isActiveSession(model, action.sessionId)) {

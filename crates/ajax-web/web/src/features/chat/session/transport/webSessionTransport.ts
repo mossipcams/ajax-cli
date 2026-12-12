@@ -19,6 +19,8 @@ import {
 import { clearSessionCursor, frameFits, readOutbox, writeOutbox } from "./outbox";
 import { parseServerFrame } from "./parse";
 
+const QUEUE_FULL = "The prompt queue is full. Wait for a pending message to be accepted and try again.";
+
 export function connectWebSessionTransport(
   handle: string,
   callbacks: WebSessionTransportCallbacks,
@@ -29,8 +31,7 @@ export function connectWebSessionTransport(
   let socket: ReturnType<WebSessionTransportPlatform["openSocket"]> | undefined;
   let ready = false;
   let disposed = false;
-  let replayEndCursor: number | undefined;
-  let replaySettledEvent: WebSessionServerEvent | undefined;
+  let replayEnd: { cursor: number; settled: WebSessionServerEvent } | undefined;
   let inlineReplayCursors: Set<number> | undefined;
   let inlineTranscriptFloor: number | undefined;
   const stored = readOutbox(handle);
@@ -38,14 +39,15 @@ export function connectWebSessionTransport(
   if (pendingPrompts.length !== stored.length) writeOutbox(handle, pendingPrompts);
   clearSessionCursor(handle);
 
-  const acknowledgePrompt = (event: WebSessionServerEvent) => {
-    if (event.type !== "prompt_accepted") return;
-    const index = pendingPrompts.findIndex(
-      (prompt) => prompt.clientMessageId === event.clientMessageId,
-    );
+  const removeQueuedPrompt = (id: string) => {
+    const index = pendingPrompts.findIndex((prompt) => prompt.clientMessageId === id);
     if (index < 0) return;
     pendingPrompts.splice(index, 1);
     writeOutbox(handle, pendingPrompts);
+  };
+
+  const acknowledgePrompt = (event: WebSessionServerEvent) => {
+    if (event.type === "prompt_accepted") removeQueuedPrompt(event.clientMessageId);
   };
 
   const messageListener: SocketListener = (event) => {
@@ -62,59 +64,45 @@ export function connectWebSessionTransport(
         inlineReplayCursors = new Set(inlineTranscript.map(({ cursor }) => cursor));
         inlineTranscriptFloor = frame.snapshot.transcriptFrom;
         callbacks.onCursorAdvance?.(frame.snapshot.cursor);
-        for (const { event: transcriptEvent } of inlineTranscript) {
-          acknowledgePrompt(transcriptEvent);
-        }
+        inlineTranscript.forEach((entry) => acknowledgePrompt(entry.event));
       }
       callbacks.onSnapshot?.(frame.snapshot);
       if (frame.snapshot.agentPending === true) {
         callbacks.onAgentPending?.();
         return;
       }
-      if (!ready) {
-        ready = true;
-        const readyEvent: WebSessionServerEvent = {
-          type: "ready",
-          model: frame.snapshot.model,
-          busy: frame.snapshot.turnState === "busy",
-          reset: frame.snapshot.reset,
-        };
-        if (!consumesInlineTranscript) {
-          replayEndCursor = frame.snapshot.cursor;
-          replaySettledEvent = { ...readyEvent, reset: false };
-          callbacks.onEvent(readyEvent);
-          if (frame.snapshot.pendingPermission) {
-            const pending = frame.snapshot.pendingPermission;
-            callbacks.onEvent({
-              type: "permission_request",
-              requestId: pending.requestId,
-              ...(pending.title !== undefined ? { title: pending.title } : {}),
-              ...(pending.detail !== undefined ? { detail: pending.detail } : {}),
-            });
-          }
-          if (frame.snapshot.pendingElicitation) {
-            const pending = frame.snapshot.pendingElicitation;
-            callbacks.onEvent({
-              type: "elicitation_request",
-              requestId: pending.requestId,
-              message: pending.message,
-              schema: pending.schema,
-            });
-          }
+      const readyEvent: WebSessionServerEvent = {
+        type: "ready",
+        model: frame.snapshot.model,
+        busy: frame.snapshot.turnState === "busy",
+        reset: frame.snapshot.reset,
+      };
+      if (ready) {
+        if (frame.snapshot.reset && !consumesInlineTranscript) {
+          callbacks.onEvent({ ...readyEvent, reset: true });
         }
         callbacks.onReady(frame.snapshot.model.trim() || "auto");
-        for (const prompt of pendingPrompts) sendPromptNow(prompt);
-      } else {
-        if (frame.snapshot.reset && !consumesInlineTranscript) {
+        return;
+      }
+      ready = true;
+      if (!consumesInlineTranscript) {
+        replayEnd = { cursor: frame.snapshot.cursor, settled: { ...readyEvent, reset: false } };
+        callbacks.onEvent(readyEvent);
+        if (frame.snapshot.pendingPermission) {
+          const pending = frame.snapshot.pendingPermission;
           callbacks.onEvent({
-            type: "ready",
-            model: frame.snapshot.model,
-            busy: frame.snapshot.turnState === "busy",
-            reset: true,
+            type: "permission_request",
+            requestId: pending.requestId,
+            ...(pending.title !== undefined ? { title: pending.title } : {}),
+            ...(pending.detail !== undefined ? { detail: pending.detail } : {}),
           });
         }
-        callbacks.onReady(frame.snapshot.model.trim() || "auto");
+        if (frame.snapshot.pendingElicitation) {
+          callbacks.onEvent({ type: "elicitation_request", ...frame.snapshot.pendingElicitation });
+        }
       }
+      callbacks.onReady(frame.snapshot.model.trim() || "auto");
+      for (const prompt of pendingPrompts) sendPromptNow(prompt);
       return;
     }
 
@@ -134,14 +122,10 @@ export function connectWebSessionTransport(
     callbacks.onCursorAdvance?.(frame.cursor + 1);
     acknowledgePrompt(parsed);
     callbacks.onEvent(parsed);
-    if (replayEndCursor !== undefined && frame.cursor + 1 === replayEndCursor) {
-      const settled = replaySettledEvent;
-      replayEndCursor = undefined;
-      replaySettledEvent = undefined;
+    if (replayEnd !== undefined && frame.cursor + 1 >= replayEnd.cursor) {
+      const settled = frame.cursor + 1 === replayEnd.cursor ? replayEnd.settled : undefined;
+      replayEnd = undefined;
       if (settled) callbacks.onEvent(settled);
-    } else if (replayEndCursor !== undefined && frame.cursor >= replayEndCursor) {
-      replayEndCursor = undefined;
-      replaySettledEvent = undefined;
     }
   };
 
@@ -154,6 +138,8 @@ export function connectWebSessionTransport(
     socket.send(JSON.stringify(payload));
   }
 
+  const sendCommand = (type: string) => () => sendJson({ type });
+
   function sendPromptNow(prompt: PendingPrompt) {
     sendJson({
       type: "prompt",
@@ -163,6 +149,11 @@ export function connectWebSessionTransport(
     });
   }
 
+  function rejectPrompt(message: string) {
+    callbacks.onEvent({ type: "error", message });
+    return "";
+  }
+
   socket = platform.openSocket(
     sessionSocketUrl(handle, model, resumeCursor, callbacks.onSnapshot !== undefined),
   );
@@ -170,13 +161,11 @@ export function connectWebSessionTransport(
   socket.addEventListener("close", closeListener);
   void waitForSocketOpen(socket).then(
     () => {
-      if (disposed) return;
-      callbacks.onOpen?.();
+      if (!disposed) callbacks.onOpen?.();
     },
     () => {
-      if (disposed) return;
-      callbacks.onEvent({ type: "error", message: OPEN_FAILURE });
-    }
+      if (!disposed) callbacks.onEvent({ type: "error", message: OPEN_FAILURE });
+    },
   );
 
   return {
@@ -188,17 +177,8 @@ export function connectWebSessionTransport(
         clientMessageId: existingClientMessageId?.trim() || newPromptId(),
         ...(contentBlocks.length ? { contentBlocks } : {}),
       };
-      if (!frameFits(prompt)) {
-        callbacks.onEvent({ type: "error", message: PROMPT_TOO_LONG });
-        return "";
-      }
-      if (pendingPrompts.length >= MAX_QUEUED_PROMPTS) {
-        callbacks.onEvent({
-          type: "error",
-          message: "The prompt queue is full. Wait for a pending message to be accepted and try again.",
-        });
-        return "";
-      }
+      if (!frameFits(prompt)) return rejectPrompt(PROMPT_TOO_LONG);
+      if (pendingPrompts.length >= MAX_QUEUED_PROMPTS) return rejectPrompt(QUEUE_FULL);
       pendingPrompts.push(prompt);
       writeOutbox(handle, pendingPrompts);
       if (ready) sendPromptNow(prompt);
@@ -206,13 +186,7 @@ export function connectWebSessionTransport(
     },
     withdrawQueuedPrompt(clientMessageId) {
       if (!clientMessageId) return;
-      const index = pendingPrompts.findIndex(
-        (prompt) => prompt.clientMessageId === clientMessageId,
-      );
-      if (index >= 0) {
-        pendingPrompts.splice(index, 1);
-        writeOutbox(handle, pendingPrompts);
-      }
+      removeQueuedPrompt(clientMessageId);
       sendJson({ type: "prompt", text: "", clientMessageId, contentBlocks: [] });
     },
     sendCancel(keepQueue = false) {
@@ -227,41 +201,20 @@ export function connectWebSessionTransport(
       writeOutbox(handle, pendingPrompts);
       sendJson({ type: "clear" });
     },
-    retryRestore() {
-      sendJson({ type: "retry_restore" });
-    },
-    startFresh() {
-      sendJson({ type: "start_fresh" });
-    },
-    restartAgent() {
-      sendJson({ type: "restart" });
-    },
+    retryRestore: sendCommand("retry_restore"),
+    startFresh: sendCommand("start_fresh"),
+    restartAgent: sendCommand("restart"),
     setModel(nextModel) {
-      const trimmed = nextModel.trim() || "auto";
-      sendJson({ type: "set_config_option", configId: "model", value: trimmed });
+      sendJson({ type: "set_config_option", configId: "model", value: nextModel.trim() || "auto" });
     },
     setConfigOption(configId, value) {
-      sendJson({
-        type: "set_config_option",
-        configId,
-        value,
-      });
+      sendJson({ type: "set_config_option", configId, value });
     },
     respondPermission(requestId, approved, reason) {
-      sendJson({
-        type: "permission",
-        requestId,
-        approved,
-        ...(reason ? { reason } : {}),
-      });
+      sendJson({ type: "permission", requestId, approved, ...(reason ? { reason } : {}) });
     },
     respondElicitation(requestId, action, content) {
-      sendJson({
-        type: "elicitation",
-        requestId,
-        action,
-        ...(action === "accept" && content ? { content } : {}),
-      });
+      sendJson({ type: "elicitation", requestId, action, ...(action === "accept" && content ? { content } : {}) });
     },
     dispose() {
       disposed = true;

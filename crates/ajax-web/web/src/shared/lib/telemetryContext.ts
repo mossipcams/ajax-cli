@@ -3,6 +3,7 @@ import { parseRoute } from "@/shared/lib/routes";
 const INSTALL_ID_KEY = "ajax:telemetry:install_id";
 const SESSION_ID_KEY = "ajax:telemetry:session_id";
 const SEQUENCE_KEY = "ajax:telemetry:sequence";
+const IOS_VERSION_RE = /(?:iPhone OS|CPU OS)\s+(\d+[._]\d+(?:[._]\d+)?)/;
 
 function safeStorageGet(storage: Storage, key: string): string | null {
   try {
@@ -17,6 +18,16 @@ function safeStorageSet(storage: Storage, key: string, value: string): void {
     storage.setItem(key, value);
   } catch {
   }
+}
+
+function readOrCreateId(storage: Storage, key: string): string {
+  const existing = safeStorageGet(storage, key);
+  if (existing) {
+    return existing;
+  }
+  const id = generateId();
+  safeStorageSet(storage, key, id);
+  return id;
 }
 
 export function generateId(): string {
@@ -47,23 +58,11 @@ export function isStandaloneDisplay(): boolean {
 }
 
 export function getInstallId(): string {
-  const existing = safeStorageGet(localStorage, INSTALL_ID_KEY);
-  if (existing) {
-    return existing;
-  }
-  const id = generateId();
-  safeStorageSet(localStorage, INSTALL_ID_KEY, id);
-  return id;
+  return readOrCreateId(localStorage, INSTALL_ID_KEY);
 }
 
 export function getSessionId(): string {
-  const existing = safeStorageGet(sessionStorage, SESSION_ID_KEY);
-  if (existing) {
-    return existing;
-  }
-  const id = generateId();
-  safeStorageSet(sessionStorage, SESSION_ID_KEY, id);
-  return id;
+  return readOrCreateId(sessionStorage, SESSION_ID_KEY);
 }
 
 export function nextSequence(): number {
@@ -78,9 +77,7 @@ export function nextSequence(): number {
     }
   }
   const next =
-    parsed && parsed.install_id === installId && Number.isFinite(parsed.seq)
-      ? parsed.seq + 1
-      : 1;
+    parsed?.install_id === installId && Number.isFinite(parsed.seq) ? parsed.seq + 1 : 1;
   safeStorageSet(
     localStorage,
     SEQUENCE_KEY,
@@ -90,33 +87,20 @@ export function nextSequence(): number {
 }
 
 function readViewport(): { viewport_w: number; viewport_h: number } {
-  if (typeof window === "undefined") {
-    return { viewport_w: 0, viewport_h: 0 };
-  }
-  return {
-    viewport_w: window.innerWidth,
-    viewport_h: window.innerHeight,
-  };
+  return typeof window === "undefined"
+    ? { viewport_w: 0, viewport_h: 0 }
+    : { viewport_w: window.innerWidth, viewport_h: window.innerHeight };
 }
 
 function readIosVersion(): string | undefined {
   if (typeof navigator === "undefined") {
     return undefined;
   }
-  const match = navigator.userAgent.match(
-    /(?:iPhone OS|CPU OS)\s+(\d+[._]\d+(?:[._]\d+)?)/,
-  );
-  if (!match) {
-    return undefined;
-  }
-  return match[1].replace(/_/g, ".");
+  return navigator.userAgent.match(IOS_VERSION_RE)?.[1].replace(/_/g, ".");
 }
 
 function readRoute(): string {
-  if (typeof window === "undefined") {
-    return "";
-  }
-  return window.location.hash || "#/";
+  return typeof window === "undefined" ? "" : window.location.hash || "#/";
 }
 
 export function readAppVersion(): string | undefined {
@@ -131,46 +115,27 @@ export function readAppVersion(): string | undefined {
 }
 
 export function readHost(): string {
-  if (typeof window === "undefined") {
-    return "";
-  }
-  return window.location.hostname;
-}
-
-function readRouteKind(): string {
-  return parseRoute(readRoute()).kind;
+  return typeof window === "undefined" ? "" : window.location.hostname;
 }
 
 function readOnline(): boolean {
-  if (typeof navigator === "undefined") {
-    return true;
-  }
-  return navigator.onLine;
+  return typeof navigator === "undefined" ? true : navigator.onLine;
 }
 
 function readVisibility(): DocumentVisibilityState {
-  if (typeof document === "undefined") {
-    return "visible";
-  }
-  return document.visibilityState;
+  return typeof document === "undefined" ? "visible" : document.visibilityState;
 }
 
 function readConnectionType(): string | undefined {
   if (typeof navigator === "undefined") {
     return undefined;
   }
-  const connection = (navigator as Navigator & {
-    connection?: { effectiveType?: string };
-  }).connection;
-  const effectiveType = connection?.effectiveType?.trim();
-  return effectiveType || undefined;
+  const connection = (navigator as { connection?: { effectiveType?: string } }).connection;
+  return connection?.effectiveType?.trim() || undefined;
 }
 
 function readPixelRatio(): number {
-  if (typeof window === "undefined") {
-    return 0;
-  }
-  return Math.round(window.devicePixelRatio * 100) / 100;
+  return typeof window === "undefined" ? 0 : Math.round(window.devicePixelRatio * 100) / 100;
 }
 
 interface EventContext {
@@ -204,7 +169,7 @@ export function buildEventContext(): EventContext {
     sequence: nextSequence(),
     ...(app_version ? { app_version } : {}),
     route: readRoute(),
-    route_kind: readRouteKind(),
+    route_kind: parseRoute(readRoute()).kind,
     host: readHost(),
     online: readOnline(),
     visibility: readVisibility(),

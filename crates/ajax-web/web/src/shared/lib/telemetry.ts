@@ -27,22 +27,12 @@ const POSTHOG_DEFAULTS = "2026-05-30";
 const DEFAULT_POSTHOG_HOST = "https://us.i.posthog.com";
 export const DEFAULT_POSTHOG_PROJECT_KEY =
   "phc_uQFMpY3C9L9Dj4wLqudjNyJVBwAdCisMyUkZ6EqhxWxB";
-const WEB_VITALS_METRICS = [
-  "LCP",
-  "CLS",
-  "FCP",
-  "INP",
-] as unknown as SupportedWebVitalsMetrics[];
+const WEB_VITALS_METRICS = ["LCP", "CLS", "FCP", "INP"] as unknown as SupportedWebVitalsMetrics[];
 
 function resolvePostHogKey(): string | undefined {
   const fromEnv = import.meta.env.VITE_POSTHOG_KEY?.trim();
-  if (fromEnv === "0" || fromEnv === "off" || fromEnv === "disabled") {
-    return undefined;
-  }
-  if (fromEnv) {
-    return fromEnv;
-  }
-  return DEFAULT_POSTHOG_PROJECT_KEY;
+  if (fromEnv === "0" || fromEnv === "off" || fromEnv === "disabled") return undefined;
+  return fromEnv || DEFAULT_POSTHOG_PROJECT_KEY;
 }
 
 let initialized = false;
@@ -62,17 +52,12 @@ export function telemetryDistinctId(): string {
 }
 
 export function initTelemetry(): void {
-  if (initialized) {
-    return;
-  }
+  if (initialized) return;
 
   const key = resolvePostHogKey();
-  if (!key) {
-    return;
-  }
+  if (!key) return;
 
-  const host =
-    import.meta.env.VITE_POSTHOG_HOST?.trim() || DEFAULT_POSTHOG_HOST;
+  const host = import.meta.env.VITE_POSTHOG_HOST?.trim() || DEFAULT_POSTHOG_HOST;
 
   try {
     posthog.init(key, {
@@ -88,21 +73,18 @@ export function initTelemetry(): void {
       disable_session_recording: true,
       capture_exceptions: false,
     });
-
     const appVersion = readAppVersion();
     posthog.identify(telemetryDistinctId(), {
       host: window.location.hostname,
       origin: window.location.origin,
       ...(appVersion ? { app_version: appVersion } : {}),
     });
-
     posthog.register({
       standalone: isStandaloneDisplay(),
       install_id: getInstallId(),
       host: readHost(),
       ...(appVersion ? { app_version: appVersion } : {}),
     });
-
     initialized = true;
   } catch (error) {
     console.warn("[ajax] telemetry init failed", error);
@@ -110,15 +92,12 @@ export function initTelemetry(): void {
 }
 
 export function track(event: string, properties?: TelemetryProps): void {
-  if (!initialized) {
-    return;
-  }
+  if (!initialized) return;
   try {
     const context = buildEventContext();
-    const sanitized = sanitizeTelemetryProps(properties ?? {});
     posthog.capture(event, {
       ...context,
-      ...sanitized,
+      ...sanitizeTelemetryProps(properties ?? {}),
       event_id: context.event_id,
       session_id: context.session_id,
       install_id: context.install_id,
@@ -141,28 +120,17 @@ type PendingInteraction = {
 type TapOutcome = "success" | "failed" | "cancelled";
 
 function resolveTapOutcome(ok: boolean, error_kind?: string): TapOutcome {
-  if (ok) {
-    return "success";
-  }
-  if (
-    error_kind === "confirm_timeout" ||
-    error_kind === "undo" ||
-    error_kind === "unmount"
-  ) {
-    return "cancelled";
-  }
-  return "failed";
+  if (ok) return "success";
+  return error_kind === "confirm_timeout" || error_kind === "undo" || error_kind === "unmount"
+    ? "cancelled"
+    : "failed";
 }
 
 const pendingInteractions = new Map<string, PendingInteraction>();
 
 export function beginInteraction(control: string): string {
   const id = `${control}:${generateId()}`;
-  pendingInteractions.set(id, {
-    control,
-    startedAt: performance.now(),
-    feedbackSent: false,
-  });
+  pendingInteractions.set(id, { control, startedAt: performance.now(), feedbackSent: false });
   return id;
 }
 
@@ -172,9 +140,7 @@ export function endTapToFeedback(
   extra?: TelemetryProps,
 ): void {
   const pending = pendingInteractions.get(id);
-  if (!pending || pending.feedbackSent) {
-    return;
-  }
+  if (!pending || pending.feedbackSent) return;
   pending.feedbackSent = true;
   pending.feedbackAt = performance.now();
   pending.feedbackKind = feedbackKind;
@@ -192,9 +158,7 @@ export function endTapToOperationComplete(
   props: { ok: boolean; op?: string; error_kind?: string } & TelemetryProps,
 ): void {
   const pending = pendingInteractions.get(id);
-  if (!pending) {
-    return;
-  }
+  if (!pending) return;
   pendingInteractions.delete(id);
   const { ok, op, error_kind, ...extra } = props;
   track("ajax_tap_to_operation_complete", {
@@ -208,9 +172,7 @@ export function endTapToOperationComplete(
     ...(pending.feedbackAt !== undefined
       ? { feedback_ms: Math.round(pending.feedbackAt - pending.startedAt) }
       : {}),
-    ...(pending.feedbackKind !== undefined
-      ? { feedback_kind: pending.feedbackKind }
-      : {}),
+    ...(pending.feedbackKind !== undefined ? { feedback_kind: pending.feedbackKind } : {}),
     ...extra,
   });
 }
@@ -229,17 +191,12 @@ type SwipeTelemetryProps = {
 };
 
 export function captureSwipe(props: SwipeTelemetryProps): void {
-  const page_width_px = props.page_width_px;
-  const progress =
-    page_width_px <= 0
-      ? 0
-      : Math.min(1, props.distance_px / page_width_px);
-  const progressRounded = Math.round(progress * 1000) / 1000;
-  const outcome = props.completed ? "completed" : "cancelled";
+  const { page_width_px } = props;
+  const progress = page_width_px <= 0 ? 0 : props.distance_px / page_width_px;
   track("ajax_swipe", {
     ...props,
-    progress: progressRounded,
-    outcome,
+    progress: Math.round(Math.min(1, progress) * 1000) / 1000,
+    outcome: props.completed ? "completed" : "cancelled",
   });
 }
 
@@ -251,33 +208,24 @@ let pwaLaunchCaptured = false;
 export function markNavigationStart(fromRoute?: string, trigger?: string): void {
   navigationStartedAt = performance.now();
   navigationFromRoute = fromRoute ?? window.location.hash;
-  if (trigger !== undefined) {
-    navigationTrigger = trigger;
-  }
+  if (trigger !== undefined) navigationTrigger = trigger;
 }
 
 export function isNavigationPending(): boolean {
   return navigationStartedAt !== null;
 }
 
-export function captureRouteVisible(props?: {
-  from_route?: string;
-  to_route?: string;
-  duration_ms?: number;
-}): void {
-  const duration_ms =
-    props?.duration_ms ??
-    (navigationStartedAt !== null
-      ? Math.round(performance.now() - navigationStartedAt)
-      : 0);
+export function captureRouteVisible(
+  props?: { from_route?: string; to_route?: string; duration_ms?: number },
+): void {
+  const startedAt = navigationStartedAt;
+  const from_route = props?.from_route ?? navigationFromRoute;
   const to_route = props?.to_route ?? window.location.hash;
-  const route_kind = parseRoute(to_route).kind;
   track("ajax_route_visible", {
-    duration_ms,
-    route_kind,
-    ...(navigationFromRoute || props?.from_route
-      ? { from_route: props?.from_route ?? navigationFromRoute }
-      : {}),
+    duration_ms:
+      props?.duration_ms ?? (startedAt === null ? 0 : Math.round(performance.now() - startedAt)),
+    route_kind: parseRoute(to_route).kind,
+    ...(navigationFromRoute || props?.from_route ? { from_route } : {}),
     ...(props?.to_route ? { to_route: props.to_route } : {}),
     ...(navigationTrigger ? { nav_trigger: navigationTrigger } : {}),
   });
@@ -287,13 +235,10 @@ export function captureRouteVisible(props?: {
 }
 
 export function capturePwaLaunch(duration_ms?: number): void {
-  if (pwaLaunchCaptured) {
-    return;
-  }
+  if (pwaLaunchCaptured) return;
   pwaLaunchCaptured = true;
   const navigationEntry = performance.getEntriesByType("navigation")[0] as
-    | PerformanceNavigationTiming
-    | undefined;
+    PerformanceNavigationTiming | undefined;
   track("ajax_pwa_launch", {
     duration_ms: duration_ms ?? Math.round(performance.now()),
     ...(navigationEntry

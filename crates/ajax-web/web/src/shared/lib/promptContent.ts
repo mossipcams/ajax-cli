@@ -40,21 +40,6 @@ const PROMPT_FRAME_HEADROOM_BYTES = 4096;
 const MAX_IMAGE_DIMENSION = 4096;
 const PLACEHOLDER_CLIENT_MESSAGE_ID = "00000000-0000-4000-8000-000000000000";
 
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== "string") {
-        reject(new Error("Could not read file"));
-        return;
-      }
-      resolve(reader.result);
-    };
-    reader.onerror = () => reject(reader.error ?? new Error("Could not read file"));
-    reader.readAsDataURL(file);
-  });
-}
-
 function readFileAsText(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -64,22 +49,22 @@ function readFileAsText(file: File): Promise<string> {
   });
 }
 
-function readFileAsBase64(file: File): Promise<string> {
+function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
-      if (!(reader.result instanceof ArrayBuffer)) {
-        reject(new Error("Could not read file"));
-        return;
-      }
-      const bytes = new Uint8Array(reader.result);
-      let binary = "";
-      for (const byte of bytes) binary += String.fromCharCode(byte);
-      resolve(btoa(binary));
+      if (typeof reader.result !== "string") return reject(new Error("Could not read file"));
+      resolve(reader.result);
     };
     reader.onerror = () => reject(reader.error ?? new Error("Could not read file"));
-    reader.readAsArrayBuffer(file);
+    reader.readAsDataURL(file);
   });
+}
+
+async function readFileAsBase64(file: File): Promise<string> {
+  let binary = "";
+  for (const byte of new Uint8Array(await file.arrayBuffer())) binary += String.fromCharCode(byte);
+  return btoa(binary);
 }
 
 function dataUrlPayload(dataUrl: string): { mimeType: string; data: string } | null {
@@ -92,20 +77,17 @@ function attachmentId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function promptFrameJson(text: string, contentBlocks: PromptContentBlockWire[]): string {
-  return JSON.stringify({
-    type: "prompt",
-    text,
-    clientMessageId: PLACEHOLDER_CLIENT_MESSAGE_ID,
-    ...(contentBlocks.length ? { contentBlocks } : {}),
-  });
-}
-
 export function estimatePromptFrameBytes(
   text: string,
   contentBlocks: PromptContentBlockWire[],
 ): number {
-  return new TextEncoder().encode(promptFrameJson(text.trim(), contentBlocks)).length;
+  const frame = JSON.stringify({
+    type: "prompt",
+    text: text.trim(),
+    clientMessageId: PLACEHOLDER_CLIENT_MESSAGE_ID,
+    ...(contentBlocks.length ? { contentBlocks } : {}),
+  });
+  return new TextEncoder().encode(frame).length;
 }
 
 export function promptFrameFits(text: string, contentBlocks: PromptContentBlockWire[]): boolean {
@@ -135,7 +117,7 @@ function loadImage(src: string): Promise<HTMLImageElement> {
 async function compressImageElement(
   img: HTMLImageElement,
   maxBase64Chars: number,
-): Promise<{ data: string; mimeType: string } | null> {
+): Promise<string | null> {
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
@@ -154,9 +136,7 @@ async function compressImageElement(
     canvas.height = height;
     ctx.drawImage(img, 0, 0, width, height);
     const payload = dataUrlPayload(canvas.toDataURL("image/jpeg", quality));
-    if (payload && payload.data.length <= maxBase64Chars) {
-      return { data: payload.data, mimeType: "image/jpeg" };
-    }
+    if (payload && payload.data.length <= maxBase64Chars) return payload.data;
     if (quality > 0.45) {
       quality -= 0.08;
       continue;
@@ -173,36 +153,31 @@ async function recompressImageBlock(
   maxBase64Chars: number,
 ): Promise<Extract<PromptContentBlockWire, { type: "image" }> | null> {
   if (block.data.length <= maxBase64Chars) return block;
-  const binary = atob(block.data);
-  const bytes = Uint8Array.from(binary, (byte) => byte.charCodeAt(0));
+  const bytes = Uint8Array.from(atob(block.data), (byte) => byte.charCodeAt(0));
   const blob = new Blob([bytes], { type: block.mimeType || "image/jpeg" });
   const url = URL.createObjectURL(blob);
   try {
     const img = await loadImage(url).catch(() => null);
     if (!img) return null;
-    const compressed = await compressImageElement(img, maxBase64Chars);
-    if (!compressed) return null;
-    return { type: "image", data: compressed.data, mimeType: compressed.mimeType };
+    const data = await compressImageElement(img, maxBase64Chars);
+    return data === null ? null : { type: "image", data, mimeType: "image/jpeg" };
   } finally {
     URL.revokeObjectURL(url);
   }
 }
 
 function maxImageDataLength(text: string, blocks: PromptContentBlockWire[]): number {
-  const nonImageBlocks = blocks.filter((block) => block.type !== "image");
-  const emptyImageBlock: PromptContentBlockWire = { type: "image", data: "", mimeType: "image/jpeg" };
-  const frameWithoutImageData = estimatePromptFrameBytes(text, [...nonImageBlocks, emptyImageBlock]);
-  const budget =
-    MAX_PROMPT_FRAME_BYTES - PROMPT_FRAME_HEADROOM_BYTES - Math.max(0, frameWithoutImageData);
-  return Math.max(0, budget);
+  const emptyImage: PromptContentBlockWire = { type: "image", data: "", mimeType: "image/jpeg" };
+  const others = blocks.filter((block) => block.type !== "image");
+  const overhead = MAX_PROMPT_FRAME_BYTES - PROMPT_FRAME_HEADROOM_BYTES;
+  return Math.max(0, overhead - estimatePromptFrameBytes(text, [...others, emptyImage]));
 }
 
 export async function fitPromptContentBlocks(
   text: string,
   blocks: PromptContentBlockWire[],
 ): Promise<{ blocks: PromptContentBlockWire[]; error?: string }> {
-  const imageCount = blocks.filter((block) => block.type === "image").length;
-  if (imageCount > MAX_IMAGE_BLOCKS) {
+  if (blocks.filter((block) => block.type === "image").length > MAX_IMAGE_BLOCKS) {
     return { blocks, error: ATTACHMENT_TOO_LARGE };
   }
   if (promptFrameFits(text, blocks)) return { blocks };
@@ -232,37 +207,27 @@ export async function attachmentFromFile(
   const mimeType = file.type || "application/octet-stream";
   const name = file.name.trim() || "attachment";
   const uri = `file:///${encodeURIComponent(name)}`;
+  const attached = (prefix: string, block: PromptContentBlockWire) => ({
+    id: attachmentId(prefix),
+    label: name,
+    blocks: [block],
+  });
 
   if (mimeType.startsWith("image/") && caps?.image) {
-    const dataUrl = await readFileAsDataUrl(file);
-    const payload = dataUrlPayload(dataUrl);
+    const payload = dataUrlPayload(await readFileAsDataUrl(file));
     if (!payload) return null;
-    return {
-      id: attachmentId("image"),
-      label: name,
-      blocks: [{ type: "image", data: payload.data, mimeType: payload.mimeType }],
-    };
+    return attached("image", { type: "image", data: payload.data, mimeType: payload.mimeType });
   }
-
-  if (caps?.embeddedContext && mimeType.startsWith("text/")) {
-    const text = await readFileAsText(file);
-    return {
-      id: attachmentId("resource"),
-      label: name,
-      blocks: [{ type: "resource", uri, mimeType, text }],
-    };
+  if (!caps?.embeddedContext) return null;
+  if (mimeType.startsWith("text/")) {
+    return attached("resource", { type: "resource", uri, mimeType, text: await readFileAsText(file) });
   }
-
-  if (caps?.embeddedContext) {
-    const blob = await readFileAsBase64(file);
-    return {
-      id: attachmentId("resource"),
-      label: name,
-      blocks: [{ type: "resource", uri, mimeType, blob }],
-    };
-  }
-
-  return null;
+  return attached("resource", {
+    type: "resource",
+    uri,
+    mimeType,
+    blob: await readFileAsBase64(file),
+  });
 }
 
 export function flattenAttachmentBlocks(attachments: ComposerAttachment[]): PromptContentBlockWire[] {

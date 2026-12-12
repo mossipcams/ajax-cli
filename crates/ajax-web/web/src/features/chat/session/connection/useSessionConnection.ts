@@ -3,22 +3,16 @@ import type { BrowserTaskDetail } from "@/shared/lib/types";
 import type { LiveSessionConfigOption } from "@/shared/lib/liveSessionConfig";
 import type { LiveAvailableCommand } from "@/shared/lib/liveSessionCommands";
 import type { LivePromptCapabilities } from "@/shared/lib/liveSessionPromptCapabilities";
-import {
-  connectWebSessionTransport,
-  MessageBuffer,
-  OPEN_FAILURE,
-  type SessionSnapshot,
-  type WebSessionServerEvent,
-  type WebSessionTransport,
+import { connectWebSessionTransport, MessageBuffer, OPEN_FAILURE } from "../transport/public";
+import type {
+  SessionSnapshot,
+  WebSessionServerEvent,
+  WebSessionTransport,
 } from "../transport/public";
 import { explainOpenFailure } from "../errors";
 import type { ChatSessionAction, ChatSessionEvent } from "../model";
 import { projectWireEvent } from "../projectWireInput";
-import {
-  MAX_HANDSHAKE_ATTEMPTS,
-  RECONNECT_BASE_MS,
-  RECONNECT_MAX_MS,
-} from "../../sessionChatSeed";
+import { MAX_HANDSHAKE_ATTEMPTS, RECONNECT_BASE_MS, RECONNECT_MAX_MS } from "../../sessionChatSeed";
 import { isSessionModelChangeFailure, isSessionConfigChangeFailure } from "../../model/public";
 import type { SessionConnectionState } from "./connectionState";
 
@@ -31,15 +25,9 @@ type Dispatch = (action: ChatSessionAction) => void;
 
 type ForwardedTranscriptState = { transcriptError?: string; promptsBlocked: boolean };
 
-function sameTranscriptState(
-  next: ForwardedTranscriptState,
-  forwarded: ForwardedTranscriptState,
-): boolean {
-  return (
-    next.transcriptError === forwarded.transcriptError &&
-    next.promptsBlocked === forwarded.promptsBlocked
-  );
-}
+const sameTranscriptState = (next: ForwardedTranscriptState, forwarded: ForwardedTranscriptState) =>
+  next.transcriptError === forwarded.transcriptError &&
+  next.promptsBlocked === forwarded.promptsBlocked;
 
 function dispatchWireEvent(dispatch: Dispatch, event: WebSessionServerEvent): void {
   const projected = projectWireEvent(event);
@@ -110,12 +98,12 @@ export function useSessionConnection({
     };
 
     const clearOpenTimer = () => {
-      if (openTimer) clearTimeout(openTimer);
+      clearTimeout(openTimer);
       openTimer = undefined;
     };
 
     const clearStableTimer = () => {
-      if (stableTimer) clearTimeout(stableTimer);
+      clearTimeout(stableTimer);
       stableTimer = undefined;
     };
 
@@ -140,15 +128,9 @@ export function useSessionConnection({
       clearStableTimer();
       reconnecting = true;
       if (!everOpenedRef.current) {
-        if (openFailed && taskCannotStart()) {
-          failHandshake();
-          return;
-        }
+        if (openFailed && taskCannotStart()) return failHandshake();
         handshakeAttempts += 1;
-        if (handshakeAttempts > MAX_HANDSHAKE_ATTEMPTS) {
-          failHandshake();
-          return;
-        }
+        if (handshakeAttempts > MAX_HANDSHAKE_ATTEMPTS) return failHandshake();
       }
       scheduleReconnect();
     };
@@ -169,20 +151,13 @@ export function useSessionConnection({
 
     const normalizeEvent = (event: WebSessionServerEvent): WebSessionServerEvent => {
       onActivity();
-      if (event.type === "error" && /ACP restore unavailable/i.test(event.message)) {
-        onRestoreFailure?.();
-      }
-      if (event.type === "error" && isSessionModelChangeFailure(event.message)) {
-        onSessionModelRejected?.();
-      }
-      if (event.type === "error" && isSessionConfigChangeFailure(event.message)) {
-        onConfigError?.(event.message);
-      }
-      if (event.type === "error" && event.message === OPEN_FAILURE) {
-        openFailed = true;
-        return { type: "error", message: explainOpenFailure(detailRef.current) };
-      }
-      return event;
+      if (event.type !== "error") return event;
+      if (/ACP restore unavailable/i.test(event.message)) onRestoreFailure?.();
+      if (isSessionModelChangeFailure(event.message)) onSessionModelRejected?.();
+      if (isSessionConfigChangeFailure(event.message)) onConfigError?.(event.message);
+      if (event.message !== OPEN_FAILURE) return event;
+      openFailed = true;
+      return { type: "error", message: explainOpenFailure(detailRef.current) };
     };
 
     const applySnapshot = (snapshot: SessionSnapshot) => {
@@ -190,24 +165,20 @@ export function useSessionConnection({
       onSessionConfigOptions?.(snapshot.sessionConfigOptions);
       onSessionAvailableCommands?.(snapshot.availableCommands);
       onSessionPromptCapabilities?.(snapshot.promptCapabilities);
+      const { model, turnState, reset, transcriptError, promptsBlocked } = snapshot;
       const transcript: ForwardedTranscriptState = {
-        transcriptError: snapshot.transcriptError,
-        promptsBlocked: snapshot.promptsBlocked === true,
+        transcriptError,
+        promptsBlocked: promptsBlocked === true,
       };
+      const transcriptChanged = !sameTranscriptState(transcript, forwardedTranscript);
       if (snapshot.transcript === undefined) {
-        if (!sameTranscriptState(transcript, forwardedTranscript)) {
-          forwardedTranscript = transcript;
-          dispatch({ type: "event", event: { type: "transcript_snapshot", ...transcript } });
-        }
+        if (!transcriptChanged) return;
+        forwardedTranscript = transcript;
+        dispatch({ type: "event", event: { type: "transcript_snapshot", ...transcript } });
         return;
       }
 
-      const ready: WebSessionServerEvent = {
-        type: "ready",
-        model: snapshot.model,
-        busy: snapshot.turnState === "busy",
-        reset: snapshot.reset,
-      };
+      const ready: WebSessionServerEvent = { type: "ready", model, busy: turnState === "busy", reset };
       const projected: ChatSessionEvent[] = [
         ready,
         ...snapshot.transcript.map(({ event }) => event),
@@ -216,23 +187,13 @@ export function useSessionConnection({
         const next = projectWireEvent(normalizeEvent(event));
         return next ? [next] : [];
       });
-      if (
-        transcript.transcriptError !== undefined ||
-        transcript.promptsBlocked ||
-        !sameTranscriptState(transcript, forwardedTranscript)
-      ) {
+      if (transcriptError !== undefined || promptsBlocked === true || transcriptChanged) {
         projected.push({ type: "transcript_snapshot", ...transcript });
         forwardedTranscript = transcript;
       }
-      if (
-        typeof snapshot.transcriptFrom === "number" &&
-        typeof snapshot.transcriptFloor === "number"
-      ) {
-        projected.push({
-          type: "history_bounds",
-          from: snapshot.transcriptFrom,
-          floor: snapshot.transcriptFloor,
-        });
+      const { transcriptFrom, transcriptFloor } = snapshot;
+      if (typeof transcriptFrom === "number" && typeof transcriptFloor === "number") {
+        projected.push({ type: "history_bounds", from: transcriptFrom, floor: transcriptFloor });
       }
       dispatch({ type: "events", events: projected });
     };
@@ -252,9 +213,7 @@ export function useSessionConnection({
       const transport = connectWebSessionTransport(
         handle,
         {
-          onOpen: () => {
-            signalOpen();
-          },
+          onOpen: signalOpen,
           onCursorAdvance: (cursor) => {
             nextToReadCursor = cursor;
           },
@@ -314,21 +273,15 @@ export function useSessionConnection({
       const hiddenFor = hiddenAt === undefined ? 0 : Date.now() - hiddenAt;
       hiddenAt = undefined;
       if (reconnecting) {
-        if (retryTimer) {
-          clearTimeout(retryTimer);
-          retryTimer = undefined;
-        }
-        reconnectAttempts = 0;
-        open();
-        return;
+        if (retryTimer) clearTimeout(retryTimer);
+        retryTimer = undefined;
+      } else {
+        const state = connectionStateRef.current;
+        if (hiddenFor < WAKE_REOPEN_MS) return;
+        if (state !== "connected" && state !== "starting") return;
       }
-      if (
-        hiddenFor >= WAKE_REOPEN_MS &&
-        (connectionStateRef.current === "connected" || connectionStateRef.current === "starting")
-      ) {
-        reconnectAttempts = 0;
-        open();
-      }
+      reconnectAttempts = 0;
+      open();
     };
 
     document.addEventListener("visibilitychange", onVisibility);

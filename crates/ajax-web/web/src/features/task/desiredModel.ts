@@ -8,8 +8,7 @@ import {
 export { DEFAULT_SESSION_MODEL, decodeModelSelection, encodeModelSelection };
 
 export function normalizeSessionAgent(agent?: string): string {
-  const trimmed = (agent ?? "cursor").trim().toLowerCase();
-  return trimmed || "cursor";
+  return (agent ?? "cursor").trim().toLowerCase() || "cursor";
 }
 
 interface SessionModelOption {
@@ -33,7 +32,7 @@ export interface SessionModelCatalog {
   error?: string;
 }
 
-const CURSOR_EFFORT_SUFFIXES = ["xhigh", "high", "medium", "low", "none", "max"] as const;
+const CURSOR_EFFORT_SUFFIXES: readonly string[] = ["xhigh", "high", "medium", "low", "none", "max"];
 
 interface CursorModelIntent {
   base: string;
@@ -49,10 +48,15 @@ interface CursorDisplayModel {
 }
 
 function stripFastSuffix(id: string): { stem: string; fast: boolean } {
-  if (id.endsWith("-fast")) {
-    return { stem: id.slice(0, -5), fast: true };
+  return id.endsWith("-fast") ? { stem: id.slice(0, -5), fast: true } : { stem: id, fast: false };
+}
+
+function splitEffortSuffix(value: string): { base: string; effort: string } | null {
+  for (const effort of CURSOR_EFFORT_SUFFIXES) {
+    const suffix = `-${effort}`;
+    if (value.endsWith(suffix)) return { base: value.slice(0, value.length - suffix.length), effort };
   }
-  return { stem: id, fast: false };
+  return null;
 }
 
 export function encodeCursorSelection(
@@ -70,12 +74,10 @@ export function encodeCursorSelection(
 
 function parseCursorBracketId(raw: string): CursorModelIntent | null {
   const bracketStart = raw.indexOf("[");
-  if (bracketStart <= 0) return null;
-  const base = raw.slice(0, bracketStart);
-  if (!base || !raw.endsWith("]")) return null;
+  if (bracketStart <= 0 || !raw.endsWith("]")) return null;
   const bracket = raw.slice(bracketStart + 1, -1);
-  if (!base || !bracket.includes("=")) return null;
-  const intent: CursorModelIntent = { base, fast: false };
+  if (!bracket.includes("=")) return null;
+  const intent: CursorModelIntent = { base: raw.slice(0, bracketStart), fast: false };
   for (const part of bracket.split(",")) {
     const eq = part.indexOf("=");
     if (eq <= 0) continue;
@@ -88,63 +90,26 @@ function parseCursorBracketId(raw: string): CursorModelIntent | null {
 }
 
 export function decodeCursorPipeOrCatalogId(raw: string): CursorModelIntent | null {
-  if (raw.includes("|")) {
-    const { model, options } = decodeModelSelection(raw);
-    if (!model || model === DEFAULT_SESSION_MODEL) return null;
-    return {
-      base: model,
-      effort: options.effort ?? options.reasoning,
-      fast: options.fast === "true",
-    };
-  }
-  if (raw.includes("[")) {
-    const bracket = parseCursorBracketId(raw);
-    if (bracket) return bracket;
-  }
-  return parseCursorCatalogId(raw);
+  if (!raw.includes("|")) return parseCursorBracketId(raw) ?? parseCursorCatalogId(raw);
+  const { model, options } = decodeModelSelection(raw);
+  if (!model || model === DEFAULT_SESSION_MODEL) return null;
+  return { base: model, effort: options.effort ?? options.reasoning, fast: options.fast === "true" };
 }
+
 export function parseCursorCatalogId(raw: string): CursorModelIntent | null {
   const trimmed = raw.trim();
   if (!trimmed || trimmed === DEFAULT_SESSION_MODEL) return null;
-
   const { stem, fast } = stripFastSuffix(trimmed);
-
-  if (stem.startsWith("cursor-grok-")) {
-    const rest = stem.slice("cursor-grok-".length);
-    for (const effort of CURSOR_EFFORT_SUFFIXES) {
-      const suffix = `-${effort}`;
-      if (rest.endsWith(suffix)) {
-        const version = rest.slice(0, rest.length - suffix.length);
-        return { base: `grok-${version}`, effort, fast };
-      }
-    }
-  }
-
-  const lastDash = stem.lastIndexOf("-");
-  if (lastDash > 0) {
-    const prefix = stem.slice(0, lastDash);
-    const maybeEffort = stem.slice(lastDash + 1);
-    if (prefix.endsWith("-thinking") && CURSOR_EFFORT_SUFFIXES.includes(maybeEffort as (typeof CURSOR_EFFORT_SUFFIXES)[number])) {
-      return {
-        base: prefix,
-        effort: maybeEffort,
-        fast,
-      };
-    }
-  }
-
-  for (const effort of CURSOR_EFFORT_SUFFIXES) {
-    const suffix = `-${effort}`;
-    if (stem.endsWith(suffix)) {
-      return { base: stem.slice(0, stem.length - suffix.length), effort, fast };
-    }
-  }
-
-  return { base: stem, fast };
+  const grok = stem.startsWith("cursor-grok-")
+    ? splitEffortSuffix(stem.slice("cursor-grok-".length))
+    : null;
+  if (grok) return { base: `grok-${grok.base}`, effort: grok.effort, fast };
+  const split = splitEffortSuffix(stem);
+  return split ? { base: split.base, effort: split.effort, fast } : { base: stem, fast };
 }
 
 function effortRank(effort: string): number {
-  const index = CURSOR_EFFORT_SUFFIXES.indexOf(effort as (typeof CURSOR_EFFORT_SUFFIXES)[number]);
+  const index = CURSOR_EFFORT_SUFFIXES.indexOf(effort);
   return index >= 0 ? index : CURSOR_EFFORT_SUFFIXES.length;
 }
 
@@ -168,10 +133,7 @@ export function composeCursorCatalogId(
 }
 
 export function buildCursorDisplayModels(models: SessionModelOption[]): CursorDisplayModel[] {
-  const grouped = new Map<
-    string,
-    { label: string; efforts: Set<string>; hasFast: boolean }
-  >();
+  const grouped = new Map<string, { label: string; efforts: Set<string>; hasFast: boolean }>();
 
   for (const option of models) {
     if (option.id === DEFAULT_SESSION_MODEL || option.id === "auto") continue;
@@ -193,8 +155,8 @@ export function buildCursorDisplayModels(models: SessionModelOption[]): CursorDi
       hasFast: false,
     };
     if (!intent.fast) entry.label = stripFastLabel(option.label);
-    if (intent.effort) entry.efforts.add(intent.effort);
-    if (intent.fast) entry.hasFast = true;
+    entry.efforts = intent.effort ? entry.efforts.add(intent.effort) : entry.efforts;
+    entry.hasFast = entry.hasFast || intent.fast;
     grouped.set(intent.base, entry);
   }
 
@@ -214,9 +176,7 @@ export function decodeCursorSelection(
   if (!intent) return null;
   const row = displayModels.find((model) => model.base === intent.base);
   if (!row) return null;
-  const effort =
-    intent.effort ??
-    (row.efforts.length === 1 ? row.efforts[0] : undefined);
+  const effort = intent.effort ?? (row.efforts.length === 1 ? row.efforts[0] : undefined);
   return { base: intent.base, effort, fast: intent.fast };
 }
 
@@ -224,8 +184,7 @@ export function defaultCursorEffort(
   row: CursorDisplayModel,
   catalogDefault?: string,
 ): string | undefined {
-  if (row.efforts.length === 0) return undefined;
-  if (row.efforts.length === 1) return row.efforts[0];
+  if (row.efforts.length <= 1) return row.efforts[0];
   const fromDefault = catalogDefault ? decodeCursorPipeOrCatalogId(catalogDefault) : null;
   if (fromDefault?.base === row.base && fromDefault.effort && row.efforts.includes(fromDefault.effort)) {
     return fromDefault.effort;
@@ -247,16 +206,14 @@ export function mergeCursorEffortChoices(
   catalogEfforts: readonly string[],
   liveChoices: ReadonlyArray<{ value: string; name: string }> = [],
 ): CursorEffortChoice[] {
-  const values = new Set<string>();
-  for (const effort of catalogEfforts) values.add(effort);
-  for (const choice of liveChoices) values.add(choice.value);
+  const values = new Set([...catalogEfforts, ...liveChoices.map((choice) => choice.value)]);
   if (values.size <= 1) return [];
   return [...values]
     .sort((a, b) => effortRank(a) - effortRank(b))
-    .map((value) => {
-      const live = liveChoices.find((choice) => choice.value === value);
-      return { value, label: live?.name ?? effortOptionLabel(value) };
-    });
+    .map((value) => ({
+      value,
+      label: liveChoices.find((choice) => choice.value === value)?.name ?? effortOptionLabel(value),
+    }));
 }
 
 function fallbackCatalog(agent: string): SessionModelCatalog {
@@ -281,20 +238,13 @@ export async function fetchSessionModels(agent = "cursor"): Promise<SessionModel
     throw new Error(`session models request failed (${response.status})`);
   }
   const body = (await response.json()) as {
-    models?: Array<{
-      id?: string;
-      label?: string;
-      efforts?: string[];
-      hasFast?: boolean;
-    }>;
+    models?: Partial<SessionModelOption>[];
     default?: string;
     reasoning?: SessionModelGroup;
     error?: string;
   };
   if (!Array.isArray(body.models) || body.models.length === 0) {
-    return body.error
-      ? { models: [], default: "", error: body.error }
-      : fallbackCatalog(harness);
+    return body.error ? { models: [], default: "", error: body.error } : fallbackCatalog(harness);
   }
   return {
     models: body.models
