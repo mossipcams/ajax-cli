@@ -12,7 +12,8 @@ import {
   TaskMetaDetails,
   visibleTaskActions,
 } from "@/features/task/public";
-import { taskOffersOrchestrationChat } from "./taskWorkspaceRouting";
+import DelegatedRuns from "./DelegatedRuns";
+import { resolveTaskWorkspaceHash, taskOffersOrchestrationChat } from "./taskWorkspaceRouting";
 
 interface TaskDetailsSheetProps {
   open: boolean;
@@ -108,6 +109,7 @@ export default function TaskDetailsSheet({
 
   if (!open) return null;
 
+  const isChildRun = Boolean(detail.parent_handle);
   const handle = detail.qualified_handle;
   const actions = visibleTaskActions(detail.actions);
   const showAjaxChat =
@@ -190,7 +192,7 @@ export default function TaskDetailsSheet({
                 </Button>
               </div>
 
-              {mode === "chat" ? (
+              {mode === "chat" && !isChildRun ? (
                 <div
                   className="session-sheet-tools session-sheet-tools-primary"
                   data-testid="session-primary-tools"
@@ -293,19 +295,38 @@ export default function TaskDetailsSheet({
                   </header>
                 ) : null}
 
+                {detail.parent_handle ? (
+                  <div className="session-delegated-by" data-testid="session-delegated-by">
+                    <span className="field-label">Delegated by</span>
+                    <a
+                      className="session-delegated-by-link"
+                      href={resolveTaskWorkspaceHash(detail.parent_handle, {
+                        orchestrationChat: true,
+                        sessionCapable: true,
+                      })}
+                    >
+                      {detail.parent_handle}
+                    </a>
+                  </div>
+                ) : null}
+
                 {detail.runtime_observation_error ? (
                   <p className="session-sheet-warning" data-testid="session-observation-error">
                     Observation error: {detail.runtime_observation_error}
                   </p>
                 ) : null}
 
-                {mode === "chat" && detail.agent ? (
+                {mode === "chat" && !isChildRun && detail.agent ? (
                   <HarnessSwap
                     handle={handle}
                     currentAgent={detail.agent}
                     disabled={harnessSwapDisabled}
                     onSwapped={handleHarnessSwapped}
                   />
+                ) : null}
+
+                {!detail.parent_handle ? (
+                  <DelegatedRuns handle={detail.qualified_handle} />
                 ) : null}
 
                 <TaskMetaDetails

@@ -143,6 +143,21 @@ interface BrowserAgentAttempt {
   outcome: string;
 }
 
+export interface DelegateRunView {
+  run_id: string;
+  task_handle: string;
+  session_handle: string;
+  harness: string;
+  model: string;
+  state: "queued" | "running" | "completed" | "failed" | "cancelled";
+  isolation: string;
+  report_path?: string | null;
+  scope: string[];
+  artifacts: { prompt?: string; message?: string; error?: string };
+  created_unix_ms: number;
+  updated_unix_ms: number;
+}
+
 export interface BrowserTaskDetail {
   qualified_handle: string;
   repo: string;
@@ -173,6 +188,8 @@ export interface BrowserTaskDetail {
   last_activity_unix_secs: number;
   agent_attempts: BrowserAgentAttempt[];
   session_capable?: boolean;
+  parent_handle?: string | null;
+  run?: DelegateRunView | null;
 }
 
 export interface StartTaskRequest {

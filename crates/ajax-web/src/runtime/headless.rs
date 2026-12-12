@@ -4,13 +4,14 @@ use std::time::Duration;
 use ajax_core::{
     adapters::acp_launch_for_agent,
     commands::CommandContext,
+    models::LifecycleStatus,
     registry::{InMemoryRegistry, Registry as _},
 };
 
 use super::state::WebAppState;
 use crate::slices::web_session::{
-    adoptable_handles, run_headless_dispatch, HeadlessTarget, SessionStorage, TaskSessionDirectory,
-    HEARTBEAT_EVERY,
+    adoptable_handles, resume_delegate_runs, run_headless_dispatch, HeadlessTarget, ParentTask,
+    SessionStorage, TaskSessionDirectory, HEARTBEAT_EVERY,
 };
 
 const CLAIM_RETRIES: usize = 6;
@@ -55,6 +56,21 @@ where
         let Some(claimed) = claim_startup_handles(&directory, HEARTBEAT_EVERY).await else {
             return;
         };
+        let parents = {
+            let guard = shared.lock().expect("web shared state lock poisoned");
+            guard
+                .context
+                .registry
+                .list_tasks()
+                .into_iter()
+                .filter(|task| task.lifecycle_status != LifecycleStatus::Removed)
+                .map(|task| ParentTask {
+                    handle: task.qualified_handle(),
+                    worktree_path: task.worktree_path.clone(),
+                })
+                .collect::<Vec<_>>()
+        };
+        resume_delegate_runs(&directory, parents);
         let storage = SessionStorage::under((*state_dir).clone());
         let adoptable = adoptable_handles(&storage.registry_store(), &storage.state_dir);
         let handles = startup_handles(claimed, adoptable);

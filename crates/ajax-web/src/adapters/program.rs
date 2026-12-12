@@ -249,6 +249,7 @@ fn harness_launch(
     command.args(wrapped_args);
     if !enabled {
         apply_shell_path(&mut command);
+        command.envs(crate::adapters::delegate_channel::current_launch_env());
     }
     Ok(command)
 }
@@ -274,12 +275,14 @@ fn sandbox_launch(
     if !enabled {
         return Ok((program.to_path_buf(), args.to_vec()));
     }
+    let mut merged = env.to_vec();
+    merged.extend(crate::adapters::delegate_channel::current_launch_env());
     let launch = docker_command(
         host,
         &program.display().to_string(),
         args,
         cwd,
-        env,
+        &merged,
         &[],
         false,
     );

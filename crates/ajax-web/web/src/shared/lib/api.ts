@@ -9,6 +9,7 @@ import {
   type ApiErrorKind,
   type BrowserCockpitView,
   type BrowserTaskDetail,
+  type DelegateRunView,
   type DevDeployResponse,
   type OperationRequest,
   type OperationResponse,
@@ -516,6 +517,16 @@ export async function fetchTaskSandbox(handle: string): Promise<TaskSandboxState
     GET_REQUEST_TIMEOUT_MS,
   );
   return parseTaskSandbox(value);
+}
+
+export async function fetchTaskRuns(handle: string): Promise<DelegateRunView[]> {
+  const value = await getJsonPreferringErrorBody(
+    `/api/tasks/${encodeURIComponent(handle)}/runs`,
+    GET_REQUEST_TIMEOUT_MS,
+  );
+  if (typeof value !== "object" || value === null) return [];
+  const runs = (value as { runs?: unknown }).runs;
+  return Array.isArray(runs) ? (runs as DelegateRunView[]) : [];
 }
 
 export async function setTaskSandbox(handle: string, enabled: boolean): Promise<TaskSandboxState> {

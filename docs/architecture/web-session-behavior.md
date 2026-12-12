@@ -1358,6 +1358,72 @@ dividers for cancellations, reconnects, harness switches and context resets.
   tasks.
 - Session horizontal gestures must not steal Diff Review panes and vice versa.
 
+## Delegate child runs
+
+A task's chat agent can delegate bounded work to a **child run**. Ajax runs the
+child; the model router only decides policy (harness, model, scope, verify,
+fallback, acceptance).
+
+- **Record.** `delegate_runs` (registry DB) holds one row per child: `run_id`, parent
+  `task_handle`, `session_handle`, harness, model, scope, routing JSON, isolation
+  (`shared` only), state `queued|running|completed|failed|cancelled`, and artifacts
+  (`prompt`, then `message` or `error`). Only `queued`/`running` rows change state.
+- **A child is a chat session.** Its session handle is `<task handle>~<run_id>`. The
+  `ajax-web` `delegate_runs` slice acquires it through `TaskSessionDirectory` in the
+  parent's worktree, submits the prompt, waits for the turn to go idle (the same wait
+  as headless dispatch), stores the last turn's assistant text, and releases it. So a
+  child has the transcript, permissions, sandbox and recovery of any chat. Activity
+  reports for child handles are no-ops, because no registry task has that handle.
+  Cleanup and startup pruning count a child handle as owned when its parent is.
+- **One at a time.** With `shared` isolation a task runs one child. Later spawns are
+  `queued` and start when the running child ends.
+- **Channel.** The delegate API is served by a dedicated listener bound to
+  127.0.0.1 only (not the web port, so the Cloudflare tunnel and LAN never see
+  it), plain HTTP, on a port persisted as `web-delegate-port` in the web state
+  dir and reused across restarts (a new port only if the old one is taken).
+  Task chat launches (not child launches) get `AJAX_DELEGATE_URL`
+  (`http://127.0.0.1:<that port>`) and `AJAX_DELEGATE_TOKEN`; requests need
+  `Authorization: Bearer <token>`. The token is an HS256 JWT `{task}` signed
+  with a dedicated key persisted as `web-delegate-signing-key` in the web state
+  dir. It has no expiry, because agent sessions outlive web restarts. The env
+  is attached around the single `spawn_acp` call site through a thread-local read by
+  the sandbox launch, so every harness transport gets it. Unsandboxed sidecar
+  transports that spawn without `harness_launch` don't get it; the router then falls
+  back to its own transport.
+- **Routes.** The web port does not route `/api/delegate/*` and the browser
+  middleware has no delegate exception; the dedicated listener serves
+  `POST /api/delegate/{spawn,status,wait,send,cancel,list}` requiring
+  `Authorization: Bearer <token>`. The browser cookie and Cloudflare checks don't
+  apply, and a failed token check is a 401. The server acts only on runs of the
+  token's task. It rejects tokens for child handles, so there is one level of
+  children. `wait` long-polls for up to 30 s.
+- **Client.** `ajax delegate <verb>` is the stdlib Python script
+  `ajax-core/src/adapters/ajax_delegate.py`. It's installed as `/usr/local/bin/ajax` in
+  the agent image (the image tag hashes it), and the host binary's hidden `delegate`
+  subcommand runs the same script with `python3`. Exit codes: 0 completed, 1
+  failed/cancelled or HTTP error, 3 not inside Ajax or channel unreachable
+  before a run exists (callers fall back); while waiting, an unreachable
+  channel is retried until --timeout. 124 timeout.
+- **Restart.** On startup, right after the ownership claim, Ajax re-drives every `running`
+  row and starts queued ones. `drive` submits the prompt only when the child session has no
+  user message and no unfinished prompt, so a restart never sends a child's work order twice.
+- **Opening a child.** A child opens in the normal chat route (`#/session/<task>~<run_id>`).
+  `GET /api/tasks/<child>` returns the parent's detail rewritten for the child: title from
+  the work order, the child's harness, no actions, `parent_handle` and `run`. The session
+  WebSocket, transcript and image routes resolve the child handle through `delegate_runs`
+  to the parent's worktree and the child's harness and model. `GET /api/tasks/<task>/runs`
+  lists a task's children.
+- **Phone.** The parent's Task details sheet has a `Delegated runs` panel (status dot, title,
+  harness; each row opens the child chat). A child's sheet shows `Delegated by` and read-only
+  details, with no task tools. Back from a child returns to the parent in its preferred view.
+- **Attention.** Child session activity is remapped before it reaches the registry. A child
+  awaiting approval or input marks the parent the same way, so the parent lists as needing
+  you and the existing attention push fires. Child work in progress marks the parent
+  `CommandRunning`, because it is blocked in `ajax delegate wait`. A child's turn end,
+  failure and rate limit are dropped, because the parent's wait returns and the parent
+  reports its own state.
+- **Not yet.** Child worktrees and parallel children, in-place harness swap for fallback, and completion follow-ups pushed into the parent chat are later phases (`.planning/agent-plans/ajax-owned-child-runs.md`).
+
 ## Task actions from Ajax chat
 
 - Drop and other destructive actions live in the task details sheet, not the

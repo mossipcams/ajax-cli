@@ -38,6 +38,7 @@ use crate::adapters::http::{
 };
 
 mod bridge;
+mod delegate_routes;
 mod headless;
 mod operation_outcomes;
 mod operator_input;
@@ -208,6 +209,26 @@ where
     spawn_sandbox_volume_sweep(&state.state_dir);
 
     let result = runtime.block_on(async move {
+        let delegate_listener = crate::adapters::delegate_channel::bind_loopback(&state.state_dir)
+            .map_err(|error| WebError::CommandFailed(format!("delegate bind failed: {error}")))?;
+        crate::adapters::delegate_channel::configure(
+            format!(
+                "http://127.0.0.1:{}",
+                delegate_listener
+                    .local_addr()
+                    .map_err(|error| {
+                        WebError::CommandFailed(format!("delegate bind failed: {error}"))
+                    })?
+                    .port()
+            ),
+            &crate::adapters::browser_session::load_or_create_delegate_signing_key(&state.state_dir)?,
+        );
+        let delegate_app = delegate_routes::delegate_router(state.clone());
+        tokio::spawn(async move {
+            if let Err(error) = axum::serve(delegate_listener, delegate_app).await {
+                tracing::warn!(target: "ajax_web", %error, "delegate listener stopped");
+            }
+        });
         let mut terminate = shutdown::terminate_signal();
         spawn_background_loops(&state);
         headless::spawn_startup_dispatch(&state);

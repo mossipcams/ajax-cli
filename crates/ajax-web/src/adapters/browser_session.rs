@@ -5,6 +5,7 @@ use crate::WebError;
 
 const BROWSER_SESSION_COOKIE_NAME: &str = "ajax_browser_session";
 const BROWSER_SESSION_TOKEN_FILE: &str = "web-browser-session-token";
+const DELEGATE_SIGNING_KEY_FILE: &str = "web-delegate-signing-key";
 
 #[derive(Clone)]
 pub(crate) struct BrowserSession {
@@ -28,20 +29,10 @@ impl BrowserSession {
     }
 
     pub(crate) fn load_or_create(dir: &Path) -> Result<Self, WebError> {
-        let token_path = dir.join(BROWSER_SESSION_TOKEN_FILE);
-        if let Ok(token) = fs::read_to_string(&token_path) {
-            let token = token.trim();
-            if is_valid_session_token(token) {
-                return Ok(Self::new(token.to_string()));
-            }
-        }
-
-        fs::create_dir_all(dir).map_err(|error| {
-            WebError::CommandFailed(format!("web session dir create failed: {error}"))
-        })?;
-        let token = generate_session_token()?;
-        write_private_session_token(&token_path, &token)?;
-        Ok(Self::new(token))
+        Ok(Self::new(read_or_create_token(
+            dir,
+            BROWSER_SESSION_TOKEN_FILE,
+        )?))
     }
 
     #[cfg(test)]
@@ -79,6 +70,27 @@ impl BrowserSession {
     }
 }
 
+pub(crate) fn load_or_create_delegate_signing_key(dir: &Path) -> Result<Vec<u8>, WebError> {
+    Ok(read_or_create_token(dir, DELEGATE_SIGNING_KEY_FILE)?.into_bytes())
+}
+
+fn read_or_create_token(dir: &Path, file: &str) -> Result<String, WebError> {
+    let token_path = dir.join(file);
+    if let Ok(token) = fs::read_to_string(&token_path) {
+        let token = token.trim();
+        if is_valid_session_token(token) {
+            return Ok(token.to_string());
+        }
+    }
+
+    fs::create_dir_all(dir).map_err(|error| {
+        WebError::CommandFailed(format!("web session dir create failed: {error}"))
+    })?;
+    let token = generate_session_token()?;
+    write_private_session_token(&token_path, &token)?;
+    Ok(token)
+}
+
 fn generate_session_token() -> Result<String, WebError> {
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes).map_err(|error| {
@@ -109,7 +121,10 @@ fn write_private_session_token(path: &Path, token: &str) -> Result<(), WebError>
 mod tests {
     use axum::http::{header, HeaderMap, HeaderValue};
 
-    use super::{BrowserSession, BROWSER_SESSION_TOKEN_FILE};
+    use super::{
+        load_or_create_delegate_signing_key, BrowserSession, BROWSER_SESSION_TOKEN_FILE,
+        DELEGATE_SIGNING_KEY_FILE,
+    };
 
     fn scratch_dir(tag: &str) -> std::path::PathBuf {
         let nanos = std::time::SystemTime::now()
@@ -139,6 +154,28 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&token_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn delegate_signing_key_persists_and_differs_from_browser_session_token() {
+        let dir = scratch_dir("delegate-key");
+        let key_path = dir.join(DELEGATE_SIGNING_KEY_FILE);
+
+        let session = BrowserSession::load_or_create(&dir).unwrap();
+        let first = load_or_create_delegate_signing_key(&dir).unwrap();
+        let second = load_or_create_delegate_signing_key(&dir).unwrap();
+
+        assert_eq!(second, first);
+        assert_ne!(first, session.token().as_bytes());
+        assert_eq!(first.len(), 64);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
 

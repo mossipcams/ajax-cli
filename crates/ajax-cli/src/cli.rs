@@ -63,6 +63,7 @@ pub fn build_cli() -> Command {
         .subcommand(supervise_command())
         .subcommand(agent_runtime_command())
         .subcommand(session_shim_command())
+        .subcommand(delegate_command())
         .subcommand(agent_event_command())
         .subcommand(agent_hooks_command())
         .subcommand(web_command())
@@ -205,6 +206,19 @@ fn session_shim_command() -> Command {
                 .num_args(1..)
                 .last(true)
                 .required(true)
+                .allow_hyphen_values(true),
+        )
+}
+
+fn delegate_command() -> Command {
+    Command::new("delegate")
+        .about("Manage Ajax child delegate runs (agent-facing)")
+        .hide(true)
+        .disable_help_flag(true)
+        .arg(
+            Arg::new("args")
+                .num_args(0..)
+                .trailing_var_arg(true)
                 .allow_hyphen_values(true),
         )
 }
