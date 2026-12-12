@@ -16,7 +16,7 @@ import {
   clearTaskTerminalPreferred,
   writeTaskTerminalPreferred,
 } from "./taskViewPreference";
-import { shouldRedirectSessionToTerminal } from "./taskWorkspaceRouting";
+import { resolveTaskWorkspaceHash, shouldRedirectSessionToTerminal } from "./taskWorkspaceRouting";
 
 type TaskWorkspaceMode = "chat" | "terminal";
 
@@ -80,6 +80,18 @@ export default function TaskWorkspace({
 
   const taskDetail = detail.data;
   const sessionConverging = mode === "chat" && sessionBusy && taskDetail?.status !== "running";
+
+  function handleBack() {
+    const parent = taskDetail?.parent_handle;
+    if (parent) {
+      window.location.hash = resolveTaskWorkspaceHash(parent, {
+        orchestrationChat: true,
+        sessionCapable: true,
+      });
+      return;
+    }
+    onBack();
+  }
 
   useEffect(() => {
     if (!sessionConverging) return;
@@ -174,7 +186,7 @@ export default function TaskWorkspace({
       return (
         <TaskLoadError
           message={detail.error?.message ?? "Task not found"}
-          onBack={onBack}
+          onBack={handleBack}
           onRetry={() => onRetry?.()}
         />
       );
@@ -186,7 +198,7 @@ export default function TaskWorkspace({
           handle={handle}
           detail={taskDetail}
           detailStatus={detail.status}
-          onBack={onBack}
+          onBack={handleBack}
           onOpenDiff={onOpenDiff}
           onMutated={onMutated}
           headActions={headActions}
@@ -196,7 +208,7 @@ export default function TaskWorkspace({
               detail={taskDetail}
               handle={handle}
               showStatusPill={false}
-              onBack={onBack}
+              onBack={handleBack}
               onOpenDetails={taskDetail ? () => setDetailsOpen(true) : undefined}
               detailsOpen={detailsOpen}
               detailsPanelId={detailsPanelId}
@@ -222,7 +234,7 @@ export default function TaskWorkspace({
       <>
         <TaskTerminalView
           detail={taskDetail}
-          onBack={onBack}
+          onBack={handleBack}
           onOpenDiff={onOpenDiff}
           onCockpit={onCockpit}
           onResult={onResult}

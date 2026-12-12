@@ -162,6 +162,7 @@ async fn get_child_task_detail_returns_delegate_view() {
     assert_eq!(body["parent_handle"], task_handle);
     assert_eq!(body["session_capable"], true);
     assert_eq!(body["actions"], serde_json::json!([]));
+    assert_eq!(body["status_explanation"], serde_json::Value::Null);
 }
 
 #[tokio::test]

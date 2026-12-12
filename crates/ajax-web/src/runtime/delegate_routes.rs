@@ -390,10 +390,7 @@ where
             "status".to_string(),
             serde_json::json!(delegate_run_task_status(run.state)),
         );
-        map.insert(
-            "status_explanation".to_string(),
-            serde_json::json!(run.state.as_str()),
-        );
+        map.insert("status_explanation".to_string(), serde_json::Value::Null);
         map.insert("actions".to_string(), serde_json::json!([]));
         map.insert("session_capable".to_string(), serde_json::json!(true));
         map.insert("tmux_session".to_string(), serde_json::json!(""));

@@ -47,6 +47,23 @@ afterEach(() => {
 });
 
 describe("TaskDetailsSheet chat entry", () => {
+  it("hides registry-only tools on a delegated child run", () => {
+    renderSheet({
+      mode: "chat",
+      detail: detail({ parent_handle: "web/parent-task" }),
+      onOpenTerminal: vi.fn(),
+      onOpenDiff: vi.fn(),
+    });
+
+    expect(screen.getByTestId("session-delegated-by")).toBeInTheDocument();
+    expect(screen.queryByTestId("session-primary-tools")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Ajax terminal" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show diff" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Restart agent" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Fresh session" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Switch" })).not.toBeInTheDocument();
+  });
+
   it("opens chat mode with identity and terminal tools", () => {
     const onOpenTerminal = vi.fn();
     renderSheet({ mode: "chat", onOpenTerminal, onOpenDiff: vi.fn() });
