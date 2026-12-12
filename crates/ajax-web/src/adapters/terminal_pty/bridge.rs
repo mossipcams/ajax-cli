@@ -42,9 +42,8 @@ pub fn handle_input_frame(
     text: &str,
     writer: &mut impl Write,
 ) -> std::io::Result<TextFrameOutcome> {
-    let frame: TerminalInputFrame = match serde_json::from_str(text) {
-        Ok(frame) => frame,
-        Err(_) => return Ok(TextFrameOutcome::Ignored),
+    let Ok(frame) = serde_json::from_str::<TerminalInputFrame>(text) else {
+        return Ok(TextFrameOutcome::Ignored);
     };
 
     match frame.frame_type.as_str() {
@@ -79,10 +78,7 @@ pub fn process_client_frame(
 ) -> FrameOutcome {
     match frame {
         Message::Binary(bytes) => {
-            if bytes.len() > MAX_INPUT_FRAME_BYTES {
-                return FrameOutcome::Abort;
-            }
-            if writer.write_all(bytes).is_err() {
+            if bytes.len() > MAX_INPUT_FRAME_BYTES || writer.write_all(bytes).is_err() {
                 return FrameOutcome::Abort;
             }
             let _ = writer.flush();
@@ -115,28 +111,23 @@ pub(crate) fn filter_scrollback_hostile_sequences(carry: &mut Vec<u8>, chunk: &[
             .find(|sequence| rest.starts_with(sequence))
         {
             index += sequence.len();
-            continue;
-        }
-        if SCROLLBACK_HOSTILE_SEQUENCES
+        } else if SCROLLBACK_HOSTILE_SEQUENCES
             .iter()
             .any(|sequence| sequence.len() > rest.len() && sequence.starts_with(rest))
         {
             carry.extend_from_slice(rest);
             return output;
+        } else {
+            output.push(buf[index]);
+            index += 1;
         }
-        output.push(buf[index]);
-        index += 1;
     }
 
     output
 }
 
 pub(crate) fn output_frame_bytes(bytes: Vec<u8>) -> Option<Vec<u8>> {
-    if bytes.is_empty() {
-        None
-    } else {
-        Some(bytes)
-    }
+    (!bytes.is_empty()).then_some(bytes)
 }
 
 pub(crate) fn captured_history_frame_bytes(bytes: Vec<u8>) -> Option<Vec<u8>> {
@@ -147,38 +138,25 @@ pub(crate) fn captured_history_frame_bytes(bytes: Vec<u8>) -> Option<Vec<u8>> {
         }
         normalized.push(byte);
     }
-    if normalized.is_empty() {
-        return None;
-    }
-    Some(normalized)
+    (!normalized.is_empty()).then_some(normalized)
 }
 
 pub fn seed_history_from_query(query: Option<&str>) -> bool {
-    query
-        .map(|query| query.split('&').all(|pair| pair != "seed=0"))
-        .unwrap_or(true)
+    query.is_none_or(|query| query.split('&').all(|pair| pair != "seed=0"))
 }
 
 pub fn client_id_from_query(query: Option<&str>) -> Option<String> {
-    let query = query?;
-    for pair in query.split('&') {
-        if let Some(rest) = pair.strip_prefix("client=") {
-            if rest.is_empty() {
-                continue;
-            }
-            if rest.len() > 64 {
-                continue;
-            }
-            if !rest
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-            {
-                continue;
-            }
-            return Some(rest.to_string());
-        }
-    }
-    None
+    query?
+        .split('&')
+        .filter_map(|pair| pair.strip_prefix("client="))
+        .find(|rest| {
+            !rest.is_empty()
+                && rest.len() <= 64
+                && rest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+        })
+        .map(str::to_string)
 }
 
 pub fn isolated_plan_for_bridge(
@@ -196,21 +174,15 @@ pub fn should_wait_reflow_before_seed(seed_history: bool, resize_applied: bool) 
 }
 
 pub(crate) fn remaining_resize_wait(started: Instant, now: Instant) -> Option<Duration> {
-    let elapsed = now.saturating_duration_since(started);
-    if elapsed >= RESIZE_WAIT_TIMEOUT {
-        None
-    } else {
-        Some(RESIZE_WAIT_TIMEOUT - elapsed)
-    }
+    RESIZE_WAIT_TIMEOUT
+        .checked_sub(now.saturating_duration_since(started))
+        .filter(|remaining| !remaining.is_zero())
 }
 
 pub(crate) fn resize_settle_deadline(last_resize_at: Instant, now: Instant) -> Option<Duration> {
-    let elapsed = now.saturating_duration_since(last_resize_at);
-    if elapsed >= RESIZE_SETTLE_QUIET {
-        None
-    } else {
-        Some(RESIZE_SETTLE_QUIET - elapsed)
-    }
+    RESIZE_SETTLE_QUIET
+        .checked_sub(now.saturating_duration_since(last_resize_at))
+        .filter(|remaining| !remaining.is_zero())
 }
 
 async fn send_error_and_close(socket: &mut WebSocket, error: String) {
@@ -224,24 +196,36 @@ async fn send_error_and_close(socket: &mut WebSocket, error: String) {
     let _ = socket.send(Message::Close(None)).await;
 }
 
+async fn send_output_batch(socket: &mut WebSocket, batch: &mut Vec<u8>) -> bool {
+    match output_frame_bytes(std::mem::take(batch)) {
+        Some(payload) => socket.send(Message::Binary(payload.into())).await.is_ok(),
+        None => true,
+    }
+}
+
+async fn teardown_terminal_sessions(teardown: Vec<TmuxCommand>) {
+    let _ = tokio::task::spawn_blocking(move || {
+        for command in &teardown {
+            let _ = run_tmux_command_blocking(command);
+        }
+    })
+    .await;
+}
+
 pub(crate) fn base_session_probe_command(session: &str) -> TmuxCommand {
     let target = tmux_session_target(session);
     TmuxCommand::new(["has-session", "-t", &target])
 }
 
 pub(crate) fn probe_failure_detail(succeeded: bool, stdout: &str, stderr: &str) -> Option<String> {
-    if succeeded {
-        return if stdout.trim().is_empty() {
-            Some("window probe found no window".to_string())
-        } else {
-            None
-        };
+    let detail = if succeeded { stdout } else { stderr }.trim();
+    if succeeded && !detail.is_empty() {
+        return None;
     }
-    let detail = stderr.trim();
-    Some(if detail.is_empty() {
-        "window probe failed".to_string()
-    } else {
-        detail.to_string()
+    Some(match (succeeded, detail.is_empty()) {
+        (true, true) => "window probe found no window".to_string(),
+        (false, true) => "window probe failed".to_string(),
+        _ => detail.to_string(),
     })
 }
 
@@ -271,9 +255,7 @@ pub async fn bridge_task_terminal_socket(
 
     if !plan.worktree_path.as_os_str().is_empty() && plan.worktree_path.exists() {
         let has_base = base_session_probe_command(&plan.tmux_session);
-        let base_exists =
-            matches!(run_tmux_command(&has_base).await, Ok(out) if out.status.success());
-        if !base_exists {
+        if !matches!(run_tmux_command(&has_base).await, Ok(out) if out.status.success()) {
             let create_base = TmuxCommand::new([
                 "new-session",
                 "-d",
@@ -326,9 +308,7 @@ pub async fn bridge_task_terminal_socket(
         return;
     }
 
-    let command_plan = isolated.attach.clone();
-    let pty_system = native_pty_system();
-    let pty_pair = match pty_system.openpty(PtySize {
+    let pty_pair = match native_pty_system().openpty(PtySize {
         rows: 24,
         cols: 80,
         pixel_width: 0,
@@ -341,7 +321,7 @@ pub async fn bridge_task_terminal_socket(
         }
     };
 
-    let command = build_tmux_attach_command(&command_plan);
+    let command = build_tmux_attach_command(&isolated.attach);
 
     let child = match pty_pair.slave.spawn_command(command) {
         Ok(child) => child,
@@ -374,57 +354,20 @@ pub async fn bridge_task_terminal_socket(
     let mut last_resize_at: Option<Instant> = None;
     let mut pre_loop_abort = false;
     while let Some(overall_remaining) = remaining_resize_wait(resize_wait_started, Instant::now()) {
-        let now = Instant::now();
-        if let Some(last) = last_resize_at {
-            if resize_settle_deadline(last, now).is_none() {
-                break;
-            }
+        let settle = last_resize_at.and_then(|last| resize_settle_deadline(last, Instant::now()));
+        if last_resize_at.is_some() && settle.is_none() {
+            break;
         }
-        let wait = match last_resize_at {
-            Some(last) => overall_remaining
-                .min(resize_settle_deadline(last, now).expect("settle still armed")),
-            None => overall_remaining,
-        };
+        let wait = settle.map_or(overall_remaining, |settle| overall_remaining.min(settle));
         match tokio::time::timeout(wait, socket.recv()).await {
-            Err(_) => {
-                let now = Instant::now();
-                if let Some(last) = last_resize_at {
-                    if resize_settle_deadline(last, now).is_none() {
-                        break;
-                    }
-                    continue;
-                }
-                break;
-            }
-            Ok(None) => {
+            Err(_) if last_resize_at.is_none() => break,
+            Err(_) => {}
+            Ok(None) | Ok(Some(Err(_))) | Ok(Some(Ok(Message::Close(_)))) => {
                 pre_loop_abort = true;
                 break;
             }
-            Ok(Some(Err(_))) => {
-                pre_loop_abort = true;
-                break;
-            }
-            Ok(Some(Ok(Message::Close(_)))) => {
-                pre_loop_abort = true;
-                break;
-            }
-            Ok(Some(Ok(Message::Text(text)))) => {
-                match process_client_frame(&Message::Text(text), &mut writer, &on_operator_input) {
-                    FrameOutcome::Resize(size) => {
-                        let _ = pty_pair.master.resize(size);
-                        resize_applied = true;
-                        last_resize_at = Some(Instant::now());
-                    }
-                    FrameOutcome::Abort => {
-                        pre_loop_abort = true;
-                        break;
-                    }
-                    FrameOutcome::Handled => {}
-                }
-            }
-            Ok(Some(Ok(Message::Binary(bytes)))) => {
-                match process_client_frame(&Message::Binary(bytes), &mut writer, &on_operator_input)
-                {
+            Ok(Some(Ok(frame @ (Message::Text(_) | Message::Binary(_))))) => {
+                match process_client_frame(&frame, &mut writer, &on_operator_input) {
                     FrameOutcome::Resize(size) => {
                         let _ = pty_pair.master.resize(size);
                         resize_applied = true;
@@ -449,13 +392,7 @@ pub async fn bridge_task_terminal_socket(
 
     if pre_loop_abort {
         cleanup_spawned_child_async(child).await;
-        let teardown = isolated.teardown.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            for command in &teardown {
-                let _ = run_tmux_command_blocking(command);
-            }
-        })
-        .await;
+        teardown_terminal_sessions(isolated.teardown).await;
         let _ = socket.send(Message::Close(None)).await;
         return;
     }
@@ -512,11 +449,8 @@ pub async fn bridge_task_terminal_socket(
         tokio::select! {
             _ = &mut flush_wait, if flush_deadline.is_some() => {
                 flush_deadline = None;
-                let drained = std::mem::take(&mut output_batch);
-                if let Some(payload) = output_frame_bytes(drained) {
-                    if socket.send(Message::Binary(payload.into())).await.is_err() {
-                        break;
-                    }
+                if !send_output_batch(&mut socket, &mut output_batch).await {
+                    break;
                 }
             }
             output = output_rx.recv() => {
@@ -530,11 +464,8 @@ pub async fn bridge_task_terminal_socket(
                         output_batch.extend_from_slice(&filtered);
                         if output_batch.len() >= TERMINAL_OUTPUT_MAX_BYTES {
                             flush_deadline = None;
-                            let drained = std::mem::take(&mut output_batch);
-                            if let Some(payload) = output_frame_bytes(drained) {
-                                if socket.send(Message::Binary(payload.into())).await.is_err() {
-                                    break;
-                                }
+                            if !send_output_batch(&mut socket, &mut output_batch).await {
+                                break;
                             }
                         } else if flush_deadline.is_none() {
                             flush_deadline = Some(
@@ -544,38 +475,22 @@ pub async fn bridge_task_terminal_socket(
                         }
                     }
                     None => {
-                        let drained = std::mem::take(&mut output_batch);
-                        if let Some(payload) = output_frame_bytes(drained) {
-                            let _ = socket.send(Message::Binary(payload.into())).await;
-                        }
+                        let _ = send_output_batch(&mut socket, &mut output_batch).await;
                         break;
                     }
                 }
             }
             incoming = socket.recv() => {
                 match incoming {
-                    Some(Ok(Message::Text(text))) => match process_client_frame(
-                        &Message::Text(text),
-                        &mut writer,
-                        &on_operator_input,
-                    ) {
-                        FrameOutcome::Resize(size) => {
-                            let _ = pty_pair.master.resize(size);
+                    Some(Ok(frame @ (Message::Text(_) | Message::Binary(_)))) => {
+                        match process_client_frame(&frame, &mut writer, &on_operator_input) {
+                            FrameOutcome::Resize(size) => {
+                                let _ = pty_pair.master.resize(size);
+                            }
+                            FrameOutcome::Abort => break,
+                            FrameOutcome::Handled => {}
                         }
-                        FrameOutcome::Abort => break,
-                        FrameOutcome::Handled => {}
-                    },
-                    Some(Ok(Message::Binary(bytes))) => match process_client_frame(
-                        &Message::Binary(bytes),
-                        &mut writer,
-                        &on_operator_input,
-                    ) {
-                        FrameOutcome::Resize(size) => {
-                            let _ = pty_pair.master.resize(size);
-                        }
-                        FrameOutcome::Abort => break,
-                        FrameOutcome::Handled => {}
-                    },
+                    }
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Ok(Message::Ping(payload))) => {
                         if socket.send(Message::Pong(payload)).await.is_err() {
@@ -592,13 +507,7 @@ pub async fn bridge_task_terminal_socket(
     running.store(false, Ordering::Relaxed);
     cleanup_spawned_child_async(child).await;
 
-    let teardown = isolated.teardown.clone();
-    let _ = tokio::task::spawn_blocking(move || {
-        for command in &teardown {
-            let _ = run_tmux_command_blocking(command);
-        }
-    })
-    .await;
+    teardown_terminal_sessions(isolated.teardown).await;
 
     let _ = socket.send(Message::Close(None)).await;
 }

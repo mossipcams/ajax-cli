@@ -10,20 +10,13 @@ use crate::task_operations::drop_task::{
     complete_drop_task_operation, drop_cleanup_resource_is_already_missing, DropTaskCompletion,
 };
 
-fn command_non_zero_exit(
-    command: &CommandSpec,
-    output: CommandOutput,
-    state_changed: bool,
-) -> (CommandError, bool) {
-    (
-        CommandError::CommandRun(CommandRunError::NonZeroExit {
-            program: command.program.clone(),
-            status_code: output.status_code,
-            stderr: output.stderr,
-            cwd: command.cwd.clone(),
-        }),
-        state_changed,
-    )
+fn command_non_zero_exit(command: &CommandSpec, output: CommandOutput) -> CommandError {
+    CommandError::CommandRun(CommandRunError::NonZeroExit {
+        program: command.program.clone(),
+        status_code: output.status_code,
+        stderr: output.stderr,
+        cwd: command.cwd.clone(),
+    })
 }
 
 pub fn execute_sweep_cleanup_operation<R: Registry>(
@@ -39,20 +32,17 @@ pub fn execute_sweep_cleanup_operation<R: Registry>(
             .run(&command)
             .map_err(|error| (CommandError::CommandRun(error), state_changed))?;
         if output.status_code != 0 {
-            return Err(command_non_zero_exit(&command, output, state_changed));
+            return Err((command_non_zero_exit(&command, output), state_changed));
         }
         outputs.push(output);
     }
-    let candidates = commands::sweep_cleanup_candidates(context);
-    let tmux = TmuxAdapter::new("tmux");
     let shared_sessions = runner
-        .run(&tmux.list_sessions())
+        .run(&TmuxAdapter::new("tmux").list_sessions())
         .ok()
-        .filter(|output| output.status_code == 0)
-        .map(|output| output.stdout);
+        .and_then(|output| (output.status_code == 0).then_some(output.stdout));
     let mut repo_observations = BTreeMap::<String, commands::RepoDropObservationCache>::new();
 
-    for candidate in &candidates {
+    for candidate in &commands::sweep_cleanup_candidates(context) {
         let plan = commands::clean_task_plan(context, candidate)
             .map_err(|error| (error, state_changed))?;
         if !plan.blocked_reasons.is_empty() {
@@ -69,10 +59,9 @@ pub fn execute_sweep_cleanup_operation<R: Registry>(
             let output = runner
                 .run(command)
                 .map_err(|error| (CommandError::CommandRun(error), state_changed))?;
-            let already_missing = output.status_code != 0
-                && drop_cleanup_resource_is_already_missing(command, &output);
+            let already_missing = drop_cleanup_resource_is_already_missing(command, &output);
             if output.status_code != 0 && !already_missing {
-                return Err(command_non_zero_exit(command, output, state_changed));
+                return Err((command_non_zero_exit(command, output), state_changed));
             }
             outputs.push(output);
             state_changed |=
@@ -87,13 +76,12 @@ pub fn execute_sweep_cleanup_operation<R: Registry>(
             .find(|task| task.qualified_handle() == *candidate)
             .cloned()
             .ok_or_else(|| (CommandError::TaskNotFound(candidate.clone()), state_changed))?;
-        let repo_cache = repo_observations.entry(task.repo.clone()).or_default();
         let observation = commands::observe_drop_resources_with_cache(
             context,
             &task,
             runner,
             shared_sessions.as_deref(),
-            repo_cache,
+            repo_observations.entry(task.repo.clone()).or_default(),
         )
         .map_err(|error| (error, state_changed))?;
         match complete_drop_task_operation(context, candidate, &observation)
@@ -116,7 +104,7 @@ pub fn execute_sweep_cleanup_operation<R: Registry>(
                 .run(command)
                 .map_err(|error| (CommandError::CommandRun(error), state_changed))?;
             if output.status_code != 0 {
-                return Err(command_non_zero_exit(command, output, state_changed));
+                return Err((command_non_zero_exit(command, output), state_changed));
             }
             outputs.push(output);
         }
@@ -128,41 +116,31 @@ pub fn execute_sweep_cleanup_operation<R: Registry>(
 fn sweep_trash_commands_guarded<R: Registry>(context: &CommandContext<R>) -> Vec<CommandSpec> {
     commands::sweep_trash_commands(context)
         .into_iter()
-        .flat_map(|command| {
-            let Some(trash_dir) = command.args.last().map(std::path::PathBuf::from) else {
-                return vec![command];
-            };
-            let Ok(entries) = std::fs::read_dir(trash_dir) else {
-                return vec![command];
-            };
-            let mut has_repository_entry = false;
-            let mut plain_entries: Vec<std::path::PathBuf> = Vec::new();
-            for entry in entries.flatten() {
-                if entry.path().is_dir() && entry.path().join(".git").is_dir() {
-                    has_repository_entry = true;
-                } else {
-                    plain_entries.push(entry.path());
-                }
-            }
-            if !has_repository_entry {
-                return vec![command];
-            }
-            plain_entries
-                .into_iter()
-                .map(|entry_path| {
-                    CommandSpec::new(
-                        "sh",
-                        [
-                            "-c",
-                            "if [ -e \"$1\" ]; then find \"$1\" -mindepth 1 -maxdepth 1 -mmin +60 -exec rm -rf {} +; fi",
-                            "ajax-trash-sweep",
-                            &entry_path.display().to_string(),
-                        ],
-                    )
-                })
-                .collect()
+        .flat_map(|command| match guarded_plain_entries(&command) {
+            Some(entries) => entries.into_iter().map(trash_entry_command).collect(),
+            None => vec![command],
         })
         .collect()
+}
+
+fn guarded_plain_entries(command: &CommandSpec) -> Option<Vec<std::fs::DirEntry>> {
+    let entries = std::fs::read_dir(command.args.last()?).ok()?;
+    let (repository_entries, plain_entries): (Vec<_>, Vec<_>) = entries
+        .flatten()
+        .partition(|entry| entry.path().is_dir() && entry.path().join(".git").is_dir());
+    (!repository_entries.is_empty()).then_some(plain_entries)
+}
+
+fn trash_entry_command(entry: std::fs::DirEntry) -> CommandSpec {
+    CommandSpec::new(
+        "sh",
+        [
+            "-c",
+            "if [ -e \"$1\" ]; then find \"$1\" -mindepth 1 -maxdepth 1 -mmin +60 -exec rm -rf {} +; fi",
+            "ajax-trash-sweep",
+            &entry.path().display().to_string(),
+        ],
+    )
 }
 
 #[cfg(test)]

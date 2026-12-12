@@ -37,31 +37,21 @@ const HARNESSES: [Harness; 4] = [
 ];
 
 impl Harness {
-    fn name(self) -> &'static str {
+    fn spec(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::Cursor => "cursor",
-            Self::Pi => "pi",
+            Self::Claude => ("claude", "claude", "Run `claude auth login` on the host"),
+            Self::Codex => ("codex", "codex", "Run `codex login` on the host"),
+            Self::Cursor => ("cursor", "agent", "Sign in to Cursor in Settings"),
+            Self::Pi => ("pi", "pi", "Run `pi` on the host and sign in with /login"),
         }
     }
 
-    fn sign_in_hint(self) -> &'static str {
-        match self {
-            Self::Claude => "Run `claude auth login` on the host",
-            Self::Codex => "Run `codex login` on the host",
-            Self::Cursor => "Sign in to Cursor in Settings",
-            Self::Pi => "Run `pi` on the host and sign in with /login",
-        }
+    fn name(self) -> &'static str {
+        self.spec().0
     }
 
     fn version_program(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::Cursor => "agent",
-            Self::Pi => "pi",
-        }
+        self.spec().1
     }
 }
 
@@ -88,11 +78,10 @@ struct ProbeOutput {
 pub async fn axum_agent_auth_status() -> axum::response::Response {
     match tokio::task::spawn_blocking(probe_all).await {
         Ok(report) => Json(report).into_response(),
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": WORKER_FAILED })),
-        )
-            .into_response(),
+        Err(_) => {
+            let body = Json(json!({ "error": WORKER_FAILED }));
+            (StatusCode::INTERNAL_SERVER_ERROR, body).into_response()
+        }
     }
 }
 
@@ -129,16 +118,14 @@ fn probe_harness(harness: Harness) -> HarnessAuthStatus {
     let version_deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
 
     let mut status = match harness {
-        Harness::Claude => cli_status(
-            harness,
-            probe_command("claude", &["auth", "status", "--json"]),
-            |output| claude_signed_in(&output.stdout),
-        ),
-        Harness::Codex => cli_status(
-            harness,
-            probe_command("codex", &["login", "status"]),
-            codex_signed_in,
-        ),
+        Harness::Claude => {
+            let command = probe_command("claude", &["auth", "status", "--json"]);
+            cli_status(harness, command, |output| claude_signed_in(&output.stdout))
+        }
+        Harness::Codex => {
+            let command = probe_command("codex", &["login", "status"]);
+            cli_status(harness, command, codex_signed_in)
+        }
         Harness::Cursor => {
             let installed = sandbox_on() || resolve_program("node").is_some();
             let status = installed
@@ -146,45 +133,47 @@ fn probe_harness(harness: Harness) -> HarnessAuthStatus {
                 .flatten();
             cursor_status(installed, status.as_ref())
         }
-        Harness::Pi => cli_status(
-            harness,
-            probe_command(
-                "pi",
-                &[
-                    "auth",
-                    "check",
-                    "--provider",
-                    pi_default_provider(),
-                    "--json",
-                    "--no-refresh",
-                ],
-            ),
-            |output| pi_signed_in(&output.stdout),
-        ),
+        Harness::Pi => {
+            let provider = pi_default_provider();
+            let args = [
+                "auth",
+                "check",
+                "--provider",
+                provider,
+                "--json",
+                "--no-refresh",
+            ];
+            let command = probe_command("pi", &args);
+            cli_status(harness, command, |output| pi_signed_in(&output.stdout))
+        }
     };
-    status.version = version_receiver
-        .recv_timeout(version_deadline.saturating_duration_since(Instant::now()))
-        .unwrap_or(None);
+    let wait = version_deadline.saturating_duration_since(Instant::now());
+    status.version = version_receiver.recv_timeout(wait).unwrap_or(None);
     status
 }
 
 fn version_from_output(output: &str) -> Option<String> {
     let first = output.lines().next().unwrap_or("").trim();
-    if first.is_empty() {
-        None
-    } else {
-        Some(first.to_string())
+    (!first.is_empty()).then(|| first.to_string())
+}
+
+fn harness_status(
+    harness: Harness,
+    installed: bool,
+    signed_in: Option<bool>,
+    detail: Option<String>,
+) -> HarnessAuthStatus {
+    HarnessAuthStatus {
+        harness: harness.name(),
+        installed,
+        signed_in,
+        detail,
+        version: None,
     }
 }
 
 fn undetermined(harness: Harness) -> HarnessAuthStatus {
-    HarnessAuthStatus {
-        harness: harness.name(),
-        installed: true,
-        signed_in: None,
-        detail: detail(harness, true, None),
-        version: None,
-    }
+    harness_status(harness, true, None, detail(harness, true, None))
 }
 
 fn cli_status(
@@ -195,40 +184,20 @@ fn cli_status(
     let (installed, output) = match command {
         Ok(command) => (true, run_probe(command, PROBE_TIMEOUT)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => (false, None),
-        Err(error) => {
-            return HarnessAuthStatus {
-                harness: harness.name(),
-                installed: true,
-                signed_in: None,
-                detail: Some(error.to_string()),
-                version: None,
-            }
-        }
+        Err(error) => return harness_status(harness, true, None, Some(error.to_string())),
     };
     let signed_in = output.as_ref().and_then(signed_in);
-    HarnessAuthStatus {
-        harness: harness.name(),
-        installed,
-        signed_in,
-        detail: detail(harness, installed, signed_in),
-        version: None,
-    }
+    let detail = detail(harness, installed, signed_in);
+    harness_status(harness, installed, signed_in, detail)
 }
 
 fn cursor_status(installed: bool, status: Option<&CursorCredentialStatus>) -> HarnessAuthStatus {
     let signed_in = status.map(cursor_signed_in);
     let rejected = status.is_some_and(|status| status.valid == Some(false));
-    HarnessAuthStatus {
-        harness: Harness::Cursor.name(),
-        installed,
-        signed_in,
-        detail: if rejected {
-            Some("Cursor rejected the saved key".to_string())
-        } else {
-            detail(Harness::Cursor, installed, signed_in)
-        },
-        version: None,
-    }
+    let detail = rejected
+        .then(|| "Cursor rejected the saved key".to_string())
+        .or_else(|| detail(Harness::Cursor, installed, signed_in));
+    harness_status(Harness::Cursor, installed, signed_in, detail)
 }
 
 fn detail(harness: Harness, installed: bool, signed_in: Option<bool>) -> Option<String> {
@@ -241,7 +210,7 @@ fn detail(harness: Harness, installed: bool, signed_in: Option<bool>) -> Option<
             pi_default_provider()
         )),
         Some(true) => None,
-        Some(false) => Some(harness.sign_in_hint().to_string()),
+        Some(false) => Some(harness.spec().2.to_string()),
         None => Some(UNDETERMINED.to_string()),
     }
 }
@@ -261,9 +230,8 @@ fn run_probe(mut command: Command, timeout: Duration) -> Option<ProbeOutput> {
         let _ = sender.send(stdout.read_to_string(&mut text).map(|_| text));
     });
     let status = wait_with_timeout(&mut child, timeout)?;
-    let read_timeout = deadline
-        .saturating_duration_since(Instant::now())
-        .max(PROBE_READ_GRACE);
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let read_timeout = remaining.max(PROBE_READ_GRACE);
     let stdout = receiver.recv_timeout(read_timeout).ok()?.ok()?;
     Some(ProbeOutput {
         success: status.success(),
@@ -274,15 +242,15 @@ fn run_probe(mut command: Command, timeout: Duration) -> Option<ProbeOutput> {
 fn wait_with_timeout(child: &mut Child, timeout: Duration) -> Option<ExitStatus> {
     let deadline = Instant::now() + timeout;
     loop {
-        match child.try_wait().ok()? {
-            Some(status) => return Some(status),
-            None if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            None => thread::sleep(PROBE_POLL_INTERVAL),
+        if let Some(status) = child.try_wait().ok()? {
+            return Some(status);
         }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        thread::sleep(PROBE_POLL_INTERVAL);
     }
 }
 
@@ -293,19 +261,13 @@ fn pi_default_provider() -> &'static str {
 }
 
 fn claude_signed_in(stdout: &str) -> Option<bool> {
-    serde_json::from_str::<Value>(stdout)
-        .ok()?
-        .get("loggedIn")?
-        .as_bool()
+    let value: Value = serde_json::from_str(stdout).ok()?;
+    value.get("loggedIn")?.as_bool()
 }
 
 fn pi_signed_in(stdout: &str) -> Option<bool> {
-    let status = serde_json::from_str::<Value>(stdout)
-        .ok()?
-        .get("status")?
-        .as_str()?
-        .to_string();
-    Some(status == "ready")
+    let status: Value = serde_json::from_str(stdout).ok()?;
+    Some(status.get("status")?.as_str()? == "ready")
 }
 
 fn codex_signed_in(output: &ProbeOutput) -> Option<bool> {

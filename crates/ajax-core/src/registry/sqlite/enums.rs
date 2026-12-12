@@ -62,93 +62,54 @@ string_codec!(
     [NotStarted, Running, Waiting, Blocked, Dead, Done, Unknown,]
 );
 
-pub(crate) fn side_flag_name(value: SideFlag) -> &'static str {
-    match value {
-        SideFlag::Dirty => "Dirty",
-        SideFlag::AgentRunning => "AgentRunning",
-        SideFlag::AgentDead => "AgentDead",
-        SideFlag::NeedsInput => "NeedsInput",
-        SideFlag::TestsFailed => "TestsFailed",
-        SideFlag::TmuxMissing => "TmuxMissing",
-        SideFlag::WorktreeMissing => "WorktreeMissing",
-        SideFlag::TaskWindowMissing => "TaskWindowMissing",
-        SideFlag::BranchMissing => "BranchMissing",
-        SideFlag::Stale => "Stale",
-        SideFlag::Conflicted => "Conflicted",
-        SideFlag::Unpushed => "Unpushed",
-    }
-}
+string_codec!(
+    side_flag_name,
+    parse_side_flag,
+    SideFlag,
+    "side flag",
+    [
+        Dirty,
+        AgentRunning,
+        AgentDead,
+        NeedsInput,
+        TestsFailed,
+        TmuxMissing,
+        WorktreeMissing,
+        TaskWindowMissing,
+        BranchMissing,
+        Stale,
+        Conflicted,
+        Unpushed,
+    ]
+);
 
-pub(crate) fn parse_side_flag(value: &str) -> Result<SideFlag, RegistrySnapshotError> {
-    match value {
-        "Dirty" => Ok(SideFlag::Dirty),
-        "AgentRunning" => Ok(SideFlag::AgentRunning),
-        "AgentDead" => Ok(SideFlag::AgentDead),
-        "NeedsInput" => Ok(SideFlag::NeedsInput),
-        "TestsFailed" => Ok(SideFlag::TestsFailed),
-        "TmuxMissing" => Ok(SideFlag::TmuxMissing),
-        "WorktreeMissing" => Ok(SideFlag::WorktreeMissing),
-        "TaskWindowMissing" => Ok(SideFlag::TaskWindowMissing),
-        "BranchMissing" => Ok(SideFlag::BranchMissing),
-        "Stale" => Ok(SideFlag::Stale),
-        "Conflicted" => Ok(SideFlag::Conflicted),
-        "Unpushed" => Ok(SideFlag::Unpushed),
-        _ => Err(RegistrySnapshotError::Decode(format!(
-            "unknown side flag: {value}"
-        ))),
-    }
-}
-
-pub(crate) fn live_status_kind_name(value: LiveStatusKind) -> &'static str {
-    match value {
-        LiveStatusKind::WorktreeMissing => "WorktreeMissing",
-        LiveStatusKind::TmuxMissing => "TmuxMissing",
-        LiveStatusKind::TaskWindowMissing => "TaskWindowMissing",
-        LiveStatusKind::ShellIdle => "ShellIdle",
-        LiveStatusKind::CommandRunning => "CommandRunning",
-        LiveStatusKind::TestsRunning => "TestsRunning",
-        LiveStatusKind::AgentRunning => "AgentRunning",
-        LiveStatusKind::WaitingForApproval => "WaitingForApproval",
-        LiveStatusKind::WaitingForInput => "WaitingForInput",
-        LiveStatusKind::Blocked => "Blocked",
-        LiveStatusKind::RateLimited => "RateLimited",
-        LiveStatusKind::AuthRequired => "AuthRequired",
-        LiveStatusKind::MergeConflict => "MergeConflict",
-        LiveStatusKind::CiFailed => "CiFailed",
-        LiveStatusKind::CiPending => "CiPending",
-        LiveStatusKind::ContextLimit => "ContextLimit",
-        LiveStatusKind::CommandFailed => "CommandFailed",
-        LiveStatusKind::Done => "Done",
-        LiveStatusKind::Unknown => "Unknown",
-    }
-}
-
-pub(crate) fn parse_live_status_kind(value: &str) -> Result<LiveStatusKind, RegistrySnapshotError> {
-    match value {
-        "WorktreeMissing" => Ok(LiveStatusKind::WorktreeMissing),
-        "TmuxMissing" => Ok(LiveStatusKind::TmuxMissing),
-        "TaskWindowMissing" => Ok(LiveStatusKind::TaskWindowMissing),
-        "ShellIdle" => Ok(LiveStatusKind::ShellIdle),
-        "CommandRunning" => Ok(LiveStatusKind::CommandRunning),
-        "TestsRunning" => Ok(LiveStatusKind::TestsRunning),
-        "AgentRunning" => Ok(LiveStatusKind::AgentRunning),
-        "WaitingForApproval" => Ok(LiveStatusKind::WaitingForApproval),
-        "WaitingForInput" => Ok(LiveStatusKind::WaitingForInput),
-        "Blocked" => Ok(LiveStatusKind::Blocked),
-        "RateLimited" => Ok(LiveStatusKind::RateLimited),
-        "AuthRequired" => Ok(LiveStatusKind::AuthRequired),
-        "MergeConflict" => Ok(LiveStatusKind::MergeConflict),
-        "CiPending" => Ok(LiveStatusKind::CiPending),
-        "CiFailed" => Ok(LiveStatusKind::CiFailed),
-        "ContextLimit" => Ok(LiveStatusKind::ContextLimit),
-        "CommandFailed" => Ok(LiveStatusKind::CommandFailed),
-        "Done" => Ok(LiveStatusKind::Done),
-        "Unknown" => Ok(LiveStatusKind::Unknown),
-        _ => Err(RegistrySnapshotError::Decode(format!(
-            "unknown live status kind: {value}"
-        ))),
-    }
-}
+string_codec!(
+    live_status_kind_name,
+    parse_live_status_kind,
+    LiveStatusKind,
+    "live status kind",
+    [
+        WorktreeMissing,
+        TmuxMissing,
+        TaskWindowMissing,
+        ShellIdle,
+        CommandRunning,
+        TestsRunning,
+        AgentRunning,
+        WaitingForApproval,
+        WaitingForInput,
+        Blocked,
+        RateLimited,
+        AuthRequired,
+        MergeConflict,
+        CiFailed,
+        CiPending,
+        ContextLimit,
+        CommandFailed,
+        Done,
+        Unknown,
+    ]
+);
 
 pub(crate) fn parse_runtime_health(value: &str) -> Result<RuntimeHealth, RegistrySnapshotError> {
     RuntimeHealth::from_label(value)

@@ -13,25 +13,15 @@ pub fn map_acp_session_update(update: &Value) -> Vec<SessionServerEvent> {
     let Some(update_body) = update.get("update") else {
         return Vec::new();
     };
-    let session_update = update_body
-        .get("sessionUpdate")
-        .or_else(|| update_body.get("session_update"))
+    let session_update = first_field(update_body, &["sessionUpdate", "session_update"])
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if let Some(role) = message_role(session_update) {
+        let (text, blocks) = extract_message_payload(update_body);
+        return message_event(role, text, blocks, extract_message_id(update_body));
+    }
 
     match session_update {
-        "agent_message" | "agent_message_chunk" => {
-            let (text, blocks) = extract_message_payload(update_body);
-            message_event("agent", text, blocks, extract_message_id(update_body))
-        }
-        "user_message" | "user_message_chunk" => {
-            let (text, blocks) = extract_message_payload(update_body);
-            message_event("user", text, blocks, extract_message_id(update_body))
-        }
-        "thought" | "thought_chunk" => {
-            let (text, blocks) = extract_message_payload(update_body);
-            message_event("thought", text, blocks, extract_message_id(update_body))
-        }
         "tool_call" | "tool_call_update" => tool_call_event(update_body),
         "plan" | "plan_update" => vec![SessionServerEvent::Plan {
             entries: extract_plan_entries(update_body),
@@ -48,6 +38,15 @@ pub fn map_acp_session_update(update: &Value) -> Vec<SessionServerEvent> {
             body: serde_json::to_string_pretty(update_body).ok(),
         }],
         _ => Vec::new(),
+    }
+}
+
+fn message_role(session_update: &str) -> Option<&'static str> {
+    match session_update {
+        "agent_message" | "agent_message_chunk" => Some("agent"),
+        "user_message" | "user_message_chunk" => Some("user"),
+        "thought" | "thought_chunk" => Some("thought"),
+        _ => None,
     }
 }
 
@@ -79,16 +78,10 @@ pub fn map_acp_session_notification(update: &SessionNotification) -> Vec<Session
 }
 
 fn typed_message_event(role: &str, chunk: &ContentChunk) -> Vec<SessionServerEvent> {
-    let mut text = String::new();
-    let mut blocks = Vec::new();
-    match &chunk.content {
-        ContentBlock::Text(value) => text = value.text.clone(),
-        other => {
-            if let Some(block) = map_output_block(other) {
-                blocks.push(block);
-            }
-        }
-    }
+    let (text, blocks) = match &chunk.content {
+        ContentBlock::Text(value) => (value.text.clone(), Vec::new()),
+        other => (String::new(), map_output_block(other).into_iter().collect()),
+    };
     message_event(
         role,
         text,
@@ -107,55 +100,58 @@ fn typed_usage_event(update: &UsageUpdate) -> Vec<SessionServerEvent> {
     }]
 }
 
-fn typed_tool_call_event(call: &ToolCall) -> Vec<SessionServerEvent> {
-    let content = map_tool_content(&call.content);
+fn tool_call_events(
+    call_id: String,
+    title: String,
+    kind: &str,
+    status: &str,
+    locations: Vec<String>,
+    raw_input: Option<&Value>,
+    content: Vec<ToolContent>,
+) -> Vec<SessionServerEvent> {
     vec![SessionServerEvent::ToolCall {
-        call_id: call.tool_call_id.to_string(),
-        title: call.title.clone(),
-        kind: tool_kind(call.kind).to_string(),
-        status: tool_status(call.status).to_string(),
-        locations: derive_tool_locations(
-            call.locations
-                .iter()
-                .map(|location| location.path.display().to_string())
-                .collect(),
-            call.raw_input.as_ref(),
-            &content,
-        ),
+        call_id,
+        title,
+        kind: kind.to_string(),
+        status: status.to_string(),
+        locations: derive_tool_locations(locations, raw_input, &content),
         content,
     }]
 }
 
+fn typed_tool_call_event(call: &ToolCall) -> Vec<SessionServerEvent> {
+    let content = map_tool_content(&call.content);
+    tool_call_events(
+        call.tool_call_id.to_string(),
+        call.title.clone(),
+        tool_kind(call.kind),
+        tool_status(call.status),
+        call.locations
+            .iter()
+            .map(|location| location.path.display().to_string())
+            .collect(),
+        call.raw_input.as_ref(),
+        content,
+    )
+}
+
 fn typed_tool_call_update_event(call: &ToolCallUpdate) -> Vec<SessionServerEvent> {
     let content = map_tool_content(call.fields.content.as_deref().unwrap_or_default());
-    vec![SessionServerEvent::ToolCall {
-        call_id: call.tool_call_id.to_string(),
-        title: call.fields.title.clone().unwrap_or_default(),
-        kind: call
-            .fields
-            .kind
-            .map(tool_kind)
+    tool_call_events(
+        call.tool_call_id.to_string(),
+        call.fields.title.clone().unwrap_or_default(),
+        call.fields.kind.map(tool_kind).unwrap_or_default(),
+        call.fields.status.map(tool_status).unwrap_or_default(),
+        call.fields
+            .locations
+            .as_deref()
             .unwrap_or_default()
-            .to_string(),
-        status: call
-            .fields
-            .status
-            .map(tool_status)
-            .unwrap_or_default()
-            .to_string(),
-        locations: derive_tool_locations(
-            call.fields
-                .locations
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .map(|location| location.path.display().to_string())
-                .collect(),
-            call.fields.raw_input.as_ref(),
-            &content,
-        ),
+            .iter()
+            .map(|location| location.path.display().to_string())
+            .collect(),
+        call.fields.raw_input.as_ref(),
         content,
-    }]
+    )
 }
 
 fn map_tool_content(content: &[ToolCallContent]) -> Vec<ToolContent> {
@@ -218,47 +214,26 @@ fn plan_status(status: &agent_client_protocol::v1::schema::PlanEntryStatus) -> &
 }
 
 fn tool_call_event(update_body: &Value) -> Vec<SessionServerEvent> {
-    let call_id = update_body
-        .get("toolCallId")
-        .or_else(|| update_body.get("tool_call_id"))
-        .or_else(|| update_body.get("id"))
+    let call_id = first_field(update_body, &["toolCallId", "tool_call_id", "id"])
         .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+        .unwrap_or_default();
     if call_id.is_empty() {
         return Vec::new();
     }
     let content = extract_tool_content(update_body);
-    vec![SessionServerEvent::ToolCall {
-        call_id,
-        title: update_body
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        kind: update_body
-            .get("kind")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        status: update_body
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        locations: derive_tool_locations(
-            extract_tool_locations(update_body),
-            raw_input_from_body(update_body),
-            &content,
-        ),
+    tool_call_events(
+        call_id.to_string(),
+        text_field(update_body, "title").to_string(),
+        text_field(update_body, "kind"),
+        text_field(update_body, "status"),
+        extract_tool_locations(update_body),
+        raw_input_from_body(update_body),
         content,
-    }]
+    )
 }
 
 fn raw_input_from_body(update_body: &Value) -> Option<&Value> {
-    update_body
-        .get("rawInput")
-        .or_else(|| update_body.get("raw_input"))
+    first_field(update_body, &["rawInput", "raw_input"])
 }
 
 pub(super) fn derive_tool_locations(
@@ -269,32 +244,22 @@ pub(super) fn derive_tool_locations(
     if !explicit.is_empty() {
         return explicit;
     }
-    if let Some(target) = target_from_raw_input(raw_input) {
-        return vec![target];
-    }
-    if let Some(path) = target_from_diff_content(content) {
-        return vec![path];
-    }
-    Vec::new()
+    target_from_raw_input(raw_input)
+        .or_else(|| target_from_diff_content(content))
+        .map(|target| vec![target])
+        .unwrap_or_default()
 }
 
-pub(super) fn target_from_raw_input(raw_input: Option<&Value>) -> Option<String> {
+fn target_from_raw_input(raw_input: Option<&Value>) -> Option<String> {
     let Value::Object(map) = raw_input? else {
         return None;
     };
-    for key in ["path", "query", "pattern", "glob"] {
-        if let Some(value) = map.get(key).and_then(non_empty_str) {
-            return Some(value.to_string());
-        }
-    }
-    for key in ["toolName", "tool", "name"] {
-        if let Some(value) = map.get(key).and_then(non_empty_str) {
-            return Some(value.to_string());
-        }
-    }
-    map.get("command")
-        .and_then(non_empty_str)
-        .map(str::to_string)
+    [
+        "path", "query", "pattern", "glob", "toolName", "tool", "name", "command",
+    ]
+    .iter()
+    .find_map(|key| map.get(*key).and_then(non_empty_str))
+    .map(str::to_string)
 }
 
 fn target_from_diff_content(content: &[ToolContent]) -> Option<String> {
@@ -312,53 +277,34 @@ fn non_empty_str(value: &Value) -> Option<&str> {
 }
 
 fn extract_tool_locations(update_body: &Value) -> Vec<String> {
-    update_body
-        .get("locations")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| match item {
-                    Value::String(path) => Some(path.clone()),
-                    _ => item.get("path").and_then(Value::as_str).map(str::to_string),
-                })
-                .collect()
+    let Some(items) = update_body.get("locations").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Value::String(path) => Some(path.clone()),
+            _ => item.get("path").and_then(Value::as_str).map(str::to_string),
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 fn extract_tool_content(update_body: &Value) -> Vec<ToolContent> {
-    update_body
-        .get("content")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| match item.get("type").and_then(Value::as_str) {
-                    Some("diff") => Some(ToolContent::Diff {
-                        path: item
-                            .get("path")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string(),
-                        old_text: item
-                            .get("oldText")
-                            .or_else(|| item.get("old_text"))
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        new_text: item
-                            .get("newText")
-                            .or_else(|| item.get("new_text"))
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string(),
-                    }),
-                    Some("terminal") => None,
-                    _ => extract_tool_content_item(item),
-                })
-                .collect()
+    let Some(items) = update_body.get("content").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| match item.get("type").and_then(Value::as_str) {
+            Some("diff") => Some(ToolContent::Diff {
+                path: text_field(item, "path").to_string(),
+                old_text: optional_text_field(item, &["oldText", "old_text"]),
+                new_text: optional_text_field(item, &["newText", "new_text"]).unwrap_or_default(),
+            }),
+            Some("terminal") => None,
+            _ => extract_tool_content_item(item),
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 fn status_event(update_body: &Value) -> Vec<SessionServerEvent> {
@@ -377,14 +323,8 @@ fn status_event(update_body: &Value) -> Vec<SessionServerEvent> {
 fn human_status_detail(update_body: &Value) -> Option<String> {
     ["detail", "label", "title", "message", "stopReason"]
         .iter()
-        .find_map(|key| {
-            update_body
-                .get(key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .map(str::to_string)
-        })
+        .find_map(|key| update_body.get(key).and_then(non_empty_str))
+        .map(str::to_string)
 }
 
 fn extract_usage(update_body: &Value) -> Vec<SessionServerEvent> {
@@ -397,62 +337,42 @@ fn extract_usage(update_body: &Value) -> Vec<SessionServerEvent> {
 }
 
 fn extract_plan_entries(update_body: &Value) -> Vec<PlanEntry> {
-    update_body
-        .get("entries")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    let content = item
-                        .get("content")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .trim()
-                        .to_string();
-                    if content.is_empty() {
-                        return None;
-                    }
-                    Some(PlanEntry {
-                        content,
-                        status: item
-                            .get("status")
-                            .and_then(Value::as_str)
-                            .unwrap_or("pending")
-                            .to_string(),
-                    })
-                })
-                .collect()
+    let Some(items) = update_body.get("entries").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let status = item
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("pending");
+            Some(PlanEntry {
+                content: item.get("content").and_then(non_empty_str)?.to_string(),
+                status: status.to_string(),
+            })
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 pub fn map_acp_client_request(method: &str, params: &Value) -> Option<SessionServerEvent> {
     match method {
         "client/requestPermission" | "session/request_permission" => {
-            let request_id = params
-                .get("requestId")
-                .or_else(|| params.get("request_id"))
-                .or_else(|| params.get("id"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let title = params
-                .get("title")
-                .or_else(|| params.pointer("/toolCall/title"))
-                .or_else(|| params.pointer("/permission/title"))
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            let detail = params
-                .get("message")
-                .or_else(|| params.get("detail"))
-                .or_else(|| params.pointer("/permission/description"))
-                .and_then(Value::as_str)
-                .map(str::to_string);
             Some(SessionServerEvent::PermissionRequest {
-                request_id,
-                title,
-                detail,
+                request_id: first_field(params, &["requestId", "request_id", "id"])
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                title: params
+                    .get("title")
+                    .or_else(|| params.pointer("/toolCall/title"))
+                    .or_else(|| params.pointer("/permission/title"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                detail: first_field(params, &["message", "detail"])
+                    .or_else(|| params.pointer("/permission/description"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
             })
         }
         _ => None,
@@ -481,13 +401,10 @@ fn extract_message_payload(update_body: &Value) -> (String, Vec<OutputContentBlo
     if let Some(text) = update_body.get("text").and_then(Value::as_str) {
         return (text.to_string(), Vec::new());
     }
-    if let Some(content) = update_body.get("content") {
-        return extract_content_payload(content);
-    }
-    if let Some(message) = update_body.get("message") {
-        return extract_content_payload(message);
-    }
-    (String::new(), Vec::new())
+    update_body
+        .get("content")
+        .or_else(|| update_body.get("message"))
+        .map_or_else(|| (String::new(), Vec::new()), extract_content_payload)
 }
 
 fn extract_content_payload(content: &Value) -> (String, Vec<OutputContentBlockWire>) {
@@ -512,14 +429,7 @@ fn extract_content_payload(content: &Value) -> (String, Vec<OutputContentBlockWi
         }
         Value::Object(_) => {
             if content.get("type").and_then(Value::as_str) == Some("text") {
-                (
-                    content
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    Vec::new(),
-                )
+                (text_field(content, "text").to_string(), Vec::new())
             } else if let Some(block) = extract_output_block(content) {
                 (String::new(), vec![block])
             } else {
@@ -531,9 +441,7 @@ fn extract_content_payload(content: &Value) -> (String, Vec<OutputContentBlockWi
 }
 
 fn extract_message_id(update_body: &Value) -> Option<String> {
-    update_body
-        .get("messageId")
-        .or_else(|| update_body.get("message_id"))
+    first_field(update_body, &["messageId", "message_id"])
         .and_then(Value::as_str)
         .filter(|id| !id.trim().is_empty())
         .map(str::to_string)
@@ -544,20 +452,27 @@ fn extract_content_text(content: &Value) -> String {
         Value::String(text) => text.clone(),
         Value::Array(items) => items
             .iter()
-            .filter_map(|item| {
-                if item.get("type").and_then(Value::as_str) == Some("text") {
-                    item.get("text").and_then(Value::as_str)
-                } else {
-                    None
-                }
+            .filter_map(|item| match item.get("type").and_then(Value::as_str) {
+                Some("text") => item.get("text").and_then(Value::as_str),
+                _ => None,
             })
             .collect::<Vec<_>>()
             .join("\n"),
-        Value::Object(map) => map
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
+        Value::Object(_) => text_field(content, "text").to_string(),
         _ => String::new(),
     }
+}
+
+fn first_field<'a>(object: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter().find_map(|key| object.get(*key))
+}
+
+fn text_field<'a>(object: &'a Value, key: &str) -> &'a str {
+    object.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn optional_text_field(object: &Value, keys: &[&str]) -> Option<String> {
+    first_field(object, keys)
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }

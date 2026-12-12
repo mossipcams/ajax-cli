@@ -10,8 +10,7 @@ use ajax_core::{
     registry::InMemoryRegistry,
     task_operations::operator_dispatch::TaskCommandKind,
     task_operations::start::{
-        execute_start_task_operation, execute_start_task_operation_with_checkpoint,
-        plan_start_task_operation_with_observation,
+        execute_start_task_operation_with_checkpoint, plan_start_task_operation_with_observation,
     },
     task_operations::sweep_cleanup::execute_sweep_cleanup_operation,
 };
@@ -43,6 +42,13 @@ use crate::{
     CliContextPaths, CliError, RenderedCommand,
 };
 
+fn plain(output: String) -> RenderedCommand {
+    RenderedCommand {
+        output,
+        state_changed: false,
+    }
+}
+
 pub(crate) fn render_matches_mut(
     matches: &ArgMatches,
     context: &mut CommandContext<InMemoryRegistry>,
@@ -60,32 +66,7 @@ pub(crate) fn render_matches_mut(
             )
         }
         Some(("start", subcommand)) => {
-            let request = new_task_request(subcommand)?;
-            let observation = start_plan_observation(context, &request);
-            let (_intent, plan) =
-                plan_start_task_operation_with_observation(context, request.clone(), observation)
-                    .map_err(command_error)?;
-
-            if !subcommand.get_flag("execute") {
-                return Ok(RenderedCommand {
-                    output: render_plan(plan, subcommand.get_flag("json"))?,
-                    state_changed: false,
-                });
-            }
-
-            let (outputs, task) = execute_start_task_operation(
-                context,
-                runner,
-                &request,
-                &plan,
-                subcommand.get_flag("yes"),
-                open_mode,
-            )
-            .map_err(|error| command_error(error).after_state_change())?;
-            Ok(RenderedCommand {
-                output: render_execution_outputs(&outputs, Some(&task.qualified_handle())),
-                state_changed: true,
-            })
+            render_start_command(subcommand, context, runner, open_mode, None)
         }
         Some((name @ ("resume" | "repair" | "review" | "ship"), subcommand)) => {
             let kind = match name {
@@ -99,36 +80,15 @@ pub(crate) fn render_matches_mut(
         }
         Some(("drop", subcommand)) => render_drop_command(subcommand, context, runner),
         Some(("web", subcommand)) => {
-            let host = subcommand
-                .get_one::<String>("host")
-                .map(String::as_str)
-                .unwrap_or(DEFAULT_WEB_HOST);
-            let port = subcommand
-                .get_one::<String>("port")
-                .map(String::as_str)
-                .unwrap_or(DEFAULT_WEB_PORT)
-                .parse::<u16>()
-                .map_err(|_| {
-                    CliError::CommandFailed(format!(
-                        "invalid --port value: {}",
-                        subcommand
-                            .get_one::<String>("port")
-                            .map(String::as_str)
-                            .unwrap_or(DEFAULT_WEB_PORT)
-                    ))
-                })?;
+            let (host, port) = web_listen_address(subcommand)?;
             serve_mobile_web(host, port, context, runner)?;
-            Ok(RenderedCommand {
-                output: String::new(),
-                state_changed: false,
-            })
+            Ok(plain(String::new()))
         }
         Some(("tidy", subcommand)) => {
             let orphan_mode = match subcommand.get_one::<String>("orphans").map(String::as_str) {
                 Some("all") => Some(commands::OrphanGcMode::All),
                 Some("ajax") => Some(commands::OrphanGcMode::AjaxShaped),
-                Some(_) => None,
-                None => None,
+                _ => None,
             };
             if !subcommand.get_flag("execute") {
                 let mut plan = commands::sweep_cleanup_plan(context);
@@ -136,10 +96,7 @@ pub(crate) fn render_matches_mut(
                     commands::append_orphan_gc_to_plan(context, &mut plan, runner, mode)
                         .map_err(command_error)?;
                 }
-                return Ok(RenderedCommand {
-                    output: render_plan(plan, subcommand.get_flag("json"))?,
-                    state_changed: false,
-                });
+                return Ok(plain(render_plan(plan, subcommand.get_flag("json"))?));
             }
             let (outputs, state_changed) = execute_sweep_cleanup_operation(
                 context,
@@ -187,10 +144,7 @@ pub(crate) fn render_matches_mut(
         Some((name @ ("cockpit" | "stable" | "dev"), subcommand)) => {
             render_cockpit_entry_command(name, matches, subcommand, context, runner, None, None)
         }
-        _ => Ok(RenderedCommand {
-            output: render_snapshot_matches(matches, context)?,
-            state_changed: false,
-        }),
+        _ => Ok(plain(render_snapshot_matches(matches, context)?)),
     }
 }
 
@@ -198,26 +152,74 @@ pub(crate) fn start_plan_observation(
     context: &CommandContext<InMemoryRegistry>,
     request: &commands::NewTaskRequest,
 ) -> commands::StartPlanObservation {
-    let repo = context
-        .config
-        .repos
-        .iter()
-        .find(|repo| repo.name == request.repo);
+    let repos = &context.config.repos;
+    let repo = repos.iter().find(|repo| repo.name == request.repo);
     let origin_fetch_age = repo.and_then(|repo| origin_fetch_age(&repo.path));
-    let branch = format!(
-        "ajax/{}",
-        commands::start_task_identity(&request.repo, &request.title)
-            .as_str()
-            .split_once('/')
-            .map(|(_, handle)| handle)
-            .unwrap_or_default()
-    );
+    let identity = commands::start_task_identity(&request.repo, &request.title);
+    let (_, handle) = identity.as_str().split_once('/').unwrap_or_default();
+    let branch = format!("ajax/{handle}");
     let target_branch_exists = repo.is_some_and(|repo| local_branch_exists(&repo.path, &branch));
 
     commands::StartPlanObservation {
         origin_fetch_age,
         target_branch_exists,
     }
+}
+
+fn render_start_command(
+    subcommand: &ArgMatches,
+    context: &mut CommandContext<InMemoryRegistry>,
+    runner: &mut impl CommandRunner,
+    open_mode: OpenMode,
+    mut checkpoint: Option<(&CliContextPaths, &mut crate::context::ContextSaveState)>,
+) -> Result<RenderedCommand, CliError> {
+    let request = new_task_request(subcommand)?;
+    let observation = start_plan_observation(context, &request);
+    let (_intent, plan) =
+        plan_start_task_operation_with_observation(context, request.clone(), observation)
+            .map_err(command_error)?;
+
+    if !subcommand.get_flag("execute") {
+        return Ok(plain(render_plan(plan, subcommand.get_flag("json"))?));
+    }
+
+    let (outputs, task) = execute_start_task_operation_with_checkpoint(
+        context,
+        runner,
+        &request,
+        &plan,
+        subcommand.get_flag("yes"),
+        open_mode,
+        |checkpoint_context| match checkpoint {
+            Some((paths, ref mut save_state)) => {
+                crate::context::save_context_with_state(paths, checkpoint_context, save_state)
+                    .map_err(|error| {
+                        CommandError::CommandRun(CommandRunError::SpawnFailed(format!(
+                            "persist start checkpoint: {error}"
+                        )))
+                    })
+            }
+            None => Ok(()),
+        },
+    )
+    .map_err(|error| command_error(error).after_state_change())?;
+    Ok(RenderedCommand {
+        output: render_execution_outputs(&outputs, Some(&task.qualified_handle())),
+        state_changed: true,
+    })
+}
+
+fn web_listen_address(subcommand: &ArgMatches) -> Result<(&str, u16), CliError> {
+    let host = subcommand
+        .get_one::<String>("host")
+        .map_or(DEFAULT_WEB_HOST, String::as_str);
+    let raw_port = subcommand
+        .get_one::<String>("port")
+        .map_or(DEFAULT_WEB_PORT, String::as_str);
+    let port = raw_port
+        .parse()
+        .map_err(|_| CliError::CommandFailed(format!("invalid --port value: {raw_port}")))?;
+    Ok((host, port))
 }
 
 fn render_refreshed_read_command<R: CommandRunner>(
@@ -227,26 +229,12 @@ fn render_refreshed_read_command<R: CommandRunner>(
     context: &mut CommandContext<InMemoryRegistry>,
     runner: &mut R,
 ) -> Result<RenderedCommand, CliError> {
-    let changed = refresh_read_context(name, json, context, runner)?;
+    let state_changed = (json || name == "cockpit" || read_context_needs_live_refresh(context))
+        && refresh_live_context(context, runner)?;
     Ok(RenderedCommand {
         output: render_snapshot_matches(matches, context)?,
-        state_changed: changed,
+        state_changed,
     })
-}
-
-fn refresh_read_context<R: CommandRunner>(
-    name: &str,
-    json: bool,
-    context: &mut CommandContext<InMemoryRegistry>,
-    runner: &mut R,
-) -> Result<bool, CliError> {
-    if json || name == "cockpit" {
-        return refresh_live_context(context, runner);
-    }
-    if !read_context_needs_live_refresh(context) {
-        return Ok(false);
-    }
-    refresh_live_context(context, runner)
 }
 
 fn read_context_needs_live_refresh(context: &CommandContext<InMemoryRegistry>) -> bool {
@@ -266,21 +254,16 @@ fn read_task_needs_live_refresh(task: &Task, now: SystemTime) -> bool {
         return true;
     }
 
-    let live_lifecycle = matches!(
+    matches!(
         task.lifecycle_status,
         LifecycleStatus::Provisioning
             | LifecycleStatus::Active
             | LifecycleStatus::Waiting
             | LifecycleStatus::Reviewable
-    );
-    if !live_lifecycle {
-        return false;
-    }
-
-    task.runtime_projection.source == RuntimeObservationSource::Unknown
+    ) && (task.runtime_projection.source == RuntimeObservationSource::Unknown
         || task
             .runtime_projection
-            .requires_refresh(now, RUNTIME_PROJECTION_FRESH_FOR)
+            .requires_refresh(now, RUNTIME_PROJECTION_FRESH_FOR))
 }
 
 pub(crate) fn render_matches_mut_with_paths(
@@ -291,42 +274,8 @@ pub(crate) fn render_matches_mut_with_paths(
     mut save_state: Option<&mut crate::context::ContextSaveState>,
 ) -> Result<RenderedCommand, CliError> {
     if let Some(("start", subcommand)) = matches.subcommand() {
-        if let (Some(paths), Some(save_state)) = (paths, save_state.as_deref_mut()) {
-            let request = new_task_request(subcommand)?;
-            let observation = start_plan_observation(context, &request);
-            let (_intent, plan) =
-                plan_start_task_operation_with_observation(context, request.clone(), observation)
-                    .map_err(command_error)?;
-
-            if !subcommand.get_flag("execute") {
-                return Ok(RenderedCommand {
-                    output: render_plan(plan, subcommand.get_flag("json"))?,
-                    state_changed: false,
-                });
-            }
-
-            let (outputs, task) = execute_start_task_operation_with_checkpoint(
-                context,
-                runner,
-                &request,
-                &plan,
-                subcommand.get_flag("yes"),
-                current_open_mode(),
-                |checkpoint_context| {
-                    crate::context::save_context_with_state(paths, checkpoint_context, save_state)
-                        .map_err(|error| {
-                            CommandError::CommandRun(CommandRunError::SpawnFailed(format!(
-                                "persist start checkpoint: {error}"
-                            )))
-                        })
-                },
-            )
-            .map_err(|error| command_error(error).after_state_change())?;
-            return Ok(RenderedCommand {
-                output: render_execution_outputs(&outputs, Some(&task.qualified_handle())),
-                state_changed: true,
-            });
-        }
+        let checkpoint = paths.zip(save_state.as_deref_mut());
+        return render_start_command(subcommand, context, runner, current_open_mode(), checkpoint);
     }
 
     if let Some((name @ ("cockpit" | "stable" | "dev"), subcommand)) = matches.subcommand() {
@@ -336,39 +285,13 @@ pub(crate) fn render_matches_mut_with_paths(
     }
 
     if let Some(("web", subcommand)) = matches.subcommand() {
-        let host = subcommand
-            .get_one::<String>("host")
-            .map(String::as_str)
-            .unwrap_or(DEFAULT_WEB_HOST);
-        let port = subcommand
-            .get_one::<String>("port")
-            .map(String::as_str)
-            .unwrap_or(DEFAULT_WEB_PORT)
-            .parse::<u16>()
-            .map_err(|_| {
-                CliError::CommandFailed(format!(
-                    "invalid --port value: {}",
-                    subcommand
-                        .get_one::<String>("port")
-                        .map(String::as_str)
-                        .unwrap_or(DEFAULT_WEB_PORT)
-                ))
-            })?;
+        let (host, port) = web_listen_address(subcommand)?;
         serve_mobile_web_with_paths(host, port, context, runner, paths)?;
-        return Ok(RenderedCommand {
-            output: String::new(),
-            state_changed: false,
-        });
+        return Ok(plain(String::new()));
     }
 
-    if matches
-        .subcommand()
-        .is_some_and(|(name, _)| name == "doctor")
-    {
-        return Ok(RenderedCommand {
-            output: render_matches_with_paths(matches, context, paths)?,
-            state_changed: false,
-        });
+    if let Some(("doctor", _)) = matches.subcommand() {
+        return Ok(plain(render_matches_with_paths(matches, context, paths)?));
     }
 
     render_matches_mut(matches, context, runner, current_open_mode())
@@ -383,13 +306,10 @@ fn render_cockpit_entry_command<R: CommandRunner>(
     paths: Option<&CliContextPaths>,
     save_state: Option<&mut crate::context::ContextSaveState>,
 ) -> Result<RenderedCommand, CliError> {
-    if subcommand.get_flag("watch") {
+    if subcommand.get_flag("watch") || (subcommand.get_flag("json") && name != "cockpit") {
         return render_live_cockpit_command(context, subcommand, runner);
     }
     if subcommand.get_flag("json") {
-        if name != "cockpit" {
-            return render_live_cockpit_command(context, subcommand, runner);
-        }
         return render_refreshed_read_command(name, true, matches, context, runner);
     }
     render_interactive_cockpit_command(
@@ -430,15 +350,14 @@ pub(crate) fn execute_new_task_plan_with_task_session_and_checkpoint<
 where
     C: FnMut(&CommandContext<InMemoryRegistry>) -> Result<(), CommandError>,
 {
-    let request = execution.request;
     let plan = execution.plan;
-    let session_context = execution.session_context;
-    let confirmed = execution.confirmed;
-    let open_mode = execution.open_mode;
-    let task = commands::record_new_task(context, request).map_err(command_error)?;
+    let task = commands::record_new_task(context, execution.request).map_err(command_error)?;
     checkpoint(context).map_err(|error| command_error(error).after_state_change())?;
-    let external_outputs =
-        match execute_external_plan_with_success(plan, confirmed, runner, |index, _, _| {
+    let mut outputs = match execute_external_plan_with_success(
+        plan,
+        execution.confirmed,
+        runner,
+        |index, _, _| {
             if let Some(step) = plan
                 .commands
                 .get(index)
@@ -448,20 +367,21 @@ where
                 checkpoint(context)?;
             }
             Ok(())
-        }) {
-            Ok(outputs) => outputs,
-            Err(error @ CommandError::CommandRun(_)) => {
-                let _ = commands::mark_new_task_provisioning_failed(context, &task.id);
-                return Err(command_error(error).after_state_change());
-            }
-            Err(error) => return Err(command_error(error).after_state_change()),
-        };
-    let mut outputs = external_outputs;
+        },
+    ) {
+        Ok(outputs) => outputs,
+        Err(error @ CommandError::CommandRun(_)) => {
+            let _ = commands::mark_new_task_provisioning_failed(context, &task.id);
+            return Err(command_error(error).after_state_change());
+        }
+        Err(error) => return Err(command_error(error).after_state_change()),
+    };
     commands::mark_task_opened(context, &task.qualified_handle())
         .map_err(|error| command_error(error).after_state_change())?;
-    let open_plan = commands::open_task_plan(context, &task.qualified_handle(), open_mode)
-        .map_err(|error| command_error(error).after_state_change())?;
-    match execute_task_entry_plan(&open_plan, runner, task_session, session_context)
+    let open_plan =
+        commands::open_task_plan(context, &task.qualified_handle(), execution.open_mode)
+            .map_err(|error| command_error(error).after_state_change())?;
+    match execute_task_entry_plan(&open_plan, runner, task_session, execution.session_context)
         .map_err(|error| error.after_state_change())?
     {
         TaskEntryPlanOutcome::Completed(session_outputs) => {
@@ -501,19 +421,14 @@ fn validate_supervised_task(
         return Ok(None);
     };
 
-    let task = context
+    context
         .registry
         .list_tasks()
         .into_iter()
         .find(|task| task.qualified_handle() == qualified_handle)
-        .ok_or_else(|| CliError::CommandFailed(format!("task not found: {qualified_handle}")))?;
-    if task.lifecycle_status == LifecycleStatus::Removed {
-        return Err(CliError::CommandFailed(format!(
-            "task not found: {qualified_handle}"
-        )));
-    }
-
-    Ok(Some(task.id.clone()))
+        .filter(|task| task.lifecycle_status != LifecycleStatus::Removed)
+        .map(|task| Some(task.id.clone()))
+        .ok_or_else(|| CliError::CommandFailed(format!("task not found: {qualified_handle}")))
 }
 
 fn supervisor_agent_for_task(task: &ajax_core::models::Task) -> ajax_supervisor::SupervisorAgent {

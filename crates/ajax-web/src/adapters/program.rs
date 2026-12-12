@@ -43,8 +43,7 @@ pub fn resolve_program(program: &str) -> Option<PathBuf> {
 }
 
 fn resolve_on_path(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
+    std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|dir| dir.join(program))
         .find(|candidate| candidate.is_file())
 }
@@ -53,56 +52,43 @@ pub(crate) fn global_npm_root() -> Option<PathBuf> {
     let npm = resolve_program("npm")?;
     let home = std::env::var_os("HOME")?;
     let home_path = Path::new(&home);
-    if !home_path.is_dir() {
-        return None;
-    }
+    home_path.is_dir().then_some(())?;
     let output = Command::new(npm)
         .args(["root", "-g"])
         .current_dir(home_path)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let root = String::from_utf8(output.stdout).ok()?.trim().to_string();
-    let path = PathBuf::from(root);
+        .ok()
+        .filter(|output| output.status.success())?;
+    let path = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim().to_string());
     path.is_absolute().then_some(path)
 }
 
-fn resolve_via_shell(program: &str, flags: &[&str]) -> Option<PathBuf> {
+fn shell_output(flags: &[&str], script: &str) -> Option<String> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
     let output = Command::new(shell)
         .args(flags)
-        .arg(format!("command -v {program}"))
+        .arg(script)
         .stdin(Stdio::null())
         .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim().to_string());
+        .ok()
+        .filter(|output| output.status.success())?;
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn resolve_via_shell(program: &str, flags: &[&str]) -> Option<PathBuf> {
+    let path = PathBuf::from(shell_output(flags, &format!("command -v {program}"))?);
     path.is_file().then_some(path)
 }
 
 fn shell_path() -> Option<String> {
-    if let Ok(guard) = SHELL_PATH.lock() {
-        if let Some(cached) = guard.as_ref() {
-            return cached.clone();
-        }
+    if let Some(cached) = SHELL_PATH.lock().ok().and_then(|guard| guard.clone()) {
+        return cached;
     }
 
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
     let resolved = ["-ilc", "-lc"].into_iter().find_map(|flags| {
-        let output = Command::new(&shell)
-            .arg(flags)
-            .arg("printf %s \"$PATH\"")
-            .stdin(Stdio::null())
-            .output()
-            .ok()?;
-        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        (output.status.success() && !path.is_empty()).then_some(path)
+        shell_output(&[flags], "printf %s \"$PATH\"").filter(|path| !path.is_empty())
     });
 
     if let Ok(mut guard) = SHELL_PATH.lock() {
@@ -137,11 +123,7 @@ pub(crate) fn sandboxed_harness_command(
 
 pub(crate) fn probe_command(program: &str, args: &[&str]) -> io::Result<Command> {
     let (enabled, host) = sandbox_context(None);
-    let cwd = if enabled {
-        probe_dir()?
-    } else {
-        PathBuf::new()
-    };
+    let cwd = enabled.then(probe_dir).transpose()?.unwrap_or_default();
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
     harness_launch(enabled, &host, program, &args, &cwd, &[])
 }
@@ -199,15 +181,15 @@ fn output_with_timeout(mut command: Command, timeout: Duration) -> io::Result<Ou
     });
     let deadline = Instant::now() + timeout;
     let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
+        match child.try_wait()? {
+            Some(status) => break status,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            None => thread::sleep(Duration::from_millis(20)),
         }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        thread::sleep(Duration::from_millis(20));
     };
     let stdout = reader
         .join()
@@ -238,19 +220,14 @@ fn sandbox_context(worktree: Option<&Path>) -> (bool, DockerHost) {
     if let Some((enabled, host)) = TEST_SANDBOX.with(|slot| slot.borrow().clone()) {
         return (enabled && !test_unsandboxed(worktree), host);
     }
-    let boot_id = SANDBOX_BOOT_ID
-        .get()
-        .cloned()
-        .unwrap_or_else(|| "unset".to_string());
-    let server = SANDBOX_SERVER_ID
-        .get()
-        .cloned()
-        .unwrap_or_else(|| "unset".to_string());
-    let enabled = match worktree {
-        Some(worktree) => task_sandbox::sandbox_enabled_for(worktree),
-        None => sandbox_enabled(),
-    };
+    let boot_id = sandbox_id(&SANDBOX_BOOT_ID);
+    let server = sandbox_id(&SANDBOX_SERVER_ID);
+    let enabled = worktree.map_or_else(sandbox_enabled, task_sandbox::sandbox_enabled_for);
     (enabled, DockerHost::process(boot_id, server))
+}
+
+fn sandbox_id(slot: &OnceLock<String>) -> String {
+    slot.get().map_or("unset", String::as_str).to_string()
 }
 
 fn harness_launch(
@@ -264,12 +241,7 @@ fn harness_launch(
     let program = if enabled {
         PathBuf::from(program)
     } else {
-        resolve_program(program).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("{program} is not installed"),
-            )
-        })?
+        resolve_program(program).ok_or_else(|| not_installed(program))?
     };
     let (wrapped, wrapped_args) =
         sandbox_launch(enabled, host, &program, args, cwd, env).map_err(io::Error::other)?;
@@ -319,6 +291,11 @@ fn sandbox_launch(
         crate::adapters::sandbox_image::ensure_image_in_background();
     }
     launch
+}
+
+fn not_installed(program: &str) -> io::Error {
+    let message = format!("{program} is not installed");
+    io::Error::new(io::ErrorKind::NotFound, message)
 }
 
 fn apply_shell_path(command: &mut Command) {

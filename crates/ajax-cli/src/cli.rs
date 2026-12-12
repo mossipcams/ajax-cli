@@ -1,5 +1,6 @@
 use clap::error::ErrorKind;
-use clap::{Arg, ArgAction, ArgMatches, Command};
+use clap::ArgAction::SetTrue;
+use clap::{Arg, ArgMatches, Command};
 use std::ffi::OsString;
 
 use crate::web_service::{DEFAULT_WEB_HOST, DEFAULT_WEB_PORT};
@@ -77,18 +78,27 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    match build_cli().try_get_matches_from(args) {
-        Ok(matches) => Ok(ParsedArgs::Matches(matches)),
-        Err(error)
-            if matches!(
-                error.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
-            ) =>
-        {
-            Ok(ParsedArgs::Message(error.to_string()))
-        }
-        Err(error) => Err(CliError::CommandFailed(error.to_string())),
-    }
+    build_cli()
+        .try_get_matches_from(args)
+        .map(ParsedArgs::Matches)
+        .or_else(|error| match error.kind() {
+            ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
+                Ok(ParsedArgs::Message(error.to_string()))
+            }
+            _ => Err(CliError::CommandFailed(error.to_string())),
+        })
+}
+
+fn flag_arg(name: &'static str, help: &'static str) -> Arg {
+    Arg::new(name).long(name).help(help).action(SetTrue)
+}
+
+fn required_arg(name: &'static str) -> Arg {
+    Arg::new(name).long(name).required(true)
+}
+
+fn hidden_path_arg(name: &'static str) -> Arg {
+    Arg::new(name).long(name).value_name("PATH").hide(true)
 }
 
 fn tasks_command() -> Command {
@@ -104,31 +114,17 @@ fn task_command(name: &'static str) -> Command {
 }
 
 fn executable_command(command: Command) -> Command {
-    command
-        .arg(
-            Arg::new("execute")
-                .long("execute")
-                .help("Execute the planned external commands")
-                .action(ArgAction::SetTrue),
-        )
-        .arg(
-            Arg::new("yes")
-                .long("yes")
-                .help("Confirm commands that require confirmation")
-                .action(ArgAction::SetTrue),
-        )
+    command.args([
+        flag_arg("execute", "Execute the planned external commands"),
+        flag_arg("yes", "Confirm commands that require confirmation"),
+    ])
 }
 
 fn supervise_command() -> Command {
     json_command("supervise")
         .about("Run an agent under the Ajax live supervisor")
         .arg(Arg::new("task").long("task").value_name("REPO/HANDLE"))
-        .arg(
-            Arg::new("prompt")
-                .long("prompt")
-                .value_name("PROMPT")
-                .required(true),
-        )
+        .arg(required_arg("prompt").value_name("PROMPT"))
         .arg(
             Arg::new("agent")
                 .long("agent")
@@ -136,18 +132,8 @@ fn supervise_command() -> Command {
                 .help("Agent CLI to supervise: codex or cursor")
                 .default_value("codex"),
         )
-        .arg(
-            Arg::new("codex-bin")
-                .long("codex-bin")
-                .value_name("PATH")
-                .hide(true),
-        )
-        .arg(
-            Arg::new("cursor-bin")
-                .long("cursor-bin")
-                .value_name("PATH")
-                .hide(true),
-        )
+        .arg(hidden_path_arg("codex-bin"))
+        .arg(hidden_path_arg("cursor-bin"))
 }
 
 fn build_version() -> &'static str {
@@ -178,35 +164,15 @@ fn agent_hooks_command() -> Command {
 fn agent_event_command() -> Command {
     Command::new("__agent-event")
         .hide(true)
-        .arg(
-            Arg::new("client")
-                .long("client")
-                .value_name("CLIENT")
-                .required(true),
-        )
-        .arg(
-            Arg::new("event")
-                .long("event")
-                .value_name("EVENT")
-                .required(true),
-        )
+        .arg(required_arg("client").value_name("CLIENT"))
+        .arg(required_arg("event").value_name("EVENT"))
 }
 
 fn agent_runtime_command() -> Command {
     Command::new("__agent-runtime")
         .hide(true)
-        .arg(
-            Arg::new("task-id")
-                .long("task-id")
-                .value_name("TASK_ID")
-                .required(true),
-        )
-        .arg(
-            Arg::new("state-root")
-                .long("state-root")
-                .value_name("PATH")
-                .required(true),
-        )
+        .arg(required_arg("task-id").value_name("TASK_ID"))
+        .arg(required_arg("state-root").value_name("PATH"))
         .arg(
             Arg::new("program")
                 .value_name("PROGRAM")
@@ -225,12 +191,7 @@ fn agent_runtime_command() -> Command {
 fn session_shim_command() -> Command {
     Command::new("session-shim")
         .hide(true)
-        .arg(
-            Arg::new("handle")
-                .long("handle")
-                .value_name("HANDLE")
-                .required(true),
-        )
+        .arg(required_arg("handle").value_name("HANDLE"))
         .arg(
             Arg::new("state-dir")
                 .long("state-dir")
@@ -268,12 +229,7 @@ fn state_command() -> Command {
         .subcommand(
             Command::new("export")
                 .about("Export the current registry state as JSON")
-                .arg(
-                    Arg::new("output")
-                        .long("output")
-                        .value_name("PATH")
-                        .required(true),
-                ),
+                .arg(required_arg("output").value_name("PATH")),
         )
 }
 
@@ -281,12 +237,8 @@ fn web_command() -> Command {
     Command::new("web")
         .about("Serve the Ajax mobile web cockpit")
         .args_conflicts_with_subcommands(true)
-        .args(web_bind_args())
+        .args([host_arg(), port_arg().default_value(DEFAULT_WEB_PORT)])
         .subcommand(web_service_command())
-}
-
-fn web_bind_args() -> [Arg; 2] {
-    [host_arg(), port_arg().default_value(DEFAULT_WEB_PORT)]
 }
 
 fn host_arg() -> Arg {
@@ -332,18 +284,9 @@ fn cockpit_alias_command(name: &'static str) -> Command {
 
 fn cockpit_args() -> Vec<Arg> {
     vec![
-        Arg::new("no-web")
-            .long("no-web")
-            .help("Do not auto-start the mobile web companion")
-            .action(ArgAction::SetTrue),
-        Arg::new("watch")
-            .long("watch")
-            .help("Keep rendering cockpit frames")
-            .action(ArgAction::SetTrue),
-        Arg::new("json")
-            .long("json")
-            .help("Emit machine-readable JSON")
-            .action(ArgAction::SetTrue),
+        flag_arg("no-web", "Do not auto-start the mobile web companion"),
+        flag_arg("watch", "Keep rendering cockpit frames"),
+        flag_arg("json", "Emit machine-readable JSON"),
         Arg::new("interval-ms")
             .long("interval-ms")
             .value_name("MILLISECONDS")
@@ -356,12 +299,7 @@ fn cockpit_args() -> Vec<Arg> {
 }
 
 fn json_command(name: &'static str) -> Command {
-    Command::new(name).arg(
-        Arg::new("json")
-            .long("json")
-            .help("Emit machine-readable JSON")
-            .action(ArgAction::SetTrue),
-    )
+    Command::new(name).arg(flag_arg("json", "Emit machine-readable JSON"))
 }
 
 #[cfg(test)]

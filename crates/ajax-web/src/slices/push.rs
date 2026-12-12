@@ -11,7 +11,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 use tokio::{io::AsyncWriteExt, process::Command, sync::Notify};
@@ -29,14 +29,9 @@ pub(crate) const DEFAULT_PUSH_POLL_SECONDS: u64 = 30;
 
 pub(crate) struct PushHub {
     inner: Mutex<PushInner>,
-    disk: Option<PushDiskPaths>,
+    disk: Option<PathBuf>,
     flush_notify: Notify,
 }
-
-struct PushDiskPaths {
-    subscriptions_path: PathBuf,
-}
-
 struct PushInner {
     key_pair_bytes: Vec<u8>,
     store: SubscriptionStore,
@@ -82,11 +77,16 @@ struct SubscriptionStore {
 }
 
 impl PushHub {
+    fn lock_inner(&self) -> Result<MutexGuard<'_, PushInner>, String> {
+        self.inner
+            .lock()
+            .map_err(|_| "push hub lock poisoned".to_string())
+    }
+
     pub fn ephemeral() -> Arc<Self> {
-        let key_pair = ES256KeyPair::generate();
         Arc::new(Self {
             inner: Mutex::new(PushInner {
-                key_pair_bytes: key_pair.to_bytes(),
+                key_pair_bytes: ES256KeyPair::generate().to_bytes(),
                 store: SubscriptionStore::default(),
                 dirty: false,
             }),
@@ -137,21 +137,19 @@ impl PushHub {
                 store,
                 dirty: false,
             }),
-            disk: Some(PushDiskPaths { subscriptions_path }),
+            disk: Some(subscriptions_path),
             flush_notify: Notify::new(),
         }))
     }
 
     pub(crate) fn vapid_public_key_base64(&self) -> Result<String, String> {
-        let key_pair = self.key_pair()?;
-        Ok(URL_SAFE_NO_PAD.encode(vapid_public_key_bytes(&key_pair)))
+        Ok(URL_SAFE_NO_PAD.encode(vapid_public_key_bytes(&self.key_pair()?)))
     }
 
     pub(crate) fn has_subscriptions(&self) -> bool {
         self.inner
             .lock()
-            .map(|guard| !guard.store.subscriptions.is_empty())
-            .unwrap_or(false)
+            .is_ok_and(|guard| !guard.store.subscriptions.is_empty())
     }
 
     pub(crate) fn upsert_subscription(
@@ -162,25 +160,18 @@ impl PushHub {
         validate_subscription(&subscription)?;
         validate_navigate_url(navigate)?;
         subscription.navigate = Some(navigate.to_string());
-        {
-            let mut guard = self
-                .inner
-                .lock()
-                .map_err(|_| "push hub lock poisoned".to_string())?;
-            guard.store = SubscriptionStore {
-                subscriptions: vec![subscription],
-            };
-            guard.dirty = true;
-        }
+        let mut guard = self.lock_inner()?;
+        guard.store = SubscriptionStore {
+            subscriptions: vec![subscription],
+        };
+        guard.dirty = true;
+        drop(guard);
         self.flush_notify.notify_one();
         Ok(())
     }
 
     pub(crate) fn apply_unsubscribe(&self, request: &UnsubscribeRequest) -> Result<(), String> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| "push hub lock poisoned".to_string())?;
+        let mut guard = self.lock_inner()?;
         if request.all || request.endpoint.as_deref().is_none_or(str::is_empty) {
             guard.store = SubscriptionStore::default();
         } else {
@@ -197,16 +188,13 @@ impl PushHub {
     }
 
     fn key_pair(&self) -> Result<ES256KeyPair, String> {
-        let guard = self
-            .inner
-            .lock()
-            .map_err(|_| "push hub lock poisoned".to_string())?;
+        let guard = self.lock_inner()?;
         ES256KeyPair::from_bytes(&guard.key_pair_bytes)
             .map_err(|error| format!("invalid VAPID key: {error}"))
     }
 
     fn prune_endpoints(&self, endpoints: &[String]) {
-        let Ok(mut guard) = self.inner.lock() else {
+        let Ok(mut guard) = self.lock_inner() else {
             return;
         };
         guard
@@ -219,29 +207,23 @@ impl PushHub {
     }
 
     fn flush_if_dirty(&self) -> Result<(), String> {
-        let Some(disk) = self.disk.as_ref() else {
+        let Some(subscriptions_path) = self.disk.as_ref() else {
             return Ok(());
         };
         let (dirty, store) = {
-            let guard = self
-                .inner
-                .lock()
-                .map_err(|_| "push hub lock poisoned".to_string())?;
+            let guard = self.lock_inner()?;
             (guard.dirty, guard.store.clone())
         };
         if !dirty {
             return Ok(());
         }
-        if let Some(parent) = disk.subscriptions_path.parent() {
+        if let Some(parent) = subscriptions_path.parent() {
             fs::create_dir_all(parent).map_err(|error| format!("create state dir: {error}"))?;
         }
         let raw = serde_json::to_string_pretty(&store)
             .map_err(|error| format!("serialize subscriptions: {error}"))?;
-        write_private_file(&disk.subscriptions_path, raw.as_bytes())?;
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| "push hub lock poisoned".to_string())?;
+        write_private_file(subscriptions_path, raw.as_bytes())?;
+        let mut guard = self.lock_inner()?;
         if guard.store == store {
             guard.dirty = false;
         }
@@ -265,27 +247,20 @@ pub(crate) fn deliver_attention_pushes(
     context: &mut CommandContext<InMemoryRegistry>,
     hub: &Arc<PushHub>,
 ) -> bool {
-    let (subscriptions, key_pair) = {
-        let Ok(guard) = hub.inner.lock() else {
-            return false;
-        };
-        if guard.store.subscriptions.is_empty() {
-            return false;
-        }
-        let Ok(key_pair) = ES256KeyPair::from_bytes(&guard.key_pair_bytes) else {
-            return false;
-        };
-        (guard.store.subscriptions.clone(), key_pair)
+    let Ok(guard) = hub.lock_inner() else {
+        return false;
     };
-    let task_ids: Vec<_> = context
-        .registry
-        .list_tasks()
-        .iter()
-        .map(|task| task.id.clone())
-        .collect();
-    let attention_count = context
-        .registry
-        .list_tasks()
+    if guard.store.subscriptions.is_empty() {
+        return false;
+    }
+    let Ok(key_pair) = ES256KeyPair::from_bytes(&guard.key_pair_bytes) else {
+        return false;
+    };
+    let subscriptions = guard.store.subscriptions.clone();
+    drop(guard);
+    let tasks = context.registry.list_tasks();
+    let task_ids: Vec<_> = tasks.iter().map(|task| task.id.clone()).collect();
+    let attention_count = tasks
         .iter()
         .filter(|task| {
             let operator_status = derive_operator_status(task);
@@ -388,12 +363,7 @@ fn validate_subscription(subscription: &PushSubscription) -> Result<(), String> 
     let _ = URL_SAFE_NO_PAD
         .decode(&subscription.keys.p256dh)
         .map_err(|error| format!("invalid subscription p256dh key: {error}"))?;
-    let auth_bytes = URL_SAFE_NO_PAD
-        .decode(&subscription.keys.auth)
-        .map_err(|error| format!("invalid subscription auth key: {error}"))?;
-    if auth_bytes.len() != 16 {
-        return Err("subscription auth key must decode to 16 bytes".to_string());
-    }
+    let _ = decode_auth_key(&subscription.keys.auth)?;
     Ok(())
 }
 
@@ -407,11 +377,18 @@ fn validate_navigate_url(navigate: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn decode_auth_key(auth: &str) -> Result<[u8; 16], String> {
+    URL_SAFE_NO_PAD
+        .decode(auth)
+        .map_err(|error| format!("invalid subscription auth key: {error}"))?
+        .try_into()
+        .map_err(|_| "subscription auth key must decode to 16 bytes".to_string())
+}
+
 fn push_endpoint_host_allowed(endpoint: &Uri) -> bool {
-    let Some(authority) = endpoint.authority() else {
+    let Some(host) = endpoint.authority().map(|authority| authority.host()) else {
         return false;
     };
-    let host = authority.host();
     if host.parse::<std::net::IpAddr>().is_ok() {
         return false;
     }
@@ -424,10 +401,8 @@ fn push_endpoint_host_allowed(endpoint: &Uri) -> bool {
         "updates.push.services.mozilla.com",
         "push.services.mozilla.com",
     ];
-    if EXACT.iter().any(|allowed| host == *allowed) {
-        return true;
-    }
-    host.ends_with(".push.apple.com")
+    EXACT.contains(&host.as_str())
+        || host.ends_with(".push.apple.com")
         || host.ends_with(".notify.windows.com")
         || host.ends_with(".push.services.mozilla.com")
 }
@@ -445,40 +420,41 @@ fn attention_payload(
         transition.client
     );
     if let Some(explanation) = transition.explanation.as_deref() {
-        body.push_str(" — ");
-        body.push_str(explanation);
+        body.push_str(&format!(" — {explanation}"));
     }
-    serde_json::to_vec(&json!({
+    serde_json::to_vec(&push_payload(
+        attention_count,
+        &body,
+        navigate,
+        &transition.handle,
+    ))
+    .expect("attention declarative push payload is serializable")
+}
+
+fn test_payload(navigate: &str) -> Vec<u8> {
+    serde_json::to_vec(&push_payload(
+        1,
+        "Push notification test",
+        navigate,
+        "ajax-test",
+    ))
+    .expect("test declarative push payload is serializable")
+}
+
+fn push_payload(app_badge: usize, body: &str, navigate: &str, tag: &str) -> serde_json::Value {
+    json!({
         "web_push": 8030,
-        "app_badge": attention_count,
+        "app_badge": app_badge,
         "notification": {
             "title": "Ajax Cockpit",
             "lang": "en-US",
             "dir": "ltr",
             "body": body,
             "navigate": navigate,
-            "tag": transition.handle.clone(),
+            "tag": tag,
             "silent": false
         }
-    }))
-    .expect("attention declarative push payload is serializable")
-}
-
-fn test_payload(navigate: &str) -> Vec<u8> {
-    serde_json::to_vec(&json!({
-        "web_push": 8030,
-        "app_badge": 1,
-        "notification": {
-            "title": "Ajax Cockpit",
-            "lang": "en-US",
-            "dir": "ltr",
-            "body": "Push notification test",
-            "navigate": navigate,
-            "tag": "ajax-test",
-            "silent": false
-        }
-    }))
-    .expect("test declarative push payload is serializable")
+    })
 }
 
 fn build_push_request(
@@ -496,12 +472,7 @@ fn build_push_request(
         .map_err(|error| format!("invalid subscription p256dh key: {error}"))?;
     let public_key = PublicKey::from_sec1_bytes(&public_bytes)
         .map_err(|error| format!("invalid subscription p256dh key: {error}"))?;
-    let auth_bytes = URL_SAFE_NO_PAD
-        .decode(subscription.keys.auth)
-        .map_err(|error| format!("invalid subscription auth key: {error}"))?;
-    let auth: [u8; 16] = auth_bytes
-        .try_into()
-        .map_err(|_| "subscription auth key must decode to 16 bytes".to_string())?;
+    let auth = decode_auth_key(&subscription.keys.auth)?;
 
     WebPushBuilder::new(endpoint, public_key, Auth::from(auth))
         .with_vapid(vapid, vapid_subject)
@@ -516,12 +487,10 @@ async fn deliver_with_curl(request: Request<Vec<u8>>) -> Result<(), String> {
         .args(["-sS", "--fail", "--max-time", "10", "-X"])
         .arg(parts.method.as_str());
     for (name, value) in &parts.headers {
-        command.arg("-H").arg(format!(
-            "{name}: {}",
-            value
-                .to_str()
-                .map_err(|error| format!("invalid push request header: {error}"))?
-        ));
+        let value = value
+            .to_str()
+            .map_err(|error| format!("invalid push request header: {error}"))?;
+        command.arg("-H").arg(format!("{name}: {value}"));
     }
     let mut child = command
         .args(["--data-binary", "@-"])
@@ -542,16 +511,14 @@ async fn deliver_with_curl(request: Request<Vec<u8>>) -> Result<(), String> {
         .wait_with_output()
         .await
         .map_err(|error| format!("wait for curl push delivery: {error}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
+    output.status.success().then_some(()).ok_or_else(|| {
         let detail = String::from_utf8_lossy(&output.stderr);
-        Err(format!(
+        format!(
             "push delivery failed with {}: {}",
             output.status,
             detail.trim()
-        ))
-    }
+        )
+    })
 }
 
 #[cfg(test)]

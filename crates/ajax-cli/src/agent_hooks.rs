@@ -53,29 +53,15 @@ fn install_claude_hooks(home: &Path) -> Result<&'static str, CliError> {
         "agent_needs_input",
         "agent_completed",
     ];
-    let mut changed = false;
     let legacy_notification_command = hook_command("claude", "Notification");
-    if purge_legacy_hook_command(&mut root, "Notification", &legacy_notification_command) {
-        changed = true;
-    }
-    for event in events {
-        let command = hook_command("claude", event);
-        if merge_hook_entries(&mut root, event, &command) {
-            changed = true;
-        }
-    }
+    let mut changed =
+        purge_legacy_hook_command(&mut root, "Notification", &legacy_notification_command);
+    changed |= merge_events(&mut root, "claude", &events);
     for matcher in notification_matchers {
         let command = hook_command_matched("claude", "Notification", matcher);
-        if merge_matched_hook_entries(&mut root, "Notification", matcher, &command) {
-            changed = true;
-        }
+        changed |= merge_matched_hook_entries(&mut root, "Notification", matcher, &command);
     }
-    if changed {
-        write_json(&path, &root)?;
-        Ok("installed")
-    } else {
-        Ok("already installed")
-    }
+    install_result(&path, &root, changed)
 }
 
 fn install_codex_hooks(home: &Path) -> Result<&'static str, CliError> {
@@ -90,19 +76,8 @@ fn install_codex_hooks(home: &Path) -> Result<&'static str, CliError> {
         "SessionStart",
         "SessionEnd",
     ];
-    let mut changed = false;
-    for event in events {
-        let command = hook_command("codex", event);
-        if merge_hook_entries(&mut root, event, &command) {
-            changed = true;
-        }
-    }
-    if changed {
-        write_json(&path, &root)?;
-        Ok("installed")
-    } else {
-        Ok("already installed")
-    }
+    let changed = merge_events(&mut root, "codex", &events);
+    install_result(&path, &root, changed)
 }
 
 fn install_cursor_hooks(home: &Path) -> Result<&'static str, CliError> {
@@ -129,27 +104,17 @@ fn install_cursor_hooks(home: &Path) -> Result<&'static str, CliError> {
     ];
     let mut changed = false;
     for event in events {
-        let command = hook_command("cursor", event);
-        if merge_cursor_hook_entry(&mut root, event, &command) {
-            changed = true;
-        }
+        changed |= merge_cursor_hook_entry(&mut root, event, &hook_command("cursor", event));
     }
     for matcher in ["permission_prompt", "elicitation_dialog"] {
         let command = hook_command_matched("cursor", "Notification", matcher);
-        if merge_cursor_matched_hook_entry(&mut root, "Notification", matcher, &command) {
-            changed = true;
-        }
+        changed |= merge_cursor_matched_hook_entry(&mut root, "Notification", matcher, &command);
     }
     let elicitation_result_command = hook_command("cursor", "ElicitationResult");
     if merge_cursor_hook_entry(&mut root, "ElicitationResult", &elicitation_result_command) {
         changed = true;
     }
-    if changed {
-        write_json(&path, &root)?;
-        Ok("installed")
-    } else {
-        Ok("already installed")
-    }
+    install_result(&path, &root, changed)
 }
 
 fn install_pi_extension(home: &Path) -> Result<&'static str, CliError> {
@@ -171,6 +136,22 @@ fn install_pi_extension(home: &Path) -> Result<&'static str, CliError> {
     } else {
         Ok("already installed")
     }
+}
+
+fn install_result(path: &Path, root: &Value, changed: bool) -> Result<&'static str, CliError> {
+    if !changed {
+        return Ok("already installed");
+    }
+    write_json(path, root)?;
+    Ok("installed")
+}
+
+fn merge_events(root: &mut Value, client: &str, events: &[&str]) -> bool {
+    let mut changed = false;
+    for event in events {
+        changed |= merge_hook_entries(root, event, &hook_command(client, event));
+    }
+    changed
 }
 
 fn hook_command(client: &str, event: &str) -> String {
@@ -217,32 +198,17 @@ fn write_json(path: &Path, value: &Value) -> Result<(), CliError> {
 }
 
 fn ensure_cursor_version(root: &mut Value) {
-    let Some(object) = root.as_object_mut() else {
+    if !root.is_object() {
         *root = Value::Object(Map::new());
-        ensure_cursor_version(root);
-        return;
-    };
-    if !object.contains_key("version") {
-        object.insert("version".to_string(), Value::Number(1.into()));
     }
+    root.as_object_mut()
+        .expect("root json object")
+        .entry("version")
+        .or_insert(Value::Number(1.into()));
 }
 
 fn merge_hook_entries(root: &mut Value, event: &str, command: &str) -> bool {
-    let object = root.as_object_mut().expect("root json object");
-    if !object.contains_key("hooks") {
-        object.insert("hooks".to_string(), Value::Object(Map::new()));
-    }
-    let hooks = object
-        .get_mut("hooks")
-        .and_then(Value::as_object_mut)
-        .expect("hooks object");
-    if !hooks.contains_key(event) {
-        hooks.insert(event.to_string(), Value::Array(Vec::new()));
-    }
-    let entries = hooks
-        .get_mut(event)
-        .and_then(Value::as_array_mut)
-        .expect("event hook array");
+    let entries = hook_entries(root, event);
     if hook_command_present(entries, command) {
         return false;
     }
@@ -258,21 +224,7 @@ fn merge_hook_entries(root: &mut Value, event: &str, command: &str) -> bool {
 }
 
 fn merge_matched_hook_entries(root: &mut Value, event: &str, matcher: &str, command: &str) -> bool {
-    let object = root.as_object_mut().expect("root json object");
-    if !object.contains_key("hooks") {
-        object.insert("hooks".to_string(), Value::Object(Map::new()));
-    }
-    let hooks = object
-        .get_mut("hooks")
-        .and_then(Value::as_object_mut)
-        .expect("hooks object");
-    if !hooks.contains_key(event) {
-        hooks.insert(event.to_string(), Value::Array(Vec::new()));
-    }
-    let entries = hooks
-        .get_mut(event)
-        .and_then(Value::as_array_mut)
-        .expect("event hook array");
+    let entries = hook_entries(root, event);
     if hook_command_present(entries, command) {
         return false;
     }
@@ -290,45 +242,22 @@ fn merge_matched_hook_entries(root: &mut Value, event: &str, matcher: &str, comm
 
 fn purge_legacy_hook_command(root: &mut Value, event: &str, command: &str) -> bool {
     let object = root.as_object_mut().expect("root json object");
-    let Some(hooks) = object.get_mut("hooks").and_then(Value::as_object_mut) else {
-        return false;
-    };
-    let Some(entries) = hooks.get_mut(event).and_then(Value::as_array_mut) else {
+    let Some(entries) = object
+        .get_mut("hooks")
+        .and_then(Value::as_object_mut)
+        .and_then(|hooks| hooks.get_mut(event))
+        .and_then(Value::as_array_mut)
+    else {
         return false;
     };
     let before = entries.len();
-    entries.retain(|entry| {
-        !entry
-            .get("hooks")
-            .and_then(Value::as_array)
-            .is_some_and(|hooks| {
-                hooks.iter().any(|hook| {
-                    hook.get("command")
-                        .and_then(Value::as_str)
-                        .is_some_and(|existing| existing == command)
-                })
-            })
-    });
+    entries.retain(|entry| !hook_command_present(std::slice::from_ref(entry), command));
     entries.len() < before
 }
 
 fn merge_cursor_hook_entry(root: &mut Value, event: &str, command: &str) -> bool {
     ensure_cursor_version(root);
-    let object = root.as_object_mut().expect("root json object");
-    if !object.contains_key("hooks") {
-        object.insert("hooks".to_string(), Value::Object(Map::new()));
-    }
-    let hooks = object
-        .get_mut("hooks")
-        .and_then(Value::as_object_mut)
-        .expect("hooks object");
-    if !hooks.contains_key(event) {
-        hooks.insert(event.to_string(), Value::Array(Vec::new()));
-    }
-    let entries = hooks
-        .get_mut(event)
-        .and_then(Value::as_array_mut)
-        .expect("event hook array");
+    let entries = hook_entries(root, event);
     if cursor_command_present(entries, command) {
         return false;
     }
@@ -343,26 +272,26 @@ fn merge_cursor_matched_hook_entry(
     command: &str,
 ) -> bool {
     ensure_cursor_version(root);
-    let object = root.as_object_mut().expect("root json object");
-    if !object.contains_key("hooks") {
-        object.insert("hooks".to_string(), Value::Object(Map::new()));
-    }
-    let hooks = object
-        .get_mut("hooks")
-        .and_then(Value::as_object_mut)
-        .expect("hooks object");
-    if !hooks.contains_key(event) {
-        hooks.insert(event.to_string(), Value::Array(Vec::new()));
-    }
-    let entries = hooks
-        .get_mut(event)
-        .and_then(Value::as_array_mut)
-        .expect("event hook array");
+    let entries = hook_entries(root, event);
     if cursor_matched_command_present(entries, matcher, command) {
         return false;
     }
     entries.push(serde_json::json!({ "matcher": matcher, "command": command }));
     true
+}
+
+fn hook_entries<'a>(root: &'a mut Value, event: &str) -> &'a mut Vec<Value> {
+    let object = root.as_object_mut().expect("root json object");
+    let hooks = object
+        .entry("hooks")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .expect("hooks object");
+    hooks
+        .entry(event)
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .expect("event hook array")
 }
 
 fn hook_command_present(entries: &[Value], command: &str) -> bool {

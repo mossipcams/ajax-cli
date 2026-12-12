@@ -1,17 +1,16 @@
 #[cfg(target_os = "macos")]
 fn bsd_info(pid: i32) -> Option<nix::libc::proc_bsdinfo> {
     let mut info: nix::libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<nix::libc::proc_bsdinfo>() as nix::libc::c_int;
     let written = unsafe {
         nix::libc::proc_pidinfo(
             pid,
             nix::libc::PROC_PIDTBSDINFO,
             0,
             std::ptr::addr_of_mut!(info).cast(),
-            size,
+            std::mem::size_of::<nix::libc::proc_bsdinfo>() as nix::libc::c_int,
         )
     };
-    (written == size).then_some(info)
+    (written as usize == std::mem::size_of::<nix::libc::proc_bsdinfo>()).then_some(info)
 }
 
 #[cfg(target_os = "macos")]
@@ -54,16 +53,12 @@ pub(super) fn table() -> Option<Vec<(u32, u32, String)>> {
         .into_iter()
         .filter_map(|pid| {
             let info = bsd_info(pid)?;
-            let name = info.pbi_comm;
-            let bytes: Vec<u8> = name
-                .iter()
-                .take_while(|byte| **byte != 0)
-                .map(|byte| *byte as u8)
-                .collect();
+            let comm = info.pbi_comm.map(|byte| byte as u8);
+            let comm = comm.split(|byte| *byte == 0).next().unwrap_or(&comm);
             Some((
                 u32::try_from(pid).ok()?,
                 info.pbi_ppid,
-                String::from_utf8_lossy(&bytes).into_owned(),
+                String::from_utf8_lossy(comm).into_owned(),
             ))
         })
         .collect();
@@ -101,21 +96,15 @@ pub(super) fn is_zombie(pid: i64) -> bool {
 
 #[cfg(target_os = "linux")]
 fn proc_stat_after_comm(pid: i64) -> Option<String> {
-    if pid <= 0 {
-        return None;
-    }
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let after_comm = stat.get(stat.rfind(')')? + 1..)?;
-    Some(after_comm.to_string())
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", (pid > 0).then_some(pid)?)).ok()?;
+    stat.get(stat.rfind(')')? + 1..).map(str::to_string)
 }
 
 #[cfg(target_os = "linux")]
 pub(super) fn start_token(pid: i64) -> Option<String> {
     let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
     let boot_id = boot_id.trim();
-    if boot_id.is_empty() {
-        return None;
-    }
+    let boot_id = (!boot_id.is_empty()).then_some(boot_id)?;
     let after_comm = proc_stat_after_comm(pid)?;
     let starttime = after_comm.split_whitespace().nth(19)?;
     Some(format!("{boot_id}:{starttime}"))
@@ -123,22 +112,16 @@ pub(super) fn start_token(pid: i64) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 pub(super) fn is_zombie(pid: i64) -> bool {
-    proc_stat_after_comm(pid)
-        .is_some_and(|after_comm| after_comm.split_whitespace().next() == Some("Z"))
+    proc_stat_after_comm(pid).is_some_and(|stat| stat.split_whitespace().next() == Some("Z"))
 }
 
 #[cfg(target_os = "linux")]
 fn linux_row(pid: u32) -> Option<(u32, u32, String)> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let open = stat.find('(')?;
     let close = stat.rfind(')')?;
-    let comm = stat.get(open + 1..close)?.to_string();
-    let ppid = stat
-        .get(close + 1..)?
-        .split_whitespace()
-        .nth(1)?
-        .parse()
-        .ok()?;
+    let comm = stat.get(stat.find('(')? + 1..close)?.to_string();
+    let mut fields = stat.get(close + 1..)?.split_whitespace();
+    let ppid = fields.nth(1)?.parse().ok()?;
     Some((pid, ppid, comm))
 }
 
@@ -148,9 +131,8 @@ pub(super) fn table() -> Option<Vec<(u32, u32, String)>> {
     let rows = entries
         .flatten()
         .filter_map(|entry| {
-            let name = entry.file_name();
-            let name = name.to_str()?;
-            if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_digit()) {
+            let name = entry.file_name().into_string().ok()?;
+            if !name.bytes().all(|byte| byte.is_ascii_digit()) {
                 return None;
             }
             linux_row(name.parse().ok()?)
@@ -179,11 +161,7 @@ pub(super) fn exists(pid: i64) -> bool {
     let Some(pid) = i32::try_from(pid).ok().filter(|pid| *pid > 0) else {
         return false;
     };
-    match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None) {
-        Ok(()) => true,
-        Err(nix::errno::Errno::ESRCH) => false,
-        Err(_) => true,
-    }
+    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None) != Err(nix::errno::Errno::ESRCH)
 }
 
 #[cfg(not(unix))]

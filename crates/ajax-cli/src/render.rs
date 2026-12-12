@@ -1,5 +1,5 @@
 use ajax_core::{
-    adapters::CommandOutput,
+    adapters::{CommandOutput, CommandSpec},
     commands,
     output::{
         DoctorResponse, InboxResponse, InspectResponse, NextResponse, ReposResponse, TaskSummary,
@@ -15,12 +15,11 @@ pub(crate) fn render_response<T: Serialize>(
     json: bool,
     human: fn(&T) -> String,
 ) -> Result<String, CliError> {
-    if json {
-        serde_json::to_string_pretty(&response)
-            .map_err(|error| CliError::JsonSerialization(error.to_string()))
-    } else {
-        Ok(human(&response))
+    if !json {
+        return Ok(human(&response));
     }
+    serde_json::to_string_pretty(&response)
+        .map_err(|error| CliError::JsonSerialization(error.to_string()))
 }
 
 pub(crate) fn render_plan(plan: commands::CommandPlan, json: bool) -> Result<String, CliError> {
@@ -31,48 +30,27 @@ pub(crate) fn render_execution_outputs(
     outputs: &[CommandOutput],
     recorded_task: Option<&str>,
 ) -> String {
-    let mut lines = outputs
-        .iter()
-        .map(|output| {
-            format!(
-                "exit:{}\nstdout:{}\nstderr:{}",
-                output.status_code, output.stdout, output.stderr
-            )
-        })
-        .collect::<Vec<_>>();
-
-    if let Some(task) = recorded_task {
-        lines.push(format!("recorded task: {task}"));
-    }
-
-    lines.join("\n")
+    let lines = outputs.iter().map(|output| {
+        format!(
+            "exit:{}\nstdout:{}\nstderr:{}",
+            output.status_code, output.stdout, output.stderr
+        )
+    });
+    let recorded = recorded_task.map(|task| format!("recorded task: {task}"));
+    lines.chain(recorded).collect::<Vec<_>>().join("\n")
 }
 
 pub(crate) fn render_repos_human(response: &ReposResponse) -> String {
-    response
-        .repos
-        .iter()
-        .map(|repo| {
-            format!(
-                "{}\t{}\tactive:{} reviewable:{} cleanable:{}",
-                repo.name,
-                repo.path,
-                repo.active_tasks,
-                repo.reviewable_tasks,
-                repo.cleanable_tasks
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    join_rendered(&response.repos, |repo| {
+        format!(
+            "{}\t{}\tactive:{} reviewable:{} cleanable:{}",
+            repo.name, repo.path, repo.active_tasks, repo.reviewable_tasks, repo.cleanable_tasks
+        )
+    })
 }
 
 pub(crate) fn render_tasks_human(response: &TasksResponse) -> String {
-    response
-        .tasks
-        .iter()
-        .map(render_task_summary)
-        .collect::<Vec<_>>()
-        .join("\n")
+    join_rendered(&response.tasks, render_task_summary)
 }
 
 pub(crate) fn render_inspect_human(response: &InspectResponse) -> String {
@@ -87,44 +65,28 @@ pub(crate) fn render_inspect_human(response: &InspectResponse) -> String {
 }
 
 pub(crate) fn render_inbox_human(response: &InboxResponse) -> String {
-    response
-        .items
-        .iter()
-        .map(render_annotation_item_human)
-        .collect::<Vec<_>>()
-        .join("\n")
+    join_rendered(&response.items, render_annotation_item_human)
 }
 
 pub(crate) fn render_next_human(response: &NextResponse) -> String {
-    response
-        .item
-        .as_ref()
-        .map(render_annotation_item_human)
-        .unwrap_or_else(|| "no tasks need attention".to_string())
+    response.item.as_ref().map_or_else(
+        || "no tasks need attention".to_string(),
+        render_annotation_item_human,
+    )
 }
 
 pub(crate) fn render_doctor_human(response: &DoctorResponse) -> String {
-    response
-        .checks
-        .iter()
-        .map(|check| format!("{}\t{}\t{}", check.name, check.ok, check.message))
-        .collect::<Vec<_>>()
-        .join("\n")
+    join_rendered(&response.checks, |check| {
+        format!("{}\t{}\t{}", check.name, check.ok, check.message)
+    })
 }
 
 fn render_task_summary(task: &TaskSummary) -> String {
-    let status = match task.status {
-        ajax_core::ui_state::TaskStatus::Running => "Running",
-        ajax_core::ui_state::TaskStatus::Waiting => "Waiting",
-        ajax_core::ui_state::TaskStatus::Idle => "Idle",
-        ajax_core::ui_state::TaskStatus::Error => "Error",
-        ajax_core::ui_state::TaskStatus::Unknown => "Unknown",
-    };
-    let status = task
-        .status_explanation
-        .as_deref()
-        .map(|explanation| format!("{status} - {explanation}"))
-        .unwrap_or_else(|| status.to_string());
+    let status = task.status.as_str();
+    let status = task.status_explanation.as_deref().map_or_else(
+        || status.to_string(),
+        |explanation| format!("{status} - {explanation}"),
+    );
     format!("{}\t{}\t{}", task.qualified_handle, status, task.title)
 }
 
@@ -149,20 +111,20 @@ fn render_plan_human(plan: &commands::CommandPlan) -> String {
             .iter()
             .map(|reason| format!("blocked: {reason}")),
     );
-    lines.extend(plan.commands.iter().map(|command| {
-        let command_line = shell_words(
-            std::iter::once(command.program.as_str())
-                .chain(command.args.iter().map(String::as_str)),
-        );
-        if let Some(cwd) = &command.cwd {
-            let cwd = cwd.to_string_lossy();
-            format!("$ (cd {} && {})", shell_quote(cwd.as_ref()), command_line)
-        } else {
-            format!("$ {command_line}")
-        }
-    }));
+    lines.extend(plan.commands.iter().map(render_command_human));
 
     lines.join("\n")
+}
+
+fn render_command_human(command: &CommandSpec) -> String {
+    let command_line = shell_words(
+        std::iter::once(command.program.as_str()).chain(command.args.iter().map(String::as_str)),
+    );
+    let Some(cwd) = command.cwd.as_deref() else {
+        return format!("$ {command_line}");
+    };
+    let cwd = cwd.to_string_lossy();
+    format!("$ (cd {} && {})", shell_quote(cwd.as_ref()), command_line)
 }
 
 fn shell_words<'a>(words: impl Iterator<Item = &'a str>) -> String {
@@ -182,6 +144,10 @@ fn shell_quote(word: &str) -> String {
     }
 
     format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+fn join_rendered<T>(items: &[T], render: impl Fn(&T) -> String) -> String {
+    items.iter().map(render).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]

@@ -19,19 +19,15 @@ pub(crate) fn should_send_keepalive(since_last_write: Duration) -> bool {
     since_last_write >= SESSION_PING_INTERVAL
 }
 
-async fn release_slot(directory: &Arc<TaskSessionDirectory>, handle: &str) {
-    directory.release(handle).await;
-}
-
 fn resume_cursor_after_early(
     early: &SessionSnapshot,
     client_cursor: Option<usize>,
 ) -> Option<usize> {
-    if early.transcript.is_some() {
-        Some(early.cursor)
-    } else {
-        client_cursor
-    }
+    early
+        .transcript
+        .is_some()
+        .then_some(early.cursor)
+        .or(client_cursor)
 }
 
 pub(crate) fn should_skip_replayed_envelopes(
@@ -73,9 +69,9 @@ pub(crate) async fn bridge_task_session_socket(
                     let early =
                         directory.detached_attach_snapshot(&handle, model.clone(), client_cursor);
                     early_cursor = resume_cursor_after_early(&early.snapshot, client_cursor);
-                    if !send_snapshot(&mut socket, &early.snapshot.with_agent_pending(true)).await {
+                    if !send_json(&mut socket, &early.snapshot.with_agent_pending(true)).await {
                         if acquire.await.is_ok() {
-                            release_slot(&directory, &handle).await;
+                            directory.release(&handle).await;
                         }
                         return;
                     }
@@ -95,11 +91,8 @@ pub(crate) async fn bridge_task_session_socket(
     );
 
     if let Err(error) = acquire_result {
-        if !error.is_restore_unavailable() {
-            let _ = send_error(&mut socket, &error.to_string()).await;
-            return;
-        }
-        if !send_error(&mut socket, &error.to_string()).await {
+        let sent = send_error(&mut socket, &error.to_string()).await;
+        if !error.is_restore_unavailable() || !sent {
             return;
         }
         loop {
@@ -156,14 +149,14 @@ pub(crate) async fn bridge_task_session_socket(
         .await;
     let mut generation = attach.generation;
     let mut cursor = attach.snapshot.cursor;
-    if !send_snapshot(&mut socket, &attach.snapshot).await {
-        release_slot(&directory, &handle).await;
+    if !send_json(&mut socket, &attach.snapshot).await {
+        directory.release(&handle).await;
         return;
     }
     if !should_skip_replayed_envelopes(tail_snapshot, &attach.snapshot) {
         for envelope in attach.replayed {
-            if !send_envelope(&mut socket, &envelope).await {
-                release_slot(&directory, &handle).await;
+            if !send_json(&mut socket, &envelope).await {
+                directory.release(&handle).await;
                 return;
             }
         }
@@ -171,86 +164,57 @@ pub(crate) async fn bridge_task_session_socket(
 
     let mut last_write = Instant::now();
     loop {
-        tokio::select! {
-            inbound = socket.recv() => {
-                match inbound {
-                    Some(Ok(Message::Ping(payload))) => {
-                        if socket.send(Message::Pong(payload)).await.is_err() {
-                            break;
-                        }
-                        last_write = Instant::now();
-                    }
-                    Some(Ok(Message::Pong(_))) => {}
-                    Some(Ok(Message::Text(text))) => {
-                        match handle_inbound_text(
-                            &mut socket,
-                            &directory,
-                            &handle,
-                            &plan.worktree_path,
-                            &text,
-                            &mut generation,
-                            persist_session_model.clone(),
-                        )
-                        .await
-                        {
-                            ClientHandleResult::Continue => {
-                                if !flush_outbound(
-                                    &mut socket,
-                                    &directory,
-                                    &handle,
-                                    &mut cursor,
-                                    &mut generation,
-                                    tail_snapshot,
-                                    &mut last_write,
-                                )
-                                .await
-                                {
-                                    release_slot(&directory, &handle).await;
-                                    return;
-                                }
-                            }
-                            ClientHandleResult::Stop => {
-                                release_slot(&directory, &handle).await;
-                                return;
-                            }
-                        }
-                    }
-                    Some(Ok(Message::Close(_))) | None => break,
-                    Some(Ok(_)) => {}
-                    Some(Err(_)) => break,
-                }
-            }
-            _ = sleep(Duration::from_millis(EVENT_POLL_MS)) => {
-                if !flush_outbound(
-                    &mut socket,
-                    &directory,
-                    &handle,
-                    &mut cursor,
-                    &mut generation,
-                    tail_snapshot,
-                    &mut last_write,
-                )
-                .await
-                {
-                    release_slot(&directory, &handle).await;
-                    return;
-                }
-                if should_send_keepalive(last_write.elapsed()) {
-                    if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+        let (flush, keepalive) = tokio::select! {
+            inbound = socket.recv() => match inbound {
+                Some(Ok(Message::Ping(payload))) => {
+                    if socket.send(Message::Pong(payload)).await.is_err() {
                         break;
                     }
                     last_write = Instant::now();
+                    continue;
                 }
+                Some(Ok(Message::Text(text))) => (
+                    handle_inbound_text(
+                        &mut socket,
+                        &directory,
+                        &handle,
+                        &plan.worktree_path,
+                        &text,
+                        &mut generation,
+                        persist_session_model.clone(),
+                    )
+                    .await,
+                    false,
+                ),
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => continue,
+            },
+            _ = sleep(Duration::from_millis(EVENT_POLL_MS)) => (true, true),
+        };
+        if !flush
+            || !flush_outbound(
+                &mut socket,
+                &directory,
+                &handle,
+                &mut cursor,
+                &mut generation,
+                tail_snapshot,
+                &mut last_write,
+            )
+            .await
+        {
+            directory.release(&handle).await;
+            return;
+        }
+        if keepalive && should_send_keepalive(last_write.elapsed()) {
+            if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                break;
             }
+            last_write = Instant::now();
         }
     }
 
-    release_slot(&directory, &handle).await;
-}
-
-enum ClientHandleResult {
-    Continue,
-    Stop,
+    directory.release(&handle).await;
 }
 
 async fn handle_inbound_text(
@@ -261,25 +225,15 @@ async fn handle_inbound_text(
     text: &str,
     generation: &mut u64,
     persist_session_model: Option<PersistSessionModel>,
-) -> ClientHandleResult {
+) -> bool {
     if text.len() > MAX_SESSION_FRAME_BYTES {
-        let ok = send_error(socket, "input frame too large").await;
-        return if ok {
-            ClientHandleResult::Continue
-        } else {
-            ClientHandleResult::Stop
-        };
+        return send_error(socket, "input frame too large").await;
     }
 
     let message: SessionClientMessage = match serde_json::from_str(text) {
         Ok(message) => message,
         Err(error) => {
-            let ok = send_error(socket, &format!("invalid session message: {error}")).await;
-            return if ok {
-                ClientHandleResult::Continue
-            } else {
-                ClientHandleResult::Stop
-            };
+            return send_error(socket, &format!("invalid session message: {error}")).await;
         }
     };
 
@@ -293,21 +247,14 @@ async fn handle_inbound_text(
     )
     .await
     {
-        Ok(ApplyClientMessageOutcome::Applied) => ClientHandleResult::Continue,
+        Ok(ApplyClientMessageOutcome::Applied) => true,
         Ok(ApplyClientMessageOutcome::ModelChanged { persist_warning }) => {
             if let Some(warn) = persist_warning {
                 let _ = send_error(socket, &warn).await;
             }
-            ClientHandleResult::Continue
+            true
         }
-        Err(error) => {
-            let ok = send_error(socket, &error).await;
-            if ok {
-                ClientHandleResult::Continue
-            } else {
-                ClientHandleResult::Stop
-            }
-        }
+        Err(error) => send_error(socket, &error).await,
     }
 }
 
@@ -329,12 +276,12 @@ async fn flush_outbound(
     let (snapshot, events) = outbound_frames(batch.snapshot, batch.events, tail_snapshot);
     let wrote = snapshot.is_some() || !events.is_empty();
     if let Some(snapshot) = snapshot {
-        if !send_snapshot(socket, &snapshot).await {
+        if !send_json(socket, &snapshot).await {
             return false;
         }
     }
     for envelope in events {
-        if !send_envelope(socket, &envelope).await {
+        if !send_json(socket, &envelope).await {
             return false;
         }
     }
@@ -344,18 +291,11 @@ async fn flush_outbound(
     true
 }
 
-async fn send_snapshot(socket: &mut WebSocket, snapshot: &SessionSnapshot) -> bool {
-    match serde_json::to_string(snapshot) {
-        Ok(payload) => socket.send(Message::Text(payload.into())).await.is_ok(),
-        Err(_) => false,
-    }
-}
-
-async fn send_envelope(socket: &mut WebSocket, envelope: &SessionEventEnvelope) -> bool {
-    match serde_json::to_string(envelope) {
-        Ok(payload) => socket.send(Message::Text(payload.into())).await.is_ok(),
-        Err(_) => false,
-    }
+async fn send_json(socket: &mut WebSocket, value: &impl serde::Serialize) -> bool {
+    let Ok(payload) = serde_json::to_string(value) else {
+        return false;
+    };
+    socket.send(Message::Text(payload.into())).await.is_ok()
 }
 
 async fn send_error(socket: &mut WebSocket, message: &str) -> bool {
@@ -365,7 +305,7 @@ async fn send_error(socket: &mut WebSocket, message: &str) -> bool {
             message: message.to_string(),
         },
     );
-    send_envelope(socket, &envelope).await
+    send_json(socket, &envelope).await
 }
 
 #[cfg(test)]

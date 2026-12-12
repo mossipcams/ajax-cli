@@ -39,112 +39,19 @@ pub fn classify_orphans(
     repo_path: &Path,
     placement: &WorktreePlacement,
 ) -> Vec<OrphanGcTarget> {
-    match mode {
-        OrphanGcMode::AjaxShaped => classify_ajax_shaped_orphans(
-            claimed_paths,
-            claimed_branches,
-            worktrees,
-            branches,
-            repo_path,
-            placement,
-        ),
-        OrphanGcMode::All => classify_all_orphans(
-            claimed_paths,
-            claimed_branches,
-            worktrees,
-            branches,
-            repo_path,
-            placement,
-        ),
-    }
-}
-
-fn classify_all_orphans(
-    claimed_paths: &BTreeSet<String>,
-    claimed_branches: &BTreeSet<String>,
-    worktrees: &[GitWorktree],
-    branches: &[String],
-    repo_path: &Path,
-    placement: &WorktreePlacement,
-) -> Vec<OrphanGcTarget> {
-    let mut targets = classify_ajax_shaped_orphans(
-        claimed_paths,
-        claimed_branches,
-        worktrees,
-        branches,
-        repo_path,
-        placement,
-    );
-    let already: BTreeSet<_> = targets
-        .iter()
-        .filter_map(|target| match target {
-            OrphanGcTarget::Worktree { worktree_path, .. } => Some(worktree_path.clone()),
-            OrphanGcTarget::Branch { .. } => None,
-        })
-        .collect();
-    let repo_path_str = repo_path.display().to_string();
-
-    for worktree in worktrees {
-        if claimed_paths.contains(&worktree.path) || already.contains(&worktree.path) {
-            continue;
-        }
-        if Path::new(&worktree.path) == repo_path {
-            continue;
-        }
-        if !managed_worktree_path(Path::new(&worktree.path), repo_path, placement) {
-            continue;
-        }
-        if worktree
-            .path
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| name == "main")
-        {
-            continue;
-        }
-        targets.push(OrphanGcTarget::Worktree {
-            repo_path: repo_path_str.clone(),
-            worktree_path: worktree.path.clone(),
-            branch: worktree.branch.clone(),
-        });
-    }
-
-    targets
-}
-
-fn managed_worktree_path(
-    worktree_path: &Path,
-    repo_path: &Path,
-    placement: &WorktreePlacement,
-) -> bool {
-    match placement {
-        WorktreePlacement::LegacySibling => {
-            worktree_path.parent() == Some(legacy_sibling_worktrees_dir(repo_path).as_path())
-        }
-        WorktreePlacement::Root(root) => worktree_path.starts_with(root),
-    }
-}
-
-fn classify_ajax_shaped_orphans(
-    claimed_paths: &BTreeSet<String>,
-    claimed_branches: &BTreeSet<String>,
-    worktrees: &[GitWorktree],
-    branches: &[String],
-    repo_path: &Path,
-    placement: &WorktreePlacement,
-) -> Vec<OrphanGcTarget> {
     let repo_path_str = repo_path.display().to_string();
     let mut targets = Vec::new();
     let mut branches_from_worktrees = BTreeSet::new();
 
     for worktree in worktrees {
+        let path = Path::new(&worktree.path);
         if claimed_paths.contains(&worktree.path) {
             continue;
         }
-        if Path::new(&worktree.path) == repo_path {
+        if path == repo_path {
             continue;
         }
-        if !ajax_shaped_worktree_path(Path::new(&worktree.path), repo_path, placement) {
+        if !ajax_shaped_worktree_path(path, repo_path, placement) {
             continue;
         }
         if let Some(branch) = worktree.branch.as_ref() {
@@ -173,7 +80,55 @@ fn classify_ajax_shaped_orphans(
         });
     }
 
+    let sweep_managed = match mode {
+        OrphanGcMode::AjaxShaped => false,
+        OrphanGcMode::All => true,
+    };
+    if sweep_managed {
+        let already: BTreeSet<String> = targets
+            .iter()
+            .filter_map(|target| match target {
+                OrphanGcTarget::Worktree { worktree_path, .. } => Some(worktree_path.clone()),
+                OrphanGcTarget::Branch { .. } => None,
+            })
+            .collect();
+        for worktree in worktrees {
+            let path = Path::new(&worktree.path);
+            if claimed_paths.contains(&worktree.path) || already.contains(&worktree.path) {
+                continue;
+            }
+            if path == repo_path {
+                continue;
+            }
+            if !managed_worktree_path(path, repo_path, placement) {
+                continue;
+            }
+            let name = worktree.path.rsplit('/').next();
+            if name.is_some_and(|name| name == "main") {
+                continue;
+            }
+            targets.push(OrphanGcTarget::Worktree {
+                repo_path: repo_path_str.clone(),
+                worktree_path: worktree.path.clone(),
+                branch: worktree.branch.clone(),
+            });
+        }
+    }
+
     targets
+}
+
+fn managed_worktree_path(
+    worktree_path: &Path,
+    repo_path: &Path,
+    placement: &WorktreePlacement,
+) -> bool {
+    match placement {
+        WorktreePlacement::LegacySibling => {
+            worktree_path.parent() == Some(legacy_sibling_worktrees_dir(repo_path).as_path())
+        }
+        WorktreePlacement::Root(root) => worktree_path.starts_with(root),
+    }
 }
 
 fn ajax_shaped_worktree_path(
@@ -258,7 +213,12 @@ pub fn collect_orphan_gc_commands<R: Registry>(
     runner: &mut impl CommandRunner,
     mode: OrphanGcMode,
 ) -> Result<Vec<CommandSpec>, CommandError> {
-    let (claimed_paths, claimed_branches) = claimed_registry_substrate(context);
+    let mut claimed_paths = BTreeSet::new();
+    let mut claimed_branches = BTreeSet::new();
+    for task in context.registry.list_tasks() {
+        claimed_paths.insert(task.worktree_path.display().to_string());
+        claimed_branches.insert(task.branch.clone());
+    }
     let placement = &context.runtime_paths.worktree_placement;
     let git = GitAdapter::new("git");
     let mut commands = Vec::new();
@@ -304,18 +264,6 @@ pub fn append_orphan_gc_to_plan<R: Registry>(
         plan.commands.extend(commands);
     }
     Ok(())
-}
-
-fn claimed_registry_substrate<R: Registry>(
-    context: &CommandContext<R>,
-) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut claimed_paths = BTreeSet::new();
-    let mut claimed_branches = BTreeSet::new();
-    for task in context.registry.list_tasks() {
-        claimed_paths.insert(task.worktree_path.display().to_string());
-        claimed_branches.insert(task.branch.clone());
-    }
-    (claimed_paths, claimed_branches)
 }
 
 fn run_successful_command(

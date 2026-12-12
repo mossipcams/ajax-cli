@@ -174,10 +174,9 @@ impl AcpExecutionState {
                 }
             }
             TurnEnded | TurnFailed | TurnRateLimited | TurnCancelled => {
-                let failed = matches!(self.turn, RootTurnState::Failed(_));
                 self.turn = match event {
                     TurnRateLimited => RootTurnState::Failed(FailureKind::RateLimited),
-                    _ if failed => self.turn,
+                    _ if matches!(self.turn, RootTurnState::Failed(_)) => self.turn,
                     TurnFailed => RootTurnState::Failed(FailureKind::Failed),
                     TurnCancelled => RootTurnState::Cancelled,
                     _ => RootTurnState::Settled,
@@ -189,28 +188,12 @@ impl AcpExecutionState {
             ChildStarted {
                 run_id,
                 completion_holding,
-            } => {
-                self.children.insert(
-                    run_id,
-                    ChildRun {
-                        state: ChildState::Running,
-                        completion_holding,
-                    },
-                );
-            }
+            } => self.set_child(run_id, ChildState::Running, completion_holding),
             ChildUpdated {
                 run_id,
                 completion_holding,
                 state,
-            } => {
-                self.children.insert(
-                    run_id,
-                    ChildRun {
-                        state,
-                        completion_holding,
-                    },
-                );
-            }
+            } => self.set_child(run_id, state, completion_holding),
             ChildEnded { run_id, .. } => {
                 self.children.remove(&run_id);
             }
@@ -221,17 +204,23 @@ impl AcpExecutionState {
 
     fn update_tool(&mut self, id: String, fields: ToolCallFields) {
         let tool = self.tools.entry(id).or_default();
-        if let Some(kind) = fields.kind {
-            tool.kind = Some(kind);
-        }
-        if let Some(status) = fields.status {
-            tool.status = status;
-        }
+        tool.kind = fields.kind.or(tool.kind);
+        tool.status = fields.status.unwrap_or(tool.status);
         if let Some(invocation) = fields.command {
             tool.is_tests = Self::is_tests_invocation(&invocation);
         } else if let Some(title) = fields.title {
             tool.is_tests |= Self::is_tests_invocation(&title);
         }
+    }
+
+    fn set_child(&mut self, run_id: String, state: ChildState, completion_holding: bool) {
+        self.children.insert(
+            run_id,
+            ChildRun {
+                state,
+                completion_holding,
+            },
+        );
     }
 
     fn is_tests_invocation(invocation: &str) -> bool {

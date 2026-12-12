@@ -95,10 +95,10 @@ pub fn text_axum_response(status_code: u16, body: &str) -> AxumResponse {
 }
 
 pub fn json_value_response(status_code: u16, value: serde_json::Value) -> AxumResponse {
-    match serde_json::to_vec(&value) {
-        Ok(body) => bytes_axum_response(status_code, "application/json; charset=utf-8", body),
-        Err(error) => web_error_response(WebError::JsonSerialization(error.to_string())),
-    }
+    serde_json::to_vec(&value).map_or_else(
+        |error| web_error_response(WebError::JsonSerialization(error.to_string())),
+        |body| bytes_axum_response(status_code, "application/json; charset=utf-8", body),
+    )
 }
 
 pub fn bytes_axum_response(
@@ -108,29 +108,23 @@ pub fn bytes_axum_response(
 ) -> AxumResponse {
     let status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut response = (status, body).into_response();
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    set_header(&mut response, header::CONTENT_TYPE, content_type);
     apply_no_store(&mut response);
     apply_security_headers(&mut response);
     response
 }
 
 pub fn web_error_response(error: WebError) -> AxumResponse {
-    json_value_response(
-        500,
-        serde_json::json!({
-            "ok": false,
-            "error": error.to_string(),
-            "code": web_error_code(&error),
-        }),
-    )
+    response_from_web_error(error, None).into_axum_response()
+}
+
+fn set_header(response: &mut AxumResponse, name: HeaderName, value: &'static str) {
+    let headers = response.headers_mut();
+    headers.insert(name, HeaderValue::from_static(value));
 }
 
 pub fn apply_no_store(response: &mut AxumResponse) {
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    set_header(response, header::CACHE_CONTROL, "no-store");
 }
 
 pub fn weak_etag(version: &str) -> String {
@@ -138,9 +132,7 @@ pub fn weak_etag(version: &str) -> String {
 }
 
 pub fn apply_no_cache(response: &mut AxumResponse) {
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    set_header(response, header::CACHE_CONTROL, "no-cache");
 }
 
 fn insert_etag(response: &mut AxumResponse, etag: &str) {
@@ -155,17 +147,15 @@ fn normalized_etag_tag(tag: &str) -> &str {
 }
 
 pub fn matches_if_none_match(headers: &HeaderMap, etag: &str) -> bool {
-    let Some(value) = headers.get(header::IF_NONE_MATCH) else {
-        return false;
-    };
-    let Ok(text) = value.to_str() else {
-        return false;
-    };
-    if text.trim() == "*" {
-        return true;
-    }
-    text.split(',')
-        .any(|candidate| normalized_etag_tag(candidate) == normalized_etag_tag(etag))
+    headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|text| {
+            text.trim() == "*"
+                || text
+                    .split(',')
+                    .any(|candidate| normalized_etag_tag(candidate) == normalized_etag_tag(etag))
+        })
 }
 
 pub fn revalidating_asset_response(
@@ -181,10 +171,8 @@ pub fn revalidating_asset_response(
 
 pub fn immutable_asset_response(content_type: &'static str, body: Vec<u8>) -> AxumResponse {
     let mut response = bytes_axum_response(200, content_type, body);
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=31536000, immutable"),
-    );
+    let cache_control = "public, max-age=31536000, immutable";
+    set_header(&mut response, header::CACHE_CONTROL, cache_control);
     response
 }
 
@@ -197,23 +185,17 @@ pub fn not_modified_response(etag: &str) -> AxumResponse {
 }
 
 fn apply_security_headers(response: &mut AxumResponse) {
-    let headers = response.headers_mut();
-    headers.insert(
-        HeaderName::from_static("x-content-type-options"),
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(
-        HeaderName::from_static("referrer-policy"),
-        HeaderValue::from_static("no-referrer"),
-    );
-    headers.insert(
-        HeaderName::from_static("permissions-policy"),
-        HeaderValue::from_static("camera=(), microphone=(self), geolocation=()"),
-    );
-    headers.insert(
-        HeaderName::from_static("content-security-policy"),
-        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
-    );
+    for (name, value) in [
+        ("x-content-type-options", "nosniff"),
+        ("referrer-policy", "no-referrer"),
+        (
+            "permissions-policy",
+            "camera=(), microphone=(self), geolocation=()",
+        ),
+        ("content-security-policy", CONTENT_SECURITY_POLICY),
+    ] {
+        set_header(response, HeaderName::from_static(name), value);
+    }
 }
 
 #[cfg(test)]

@@ -11,6 +11,7 @@ pub use crate::output::{
     CockpitProjection, CockpitResponse, CockpitView, InboxResponse, InspectResponse, NextResponse,
     RepoSummary, ReposResponse, TaskCard, TaskSummary, TasksResponse,
 };
+use crate::ui_state::TaskStatus::{Error, Waiting};
 
 pub(super) fn cockpit_summary(
     repos: &ReposResponse,
@@ -27,33 +28,24 @@ pub(super) fn cockpit_summary(
     }
 }
 
+fn count_tasks(tasks: &[&Task], keep: impl Fn(&Task) -> bool) -> u32 {
+    tasks.iter().filter(|task| keep(task)).count() as u32
+}
+
 pub(super) fn count_lifecycle(tasks: &[&Task], status: LifecycleStatus) -> u32 {
-    tasks
-        .iter()
-        .filter(|task| task.lifecycle_status == status)
-        .count() as u32
+    count_tasks(tasks, |task| task.lifecycle_status == status)
 }
 
 pub(super) fn count_active_tasks(tasks: &[&Task]) -> u32 {
-    tasks
-        .iter()
-        .filter(|task| {
-            task.lifecycle_status == LifecycleStatus::Active && !task.has_missing_substrate()
-        })
-        .count() as u32
+    count_tasks(tasks, |task| {
+        task.lifecycle_status == LifecycleStatus::Active && !task.has_missing_substrate()
+    })
 }
 
 pub(super) fn count_attention_items(tasks: &[&Task]) -> u32 {
-    tasks
-        .iter()
-        .filter(|task| {
-            is_cockpit_menu_task(task)
-                && matches!(
-                    derive_operator_status(task).status,
-                    crate::ui_state::TaskStatus::Waiting | crate::ui_state::TaskStatus::Error
-                )
-        })
-        .count() as u32
+    count_tasks(tasks, |task| {
+        is_cockpit_menu_task(task) && matches!(derive_operator_status(task).status, Waiting | Error)
+    })
 }
 
 pub(super) fn is_visible_task(task: &Task) -> bool {
@@ -76,15 +68,11 @@ pub(super) fn task_summary(task: &Task) -> TaskSummary {
         runtime_observation_error: task.runtime_projection.observation_error.clone(),
         needs_attention: !annotate(task).is_empty(),
         live_status: task.live_status.clone(),
-        actions: task_actions(task),
+        actions: available_operator_actions(task)
+            .into_iter()
+            .map(|action| action.as_str().to_string())
+            .collect(),
     }
-}
-
-fn task_actions(task: &Task) -> Vec<String> {
-    available_operator_actions(task)
-        .into_iter()
-        .map(|action| action.as_str().to_string())
-        .collect()
 }
 
 pub(super) fn task_card(task: &Task) -> TaskCard {
@@ -113,36 +101,26 @@ pub(super) fn inbox_from_cards(cards: &[TaskCard]) -> InboxResponse {
         .filter_map(attention_item_from_card)
         .collect::<Vec<_>>();
     items.sort_by(|left, right| {
-        left.severity
-            .cmp(&right.severity)
-            .then_with(|| left.task_handle.cmp(&right.task_handle))
+        (left.severity, &left.task_handle).cmp(&(right.severity, &right.task_handle))
     });
     InboxResponse { items }
 }
 
 fn attention_item_from_card(card: &TaskCard) -> Option<AnnotationItem> {
     let annotation = card.annotations.first()?;
+    let reason = match &annotation.evidence {
+        Evidence::Lifecycle(LifecycleStatus::Reviewable | LifecycleStatus::Mergeable)
+        | Evidence::CheckoutMismatch => card.status_explanation.clone(),
+        _ => None,
+    }
+    .unwrap_or_else(|| evidence_label(&annotation.evidence).to_string());
     Some(AnnotationItem {
         task_id: card.id.clone(),
         task_handle: card.qualified_handle.clone(),
-        reason: attention_reason(card, annotation),
+        reason,
         severity: annotation.severity,
         action: card.primary_action,
     })
-}
-
-fn attention_reason(card: &TaskCard, annotation: &Annotation) -> String {
-    if matches!(
-        annotation.evidence,
-        Evidence::Lifecycle(LifecycleStatus::Reviewable | LifecycleStatus::Mergeable)
-            | Evidence::CheckoutMismatch
-    ) {
-        if let Some(explanation) = card.status_explanation.clone() {
-            return explanation;
-        }
-    }
-
-    evidence_label(&annotation.evidence).to_string()
 }
 
 fn annotations_for_task(task: &Task) -> Vec<Annotation> {
@@ -150,29 +128,23 @@ fn annotations_for_task(task: &Task) -> Vec<Annotation> {
 }
 
 pub(super) fn cockpit_projection(tasks: &[&Task], summary: CockpitSummary) -> CockpitProjection {
-    let visible: Vec<&Task> = tasks
+    let cards: Vec<TaskCard> = tasks
         .iter()
         .copied()
         .filter(|task| is_cockpit_menu_task(task))
+        .map(task_card)
         .collect();
-    let cards: Vec<TaskCard> = visible.iter().copied().map(task_card).collect();
-    let next = inbox_from_cards(&cards)
-        .items
-        .first()
-        .and_then(|item| {
-            cards
-                .iter()
-                .find(|card| card.id == item.task_id)
-                .map(|card| (item, card))
-        })
-        .map(|(item, card)| CockpitNextStep {
+    let next = inbox_from_cards(&cards).items.first().and_then(|item| {
+        let card = cards.iter().find(|card| card.id == item.task_id)?;
+        Some(CockpitNextStep {
             task_id: item.task_id.clone(),
             task_handle: item.task_handle.clone(),
             status: card.status,
             status_explanation: card.status_explanation.clone(),
             action: item.action,
             reason: item.reason.clone(),
-        });
+        })
+    });
     CockpitProjection {
         counts: summary,
         cards,

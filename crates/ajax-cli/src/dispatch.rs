@@ -1,7 +1,7 @@
 use ajax_core::{
     adapters::CommandRunner,
-    commands::{self, CommandContext, CommandError},
-    models::{LifecycleStatus, Task},
+    commands::{self, CommandContext, CommandError, DROP_TEARDOWN_ORDER},
+    models::{LifecycleStatus, SideFlag, Task},
     registry::{InMemoryRegistry, Registry},
     task_operations::drop_task::{
         execute_drop_task_operation, plan_drop_confirmation, plan_drop_task_operation,
@@ -27,27 +27,26 @@ pub(crate) fn render_task_command<R: CommandRunner>(
     open_mode: commands::OpenMode,
 ) -> Result<RenderedCommand, CliError> {
     let task = task_arg(subcommand)?;
-    let execute = subcommand.get_flag("execute");
-    let confirmed = subcommand.get_flag("yes");
-    let mut state_changed = false;
-    if matches!(
+    let state_changed = matches!(
         kind,
         TaskCommandKind::Resume | TaskCommandKind::Review | TaskCommandKind::Repair
-    ) {
-        if let Ok(changed) = commands::refresh_git_substrate_evidence(context, runner) {
-            state_changed |= changed;
-        }
-    }
+    ) && commands::refresh_git_substrate_evidence(context, runner)
+        .unwrap_or(false);
     let plan =
         plan_task_command_operation(context, kind, task, open_mode).map_err(command_error)?;
-    if !execute {
+    if !subcommand.get_flag("execute") {
         return Ok(RenderedCommand {
             output: render_plan(plan, subcommand.get_flag("json"))?,
             state_changed,
         });
     }
     let (outputs, operation_state_changed) = execute_task_command_operation(
-        context, kind, task, &plan, confirmed, runner,
+        context,
+        kind,
+        task,
+        &plan,
+        subcommand.get_flag("yes"),
+        runner,
     )
     .map_err(|(error, error_state_changed)| {
         let cli_error = command_error(error);
@@ -69,43 +68,22 @@ pub(crate) fn render_drop_command<R: CommandRunner>(
     runner: &mut R,
 ) -> Result<RenderedCommand, CliError> {
     let task = task_arg(subcommand)?;
-    let execute = subcommand.get_flag("execute");
-    let confirmed = subcommand.get_flag("yes");
-    if execute {
-        return execute_observed_drop(context, task, confirmed, runner);
+    if subcommand.get_flag("execute") {
+        return execute_observed_drop(context, task, subcommand.get_flag("yes"), runner);
     }
-    let mut state_changed = false;
-    if (!execute || confirmed) && !drop_should_refresh_cleanup_evidence(context, task) {
-        match commands::refresh_git_substrate_evidence(context, runner) {
-            Ok(changed) => state_changed |= changed,
-            Err(_) => {
-                state_changed |= commands::mark_task_git_substrate_missing(context, task)
-                    .map_err(command_error)?;
-            }
-        }
-    }
+    let state_changed = !find_task(context, task).is_some_and(|candidate| {
+        matches!(
+            candidate.lifecycle_status,
+            LifecycleStatus::Merged | LifecycleStatus::Cleanable
+        )
+    }) && commands::refresh_git_substrate_evidence(context, runner)
+        .or_else(|_| commands::mark_task_git_substrate_missing(context, task))
+        .map_err(command_error)?;
     let plan = plan_drop_confirmation(context, task).map_err(command_error)?;
     Ok(RenderedCommand {
         output: render_plan(plan, subcommand.get_flag("json"))?,
         state_changed,
     })
-}
-
-fn drop_should_refresh_cleanup_evidence<R: Registry>(
-    context: &CommandContext<R>,
-    task: &str,
-) -> bool {
-    context
-        .registry
-        .list_tasks()
-        .into_iter()
-        .find(|candidate| candidate.qualified_handle() == task)
-        .is_some_and(|candidate| {
-            matches!(
-                candidate.lifecycle_status,
-                LifecycleStatus::Merged | LifecycleStatus::Cleanable
-            )
-        })
 }
 
 pub(crate) fn execute_observed_drop<R: CommandRunner>(
@@ -120,30 +98,29 @@ pub(crate) fn execute_observed_drop<R: CommandRunner>(
             confirmation_plan.blocked_reasons,
         )));
     }
-    let task_before_drop = cli_task(context, task_handle)?;
+    let task_before_drop = find_task(context, task_handle)
+        .ok_or_else(|| command_error(CommandError::TaskNotFound(task_handle.to_string())))?;
     let resuming_incomplete =
         task_before_drop.lifecycle_status == LifecycleStatus::TeardownIncomplete;
     let can_observe_before_confirmation = matches!(
         task_before_drop.lifecycle_status,
         LifecycleStatus::Merged | LifecycleStatus::Cleanable
-    ) && !task_before_drop
-        .has_side_flag(ajax_core::models::SideFlag::Dirty)
-        && !task_before_drop.has_side_flag(ajax_core::models::SideFlag::Conflicted)
-        && !task_before_drop.has_side_flag(ajax_core::models::SideFlag::Unpushed)
-        && task_before_drop.git_status.as_ref().is_none_or(|status| {
-            !status.dirty && !status.conflicted && status.unpushed_commits == 0
-        });
-    if confirmation_plan.requires_confirmation
-        && !confirmed
-        && !resuming_incomplete
-        && !can_observe_before_confirmation
-    {
+    ) && !task_before_drop.side_flags().any(|flag| {
+        matches!(
+            flag,
+            SideFlag::Dirty | SideFlag::Conflicted | SideFlag::Unpushed
+        )
+    }) && task_before_drop
+        .git_status
+        .as_ref()
+        .is_none_or(|status| !status.dirty && !status.conflicted && status.unpushed_commits == 0);
+    let operation_confirmed = confirmed || resuming_incomplete || can_observe_before_confirmation;
+    if confirmation_plan.requires_confirmation && !operation_confirmed {
         return Err(command_error(CommandError::ConfirmationRequired));
     }
 
     let operation =
         plan_drop_task_operation(context, task_handle, runner).map_err(command_error)?;
-    let operation_confirmed = confirmed || resuming_incomplete || can_observe_before_confirmation;
     let (outputs, completion) =
         execute_drop_task_operation(context, task_handle, operation, operation_confirmed, runner)
             .map_err(|error| match error {
@@ -154,17 +131,14 @@ pub(crate) fn execute_observed_drop<R: CommandRunner>(
                 .after_state_change(),
         })?;
     match completion {
-        DropTaskCompletion::Removed => {
-            let output = if outputs.is_empty() {
+        DropTaskCompletion::Removed => Ok(RenderedCommand {
+            output: if outputs.is_empty() {
                 format!("removed task: {task_handle}")
             } else {
                 render_execution_outputs(&outputs, None)
-            };
-            Ok(RenderedCommand {
-                output,
-                state_changed: true,
-            })
-        }
+            },
+            state_changed: true,
+        }),
         DropTaskCompletion::TeardownIncomplete {
             failed_step,
             detail,
@@ -186,26 +160,21 @@ fn enrich_drop_failure_message<R: Registry>(
     let CliError::CommandFailed(message) = error else {
         return error;
     };
-    let Some(task) = context
-        .registry
-        .list_tasks()
-        .into_iter()
-        .find(|task| task.qualified_handle() == task_handle)
+    let Some(task) = find_task(context, task_handle)
+        .filter(|task| task.lifecycle_status == LifecycleStatus::TeardownIncomplete)
     else {
         return CliError::CommandFailed(message);
     };
-    if task.lifecycle_status != LifecycleStatus::TeardownIncomplete {
+    let Some(failed_step) = task
+        .metadata
+        .get("drop_failed_step_key")
+        .and_then(|step_key| {
+            DROP_TEARDOWN_ORDER
+                .into_iter()
+                .find(|op| op.step_key() == step_key.as_str())
+        })
+    else {
         return CliError::CommandFailed(message);
-    }
-    let Some(step_key) = task.metadata.get("drop_failed_step_key") else {
-        return CliError::CommandFailed(message);
-    };
-    let failed_step = match step_key.as_str() {
-        "agent_stopped" => ajax_core::commands::DropOp::EnsureAgentStopped,
-        "worktree_absent" => ajax_core::commands::DropOp::EnsureWorktreeAbsent,
-        "branch_absent" => ajax_core::commands::DropOp::EnsureBranchAbsent,
-        "tmux_session_absent" => ajax_core::commands::DropOp::EnsureTmuxSessionAbsent,
-        _ => return CliError::CommandFailed(message),
     };
     CliError::CommandFailed(
         ajax_core::commands::format_drop_teardown_incomplete_message(
@@ -219,14 +188,10 @@ fn enrich_drop_failure_message<R: Registry>(
     )
 }
 
-fn cli_task<'a>(
-    context: &'a CommandContext<InMemoryRegistry>,
-    task_handle: &str,
-) -> Result<&'a Task, CliError> {
+fn find_task<'a, R: Registry>(context: &'a CommandContext<R>, handle: &str) -> Option<&'a Task> {
     context
         .registry
         .list_tasks()
         .into_iter()
-        .find(|task| task.qualified_handle() == task_handle)
-        .ok_or_else(|| command_error(CommandError::TaskNotFound(task_handle.to_string())))
+        .find(|task| task.qualified_handle() == handle)
 }

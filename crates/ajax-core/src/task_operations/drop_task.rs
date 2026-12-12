@@ -34,21 +34,12 @@ pub fn plan_drop_task_operation<R: Registry>(
     runner: &mut impl crate::adapters::CommandRunner,
 ) -> Result<DropTaskOperationPlan, CommandError> {
     let confirmation_plan = plan_drop_confirmation(context, qualified_handle)?;
-    let task = context
-        .registry
-        .list_tasks()
-        .into_iter()
-        .find(|task| task.qualified_handle() == qualified_handle)
-        .cloned()
-        .ok_or_else(|| CommandError::TaskNotFound(qualified_handle.to_string()))?;
-    if !confirmation_plan.blocked_reasons.is_empty() {
-        return Ok(DropTaskOperationPlan {
-            confirmation_plan,
-            observation: unknown_observation(),
-        });
-    }
-
-    let observation = commands::observe_drop_resources(context, &task, runner)?;
+    let task = task(context, qualified_handle)?.clone();
+    let observation = if confirmation_plan.blocked_reasons.is_empty() {
+        commands::observe_drop_resources(context, &task, runner)?
+    } else {
+        unknown_observation()
+    };
 
     Ok(DropTaskOperationPlan {
         confirmation_plan,
@@ -62,10 +53,9 @@ pub fn plan_drop_confirmation<R: Registry>(
 ) -> Result<CommandPlan, CommandError> {
     let clean_plan = commands::clean_task_plan(context, qualified_handle)?;
     if clean_plan.blocked_reasons.is_empty() {
-        Ok(clean_plan)
-    } else {
-        commands::remove_task_plan(context, qualified_handle)
+        return Ok(clean_plan);
     }
+    commands::remove_task_plan(context, qualified_handle)
 }
 
 pub fn complete_drop_task_operation<R: Registry>(
@@ -73,12 +63,7 @@ pub fn complete_drop_task_operation<R: Registry>(
     qualified_handle: &str,
     final_observation: &DropObservation,
 ) -> Result<DropTaskCompletion, CommandError> {
-    let final_task = context
-        .registry
-        .list_tasks()
-        .into_iter()
-        .find(|task| task.qualified_handle() == qualified_handle)
-        .ok_or_else(|| CommandError::TaskNotFound(qualified_handle.to_string()))?;
+    let final_task = task(context, qualified_handle)?;
     let mut final_observation = final_observation.clone();
     if context.task_worktree_is_preserved_checkout(final_task) {
         final_observation.worktree = ResourceState::Absent;
@@ -127,34 +112,25 @@ pub fn execute_drop_task_operation<R: Registry>(
         return Err(CommandError::ConfirmationRequired);
     }
 
-    let preserve_main_checkout = {
-        let task_snapshot = context
-            .registry
-            .list_tasks()
-            .into_iter()
-            .find(|task| task.qualified_handle() == qualified_handle)
-            .ok_or_else(|| CommandError::TaskNotFound(qualified_handle.to_string()))?
-            .clone();
-        match context.task_only_drop_verification(&task_snapshot)? {
-            Some(verification) => {
-                let output = runner
-                    .run(&verification)
-                    .map_err(CommandError::CommandRun)?;
-                if output.status_code != 0 {
-                    return Err(CommandError::CommandRun(CommandRunError::NonZeroExit {
-                        program: verification.program.clone(),
-                        status_code: output.status_code,
-                        stderr: output.stderr,
-                        cwd: verification.cwd.clone(),
-                    }));
-                }
-                true
+    let task_snapshot = task(context, qualified_handle)?.clone();
+    let preserve_main_checkout = match context.task_only_drop_verification(&task_snapshot)? {
+        Some(verification) => {
+            let output = runner
+                .run(&verification)
+                .map_err(CommandError::CommandRun)?;
+            if output.status_code != 0 {
+                return Err(CommandError::CommandRun(CommandRunError::NonZeroExit {
+                    program: verification.program.clone(),
+                    status_code: output.status_code,
+                    stderr: output.stderr,
+                    cwd: verification.cwd.clone(),
+                }));
             }
-            None => false,
+            true
         }
+        None => false,
     };
     commands::mark_task_removing(context, qualified_handle)?;
-    let force = true;
     record_observed_absent_drop_receipts(context, qualified_handle, &operation.observation)?;
     let mut outputs = Vec::new();
     let drop_ops = planned_drop_ops(context, qualified_handle, &operation.observation)?;
@@ -168,21 +144,14 @@ pub fn execute_drop_task_operation<R: Registry>(
         {
             continue;
         }
-        match drop_op_execution_decision(context, qualified_handle, op, force)? {
+        let mut status = StepReceiptStatus::Succeeded;
+        match drop_op_execution_decision(context, qualified_handle, op, true)? {
             DropExecutionDecision::InProcess => {
                 commands::mark_drop_agent_stopped(context, qualified_handle)?;
-                record_drop_step_event(context, qualified_handle, op)?;
-                record_drop_step_receipt(
-                    context,
-                    qualified_handle,
-                    op,
-                    StepReceiptStatus::Succeeded,
-                )?;
             }
             DropExecutionDecision::Command(command) => {
                 let output = runner.run(&command).map_err(CommandError::CommandRun)?;
-                let already_missing = output.status_code != 0
-                    && drop_cleanup_resource_is_already_missing(&command, &output);
+                let already_missing = drop_cleanup_resource_is_already_missing(&command, &output);
                 if output.status_code != 0 && !already_missing {
                     let failure_text =
                         if output.stderr.trim().is_empty() && !output.stdout.trim().is_empty() {
@@ -218,23 +187,13 @@ pub fn execute_drop_task_operation<R: Registry>(
                     forget_trusted_worktree(context, qualified_handle);
                 }
                 commands::mark_task_cleanup_step_completed(context, qualified_handle, &command)?;
-                record_drop_step_event(context, qualified_handle, op)?;
-                record_drop_step_receipt(
-                    context,
-                    qualified_handle,
-                    op,
-                    if already_missing {
-                        StepReceiptStatus::SkippedObserved
-                    } else {
-                        StepReceiptStatus::Succeeded
-                    },
-                )?;
+                if already_missing {
+                    status = StepReceiptStatus::SkippedObserved;
+                }
             }
         }
-    }
-
-    if !preserve_main_checkout {
-        remove_sandbox_task_resources(context, qualified_handle);
+        record_drop_step_event(context, qualified_handle, op)?;
+        record_drop_step_receipt(context, qualified_handle, op, status)?;
     }
 
     if preserve_main_checkout {
@@ -247,8 +206,9 @@ pub fn execute_drop_task_operation<R: Registry>(
         } else {
             return Err(CommandError::TaskNotFound(qualified_handle.to_string()));
         }
+    } else {
+        remove_sandbox_task_resources(context, qualified_handle);
     }
-
     let final_task = task(context, qualified_handle)?.clone();
     let final_observation = commands::observe_drop_resources(context, &final_task, runner)?;
     let completion = complete_drop_task_operation(context, qualified_handle, &final_observation)?;
@@ -374,8 +334,8 @@ fn fast_remove_trash_path(task: &Task) -> Result<String, CommandError> {
         .worktree_path
         .parent()
         .ok_or_else(|| CommandError::TaskNotFound(task.qualified_handle()))?;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let nanos = std::time::SystemTime::UNIX_EPOCH
+        .elapsed()
         .map_err(|error| CommandError::CommandRun(CommandRunError::SpawnFailed(error.to_string())))?
         .as_nanos();
     Ok(parent
@@ -515,12 +475,7 @@ fn mark_observed_drop_failure<R: Registry>(
 ) -> Result<(), CommandError> {
     let task = task(context, qualified_handle)?.clone();
     let observation =
-        commands::observe_drop_resources(context, &task, runner).unwrap_or(DropObservation {
-            agent: ResourceState::Unknown,
-            tmux_session: ResourceState::Unknown,
-            worktree: ResourceState::Unknown,
-            branch: ResourceState::Unknown,
-        });
+        commands::observe_drop_resources(context, &task, runner).unwrap_or(unknown_observation());
     commands::mark_task_teardown_incomplete(
         context,
         qualified_handle,

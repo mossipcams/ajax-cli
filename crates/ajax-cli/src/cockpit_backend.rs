@@ -2,16 +2,19 @@ use ajax_core::{
     adapters::{CommandRunError, CommandRunner},
     commands::{self, CommandContext, CommandError},
     models::OperatorAction,
+    output::TaskCard,
     registry::InMemoryRegistry,
     runtime_refresh::{refresh_runtime_context_with_tier, RefreshTier},
 };
 use ajax_tui::CockpitSnapshot;
 use clap::ArgMatches;
 use std::{
+    collections::BTreeSet,
     io::{ErrorKind, Write},
     net::TcpListener,
     path::Path,
     process::{Child, Command, Stdio},
+    str::FromStr,
     time::{Duration, SystemTime},
 };
 
@@ -36,12 +39,12 @@ pub(crate) fn render_cockpit_command(
         return render_response(commands::cockpit(context), true, |_| String::new());
     }
 
-    let iterations = parse_u32_arg(matches, "iterations", 1)?;
+    let iterations = parse_iterations(matches)?.unwrap_or(1);
     let interval = parse_u64_arg(matches, "interval-ms", 1000)?;
 
     if matches.get_flag("watch") {
         let interval = Duration::from_millis(interval);
-        let frames = (0..iterations.max(1))
+        let frames = (0..iterations)
             .map(|index| {
                 if index > 0 && !interval.is_zero() {
                     std::thread::sleep(interval);
@@ -163,10 +166,8 @@ pub(crate) fn render_interactive_cockpit_command<R: CommandRunner>(
                 }
             }
         }
-        if checkpoint_saved {
-            if let Some(paths) = paths {
-                last_loaded_mtime = state_file_mtime(paths);
-            }
+        if let Some(paths) = paths.filter(|_| checkpoint_saved) {
+            last_loaded_mtime = state_file_mtime(paths);
         }
 
         if state_changed {
@@ -198,7 +199,6 @@ const DEV_MOBILE_WEB_PORT: u16 = 8788;
 pub(crate) fn mobile_web_port_for_command(command: &str) -> u16 {
     match command {
         "dev" => DEV_MOBILE_WEB_PORT,
-        "stable" | "cockpit" => STABLE_MOBILE_WEB_PORT,
         _ => STABLE_MOBILE_WEB_PORT,
     }
 }
@@ -214,6 +214,10 @@ impl Drop for MobileWebCompanion {
     }
 }
 
+fn mobile_web_unavailable(error: impl std::fmt::Display) -> CliError {
+    CliError::CommandFailed(format!("Ajax mobile web companion unavailable: {error}"))
+}
+
 fn start_mobile_web_companion(
     port: u16,
     paths: Option<&CliContextPaths>,
@@ -221,29 +225,16 @@ fn start_mobile_web_companion(
     match TcpListener::bind((MOBILE_WEB_HOST, port)) {
         Ok(listener) => drop(listener),
         Err(error) if error.kind() == ErrorKind::AddrInUse => return Ok(None),
-        Err(error) => {
-            return Err(CliError::CommandFailed(format!(
-                "Ajax mobile web companion unavailable: {error}"
-            )));
-        }
+        Err(error) => return Err(mobile_web_unavailable(error)),
     }
 
-    let executable = match std::env::current_exe() {
-        Ok(path) => path,
-        Err(error) => {
-            return Err(CliError::CommandFailed(format!(
-                "Ajax mobile web companion unavailable: {error}"
-            )));
-        }
-    };
+    let executable = std::env::current_exe().map_err(mobile_web_unavailable)?;
     let mut command = mobile_web_companion_command(&executable, port, paths);
 
     command
         .spawn()
         .map(|child| Some(MobileWebCompanion { child }))
-        .map_err(|error| {
-            CliError::CommandFailed(format!("Ajax mobile web companion unavailable: {error}"))
-        })
+        .map_err(mobile_web_unavailable)
 }
 
 fn mobile_web_companion_command(
@@ -270,17 +261,14 @@ fn mobile_web_companion_command(
             command.env("AJAX_WORKTREE_ROOT", root);
         }
     } else {
-        preserve_ajax_context_env(&mut command, "AJAX_CONFIG");
-        preserve_ajax_context_env(&mut command, "AJAX_STATE");
+        for name in ["AJAX_CONFIG", "AJAX_STATE"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
     }
 
     command
-}
-
-fn preserve_ajax_context_env(command: &mut Command, name: &str) {
-    if let Some(value) = std::env::var_os(name) {
-        command.env(name, value);
-    }
 }
 
 #[cfg(test)]
@@ -291,7 +279,7 @@ pub(crate) fn render_live_cockpit_command<R: CommandRunner>(
     matches: &ArgMatches,
     runner: &mut R,
 ) -> Result<RenderedCommand, CliError> {
-    let iterations = parse_u32_arg(matches, "iterations", 1)?.max(1);
+    let iterations = parse_iterations(matches)?.unwrap_or(1);
     let interval = parse_u64_arg(matches, "interval-ms", 1000)?;
     let json = matches.get_flag("json");
 
@@ -302,8 +290,7 @@ pub(crate) fn render_live_cockpit_command<R: CommandRunner>(
         if index > 0 && interval > 0 {
             std::thread::sleep(Duration::from_millis(interval));
         }
-        let changed = refresh_live_context(context, runner)?;
-        state_changed |= changed;
+        state_changed |= refresh_live_context(context, runner)?;
         if json {
             frames.push(render_response(commands::cockpit(context), true, |_| {
                 String::new()
@@ -331,14 +318,14 @@ where
     W: Write,
     P: FnMut(&CommandContext<InMemoryRegistry>) -> Result<(), CliError>,
 {
-    let iterations = parse_optional_u32_arg(matches, "iterations")?.map(|value| value.max(1));
+    let iterations = parse_iterations(matches)?;
     let interval = parse_u64_arg(matches, "interval-ms", 1000)?;
     let json = matches.get_flag("json");
 
     let mut state_changed = false;
     let mut index = 0;
 
-    loop {
+    while iterations.is_none_or(|limit| index < limit) {
         if index > 0 && interval > 0 {
             std::thread::sleep(Duration::from_millis(interval));
         }
@@ -358,10 +345,8 @@ where
         }
 
         index += 1;
-        if iterations.is_some_and(|limit| index >= limit) {
-            return Ok(state_changed);
-        }
     }
+    Ok(state_changed)
 }
 
 pub(crate) fn refresh_live_context<R: CommandRunner>(
@@ -369,30 +354,23 @@ pub(crate) fn refresh_live_context<R: CommandRunner>(
     runner: &mut R,
 ) -> Result<bool, CliError> {
     let source = AgentStatusFiles::shared_from_runtime_cache(&context.runtime_paths.cache_dir);
-    let refreshed =
-        refresh_runtime_context_with_tier(context, runner, source.as_ref(), RefreshTier::Full)
-            .map_err(crate::command_error)?;
-    Ok(refreshed)
+    refresh_runtime_context_with_tier(context, runner, source.as_ref(), RefreshTier::Full)
+        .map_err(crate::command_error)
+}
+
+fn card_handles(cards: &[TaskCard]) -> BTreeSet<&str> {
+    cards
+        .iter()
+        .map(|card| card.qualified_handle.as_str())
+        .collect()
 }
 
 fn cached_snapshot_needs_rebuild(
     context: &CommandContext<InMemoryRegistry>,
     cached_snapshot: &CockpitSnapshot,
 ) -> bool {
-    use std::collections::BTreeSet;
-
     let view = commands::cockpit_view(context);
-    let visible_handles: BTreeSet<_> = view
-        .cards
-        .iter()
-        .map(|card| card.qualified_handle.as_str())
-        .collect();
-    let cached_handles: BTreeSet<_> = cached_snapshot
-        .cards
-        .iter()
-        .map(|card| card.qualified_handle.as_str())
-        .collect();
-    visible_handles != cached_handles
+    card_handles(&view.cards) != card_handles(&cached_snapshot.cards)
 }
 
 pub(crate) fn refresh_cockpit_snapshot<R: CommandRunner>(
@@ -428,41 +406,27 @@ fn refresh_cockpit_snapshot_with_paths<R: CommandRunner>(
     save_state: Option<&mut crate::context::ContextSaveState>,
 ) -> Result<CockpitSnapshot, CliError> {
     if let Some(paths) = paths {
-        reload_cockpit_context_if_stale(context, paths, last_loaded_mtime, save_state)?;
+        if let Some(save_state) = save_state {
+            let revision = ajax_core::registry::SqliteRegistryStore::new(&paths.state_file)
+                .current_revision()
+                .map_err(|error| {
+                    CliError::ContextLoad(format!("state revision failed: {error}"))
+                })?;
+            if revision != save_state.loaded_revision {
+                let fresh = load_context(paths)?;
+                *save_state = crate::context::tracked_save_state(paths, &fresh.registry)?;
+                context.registry = fresh.registry;
+            }
+            *last_loaded_mtime = state_file_mtime(paths);
+        } else if let Some(mtime) = state_file_mtime(paths) {
+            if *last_loaded_mtime != Some(mtime) {
+                let fresh = load_context(paths)?;
+                context.registry = fresh.registry;
+                *last_loaded_mtime = Some(mtime);
+            }
+        }
     }
     refresh_cockpit_snapshot(context, runner, state_changed, cached_snapshot)
-}
-
-fn reload_cockpit_context_if_stale(
-    context: &mut CommandContext<InMemoryRegistry>,
-    paths: &CliContextPaths,
-    last_loaded_mtime: &mut Option<SystemTime>,
-    save_state: Option<&mut crate::context::ContextSaveState>,
-) -> Result<bool, CliError> {
-    if let Some(save_state) = save_state {
-        let revision = ajax_core::registry::SqliteRegistryStore::new(&paths.state_file)
-            .current_revision()
-            .map_err(|error| CliError::ContextLoad(format!("state revision failed: {error}")))?;
-        if revision == save_state.loaded_revision {
-            *last_loaded_mtime = state_file_mtime(paths);
-            return Ok(false);
-        }
-        let fresh = load_context(paths)?;
-        *save_state = crate::context::tracked_save_state(paths, &fresh.registry)?;
-        context.registry = fresh.registry;
-        *last_loaded_mtime = state_file_mtime(paths);
-        return Ok(true);
-    }
-    let Some(mtime) = state_file_mtime(paths) else {
-        return Ok(false);
-    };
-    if *last_loaded_mtime == Some(mtime) {
-        return Ok(false);
-    }
-    let fresh = load_context(paths)?;
-    context.registry = fresh.registry;
-    *last_loaded_mtime = Some(mtime);
-    Ok(true)
 }
 
 fn save_cockpit_state_to_sqlite(
@@ -536,54 +500,40 @@ impl<R: CommandRunner> ajax_tui::CockpitEventHandler for InteractiveCockpitHandl
     }
 }
 
-fn parse_u32_arg(matches: &ArgMatches, name: &str, default: u32) -> Result<u32, CliError> {
-    let Some(value) = matches.get_one::<String>(name) else {
-        return Ok(default);
-    };
-
-    value
-        .parse::<u32>()
-        .map_err(|_| CliError::CommandFailed(format!("invalid --{name} value: {value}")))
-}
-
-fn parse_optional_u32_arg(matches: &ArgMatches, name: &str) -> Result<Option<u32>, CliError> {
+fn parse_arg<T: FromStr>(matches: &ArgMatches, name: &str) -> Result<Option<T>, CliError> {
     let Some(value) = matches.get_one::<String>(name) else {
         return Ok(None);
     };
 
     value
-        .parse::<u32>()
+        .parse::<T>()
         .map(Some)
         .map_err(|_| CliError::CommandFailed(format!("invalid --{name} value: {value}")))
 }
 
-fn parse_u64_arg(matches: &ArgMatches, name: &str, default: u64) -> Result<u64, CliError> {
-    let Some(value) = matches.get_one::<String>(name) else {
-        return Ok(default);
-    };
+fn parse_iterations(matches: &ArgMatches) -> Result<Option<u32>, CliError> {
+    Ok(parse_arg::<u32>(matches, "iterations")?.map(|value| value.max(1)))
+}
 
-    value
-        .parse::<u64>()
-        .map_err(|_| CliError::CommandFailed(format!("invalid --{name} value: {value}")))
+fn parse_u64_arg(matches: &ArgMatches, name: &str, default: u64) -> Result<u64, CliError> {
+    Ok(parse_arg(matches, name)?.unwrap_or(default))
+}
+
+fn stream_write_ok(result: std::io::Result<()>) -> Result<bool, CliError> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(false),
+        Err(error) => Err(CliError::CommandFailed(error.to_string())),
+    }
 }
 
 fn write_stream_frame(writer: &mut impl Write, frame: &str) -> Result<bool, CliError> {
     for chunk in [frame.as_bytes(), b"\n\n"] {
-        if let Err(error) = writer.write_all(chunk) {
-            if error.kind() == std::io::ErrorKind::BrokenPipe {
-                return Ok(false);
-            }
-            return Err(CliError::CommandFailed(error.to_string()));
-        }
-    }
-    if let Err(error) = writer.flush() {
-        if error.kind() == std::io::ErrorKind::BrokenPipe {
+        if !stream_write_ok(writer.write_all(chunk))? {
             return Ok(false);
         }
-        return Err(CliError::CommandFailed(error.to_string()));
     }
-
-    Ok(true)
+    stream_write_ok(writer.flush())
 }
 
 #[cfg(test)]

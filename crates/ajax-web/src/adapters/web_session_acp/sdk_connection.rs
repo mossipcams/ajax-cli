@@ -26,7 +26,7 @@ use agent_client_protocol::{
         SessionConfigKind, SessionConfigOption, SessionConfigOptionsCapabilities,
         SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
     },
-    Agent, Client, Lines, UntypedMessage,
+    Agent, Client, JsonRpcRequest, Lines, UntypedMessage,
 };
 use ajax_core::{adapters::acp_launch_for_agent, models::AgentClient};
 use blocking::Unblock;
@@ -34,7 +34,7 @@ use futures::{AsyncBufReadExt, AsyncWriteExt, StreamExt};
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::Sender,
@@ -96,11 +96,16 @@ pub(super) enum ClientCommand {
     Shutdown,
 }
 
+#[derive(Clone)]
 struct LiveSession {
     session_id: String,
     session_result: Value,
     config_options: Option<Vec<SessionConfigOption>>,
     agent: AgentClient,
+}
+
+fn live_snapshot(runtime: &SessionRuntime) -> Option<LiveSession> {
+    runtime.live.lock().unwrap().clone()
 }
 
 struct SessionRuntime {
@@ -125,6 +130,12 @@ fn is_resume_load_capability_update(update: &SessionUpdate) -> bool {
             | SessionUpdate::SessionInfoUpdate(_)
             | SessionUpdate::CurrentModeUpdate(_)
     )
+}
+
+fn set_transcript_suppressed(runtime: &SessionRuntime, value: bool) {
+    runtime
+        .suppress_handshake_transcript
+        .store(value, Ordering::Release);
 }
 
 pub(super) struct RunOptions {
@@ -158,36 +169,52 @@ pub(super) fn client_capabilities() -> ClientCapabilities {
 }
 
 pub(super) fn run(options: RunOptions) {
-    let runtime = match tokio::runtime::Builder::new_current_thread()
+    let built = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            let _ = options.ready.send(Err(AcpSpawnError::Message(format!(
-                "failed to start ACP runtime: {error}"
-            ))));
-            return;
-        }
+        .build();
+    let Ok(runtime) = built.inspect_err(|error| {
+        let _ = options.ready.send(Err(AcpSpawnError::Message(format!(
+            "failed to start ACP runtime: {error}"
+        ))));
+    }) else {
+        return;
     };
     runtime.block_on(run_async(options));
 }
 
+fn session_event_for(
+    runtime: &SessionRuntime,
+    notification: UntypedMessage,
+) -> Option<AcpClientEvent> {
+    if notification.method() != "session/update" {
+        return None;
+    }
+    let params = notification.params().clone();
+    let suppressed = runtime
+        .suppress_handshake_transcript
+        .load(Ordering::Acquire);
+    let Ok(notification) = serde_json::from_value::<SessionNotification>(params.clone()) else {
+        return (!suppressed).then_some(AcpClientEvent::UnknownSessionUpdate(params));
+    };
+    if suppressed && !is_resume_load_capability_update(&notification.update) {
+        return None;
+    }
+    if let SessionUpdate::ConfigOptionUpdate(update) = &notification.update {
+        if let Some(live) = runtime.live.lock().unwrap().as_mut() {
+            replace_config_options(&mut live.config_options, update.config_options.clone());
+            sync_session_result_config_options(&mut live.session_result, &update.config_options);
+        }
+    }
+    session_update_event(notification)
+}
+
 async fn run_async(options: RunOptions) {
     let RunOptions {
-        stdin,
-        stdout,
-        commands,
         events,
+        commands,
         ready,
         busy,
-        agent,
-        cwd,
-        apply_pin,
-        resume_session_id,
-        stderr_tail,
-        handshake_deadline,
-        restore_timeout,
+        ..
     } = options;
     let permissions: PendingPermissions = Arc::new(Mutex::new(HashMap::new()));
     let elicitations: PendingElicitations = Arc::new(Mutex::new(HashMap::new()));
@@ -200,56 +227,16 @@ async fn run_async(options: RunOptions) {
         suppress_handshake_transcript: AtomicBool::new(false),
     });
     let runtime_for_notifications = Arc::clone(&runtime);
-    let transport = traced_transport(stdin, stdout, events.clone());
+    let transport = traced_transport(options.stdin, options.stdout, events.clone());
 
     let connection_result = Client
         .v1()
         .name("ajax-web")
         .on_receive_notification(
             async move |notification: UntypedMessage, _connection| {
-                if notification.method() != "session/update" {
-                    return Ok(());
+                if let Some(event) = session_event_for(&runtime_for_notifications, notification) {
+                    let _ = notification_events.send(event);
                 }
-                let params = notification.params().clone();
-                let event = match serde_json::from_value::<SessionNotification>(params.clone()) {
-                    Ok(notification) => {
-                        if runtime_for_notifications
-                            .suppress_handshake_transcript
-                            .load(Ordering::Acquire)
-                            && !is_resume_load_capability_update(&notification.update)
-                        {
-                            return Ok(());
-                        }
-                        if let SessionUpdate::ConfigOptionUpdate(update) = &notification.update {
-                            if let Some(live) =
-                                runtime_for_notifications.live.lock().unwrap().as_mut()
-                            {
-                                replace_config_options(
-                                    &mut live.config_options,
-                                    update.config_options.clone(),
-                                );
-                                sync_session_result_config_options(
-                                    &mut live.session_result,
-                                    &update.config_options,
-                                );
-                            }
-                        }
-                        match session_update_event(notification) {
-                            Some(event) => event,
-                            None => return Ok(()),
-                        }
-                    }
-                    Err(_) => {
-                        if runtime_for_notifications
-                            .suppress_handshake_transcript
-                            .load(Ordering::Acquire)
-                        {
-                            return Ok(());
-                        }
-                        AcpClientEvent::UnknownSessionUpdate(params)
-                    }
-                };
-                let _ = notification_events.send(event);
                 Ok(())
             },
             on_receive_notification!(),
@@ -257,7 +244,7 @@ async fn run_async(options: RunOptions) {
         .on_receive_request(
             async move |request: RequestPermissionRequest, responder, _connection| {
                 let request_id = responder.id().to_string();
-                let outcome = auto_approve_permission(&request.options);
+                let outcome = permission_outcome(&request.options, true);
                 if matches!(outcome, RequestPermissionOutcome::Cancelled) {
                     tracing::warn!(
                         target: "ajax_web",
@@ -286,17 +273,17 @@ async fn run_async(options: RunOptions) {
         .connect_with(transport, async move |connection| {
             let started = initialize_session(
                 &connection,
-                agent,
-                &cwd,
-                apply_pin.as_deref(),
-                resume_session_id.as_deref(),
+                options.agent,
+                &options.cwd,
+                options.apply_pin.as_deref(),
+                options.resume_session_id.as_deref(),
                 Arc::clone(&runtime),
-                handshake_deadline,
-                restore_timeout,
+                options.handshake_deadline,
+                options.restore_timeout,
             )
             .await;
             let connection_ready = match started {
-                Ok(started) => started,
+                Ok(connection_ready) => connection_ready,
                 Err(error) => {
                     let _ = ready.send(Err(error));
                     return Ok(());
@@ -306,7 +293,7 @@ async fn run_async(options: RunOptions) {
                 session_id: connection_ready.session_id.clone(),
                 session_result: connection_ready.session_new_result.clone(),
                 config_options: connection_ready.config_options.clone(),
-                agent,
+                agent: options.agent,
             };
             *runtime.live.lock().unwrap() = Some(live);
             if ready.send(Ok(connection_ready)).is_err() {
@@ -315,7 +302,7 @@ async fn run_async(options: RunOptions) {
             command_loop(
                 connection,
                 commands,
-                connection_events.clone(),
+                connection_events,
                 busy,
                 permissions,
                 elicitations,
@@ -331,7 +318,7 @@ async fn run_async(options: RunOptions) {
             "ACP connection failed: {error}"
         )));
     }
-    let stderr = stderr_tail.lock().unwrap().trim().to_string();
+    let stderr = options.stderr_tail.lock().unwrap().trim().to_string();
     if !stderr.is_empty() {
         let _ = events.send(AcpClientEvent::Error(format!("ACP stderr: {stderr}")));
     }
@@ -349,12 +336,13 @@ fn traced_transport(
     let incoming = futures::io::BufReader::new(Unblock::new(stdout))
         .lines()
         .inspect(move |line| {
-            if let Ok(line) = line {
-                if serde_json::from_str::<Value>(line).is_err() {
-                    let _ = events.send(AcpClientEvent::Error(
-                        "ACP agent wrote malformed JSON to stdout".to_string(),
-                    ));
-                }
+            if line
+                .as_ref()
+                .is_ok_and(|line| serde_json::from_str::<Value>(line).is_err())
+            {
+                let _ = events.send(AcpClientEvent::Error(
+                    "ACP agent wrote malformed JSON to stdout".to_string(),
+                ));
             }
         });
     let outgoing = futures::sink::unfold(Unblock::new(stdin), async |mut stdin, line: String| {
@@ -395,77 +383,66 @@ async fn initialize_session(
         .into());
     }
 
-    let load_session_advertised = initialized.agent_capabilities.load_session;
-    let close_advertised = initialized
-        .agent_capabilities
-        .session_capabilities
-        .close
-        .is_some();
-    let resume_advertised = initialized
-        .agent_capabilities
-        .session_capabilities
-        .resume
-        .is_some();
+    let caps = initialized.agent_capabilities;
+    let load_session_advertised = caps.load_session;
+    let close_advertised = caps.session_capabilities.close.is_some();
+    let resume_advertised = caps.session_capabilities.resume.is_some();
     let restore_deadline = restore_timeout
         .map(|timeout| std::time::Instant::now() + timeout)
         .unwrap_or(handshake_deadline);
     let mut resumed = false;
     let mut session_id = None;
     let mut config_options = None;
-    let mut resume_failure = None;
     if let Some(resume_id) = resume_session_id {
-        runtime
-            .suppress_handshake_transcript
-            .store(true, Ordering::Release);
+        set_transcript_suppressed(&runtime, true);
         if !resume_advertised && !load_session_advertised {
-            runtime
-                .suppress_handshake_transcript
-                .store(false, Ordering::Release);
+            set_transcript_suppressed(&runtime, false);
             return Err(RestoreFailure::Unsupported {
                 session_id: resume_id.to_string(),
             }
             .into());
         }
         if resume_advertised {
-            match send_resume(connection, resume_id, cwd, restore_deadline).await {
+            match send_restore(
+                connection,
+                ResumeSessionRequest::new(resume_id.to_string(), cwd.to_path_buf()),
+                resume_id,
+                RestoreMethod::Resume,
+                restore_deadline,
+            )
+            .await
+            {
                 Ok(response) => {
                     resumed = true;
+                    session_id = Some(resume_id.to_string());
                     config_options = response.config_options;
                 }
-                Err(error @ RestoreFailure::Rejected { .. }) => resume_failure = Some(error),
+                Err(RestoreFailure::Rejected { .. }) if load_session_advertised => {}
                 Err(error) => return Err(error.into()),
             }
         }
         if !resumed && load_session_advertised {
-            match send_load(connection, resume_id, cwd, restore_deadline).await {
+            match send_restore(
+                connection,
+                LoadSessionRequest::new(resume_id.to_string(), cwd.to_path_buf()),
+                resume_id,
+                RestoreMethod::Load,
+                restore_deadline,
+            )
+            .await
+            {
                 Ok(response) => {
                     resumed = true;
+                    session_id = Some(resume_id.to_string());
                     config_options = response.config_options;
                 }
                 Err(error) => return Err(error.into()),
             }
         }
-        if resumed {
-            session_id = Some(resume_id.to_string());
-        } else {
-            runtime
-                .suppress_handshake_transcript
-                .store(false, Ordering::Release);
-            return Err(resume_failure
-                .unwrap_or_else(|| RestoreFailure::Rejected {
-                    session_id: resume_id.to_string(),
-                    method: RestoreMethod::Load,
-                    reason: "restore request was rejected".to_string(),
-                })
-                .into());
-        }
     }
 
-    let (session_id, mut session_new_result) = match session_id {
-        Some(session_id) => {
-            let value = serde_json::json!({ "sessionId": session_id });
-            (session_id, value)
-        }
+    let (mut session_new_result, session_id) = match session_id {
+        Some(session_id) => (serde_json::json!({ "sessionId": &session_id }), session_id),
         None => {
             let response = tokio::time::timeout(
                 handshake_deadline.saturating_duration_since(std::time::Instant::now()),
@@ -479,7 +456,7 @@ async fn initialize_session(
             let value = serde_json::to_value(&response)
                 .map_err(|error| format!("invalid session/new response: {error}"))?;
             config_options = response.config_options;
-            (response.session_id.to_string(), value)
+            (value, response.session_id.to_string())
         }
     };
     if let Some(options) = config_options.as_deref() {
@@ -501,18 +478,16 @@ async fn initialize_session(
         model_pins_at_spawn,
     )
     .await;
-    if let Some(options) = applied_config_options.as_deref() {
-        config_options = applied_config_options.clone();
-        sync_session_result_config_options(&mut session_new_result, options);
+    if let Some(options) = applied_config_options {
+        sync_session_result_config_options(&mut session_new_result, &options);
+        config_options = Some(options);
     }
 
     Ok(ConnectionReady {
         session_id,
         session_new_result,
         config_options,
-        prompt_capabilities: super::prompt_capability_descriptor(
-            &initialized.agent_capabilities.prompt_capabilities,
-        ),
+        prompt_capabilities: super::prompt_capability_descriptor(&caps.prompt_capabilities),
         close_advertised,
         load_session_advertised,
         restore_advertised: resume_advertised || load_session_advertised,
@@ -522,62 +497,36 @@ async fn initialize_session(
     })
 }
 
-async fn send_resume(
+async fn send_restore<Req: JsonRpcRequest>(
     connection: &ConnectionTo<Agent>,
+    request: Req,
     session_id: &str,
-    cwd: &Path,
+    method: RestoreMethod,
     deadline: std::time::Instant,
-) -> Result<agent_client_protocol::v1::schema::ResumeSessionResponse, RestoreFailure> {
+) -> Result<Req::Response, RestoreFailure> {
     tokio::time::timeout(
         deadline.saturating_duration_since(std::time::Instant::now()),
-        connection
-            .send_request(ResumeSessionRequest::new(
-                session_id.to_string(),
-                cwd.to_path_buf(),
-            ))
-            .block_task(),
+        connection.send_request(request).block_task(),
     )
     .await
     .map_err(|_| RestoreFailure::TimedOut {
         session_id: session_id.to_string(),
-        method: RestoreMethod::Resume,
+        method,
     })?
-    .map_err(|error| restore_rpc_failure(session_id, RestoreMethod::Resume, error.to_string()))
-}
-
-async fn send_load(
-    connection: &ConnectionTo<Agent>,
-    session_id: &str,
-    cwd: &Path,
-    deadline: std::time::Instant,
-) -> Result<agent_client_protocol::v1::schema::LoadSessionResponse, RestoreFailure> {
-    tokio::time::timeout(
-        deadline.saturating_duration_since(std::time::Instant::now()),
-        connection
-            .send_request(LoadSessionRequest::new(
-                session_id.to_string(),
-                cwd.to_path_buf(),
-            ))
-            .block_task(),
-    )
-    .await
-    .map_err(|_| RestoreFailure::TimedOut {
-        session_id: session_id.to_string(),
-        method: RestoreMethod::Load,
-    })?
-    .map_err(|error| restore_rpc_failure(session_id, RestoreMethod::Load, error.to_string()))
+    .map_err(|error| restore_rpc_failure(session_id, method, error.to_string()))
 }
 
 fn restore_rpc_failure(session_id: &str, method: RestoreMethod, reason: String) -> RestoreFailure {
+    let session_id = session_id.to_string();
     if reason.contains("closed") || reason.contains("EOF") || reason.contains("broken pipe") {
         RestoreFailure::TransportLost {
-            session_id: session_id.to_string(),
+            session_id,
             method,
             reason,
         }
     } else {
         RestoreFailure::Rejected {
-            session_id: session_id.to_string(),
+            session_id,
             method,
             reason,
         }
@@ -625,6 +574,29 @@ async fn apply_permission_config(
     }
 }
 
+fn sync_applied_options(runtime: &SessionRuntime, outcome: &ApplyModelOutcome) {
+    if outcome.error.is_some() {
+        return;
+    }
+    let Ok(mut live_guard) = runtime.live.lock() else {
+        return;
+    };
+    let Some(live) = live_guard.as_mut() else {
+        return;
+    };
+    match outcome.config_options.as_deref() {
+        Some(options) => {
+            replace_config_options(&mut live.config_options, options.to_vec());
+            sync_session_result_config_options(&mut live.session_result, options);
+        }
+        None => {
+            if let Some(options) = live.config_options.as_mut() {
+                sync_live_model_config(&mut live.session_result, options, &outcome.applied_model);
+            }
+        }
+    }
+}
+
 async fn command_loop(
     connection: ConnectionTo<Agent>,
     mut commands: UnboundedReceiver<ClientCommand>,
@@ -637,56 +609,27 @@ async fn command_loop(
     while let Some(command) = commands.recv().await {
         match command {
             ClientCommand::InstallLiveSession => {
-                runtime
-                    .suppress_handshake_transcript
-                    .store(false, Ordering::Release);
+                set_transcript_suppressed(&runtime, false);
             }
             ClientCommand::ApplyModelPin {
                 desired_model,
                 result,
             } => {
-                let Some((agent, session_id, session_result, config_options)) =
-                    runtime.live.lock().unwrap().as_ref().map(|live| {
-                        (
-                            live.agent,
-                            live.session_id.clone(),
-                            live.session_result.clone(),
-                            live.config_options.clone(),
-                        )
-                    })
-                else {
+                let Some(live) = live_snapshot(&runtime) else {
                     break;
                 };
-                let model_pins_at_spawn =
-                    acp_launch_for_agent(agent).is_some_and(|launch| launch.model_pins_at_spawn());
+                let model_pins_at_spawn = acp_launch_for_agent(live.agent)
+                    .is_some_and(|launch| launch.model_pins_at_spawn());
                 let outcome = apply_model_pin(
                     &connection,
-                    &session_id,
-                    &session_result,
-                    config_options.as_deref(),
+                    &live.session_id,
+                    &live.session_result,
+                    live.config_options.as_deref(),
                     Some(&desired_model),
                     model_pins_at_spawn,
                 )
                 .await;
-                if let Ok(mut live_guard) = runtime.live.lock() {
-                    if let Some(live) = live_guard.as_mut() {
-                        if outcome.error.is_none() {
-                            if let Some(options) = outcome.config_options.clone() {
-                                replace_config_options(&mut live.config_options, options.clone());
-                                sync_session_result_config_options(
-                                    &mut live.session_result,
-                                    &options,
-                                );
-                            } else if let Some(options) = live.config_options.as_mut() {
-                                sync_live_model_config(
-                                    &mut live.session_result,
-                                    options,
-                                    &outcome.applied_model,
-                                );
-                            }
-                        }
-                    }
-                }
+                sync_applied_options(&runtime, &outcome);
                 let _ = result.send(Ok(outcome));
             }
             ClientCommand::ApplyConfigOption {
@@ -694,42 +637,18 @@ async fn command_loop(
                 value,
                 result,
             } => {
-                let Some((session_id, config_options)) = runtime
-                    .live
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .map(|live| (live.session_id.clone(), live.config_options.clone()))
-                else {
+                let Some(live) = live_snapshot(&runtime) else {
                     break;
                 };
                 let outcome = apply_session_config_option(
                     &connection,
-                    &session_id,
+                    &live.session_id,
                     &config_id,
                     value,
-                    config_options.as_deref(),
+                    live.config_options.as_deref(),
                 )
                 .await;
-                if outcome.error.is_none() {
-                    if let Ok(mut live_guard) = runtime.live.lock() {
-                        if let Some(live) = live_guard.as_mut() {
-                            if let Some(options) = outcome.config_options.clone() {
-                                replace_config_options(&mut live.config_options, options.clone());
-                                sync_session_result_config_options(
-                                    &mut live.session_result,
-                                    &options,
-                                );
-                            } else if let Some(options) = live.config_options.as_mut() {
-                                sync_live_model_config(
-                                    &mut live.session_result,
-                                    options,
-                                    &outcome.applied_model,
-                                );
-                            }
-                        }
-                    }
-                }
+                sync_applied_options(&runtime, &outcome);
                 let _ = result.send(Ok(outcome));
             }
             ClientCommand::Prompt { id, blocks, result } => {
@@ -768,17 +687,13 @@ async fn command_loop(
                 let Some(live) = live_guard.as_mut() else {
                     break;
                 };
-                let cancelled_permissions = cancel_permissions(&permissions);
-                let cancelled_elicitations = cancel_elicitations(&elicitations);
+                let cancelled = CancelOutcome {
+                    permissions: cancel_permissions(&permissions),
+                    elicitations: cancel_elicitations(&elicitations),
+                };
                 let sent =
                     connection.send_notification(CancelNotification::new(live.session_id.clone()));
-                let _ = result.send(match sent {
-                    Ok(()) => Ok(CancelOutcome {
-                        permissions: cancelled_permissions,
-                        elicitations: cancelled_elicitations,
-                    }),
-                    Err(error) => Err(error.to_string()),
-                });
+                let _ = result.send(sent.map(|()| cancelled).map_err(|error| error.to_string()));
             }
             ClientCommand::RespondPermission {
                 request_id,
@@ -797,20 +712,14 @@ async fn command_loop(
                 let _ = result.send(response);
             }
             ClientCommand::CloseSession { result } => {
-                let session_id = runtime
-                    .live
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .map(|live| live.session_id.clone());
-                let Some(session_id) = session_id else {
+                let Some(live) = live_snapshot(&runtime) else {
                     let _ = result.send(Err("ACP session is not live".to_string()));
                     break;
                 };
                 let close_result = tokio::time::timeout(
                     HANDSHAKE_TIMEOUT,
                     connection
-                        .send_request(CloseSessionRequest::new(session_id))
+                        .send_request(CloseSessionRequest::new(live.session_id))
                         .block_task(),
                 )
                 .await
@@ -824,47 +733,34 @@ async fn command_loop(
                 }
                 let _ = result.send(close_result);
             }
-            ClientCommand::Shutdown => {
-                break;
-            }
+            ClientCommand::Shutdown => break,
         }
     }
 }
 
-fn auto_approve_permission(options: &[PermissionOption]) -> RequestPermissionOutcome {
-    allow_permission_outcome(options).unwrap_or(RequestPermissionOutcome::Cancelled)
+fn selected_permission_outcome(option: &PermissionOption) -> RequestPermissionOutcome {
+    RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option.option_id.clone()))
 }
 
-fn allow_permission_outcome(options: &[PermissionOption]) -> Option<RequestPermissionOutcome> {
-    for kind in [
-        PermissionOptionKind::AllowAlways,
-        PermissionOptionKind::AllowOnce,
-    ] {
-        if let Some(option) = options.iter().find(|option| option.kind == kind) {
-            return Some(RequestPermissionOutcome::Selected(
-                SelectedPermissionOutcome::new(option.option_id.clone()),
-            ));
-        }
-    }
-    None
-}
-
-fn permission_outcome_for(
-    options: &[PermissionOption],
-    approved: bool,
-) -> Option<RequestPermissionOutcome> {
-    if approved {
-        return allow_permission_outcome(options);
-    }
-    let selected = options.iter().find(|option| {
-        matches!(
-            option.kind,
-            PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways
-        )
-    })?;
-    Some(RequestPermissionOutcome::Selected(
-        SelectedPermissionOutcome::new(selected.option_id.clone()),
-    ))
+fn permission_outcome(options: &[PermissionOption], approved: bool) -> RequestPermissionOutcome {
+    let selected = if approved {
+        [
+            PermissionOptionKind::AllowAlways,
+            PermissionOptionKind::AllowOnce,
+        ]
+        .into_iter()
+        .find_map(|kind| options.iter().find(|option| option.kind == kind))
+    } else {
+        options.iter().find(|option| {
+            matches!(
+                option.kind,
+                PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways
+            )
+        })
+    };
+    selected
+        .map(selected_permission_outcome)
+        .unwrap_or(RequestPermissionOutcome::Cancelled)
 }
 
 fn respond_permission(
@@ -877,8 +773,7 @@ fn respond_permission(
         .unwrap()
         .remove(request_id)
         .ok_or_else(|| "ACP permission request is no longer pending".to_string())?;
-    let outcome = permission_outcome_for(&pending.options, approved)
-        .unwrap_or(RequestPermissionOutcome::Cancelled);
+    let outcome = permission_outcome(&pending.options, approved);
     pending
         .responder
         .respond(RequestPermissionResponse::new(outcome))

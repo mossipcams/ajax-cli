@@ -20,9 +20,8 @@ impl TaskSessionDirectory {
             return Err("worktree missing".to_string());
         }
         let tx = self.command_tx(handle)?;
-        let worktree_path = worktree_path.to_path_buf();
         send_command(&tx, |reply| TaskSessionCommand::Restart {
-            worktree_path,
+            worktree_path: worktree_path.to_path_buf(),
             reply,
         })
         .await?
@@ -41,11 +40,10 @@ pub(super) async fn restart_child(
     worktree_path: &Path,
 ) -> Result<bool, SessionError> {
     let in_flight = in_flight_prompt(state);
+    let model = state.acp.model.clone();
     if state.acp.agent.client().is_some() {
-        let model = state.acp.model.clone();
         task_session_spawn::respawn(state, worktree_path, &model, true).await?;
     } else {
-        let model = state.acp.model.clone();
         let agent = state.agent;
         let holders = state.holders.0;
         let acquired = task_session_spawn::acquire(state, worktree_path, &model, agent).await;
@@ -55,10 +53,9 @@ pub(super) async fn restart_child(
 
     if let Some(prompt) = &in_flight {
         if phase(state, &prompt.client_message_id) == Some(PromptPhase::Dispatching) {
-            let client_message_id = prompt.client_message_id.clone();
             state.commit_ledger_with_events(
                 |ledger| {
-                    ledger.mark_interrupted(&client_message_id);
+                    ledger.mark_interrupted(&prompt.client_message_id);
                 },
                 Vec::new(),
             )?;
@@ -69,9 +66,7 @@ pub(super) async fn restart_child(
     let resent = resend.is_some();
 
     let mut notes = vec![host_note("Agent restarted.", state)];
-    if resent {
-        notes.push(host_note("Re-sent your last prompt.", state));
-    }
+    notes.extend(resent.then(|| host_note("Re-sent your last prompt.", state)));
     state.append_to_log(notes)?;
 
     try_dispatch_next_if_idle(state);
@@ -85,17 +80,15 @@ pub(super) async fn restart_child(
     }
 
     let activity = if resent || state.prompts.active_prompt.is_some() {
-        Some(SessionActivity::TurnStarted)
+        SessionActivity::TurnStarted
     } else if state.evidence.activity_reporter.last_reported() == Some(SessionActivity::TurnFailed)
     {
         state.evidence.activity_reporter.reset_turn();
-        Some(SessionActivity::TurnEnded)
+        SessionActivity::TurnEnded
     } else {
-        None
+        return Ok(resent);
     };
-    if let Some(activity) = activity {
-        state.evidence.report(&state.qualified_handle, activity);
-    }
+    state.evidence.report(&state.qualified_handle, activity);
     Ok(resent)
 }
 
@@ -131,11 +124,9 @@ pub(super) async fn force_stop_overdue_turn(state: &mut TaskSessionState) {
     let mut events = Vec::new();
     match task_session_spawn::respawn(state, &worktree, &model, true).await {
         Ok(_) => {
-            if unprompted {
-                events.push(SessionServerEvent::TurnEnd {
-                    stop_reason: Some("cancelled".to_string()),
-                });
-            }
+            events.extend(unprompted.then(|| SessionServerEvent::TurnEnd {
+                stop_reason: Some("cancelled".to_string()),
+            }));
             events.push(host_note(
                 "The agent didn't stop, so Ajax restarted it.",
                 state,
@@ -150,21 +141,14 @@ pub(super) async fn force_stop_overdue_turn(state: &mut TaskSessionState) {
 }
 
 fn in_flight_prompt(state: &TaskSessionState) -> Option<InFlightPrompt> {
-    if state.holders.0 == 0 {
-        return None;
-    }
     let entry = state
         .prompts
         .prompt_ledger
         .entries
         .iter()
-        .find(|entry| entry.phase == PromptPhase::Dispatching)?;
-    let content_blocks = entry
-        .content_blocks
-        .iter()
-        .map(|value| serde_json::from_value(value.clone()))
-        .collect::<Result<Vec<PromptContentBlockWire>, _>>()
-        .ok()?;
+        .find(|entry| state.holders.0 != 0 && entry.phase == PromptPhase::Dispatching)?;
+    let content_blocks: Vec<PromptContentBlockWire> =
+        serde_json::from_value(serde_json::Value::Array(entry.content_blocks.clone())).ok()?;
     Some(InFlightPrompt {
         client_message_id: entry.client_message_id.clone(),
         prompt_text: entry.prompt_text.clone(),

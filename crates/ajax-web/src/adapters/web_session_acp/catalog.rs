@@ -28,50 +28,40 @@ impl AgentModelCatalog {
     }
 }
 
-fn option_group(option: &Value) -> Option<AgentOptionGroup> {
-    let id = option.get("id").and_then(Value::as_str)?;
-    let options = option
-        .get("options")
-        .and_then(Value::as_array)?
+type ModelOptions = Vec<(String, String)>;
+
+fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+fn option_pairs(entries: &[Value], id_key: &str) -> ModelOptions {
+    entries
         .iter()
         .filter_map(|entry| {
-            let value = entry.get("value").and_then(Value::as_str)?;
-            let label = entry
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or(value)
-                .to_string();
-            Some((value.to_string(), label))
+            let id = str_field(entry, id_key)?;
+            let label = str_field(entry, "name").unwrap_or(id);
+            Some((id.to_string(), label.to_string()))
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+fn option_group(option: &Value) -> Option<AgentOptionGroup> {
+    let options = option_pairs(option.get("options").and_then(Value::as_array)?, "value");
     if options.is_empty() {
         return None;
     }
     Some(AgentOptionGroup {
-        id: id.to_string(),
-        label: option
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("Reasoning")
-            .to_string(),
+        id: str_field(option, "id")?.to_string(),
+        label: str_field(option, "name").unwrap_or("Reasoning").to_string(),
         options,
-        current: option
-            .get("currentValue")
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        current: str_field(option, "currentValue").map(str::to_string),
     })
 }
 
 fn config_option_in<'a>(result: &'a Value, category: &str) -> Option<&'a Value> {
     let options = result.get("configOptions").and_then(Value::as_array)?;
-    options
-        .iter()
-        .find(|option| option.get("category").and_then(Value::as_str) == Some(category))
-        .or_else(|| {
-            options
-                .iter()
-                .find(|option| option.get("id").and_then(Value::as_str) == Some(category))
-        })
+    let by = |key: &str| options.iter().find(|o| str_field(o, key) == Some(category));
+    by("category").or_else(|| by("id"))
 }
 
 pub fn read_agent_model_catalog(agent: AgentClient, cwd: &Path) -> AgentModelCatalog {
@@ -79,14 +69,9 @@ pub fn read_agent_model_catalog(agent: AgentClient, cwd: &Path) -> AgentModelCat
         ajax_core::adapters::HarnessTransport::CursorSdk => AgentModelCatalog::empty(),
         ajax_core::adapters::HarnessTransport::ClaudeSdk => read_claude_sdk_catalog(cwd),
         ajax_core::adapters::HarnessTransport::PiRpc => read_pi_rpc_catalog(cwd),
-        ajax_core::adapters::HarnessTransport::Acp => {
-            let Ok((client, _report)) = AcpStdioClient::spawn(agent, cwd, None, None) else {
-                return AgentModelCatalog::empty();
-            };
-            let catalog = parse_session_new_catalog(client.session_new_result());
-            drop(client);
-            catalog
-        }
+        ajax_core::adapters::HarnessTransport::Acp => AcpStdioClient::spawn(agent, cwd, None, None)
+            .map(|(client, _report)| parse_session_new_catalog(client.session_new_result()))
+            .unwrap_or_else(|_| AgentModelCatalog::empty()),
     }
 }
 
@@ -140,47 +125,36 @@ pub fn read_pi_rpc_catalog(cwd: &Path) -> AgentModelCatalog {
 }
 
 pub(super) fn catalog_from_neutral(options: &[super::NeutralConfigOption]) -> AgentModelCatalog {
-    let reasoning = neutral_option_in(
+    let reasoning = neutral_group(
         options,
         &super::NeutralConfigCategory::ThoughtLevel,
         "thought_level",
-    )
-    .and_then(neutral_option_group);
-
-    if let Some(group) = neutral_option_in(options, &super::NeutralConfigCategory::Model, "model")
-        .and_then(neutral_option_group)
-    {
-        return AgentModelCatalog {
-            models: group.options,
-            default_model: group.current,
-            reasoning,
-        };
-    }
-
+    );
+    let model = neutral_group(options, &super::NeutralConfigCategory::Model, "model");
+    let (models, default_model) =
+        model.map_or((Vec::new(), None), |group| (group.options, group.current));
     AgentModelCatalog {
+        models,
+        default_model,
         reasoning,
-        ..AgentModelCatalog::empty()
     }
 }
 
-fn neutral_option_in<'a>(
-    options: &'a [super::NeutralConfigOption],
+fn neutral_group(
+    options: &[super::NeutralConfigOption],
     category: &super::NeutralConfigCategory,
     fallback_id: &str,
-) -> Option<&'a super::NeutralConfigOption> {
-    options
+) -> Option<AgentOptionGroup> {
+    let option = options
         .iter()
         .find(|option| option.category.as_ref() == Some(category))
-        .or_else(|| options.iter().find(|option| option.id == fallback_id))
-}
-
-fn neutral_option_group(option: &super::NeutralConfigOption) -> Option<AgentOptionGroup> {
-    let (current, choices) = match &option.kind {
-        super::NeutralConfigKind::Select {
-            current_value,
-            choices,
-        } => (current_value, choices),
-        _ => return None,
+        .or_else(|| options.iter().find(|option| option.id == fallback_id))?;
+    let super::NeutralConfigKind::Select {
+        current_value,
+        choices,
+    } = &option.kind
+    else {
+        return None;
     };
     if choices.is_empty() {
         return None;
@@ -192,7 +166,7 @@ fn neutral_option_group(option: &super::NeutralConfigOption) -> Option<AgentOpti
             .iter()
             .map(|choice| (choice.value.clone(), choice.name.clone()))
             .collect(),
-        current: Some(current.clone()),
+        current: Some(current_value.clone()),
     })
 }
 
@@ -215,51 +189,28 @@ pub fn read_claude_sdk_catalog(cwd: &Path) -> AgentModelCatalog {
     catalog_from_neutral(&options)
 }
 
+fn available_models(result: &Value) -> Option<(ModelOptions, Option<String>)> {
+    let models = result.get("models")?;
+    let entries = models.get("availableModels").and_then(Value::as_array)?;
+    let available = option_pairs(entries, "modelId");
+    if available.is_empty() {
+        return None;
+    }
+    let default_model = str_field(models, "currentModelId").map(str::to_string);
+    Some((available, default_model))
+}
+
 pub fn parse_session_new_catalog(result: &Value) -> AgentModelCatalog {
     let reasoning = config_option_in(result, "thought_level").and_then(option_group);
-
-    if let Some(group) = config_option_in(result, "model").and_then(option_group) {
-        return AgentModelCatalog {
-            models: group.options,
-            default_model: group.current,
-            reasoning,
-        };
-    }
-
-    if let Some(models) = result.get("models") {
-        let available = models
-            .get("availableModels")
-            .and_then(Value::as_array)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .filter_map(|entry| {
-                        let id = entry.get("modelId").and_then(Value::as_str)?;
-                        let label = entry
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or(id)
-                            .to_string();
-                        Some((id.to_string(), label))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        if !available.is_empty() {
-            return AgentModelCatalog {
-                models: available,
-                default_model: models
-                    .get("currentModelId")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                reasoning,
-            };
-        }
-    }
-
+    let (models, default_model) = config_option_in(result, "model")
+        .and_then(option_group)
+        .map(|group| (group.options, group.current))
+        .or_else(|| available_models(result))
+        .unwrap_or_default();
     AgentModelCatalog {
+        models,
+        default_model,
         reasoning,
-        ..AgentModelCatalog::empty()
     }
 }
 
