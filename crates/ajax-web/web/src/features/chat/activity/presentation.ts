@@ -54,16 +54,12 @@ const GENERIC_TOOL_TITLES = new Set([
 
 function isGenericToolTitle(title: string): boolean {
   const normalized = cleanTitle(title).toLowerCase();
-  if (GENERIC_TOOL_TITLES.has(normalized)) return true;
-  return normalized === "tool" || normalized === "mcp";
+  return GENERIC_TOOL_TITLES.has(normalized) || normalized === "tool" || normalized === "mcp";
 }
 
 function mcpToolNameFromTitle(title: string): string | null {
-  const match = cleanTitle(title).match(/^mcp:\s*(.+)$/i);
-  if (!match) return null;
-  const name = match[1]?.trim() ?? "";
-  if (!name || name.toLowerCase() === "tool") return null;
-  return name;
+  const name = cleanTitle(title).match(/^mcp:\s*(.+)$/i)?.[1]?.trim() ?? "";
+  return !name || name.toLowerCase() === "tool" ? null : name;
 }
 
 function shortCommand(command: string): string {
@@ -74,77 +70,53 @@ function shortCommand(command: string): string {
   return `${firstClause.slice(0, max - 1)}…`;
 }
 
-export function toolTarget(call: {
-  kind?: string;
-  title: string;
-  locations: string[];
-  callId: string;
-}): string {
-  const location = call.locations[0];
-  if (location) {
-    if (call.kind === "execute") return shortCommand(location);
-    return shortPath(location);
-  }
+type ToolCallSummary = { kind?: string; title: string; locations: string[]; callId: string };
+type KindedToolCall = ToolCallSummary & { kind: string };
+
+function titleTarget(call: ToolCallSummary, fallback: string): string {
   const title = cleanTitle(call.title);
   if (isGenericToolTitle(title)) return mcpToolNameFromTitle(title) ?? "";
   if (call.kind === "execute") return shortCommand(title);
-  return mcpToolNameFromTitle(title) ?? (title || call.callId);
+  return mcpToolNameFromTitle(title) ?? (title || fallback);
 }
 
-export const OPERATION_VERBS: Record<string, string> = {
-  read: "Reading",
-  edit: "Editing",
-  delete: "Deleting",
-  move: "Moving",
-  search: "Searching",
-  execute: "Running",
-  think: "Thinking about",
-  fetch: "Fetching",
-};
-
-export const OPERATION_VERBS_PAST: Record<string, string> = {
-  read: "Read",
-  edit: "Edited",
-  delete: "Deleted",
-  move: "Moved",
-  search: "Searched",
-  execute: "Ran",
-  think: "Thought about",
-  fetch: "Fetched",
-};
-
-export function toolRowTarget(call: {
-  kind: string;
-  title: string;
-  locations: string[];
-  callId: string;
-}): string {
+export function toolTarget(call: ToolCallSummary): string {
   const location = call.locations[0];
-  if (location) {
-    if (call.kind === "execute") return shortCommand(location);
-    if (call.kind === "search") return location;
-    const parts = location.split("/").filter(Boolean);
-    return parts[parts.length - 1] ?? shortPath(location);
-  }
-  const title = cleanTitle(call.title);
-  if (isGenericToolTitle(title)) return mcpToolNameFromTitle(title) ?? "";
-  if (call.kind === "execute") return shortCommand(title);
-  const mcpName = mcpToolNameFromTitle(title);
-  if (mcpName) return mcpName;
-  if (title) return title;
-  return "";
+  if (!location) return titleTarget(call, call.callId);
+  return call.kind === "execute" ? shortCommand(location) : shortPath(location);
 }
 
-export function toolRowLabel(call: {
-  kind: string;
-  title: string;
-  locations: string[];
-  callId: string;
-}): string {
+export function toolRowTarget(call: KindedToolCall): string {
+  const location = call.locations[0];
+  if (!location) return titleTarget(call, "");
+  if (call.kind === "execute") return shortCommand(location);
+  if (call.kind === "search") return location;
+  const parts = location.split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? shortPath(location);
+}
+
+const OPERATION_WORDS: Record<string, [present: string, past: string]> = {
+  read: ["Reading", "Read"],
+  edit: ["Editing", "Edited"],
+  delete: ["Deleting", "Deleted"],
+  move: ["Moving", "Moved"],
+  search: ["Searching", "Searched"],
+  execute: ["Running", "Ran"],
+  think: ["Thinking about", "Thought about"],
+  fetch: ["Fetching", "Fetched"],
+};
+
+const operationVerbs = (form: 0 | 1): Record<string, string> =>
+  Object.fromEntries(Object.entries(OPERATION_WORDS).map(([kind, words]) => [kind, words[form]]));
+
+export const OPERATION_VERBS = operationVerbs(0);
+
+export const OPERATION_VERBS_PAST = operationVerbs(1);
+
+export function toolRowLabel(call: KindedToolCall): string {
   const verb = OPERATION_VERBS_PAST[call.kind] ?? "Used";
   const target = toolRowTarget(call);
-  if (!target || isGenericToolTitle(target)) return verb;
-  return `${verb} ${target}`;
+  return !target || isGenericToolTitle(target) ? verb : `${verb} ${target}`;
 }
 
 const TOKEN_BOUNDARY = /[\s/\\:;,.|]/;
@@ -179,16 +151,8 @@ export function textPreview(
 ): { preview: string; hiddenLines: number } {
   const lines = text.split("\n");
   if (lines.length <= maxLines) return { preview: text, hiddenLines: 0 };
-  if (fromEnd) {
-    return {
-      preview: lines.slice(-maxLines).join("\n"),
-      hiddenLines: lines.length - maxLines,
-    };
-  }
-  return {
-    preview: lines.slice(0, maxLines).join("\n"),
-    hiddenLines: lines.length - maxLines,
-  };
+  const kept = fromEnd ? lines.slice(-maxLines) : lines.slice(0, maxLines);
+  return { preview: kept.join("\n"), hiddenLines: lines.length - maxLines };
 }
 
 export function formatElapsed(ms: number | undefined): string | null {
@@ -237,8 +201,6 @@ export function diffLines(oldText: string, newText: string): DiffLine[] {
   for (const text of before.slice(head, before.length - tail)) lines.push({ sign: "-", text });
   for (const text of after.slice(head, after.length - tail)) lines.push({ sign: "+", text });
   const trailingEnd = Math.min(before.length, before.length - tail + context);
-  for (const text of before.slice(before.length - tail, trailingEnd)) {
-    lines.push({ sign: " ", text });
-  }
+  for (const text of before.slice(before.length - tail, trailingEnd)) lines.push({ sign: " ", text });
   return lines;
 }
