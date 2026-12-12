@@ -1,3 +1,4 @@
+use super::delegate_runs::has_active_runs;
 use super::process_tree::{self, container_table, has_container_background_shell};
 use super::task_session::TaskSessionState;
 use crate::adapters::program;
@@ -75,6 +76,10 @@ impl BackgroundLevel {
     }
 }
 
+pub(super) fn hold_with_active_runs(processes: Option<bool>, runs_active: bool) -> Option<bool> {
+    runs_active.then_some(true).or(processes)
+}
+
 pub(super) fn probe(root: Option<u32>, max_age: Duration) -> Option<bool> {
     let Some(root) = root else {
         return Some(false);
@@ -128,6 +133,10 @@ impl TaskSessionState {
                 .await
                 .ok()
                 .flatten();
+                let read = hold_with_active_runs(
+                    read,
+                    has_active_runs(&self.storage, &self.qualified_handle),
+                );
                 let next = self.background.record_poll(read, held, now);
                 if next == held {
                     return;

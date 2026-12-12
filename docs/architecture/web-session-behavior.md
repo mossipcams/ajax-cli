@@ -1365,9 +1365,12 @@ child; the model router only decides policy (harness, model, scope, verify,
 fallback, acceptance).
 
 - **Record.** `delegate_runs` (registry DB) holds one row per child: `run_id`, parent
-  `task_handle`, `session_handle`, harness, model, scope, routing JSON, isolation
-  (`shared` only), state `queued|running|completed|failed|cancelled`, and artifacts
-  (`prompt`, then `message` or `error`). Only `queued`/`running` rows change state.
+  `task_handle`, `session_handle`, harness, model, scope, routing JSON (optional
+  `budget_seconds` while queued), `access` (`write` or `read-only`), isolation
+  (`shared` only), state `queued|running|completed|failed|cancelled`,
+  `deadline_unix_ms` (written when the run starts, derived from `budget_seconds`), and
+  artifacts (`prompt`, then `message` or `error`). Only `queued`/`running` rows change
+  state.
 - **A child is a chat session.** Its session handle is `<task handle>~<run_id>`. The
   `ajax-web` `delegate_runs` slice acquires it through `TaskSessionDirectory` in the
   parent's worktree, submits the prompt, waits for the turn to go idle (the same wait
@@ -1400,10 +1403,12 @@ fallback, acceptance).
 - **Client.** `ajax delegate <verb>` is the stdlib Python script
   `ajax-core/src/adapters/ajax_delegate.py`. It's installed as `/usr/local/bin/ajax` in
   the agent image (the image tag hashes it), and the host binary's hidden `delegate`
-  subcommand runs the same script with `python3`. Exit codes: 0 completed, 1
-  failed/cancelled or HTTP error, 3 not inside Ajax or channel unreachable
-  before a run exists (callers fall back); while waiting, an unreachable
-  channel is retried until --timeout. 124 timeout.
+  subcommand runs the same script with `python3`. `spawn` accepts optional
+  `--access {read-only,write}` (default write on the server when omitted) and
+  `--budget SECONDS` (1–86400, stored on the queued row and converted to
+  `deadline_unix_ms` at start). Exit codes: 0 completed, 1 failed/cancelled or HTTP error,
+  3 not inside Ajax or channel unreachable before a run exists (callers fall back); while
+  waiting, an unreachable channel is retried until --timeout. 124 timeout.
 - **Restart.** On startup, right after the ownership claim, Ajax re-drives every `running`
   row and starts queued ones. `drive` submits the prompt only when the child session has no
   user message and no unfinished prompt, so a restart never sends a child's work order twice.

@@ -1,8 +1,7 @@
 # Ajax owns child runs; the router stays pure policy
 
-Status: **approved by request** (2026-12-11, "Plan and implement"). Phase 1 is done on
-`ajax/swarms` (Ajax side). 2a is handed off to the router repo; 2b waits for 2a. Phases 3–5
-are planned only.
+Status: phases 1–3 **approved and done** (2026-12-11, "Plan and implement"); 2a merged as
+ajax-model-router#13; 2b done 2026-12-12. Phases 4–5 (swarm) **approved 2026-12-12**; open decisions below still unanswered.
 
 ## Problem
 
@@ -94,7 +93,7 @@ policy in Rust, or MCP as the only interface.
       Passed 2026-12-12 on stable `635613bf` (#1808, installed by Test in Stable): a sandboxed
       chat had `AJAX_DELEGATE_URL=http://127.0.0.1:50169` and the token, `ajax` resolved to
       `/usr/local/bin/ajax`, and `ajax delegate list` printed `[]` and exited 0.
-- [ ] 2a Router repo (handoff task, since that repo is read-only from Ajax sandboxes):
+- [x] 2a (merged as ajax-model-router#13) Router repo (handoff task, since that repo is read-only from Ajax sandboxes):
       in `lifecycle_hooks.execute`, when `AJAX_DELEGATE_TOKEN` is set and `ajax` is
       on PATH, run `ajax delegate spawn --wait --harness <tool> --model <model>
       --prompt-file <prompt> --message-out <raw_log>.message --scope … --timeout …`.
@@ -123,14 +122,143 @@ policy in Rust, or MCP as the only interface.
   `task_session_directory.rs` is at the 1000-line cap; the registry path drives push and
   the dashboard.
 
-### Phase 4 — parallel (planned)
-Child worktrees branched from the parent (`isolation: worktree`), a concurrency limit of
-2–3 with a queue, applying an accepted child's diff back to the parent, and an
-overlapping-scope check at spawn.
+### Swarm design (phases 4–5, approved 2026-12-12)
 
-### Phase 5 — coordination (planned)
-`delegate send` between runs, completion follow-ups to the parent via
-`agent_notification` with the report path, heartbeats. Swarm comes out of this.
+**Problem today.** AGENTS.md allows three delegates at once, but `delegate_runs.rs`
+serializes all children of a task behind `static QUEUE: Mutex<()>`. The router's
+`--timeout` (900 s, or 2700 s for local models) starts at spawn, so a queued child can be
+cancelled as TIMEOUT before it starts (`run_delegate.py` ~l.755). `run_delegate.py`
+accepts `--sandbox read-only` but does not forward it to `ajax delegate spawn`.
+
+**Shape.** The parent chat agent plans once and submits a group of nodes. No LLM
+supervises or polls. The router stays pure policy (harness, model, verify command,
+acceptance, retries). Ajax runs, isolates, limits and records. Hierarchy only: children
+never message each other, and results return as one fan-in follow-up.
+
+**Placement.** `ajax-web::slices::delegate_runs` grows into a directory slice:
+`{plan, execute, verify, apply, reduce, fan_in}`, with `mod.rs` re-exporting entry points
+only. `plan` is pure; effects live in `execute`/`verify`/`apply`. The scheduler has one
+consumer, so it stays `pub(crate)` and does not go into the shared kernel. No new crate.
+ajax-core gets storage (columns, `delegate_groups` table) and git helpers (worktree,
+diff, apply) through `trusted_git` with hooks disabled. Nothing lands in
+`task_session_directory.rs` (951 lines). Guards: a slice-isolation case in ajax-web
+`architecture.rs` plus a bylaw rule, so other code reaches swarm only through
+`delegate_runs` entry points.
+
+**Scheduler.** `plan_starts(runs, groups, limits, now) -> Decisions { start, cancel }`
+replaces `QUEUE` and runs on every run state change and at startup. Rules: a global cap
+(3) and a per-parent cap (3). Read-only children share the parent worktree concurrently.
+Writing children in the shared worktree run one at a time per parent. With
+`isolation = worktree` they run concurrently unless their scopes overlap. A `gpu` tag
+takes a capacity-1 slot. A node starts only when every `--after` dependency has a
+completed attempt. Otherwise FIFO. Pin the rules as proptest/shuttle invariants.
+
+**Worktree children.** A worktree is cut on `ajax/<task>~<run_id>` from
+`git stash create` of the parent, which leaves the parent's working tree untouched. Each
+child gets its own shim, sandbox and volume key, so worktree children keep the shim and
+survive web restarts; shared children stay shim-less (#1812).
+`owned_session_handles` plus sweep cover child worktrees.
+
+**Verify, apply, fan-in.** After a child goes idle, Ajax runs the router-supplied
+`--verify` command in the child's sandbox and stores `{exit, tail}` in
+`artifacts_json.verify`. The router accepts only on that artifact. `ajax delegate apply`
+takes a per-parent lock, runs `git apply --3way --check`, then either applies or records
+`apply_state = conflict` and changes nothing. When every node in a group is terminal, a
+new `AgentNotification::GroupDone` uses the #1800 delivery path (held behind a busy turn)
+to post one follow-up listing status, verify exit, diffstat, apply state and report path.
+`ci_monitor` holds FollowUp while the task has an open group. The CI and conflict prompts
+drop "wait for your delegates".
+
+**Data model.** The state machine is unchanged; "blocked" is derived (queued with unmet
+deps). New `delegate_runs` columns: `access` ('write'), `resources_json` ('[]'),
+`group_id`, `node_key`, `depends_on_json` ('[]'), `base_commit`, `worktree_path`,
+`deadline_unix_ms` (set at start, not queue), `apply_state`. `isolation` gains
+`worktree`. New table `delegate_groups(group_id, task_handle, title, state, deadline_unix_ms,
+max_attempts, approval, created/updated ms)`. Both use the always-run ensure hook, with no
+`user_version` bump.
+
+**Channel.** `spawn` gains `--access --resource --budget --group --node --after
+--isolation worktree --verify`. New verbs: `group open|close|cancel|status`,
+`apply <run>`, `fail-node <group> <key>` (cascades cancel to transitive dependents).
+Router: forward `--sandbox read-only` as `--access read-only`, tag local models `gpu`,
+pass its timeout as `--budget`, and widen client `--timeout` for queue time.
+
+**Failure owners.** Router: rate limits (new attempt, same node key), verify failures
+(retry, then reroute, then `fail-node`), apply conflicts (new attempt from the current
+base). Ajax: queue time (budget starts at running), hangs (budget kills the process tree,
+run failed), group deadline (cancel the rest, report partial results), web restart
+(worktree children reattach; shared children re-drive without resending), parent dropped
+(cascade cancel + sweep), CI follow-up mid-swarm (held).
+
+**Phone.** Delegated runs are grouped under a header ("3 of 5 done"). Rows show status,
+harness, verify, apply state and "waits on k". No DAG view. Push only for approval/input
+(exists), apply conflict, plan approval and fan-in. Plan approval uses the Create PR
+confirm pattern.
+
+**Not building:** child-to-child messaging (parent-to-child `send` stays), an LLM
+supervisor, or auto-merge to main.
+
+### Phase 4 — parallel
+- [x] 2b (prerequisite) the parent's background hold is also true while the task has a
+      queued/running delegate run (`delegate_runs::has_active_runs`, `hold_with_active_runs`).
+      Deviation: the process-tree probe stays, because the router's acpx fallback still
+      runs delegates as processes. Verified: nextest `background_jobs delegate_runs` 42/42,
+      clippy, fmt, verify:arch.
+- [x] 4a Extract the pure scheduler with today's behavior (`delegate_runs/plan.rs::plan_starts`,
+      7 unit tests). Deviation: proptest is not an ajax-web dependency and a pure function
+      has no concurrency for shuttle, so table tests only. `QUEUE` stays only as the
+      read-decide-write lock. Verified: nextest `delegate_runs` 23/23, clippy, verify:arch.
+- [x] 4b-1 Data/channel: `delegate_runs.access` + `deadline_unix_ms` (ensure-columns), spawn
+      `access`/`budget_seconds` (400 on bad input), client `--access`/`--budget`, deadline
+      written at start (budget kept in routing_json while queued). Docs updated.
+      Verified: ajax-core `delegate_run` 5/5, ajax-web `delegate background_jobs` 67/67,
+      workspace clippy, fmt, verify:arch.
+- [x] 4b-2 Lanes in `plan_starts`: per-parent cap 3, one Write at a time, read-only runs
+      concurrent, FIFO with readers allowed past a blocked writer; spawn and start_next
+      start every planned run. Deviation: no global cross-task cap yet, because nothing
+      kicks another task's queue when a run ends. Add it with 5a groups if needed.
+      Verified: ajax-web `delegate` 57/57, clippy, fmt, verify:arch.
+- [x] 4b-4 Budget enforcement: `drive` bounds the idle wait by the remaining time to
+      `deadline_unix_ms` (restart uses the remaining time), stops the child like `cancel`,
+      fails it with `budget exceeded`, then starts the queue. Verified: ajax-web `delegate`
+      58/58, clippy, fmt, verify:arch. `delegate_runs.rs` is now 590 lines, so split it into
+      the planned directory slice before 4c.
+- [ ] 4b-3 Read-only enforcement: blocked on the read-only depth decision below.
+- [ ] 4b-5 Router (ajax-model-router): forward `--budget` and widen client `--timeout` for
+      queue time; forward `--sandbox read-only` as `--access read-only` only after 4b-3.
+- [ ] 4b Read-only lane: `--access read-only` (write tools denied), ≤3 concurrent in the
+      shared worktree; budget starts at running; router forwards `--sandbox`/`--budget`.
+- [ ] 4c `gpu` resource tag, capacity 1; router tags local models.
+- [ ] 4d Worktree isolation: stash-create base, child worktree, shim on, sandbox, sweep.
+- [ ] 4e Write-lane caps and scope-overlap serialization for worktree runs.
+- [ ] 4f Host-side verify artifact, read by router acceptance.
+- [ ] 4g `apply` with per-parent lock and conflict recording.
+
+### Phase 5 — swarm
+- [ ] 5a Groups, node keys, `--after`, `fail-node` with cascade cancel.
+- [ ] 5b `GroupDone` fan-in; CI monitor holds FollowUp while a group is open; prompt wording.
+- [ ] 5c Group deadlines and max attempts.
+- [ ] 5d Phone: grouped runs panel, group push, optional plan-approval card.
+
+4a+4b alone deliver the three parallel reviews and investigations AGENTS.md asks for. The
+first write use is CI-fix fan-out, after 4g. Triggers (schedule, GitHub, Slack, Discord)
+come later and separately, through the CI-delivery task path.
+
+### Open decisions (phases 4–5)
+- [ ] Read-only depth: deny write tools only, or also mount the worktree read-only?
+      Discovery 2026-12-12: only Codex (ACP) sends `session/request_permission`
+      (answered in `web_session_acp/sdk_connection.rs:244-257`). Claude runs
+      `bypassPermissions` + allow-all `canUseTool` (`claude_sdk_sidecar.mjs:374-377`).
+      Cursor (SDK) and Pi (RPC) have no permission channel. "Deny write tools" therefore
+      needs a per-harness implementation for each of the four harnesses; a read-only mount
+      would be uniform but applies only to sandboxed launches.
+- [ ] `gpu` tag: router from the model, or agent per task?
+- [ ] After worktrees: keep shared one-at-a-time writers, or default writers to worktree?
+- [ ] Untracked files: copy into the child worktree, or require the parent to commit first?
+- [ ] Plan-approval gate: always, never, or above N nodes?
+- [ ] Who calls `apply`: router on acceptance (proposed), or the parent after fan-in?
+- [ ] Parent edits mid-swarm: hold parent turns, or accept more conflicts?
+- [ ] Measure per-worktree sandbox volume cost before raising the write cap past 1.
 
 ## Verification
 PR gate (2026-12-12, after merging main @ bd7d9bb9 / #1807): workspace nextest 3280/3280;

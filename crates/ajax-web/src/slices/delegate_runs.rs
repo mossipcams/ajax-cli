@@ -1,6 +1,6 @@
 use ajax_core::{
     models::AgentClient,
-    registry::{DelegateRun, DelegateRunState},
+    registry::{DelegateAccess, DelegateRun, DelegateRunState},
 };
 use std::{
     path::PathBuf,
@@ -15,6 +15,9 @@ use crate::adapters::delegate_channel::CHILD_SEPARATOR;
 
 static QUEUE: Mutex<()> = Mutex::new(());
 
+#[path = "delegate_runs/plan.rs"]
+mod plan;
+
 #[derive(Clone)]
 pub(crate) struct ParentTask {
     pub handle: String,
@@ -28,6 +31,8 @@ pub(crate) struct SpawnRequest {
     pub scope: Vec<String>,
     pub routing: serde_json::Value,
     pub report_path: Option<String>,
+    pub access: DelegateAccess,
+    pub budget_seconds: Option<u64>,
 }
 
 pub(crate) async fn spawn(
@@ -55,13 +60,13 @@ pub(crate) async fn spawn(
         .registry_store()
         .delegate_runs_for_task(&parent.handle)
         .map_err(store_error)?;
-    let state = if runs.iter().any(|run| !run.state.is_terminal()) {
-        DelegateRunState::Queued
-    } else {
-        DelegateRunState::Running
-    };
     let now = unix_ms();
-    let run = DelegateRun {
+    let mut routing = request.routing.clone();
+    if let Some(budget_seconds) = request.budget_seconds {
+        routing["budget_seconds"] = serde_json::json!(budget_seconds);
+    }
+    let routing_json = routing.to_string();
+    let mut run = DelegateRun {
         run_id: run_id.clone(),
         task_handle: parent.handle.clone(),
         parent_run_id: None,
@@ -69,21 +74,32 @@ pub(crate) async fn spawn(
         harness: harness.to_string(),
         model: request.model.clone(),
         scope_json: serde_json::to_string(&request.scope).map_err(|error| error.to_string())?,
-        routing_json: request.routing.to_string(),
+        routing_json,
         isolation: "shared".to_string(),
-        state,
+        access: request.access,
+        state: DelegateRunState::Queued,
         report_path: request.report_path.clone(),
         artifacts_json: serde_json::json!({ "prompt": request.prompt }).to_string(),
+        deadline_unix_ms: None,
         created_unix_ms: now,
         updated_unix_ms: now,
     };
+    let mut planned = runs;
+    planned.push(run.clone());
+    if plan::plan_starts(&planned)
+        .iter()
+        .any(|id| id == &run.run_id)
+    {
+        run.state = DelegateRunState::Running;
+        run.deadline_unix_ms = running_deadline_unix_ms(&run.routing_json, now);
+    }
     directory
         .storage
         .registry_store()
         .create_delegate_run(&run)
         .map_err(store_error)?;
     drop(_guard);
-    if state == DelegateRunState::Running {
+    if run.state == DelegateRunState::Running {
         tokio::spawn(drive(Arc::clone(directory), parent.clone(), run.clone()));
     }
     Ok(run)
@@ -100,6 +116,17 @@ pub(crate) fn status(
         .delegate_run(run_id)
         .map_err(store_error)?;
     Ok(run.filter(|run| run.task_handle == task_handle))
+}
+
+pub(crate) fn has_active_runs(storage: &super::SessionStorage, parent_handle: &str) -> bool {
+    storage
+        .registry_store()
+        .delegate_runs_for_task(parent_handle)
+        .is_ok_and(|runs| {
+            runs.iter().any(|run| {
+                run.state == DelegateRunState::Queued || run.state == DelegateRunState::Running
+            })
+        })
 }
 
 pub(crate) fn list(
@@ -145,16 +172,28 @@ pub(crate) async fn cancel(
             directory
                 .storage
                 .registry_store()
-                .update_delegate_run_state(run_id, DelegateRunState::Cancelled, None, unix_ms())
+                .update_delegate_run_state(
+                    run_id,
+                    DelegateRunState::Cancelled,
+                    None,
+                    unix_ms(),
+                    None,
+                )
                 .map_err(store_error)?;
             status(directory, task_handle, run_id)
         }
         Some(run) if run.state == DelegateRunState::Running => {
-            let _ = directory.cancel(&run.session_handle, false).await;
+            stop_child(directory, &run).await;
             directory
                 .storage
                 .registry_store()
-                .update_delegate_run_state(run_id, DelegateRunState::Cancelled, None, unix_ms())
+                .update_delegate_run_state(
+                    run_id,
+                    DelegateRunState::Cancelled,
+                    None,
+                    unix_ms(),
+                    None,
+                )
                 .map_err(store_error)?;
             status(directory, task_handle, run_id)
         }
@@ -196,17 +235,12 @@ pub(crate) fn resume(directory: &Arc<TaskSessionDirectory>, parents: Vec<ParentT
                 continue;
             }
         };
-        let has_running = runs
-            .iter()
-            .any(|run| run.state == DelegateRunState::Running);
         for run in runs {
             if run.state == DelegateRunState::Running {
                 tokio::spawn(drive(Arc::clone(directory), parent.clone(), run));
             }
         }
-        if !has_running {
-            start_next(directory, &parent);
-        }
+        start_next(directory, &parent);
     }
 }
 
@@ -256,15 +290,42 @@ async fn drive(directory: Arc<TaskSessionDirectory>, parent: ParentTask, run: De
             return;
         }
     }
-    let outcome = wait_idle(
-        &directory,
-        &run.session_handle,
-        &run.model,
-        Duration::from_secs(3 * 3600),
-    )
-    .await;
+    let outcome = match run.deadline_unix_ms {
+        Some(deadline) => {
+            let remaining_ms = deadline.saturating_sub(unix_ms()).max(0) as u64;
+            match tokio::time::timeout(
+                Duration::from_millis(remaining_ms),
+                wait_idle(
+                    &directory,
+                    &run.session_handle,
+                    &run.model,
+                    Duration::from_secs(3 * 3600),
+                ),
+            )
+            .await
+            {
+                Ok(outcome) => outcome,
+                Err(_) => {
+                    stop_child(&directory, &run).await;
+                    fail(&directory, &run, &prompt, "budget exceeded");
+                    directory.release(&run.session_handle).await;
+                    start_next(&directory, &parent);
+                    return;
+                }
+            }
+        }
+        None => {
+            wait_idle(
+                &directory,
+                &run.session_handle,
+                &run.model,
+                Duration::from_secs(3 * 3600),
+            )
+            .await
+        }
+    };
     if let Err(error) = outcome {
-        let _ = directory.cancel(&run.session_handle, false).await;
+        stop_child(&directory, &run).await;
         fail(&directory, &run, &prompt, &error);
         directory.release(&run.session_handle).await;
         start_next(&directory, &parent);
@@ -281,6 +342,7 @@ async fn drive(directory: Arc<TaskSessionDirectory>, parent: ParentTask, run: De
                 DelegateRunState::Completed,
                 Some(&serde_json::json!({ "prompt": prompt, "message": text }).to_string()),
                 unix_ms(),
+                None,
             ),
         (true, Some(message)) => directory
             .storage
@@ -290,6 +352,7 @@ async fn drive(directory: Arc<TaskSessionDirectory>, parent: ParentTask, run: De
                 DelegateRunState::Failed,
                 Some(&serde_json::json!({ "prompt": prompt, "error": message }).to_string()),
                 unix_ms(),
+                None,
             ),
     };
     let _ = updated.map_err(store_error);
@@ -308,29 +371,32 @@ fn start_next(directory: &Arc<TaskSessionDirectory>, parent: &ParentTask) {
     else {
         return;
     };
-    if runs
-        .iter()
-        .any(|run| run.state == DelegateRunState::Running)
-    {
-        return;
-    }
-    let Some(next) = runs
-        .iter()
-        .find(|run| run.state == DelegateRunState::Queued)
-        .cloned()
-    else {
-        return;
-    };
-    if directory
-        .storage
-        .registry_store()
-        .update_delegate_run_state(&next.run_id, DelegateRunState::Running, None, unix_ms())
-        .is_ok_and(|changed| changed)
-    {
-        tokio::spawn(drive(Arc::clone(directory), parent.clone(), next));
+    for next_id in plan::plan_starts(&runs) {
+        let Some(next) = runs.iter().find(|run| run.run_id == next_id).cloned() else {
+            continue;
+        };
+        let start_ms = unix_ms();
+        let deadline_unix_ms = running_deadline_unix_ms(&next.routing_json, start_ms);
+        if directory
+            .storage
+            .registry_store()
+            .update_delegate_run_state(
+                &next.run_id,
+                DelegateRunState::Running,
+                None,
+                start_ms,
+                deadline_unix_ms,
+            )
+            .is_ok_and(|changed| changed)
+        {
+            tokio::spawn(drive(Arc::clone(directory), parent.clone(), next));
+        }
     }
 }
 
+async fn stop_child(directory: &Arc<TaskSessionDirectory>, run: &DelegateRun) {
+    let _ = directory.cancel(&run.session_handle, false).await;
+}
 fn fail(directory: &TaskSessionDirectory, run: &DelegateRun, prompt: &str, error: &str) {
     let _ = directory
         .storage
@@ -340,7 +406,14 @@ fn fail(directory: &TaskSessionDirectory, run: &DelegateRun, prompt: &str, error
             DelegateRunState::Failed,
             Some(&serde_json::json!({ "prompt": prompt, "error": error }).to_string()),
             unix_ms(),
+            None,
         );
+}
+
+fn running_deadline_unix_ms(routing_json: &str, start_unix_ms: i64) -> Option<i64> {
+    let value = serde_json::from_str::<serde_json::Value>(routing_json).ok()?;
+    let budget_seconds = value.get("budget_seconds")?.as_u64()?;
+    Some(start_unix_ms + budget_seconds.saturating_mul(1_000) as i64)
 }
 
 fn prompt_already_delivered(directory: &TaskSessionDirectory, session_handle: &str) -> bool {
