@@ -21,6 +21,8 @@ const USAGE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
+pub const DEFAULT_EFFORT: &str = "high";
+
 pub fn sidecar_launch_args(sdk_module: Option<&str>) -> Vec<String> {
     super::rpc_handshake::sidecar_launch_args(SIDECAR_SOURCE, sdk_module)
 }
@@ -58,7 +60,7 @@ impl ClaudeSdkClient {
     ) -> Result<ClaudeSdkClient, String> {
         let mut process = JsonlProcess::spawn(program, program_args, cwd)
             .map_err(|e| format!("failed to spawn claude sdk sidecar: {e}"))?;
-        let mut fields = json!({ "cwd": cwd.to_string_lossy() });
+        let mut fields = json!({ "cwd": cwd.to_string_lossy(), "effort": DEFAULT_EFFORT });
         for (key, value) in [("model", model), ("resume", resume)] {
             if let Some(value) = value {
                 fields[key] = json!(value);
@@ -102,7 +104,7 @@ impl ClaudeSdkClient {
                 .map(|model| (model.id.clone(), model.name.clone()))
                 .collect(),
             current_model: model.unwrap_or("default").to_string(),
-            current_effort: "medium".to_string(),
+            current_effort: DEFAULT_EFFORT.to_string(),
         };
         let commands: Vec<NativeCommand> = handshake
             .commands
@@ -129,7 +131,7 @@ impl ClaudeSdkClient {
             state: Box::new(Mutex::new(ClaudeState {
                 models: Vec::new(),
                 current_model: "default".to_string(),
-                current_effort: "medium".to_string(),
+                current_effort: DEFAULT_EFFORT.to_string(),
             })),
         }
     }

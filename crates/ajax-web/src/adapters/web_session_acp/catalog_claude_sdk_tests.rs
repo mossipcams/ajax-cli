@@ -46,7 +46,11 @@ fn claude_sdk_catalog_paths() {
                         .collect::<Vec<_>>(),
                     vec!["low", "medium", "high", "xhigh", "max"]
                 );
-                assert_eq!(reasoning.current.as_deref(), Some("medium"));
+                assert_eq!(
+                    reasoning.current.as_deref(),
+                    Some("high"),
+                    "initial Claude effort is sent at init (issue #1813)"
+                );
             } else {
                 assert!(catalog.models.is_empty());
                 assert!(catalog.default_model.is_none());

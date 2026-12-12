@@ -3,6 +3,7 @@ use std::path::Path;
 use ajax_core::adapters::HarnessTransport;
 use ajax_core::models::AgentClient;
 
+use super::claude_sdk_client::DEFAULT_EFFORT;
 use super::claude_sdk_spawn::{spawn_claude_sdk, with_test_claude_sdk_module};
 use super::client::{AcpSpawnError, RestoreFailure};
 use super::session_client::transport_for;
@@ -109,13 +110,13 @@ fn pin_model_and_effort_combinations() {
         }
 
         let (client, report) =
-            spawn_claude_sdk(cwd, "haiku|thought_level=high", None).expect("spawn");
+            spawn_claude_sdk(cwd, "haiku|thought_level=low", None).expect("spawn");
         assert_eq!(report.applied_model, "haiku");
         assert_eq!(client.applied_model(), "haiku");
         assert!(report.model_apply_error.is_none());
         assert_eq!(
             effort(&report.config_options.expect("config options")),
-            "medium"
+            DEFAULT_EFFORT
         );
     });
 }

@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::agent_event::{AgentEvent, NativeCommand, NativeEvent};
-use super::claude_sdk_client::{sidecar_launch_args, ClaudeSdkClient, EFFORT_LEVELS};
+use super::claude_sdk_client::{
+    sidecar_launch_args, ClaudeSdkClient, DEFAULT_EFFORT, EFFORT_LEVELS,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -152,7 +154,7 @@ fn spawn_handshake_model_resume_shutdown_and_commands() {
         (
             "effort",
             super::NeutralConfigCategory::ThoughtLevel,
-            "medium",
+            DEFAULT_EFFORT,
             EFFORT_LEVELS.map(|level| level).to_vec(),
         ),
     ] {
@@ -186,15 +188,15 @@ fn spawn_handshake_model_resume_shutdown_and_commands() {
     client.set_model("haiku").expect("set_model");
     assert_eq!(client.applied_model(), "haiku");
     assert_eq!(select_current(&client.config_options(), "model"), "haiku");
-    client.set_effort("high").expect("set_effort");
-    assert_eq!(select_current(&client.config_options(), "effort"), "high");
+    client.set_effort("xhigh").expect("set_effort");
+    assert_eq!(select_current(&client.config_options(), "effort"), "xhigh");
     let err = client
         .set_effort("bogus")
         .expect_err("unknown effort level must fail");
     assert!(err.contains("unknown effort level"), "error text: {err}");
     assert_eq!(
         select_current(&client.config_options(), "effort"),
-        "high",
+        "xhigh",
         "failed set_effort must not change the option"
     );
     assert_eq!(client.core().shutdown(), Some(session_id));
