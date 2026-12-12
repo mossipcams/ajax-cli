@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 pub(crate) const CHILD_SEPARATOR: char = '~';
 
-pub(crate) const DELEGATE_PORT_FILE: &str = "web-delegate-port";
+const DELEGATE_PORT_FILE: &str = "web-delegate-port";
 
 static CHANNEL: OnceLock<(String, Vec<u8>)> = OnceLock::new();
 
@@ -54,7 +54,7 @@ pub(crate) fn owned_with_parent(handle: &str, owned: impl Fn(&str) -> bool) -> b
     owned(handle) || parent_handle(handle).is_some_and(&owned)
 }
 
-pub(crate) fn is_child_handle(handle: &str) -> bool {
+fn is_child_handle(handle: &str) -> bool {
     handle.contains(CHILD_SEPARATOR)
 }
 
@@ -67,7 +67,7 @@ pub(crate) fn mint(secret: &[u8], task_handle: &str) -> Option<String> {
     encode(&header, &claims, &key).ok()
 }
 
-pub(crate) fn verify(secret: &[u8], token: &str) -> Option<String> {
+fn verify(secret: &[u8], token: &str) -> Option<String> {
     let mut validation = Validation::new(Algorithm::HS256);
     validation.required_spec_claims.clear();
     validation.validate_exp = false;

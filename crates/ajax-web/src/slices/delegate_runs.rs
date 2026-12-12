@@ -211,7 +211,7 @@ pub(crate) fn resume(directory: &Arc<TaskSessionDirectory>, parents: Vec<ParentT
 }
 
 #[cfg(test)]
-pub(super) fn insert_for_test(directory: &TaskSessionDirectory, run: &DelegateRun) {
+fn insert_for_test(directory: &TaskSessionDirectory, run: &DelegateRun) {
     let _ = directory.storage.registry_store().create_delegate_run(run);
 }
 

@@ -24,7 +24,7 @@ where
         .with_state(state)
 }
 
-pub(crate) async fn axum_delegate<C, B>(
+async fn axum_delegate<C, B>(
     State(state): State<WebAppState<C, B>>,
     Path(verb): Path<String>,
     headers: axum::http::HeaderMap,
