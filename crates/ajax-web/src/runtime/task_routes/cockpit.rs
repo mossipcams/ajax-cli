@@ -346,18 +346,24 @@ async fn axum_task_detail<C, B>(
     handle: String,
 ) -> AxumResponse
 where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
 {
-    let guard = state.shared();
-    let overlaid = state.task_session_directory.live_overlay(&guard.context);
-    let context = overlaid.as_ref().unwrap_or(&guard.context);
-    match cockpit::browser_task_detail_view(context, &handle) {
+    let detail = {
+        let guard = state.shared();
+        let overlaid = state.task_session_directory.live_overlay(&guard.context);
+        let context = overlaid.as_ref().unwrap_or(&guard.context);
+        cockpit::browser_task_detail_view(context, &handle)
+    };
+    match detail {
         Some(detail) => json_value_response(200, serde_json::to_value(detail).unwrap_or_default()),
-        None => json_value_response(
-            404,
-            serde_json::json!({ "ok": false, "error": "task not found" }),
-        ),
+        None => match crate::runtime::delegate_routes::child_task_detail(&state, &handle) {
+            Some(detail) => json_value_response(200, detail),
+            None => json_value_response(
+                404,
+                serde_json::json!({ "ok": false, "error": "task not found" }),
+            ),
+        },
     }
 }
 
@@ -448,6 +454,10 @@ where
     if let Some(task_handle) = handle.strip_suffix("/diff") {
         return axum_task_diff(State(state), task_handle.to_string(), req).await;
     }
+    if let Some(task_handle) = handle.strip_suffix("/runs") {
+        return crate::runtime::delegate_routes::axum_task_runs(state, task_handle.to_string())
+            .await;
+    }
     axum_task_detail::<C, B>(State(state), handle).await
 }
 
@@ -485,7 +495,7 @@ where
             .into_iter()
             .any(|task| task.qualified_handle() == handle)
     };
-    if !task_found {
+    if !task_found && crate::runtime::delegate_routes::resolve_child(state, handle).is_none() {
         return Some(json_value_response(
             404,
             serde_json::json!({ "ok": false, "error": "task not found" }),

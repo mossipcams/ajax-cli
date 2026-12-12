@@ -191,15 +191,20 @@ where
 
     let tail_snapshot = crate::slices::web_session::parse_tail_snapshot_flag(req.uri().query());
 
-    let state_for_prepare = state.clone();
-    let handle_for_prepare = handle.clone();
-    let prepare_result = tokio::task::spawn_blocking(move || {
-        state_for_prepare.prepare_task_session_attach(&handle_for_prepare, &model_raw)
-    })
-    .await
-    .unwrap_or(Err(
-        crate::slices::web_session::SessionRouteError::NotOrchestrationChat,
-    ));
+    let prepare_result = match super::super::delegate_routes::child_attach_plan(&state, &handle) {
+        Some(plan) => Ok(plan),
+        None => {
+            let state_for_prepare = state.clone();
+            let handle_for_prepare = handle.clone();
+            tokio::task::spawn_blocking(move || {
+                state_for_prepare.prepare_task_session_attach(&handle_for_prepare, &model_raw)
+            })
+            .await
+            .unwrap_or(Err(
+                crate::slices::web_session::SessionRouteError::NotOrchestrationChat,
+            ))
+        }
+    };
 
     let plan = match prepare_result {
         Ok(plan) => plan,

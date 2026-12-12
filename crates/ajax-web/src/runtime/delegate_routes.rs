@@ -1,6 +1,6 @@
 use ajax_core::adapters::CommandRunner;
-use ajax_core::models::{AgentClient, LifecycleStatus};
-use ajax_core::registry::Registry;
+use ajax_core::models::{AgentClient, LifecycleStatus, Task};
+use ajax_core::registry::{DelegateRun, DelegateRunState, Registry};
 use axum::{
     body::Bytes,
     extract::{Path, State},
@@ -270,7 +270,179 @@ where
     }
 }
 
-fn run_json(run: &ajax_core::registry::DelegateRun) -> serde_json::Value {
+fn harness_to_agent(harness: &str) -> Option<AgentClient> {
+    match harness {
+        "claude" => Some(AgentClient::Claude),
+        "codex" => Some(AgentClient::Codex),
+        "cursor" => Some(AgentClient::Cursor),
+        "pi" => Some(AgentClient::Pi),
+        _ => None,
+    }
+}
+
+pub(crate) fn resolve_child<C, B>(
+    state: &WebAppState<C, B>,
+    handle: &str,
+) -> Option<(Task, DelegateRun)>
+where
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
+{
+    let parent_handle = crate::adapters::delegate_channel::parent_handle(handle)?;
+    let parent = {
+        let guard = state.shared();
+        guard
+            .context
+            .registry
+            .list_tasks()
+            .into_iter()
+            .find(|task| {
+                task.qualified_handle() == parent_handle
+                    && task.lifecycle_status != LifecycleStatus::Removed
+            })
+            .cloned()
+    }?;
+    let run_id = handle.split_once('~')?.1;
+    let run = crate::slices::web_session::delegate_run_status(
+        &state.task_session_directory,
+        parent_handle,
+        run_id,
+    )
+    .ok()??;
+    (run.session_handle == handle).then_some((parent, run))
+}
+
+pub(crate) fn child_attach_plan<C, B>(
+    state: &WebAppState<C, B>,
+    handle: &str,
+) -> Option<crate::slices::web_session::SessionAttachPlan>
+where
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
+{
+    let (parent, run) = resolve_child(state, handle)?;
+    let agent = harness_to_agent(&run.harness)?;
+    Some(crate::slices::web_session::SessionAttachPlan {
+        qualified_handle: handle.to_string(),
+        worktree_path: parent.worktree_path.clone(),
+        model: run.model.clone(),
+        agent,
+    })
+}
+
+fn delegate_run_title(run: &DelegateRun) -> String {
+    let prompt = serde_json::from_str::<serde_json::Value>(&run.artifacts_json)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("prompt")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        });
+    let Some(prompt) = prompt else {
+        return "Delegated run".to_string();
+    };
+    let first_line = prompt.lines().next().unwrap_or(&prompt);
+    if first_line.chars().count() > 60 {
+        first_line.chars().take(60).collect()
+    } else {
+        first_line.to_string()
+    }
+}
+
+fn delegate_run_task_status(state: DelegateRunState) -> &'static str {
+    match state {
+        DelegateRunState::Queued | DelegateRunState::Running => "running",
+        DelegateRunState::Completed => "idle",
+        DelegateRunState::Failed | DelegateRunState::Cancelled => "error",
+    }
+}
+
+pub(crate) fn child_task_detail<C, B>(
+    state: &WebAppState<C, B>,
+    handle: &str,
+) -> Option<serde_json::Value>
+where
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
+{
+    let (parent, run) = resolve_child(state, handle)?;
+    let mut value = {
+        let guard = state.shared();
+        let overlaid = state.task_session_directory.live_overlay(&guard.context);
+        let context = overlaid.as_ref().unwrap_or(&guard.context);
+        let detail =
+            crate::slices::cockpit::browser_task_detail_view(context, &parent.qualified_handle())?;
+        serde_json::to_value(detail).ok()?
+    };
+    let agent = harness_to_agent(&run.harness)?;
+    if let serde_json::Value::Object(ref mut map) = value {
+        map.insert("qualified_handle".to_string(), serde_json::json!(handle));
+        map.insert(
+            "title".to_string(),
+            serde_json::json!(delegate_run_title(&run)),
+        );
+        map.insert(
+            "agent".to_string(),
+            serde_json::json!(format!("{:?}", agent)),
+        );
+        map.insert(
+            "status".to_string(),
+            serde_json::json!(delegate_run_task_status(run.state)),
+        );
+        map.insert(
+            "status_explanation".to_string(),
+            serde_json::json!(run.state.as_str()),
+        );
+        map.insert("actions".to_string(), serde_json::json!([]));
+        map.insert("session_capable".to_string(), serde_json::json!(true));
+        map.insert("tmux_session".to_string(), serde_json::json!(""));
+        map.insert(
+            "parent_handle".to_string(),
+            serde_json::json!(parent.qualified_handle()),
+        );
+        map.insert("run".to_string(), run_json(&run));
+    }
+    Some(value)
+}
+
+pub(crate) async fn axum_task_runs<C, B>(
+    state: WebAppState<C, B>,
+    task_handle: String,
+) -> AxumResponse
+where
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
+{
+    let found = {
+        let guard = state.shared();
+        guard.context.registry.list_tasks().into_iter().any(|task| {
+            task.qualified_handle() == task_handle
+                && task.lifecycle_status != LifecycleStatus::Removed
+        })
+    };
+    if !found {
+        return crate::adapters::http::json_value_response(
+            404,
+            serde_json::json!({ "ok": false, "error": "task not found" }),
+        );
+    }
+    match crate::slices::web_session::list_delegate_runs(
+        &state.task_session_directory,
+        &task_handle,
+    ) {
+        Ok(runs) => crate::adapters::http::json_value_response(
+            200,
+            serde_json::json!({ "ok": true, "runs": runs.iter().map(run_json).collect::<Vec<_>>() }),
+        ),
+        Err(error) => crate::adapters::http::json_value_response(
+            409,
+            serde_json::json!({ "ok": false, "error": error }),
+        ),
+    }
+}
+
+fn run_json(run: &DelegateRun) -> serde_json::Value {
     serde_json::json!({
         "run_id": run.run_id,
         "task_handle": run.task_handle,
