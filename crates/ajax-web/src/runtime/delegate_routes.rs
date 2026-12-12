@@ -83,11 +83,18 @@ where
     match verb.as_str() {
         "spawn" => {
             let harness = match payload.get("harness").and_then(serde_json::Value::as_str) {
-                Some("claude") => AgentClient::Claude,
-                Some("codex") => AgentClient::Codex,
-                Some("cursor") => AgentClient::Cursor,
-                Some("pi") => AgentClient::Pi,
-                _ => {
+                Some(name) => {
+                    let client =
+                        crate::slices::web_session::model_change::agent_client_from_name(name);
+                    if client == AgentClient::Other {
+                        return crate::adapters::http::json_value_response(
+                            400,
+                            serde_json::json!({ "ok": false, "error": "invalid harness" }),
+                        );
+                    }
+                    client
+                }
+                None => {
                     return crate::adapters::http::json_value_response(
                         400,
                         serde_json::json!({ "ok": false, "error": "invalid harness" }),
@@ -270,16 +277,6 @@ where
     }
 }
 
-fn harness_to_agent(harness: &str) -> Option<AgentClient> {
-    match harness {
-        "claude" => Some(AgentClient::Claude),
-        "codex" => Some(AgentClient::Codex),
-        "cursor" => Some(AgentClient::Cursor),
-        "pi" => Some(AgentClient::Pi),
-        _ => None,
-    }
-}
-
 pub(crate) fn resolve_child<C, B>(
     state: &WebAppState<C, B>,
     handle: &str,
@@ -321,7 +318,11 @@ where
     B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
 {
     let (parent, run) = resolve_child(state, handle)?;
-    let agent = harness_to_agent(&run.harness)?;
+    let agent = match crate::slices::web_session::model_change::agent_client_from_name(&run.harness)
+    {
+        AgentClient::Other => return None,
+        client => client,
+    };
     Some(crate::slices::web_session::SessionAttachPlan {
         qualified_handle: handle.to_string(),
         worktree_path: parent.worktree_path.clone(),
@@ -375,7 +376,11 @@ where
             crate::slices::cockpit::browser_task_detail_view(context, &parent.qualified_handle())?;
         serde_json::to_value(detail).ok()?
     };
-    let agent = harness_to_agent(&run.harness)?;
+    let agent = match crate::slices::web_session::model_change::agent_client_from_name(&run.harness)
+    {
+        AgentClient::Other => return None,
+        client => client,
+    };
     if let serde_json::Value::Object(ref mut map) = value {
         map.insert("qualified_handle".to_string(), serde_json::json!(handle));
         map.insert(

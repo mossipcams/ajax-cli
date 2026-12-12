@@ -232,7 +232,7 @@ async fn drive(directory: Arc<TaskSessionDirectory>, parent: ParentTask, run: De
             &run.session_handle,
             &parent.worktree_path,
             &run.model,
-            harness_client(&run.harness),
+            super::model_change::agent_client_from_name(&run.harness),
         )
         .await
     {
@@ -379,21 +379,8 @@ fn last_turn_text(events: &[SessionEventEnvelope]) -> (String, Option<String>) {
 
 fn harness_name(client: AgentClient) -> Result<&'static str, String> {
     match client {
-        AgentClient::Claude => Ok("claude"),
-        AgentClient::Codex => Ok("codex"),
-        AgentClient::Cursor => Ok("cursor"),
-        AgentClient::Pi => Ok("pi"),
         AgentClient::Other => Err("unsupported delegate harness".to_string()),
-    }
-}
-
-fn harness_client(name: &str) -> AgentClient {
-    match name {
-        "claude" => AgentClient::Claude,
-        "codex" => AgentClient::Codex,
-        "cursor" => AgentClient::Cursor,
-        "pi" => AgentClient::Pi,
-        _ => AgentClient::Other,
+        _ => Ok(super::task_session::agent_client_name(client)),
     }
 }
 

@@ -150,22 +150,6 @@ impl SqliteRegistryStore {
         Ok(runs)
     }
 
-    pub fn delegate_session_handles(&self) -> Result<Vec<(String, String)>, RegistrySnapshotError> {
-        let connection = self.open()?;
-        let mut statement = connection
-            .prepare("SELECT task_handle, session_handle FROM delegate_runs")
-            .map_err(database_error)?;
-        let mut rows = statement.query([]).map_err(database_error)?;
-        let mut handles = Vec::new();
-        while let Some(row) = rows.next().map_err(database_error)? {
-            handles.push((
-                row.get::<_, String>(0).map_err(database_error)?,
-                row.get::<_, String>(1).map_err(database_error)?,
-            ));
-        }
-        Ok(handles)
-    }
-
     pub fn update_delegate_run_state(
         &self,
         run_id: &str,
@@ -307,27 +291,6 @@ mod tests {
         let still_completed = store.delegate_run("run-1").expect("read").expect("present");
         assert_eq!(still_completed.state, DelegateRunState::Completed);
         assert_eq!(still_completed.updated_unix_ms, 200);
-    }
-
-    #[test]
-    fn session_handles_pairs() {
-        let store = store();
-        store
-            .create_delegate_run(&sample_run("run-1", "task-alpha", 100))
-            .expect("create");
-        store
-            .create_delegate_run(&sample_run("run-2", "task-beta", 200))
-            .expect("create");
-
-        let mut handles = store.delegate_session_handles().expect("query");
-        handles.sort();
-        assert_eq!(
-            handles,
-            vec![
-                ("task-alpha".to_string(), "session-run-1".to_string()),
-                ("task-beta".to_string(), "session-run-2".to_string()),
-            ]
-        );
     }
 
     #[test]
