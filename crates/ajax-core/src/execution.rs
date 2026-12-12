@@ -51,37 +51,18 @@ pub enum InvalidTransition {
 }
 
 pub fn transition(from: ExecutionState, to: ExecutionState) -> Result<(), InvalidTransition> {
-    let allowed = matches!(
+    use ExecutionState::*;
+    matches!(
         (from, to),
-        (
-            ExecutionState::Pending,
-            ExecutionState::Running | ExecutionState::Cancelled
-        ) | (
-            ExecutionState::Running,
-            ExecutionState::Waiting
-                | ExecutionState::Completing
-                | ExecutionState::Failed
-                | ExecutionState::Cancelled
-                | ExecutionState::Interrupted
-        ) | (
-            ExecutionState::Waiting,
-            ExecutionState::Running
-                | ExecutionState::Failed
-                | ExecutionState::Cancelled
-                | ExecutionState::Interrupted
-        ) | (
-            ExecutionState::Completing,
-            ExecutionState::Completed | ExecutionState::Failed | ExecutionState::Interrupted
-        ) | (
-            ExecutionState::Interrupted,
-            ExecutionState::Pending | ExecutionState::Cancelled | ExecutionState::Failed
-        )
-    );
-    if allowed {
-        Ok(())
-    } else {
-        Err(InvalidTransition::Disallowed(from, to))
-    }
+        (Pending, Running | Cancelled)
+            | (Running, Waiting | Completing)
+            | (Running, Failed | Cancelled | Interrupted)
+            | (Waiting, Running | Failed | Cancelled | Interrupted)
+            | (Completing, Completed | Failed | Interrupted)
+            | (Interrupted, Pending | Cancelled | Failed)
+    )
+    .then_some(())
+    .ok_or(InvalidTransition::Disallowed(from, to))
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

@@ -14,6 +14,18 @@ use crate::adapters::web_session_store::prompt_ledger::{
 pub(super) const ACP_PROCESS_EXITED: &str = "ACP process exited";
 const AGENT_PROCESS_EXITED: &str = "Agent process exited";
 
+fn accepted_event(client_message_id: impl Into<String>) -> SessionServerEvent {
+    SessionServerEvent::PromptAccepted {
+        client_message_id: client_message_id.into(),
+    }
+}
+
+fn error_event(message: impl Into<String>) -> SessionServerEvent {
+    SessionServerEvent::Error {
+        message: message.into(),
+    }
+}
+
 pub(super) fn is_acp_exit_error(event: &SessionServerEvent) -> bool {
     matches!(
         event,
@@ -32,11 +44,15 @@ pub(super) fn settle_running_activity_on_end(state: &mut TaskSessionState) {
 }
 
 pub(super) fn persist_prompt_ledger(state: &TaskSessionState) -> Result<(), SessionError> {
+    persist_ledger(state, &state.prompts.prompt_ledger)
+}
+
+fn persist_ledger(state: &TaskSessionState, ledger: &PromptLedger) -> Result<(), SessionError> {
     crate::adapters::web_session_store::prompt_ledger::try_persist(
         &state.storage.registry_store(),
         &state.storage.state_dir,
         &state.qualified_handle,
-        &state.prompts.prompt_ledger,
+        ledger,
     )
     .map_err(|error| SessionError::persist(format!("failed to persist prompt ownership: {error}")))
 }
@@ -47,15 +63,7 @@ fn persist_ledger_update(
 ) -> Result<(), SessionError> {
     let mut next = state.prompts.prompt_ledger.clone();
     update(&mut next);
-    crate::adapters::web_session_store::prompt_ledger::try_persist(
-        &state.storage.registry_store(),
-        &state.storage.state_dir,
-        &state.qualified_handle,
-        &next,
-    )
-    .map_err(|error| {
-        SessionError::persist(format!("failed to persist prompt ownership: {error}"))
-    })?;
+    persist_ledger(state, &next)?;
     state.prompts.prompt_ledger = next;
     Ok(())
 }
@@ -94,9 +102,7 @@ pub(super) fn retry_pending_exit_interruption(state: &mut TaskSessionState) {
             };
             if !slot.persist_error_reported {
                 slot.persist_error_reported = true;
-                let _ = state.append_to_log(vec![SessionServerEvent::Error {
-                    message: error.to_string(),
-                }]);
+                let _ = state.append_to_log(vec![error_event(error.to_string())]);
             }
         }
     }
@@ -113,21 +119,13 @@ pub(super) fn reconcile_unexpected_child_exit(
     state.acp.agent.mark_exited();
 
     if !state.prompts.suppress_exit_evidence && !host_exit_from_drain {
-        let _ = state.append_to_log(vec![SessionServerEvent::Error {
-            message: ACP_PROCESS_EXITED.to_string(),
-        }]);
+        let _ = state.append_to_log(vec![error_event(ACP_PROCESS_EXITED)]);
     }
 
-    let client_message_id = state
-        .prompts
-        .active_prompt
-        .as_ref()
-        .and_then(|active| active.client_message_id.clone());
-    let terminal_outcome = state
-        .prompts
-        .active_prompt
-        .as_ref()
-        .and_then(|active| active.terminal.as_ref().map(|terminal| terminal.outcome));
+    let active = state.prompts.active_prompt.as_ref();
+    let client_message_id = active.and_then(|active| active.client_message_id.clone());
+    let terminal_outcome =
+        active.and_then(|active| active.terminal.as_ref().map(|terminal| terminal.outcome));
 
     if matches!(
         terminal_outcome,
@@ -142,12 +140,7 @@ pub(super) fn reconcile_unexpected_child_exit(
         return;
     };
 
-    if state
-        .prompts
-        .active_prompt
-        .as_ref()
-        .is_some_and(|active| active.terminal.is_some())
-    {
+    if terminal_outcome.is_some() {
         try_finalize_active_prompt(state);
     }
 
@@ -168,9 +161,7 @@ pub(super) fn reconcile_unexpected_child_exit(
             if let Some(active) = state.prompts.active_prompt.as_mut() {
                 if !active.persist_error_reported {
                     active.persist_error_reported = true;
-                    let _ = state.append_to_log(vec![SessionServerEvent::Error {
-                        message: error.to_string(),
-                    }]);
+                    let _ = state.append_to_log(vec![error_event(error.to_string())]);
                 }
             }
         }
@@ -206,12 +197,12 @@ pub(super) fn interrupt_active_prompt(state: &mut TaskSessionState) -> Result<()
         .is_some_and(|active| active.terminal.is_some())
     {
         try_finalize_active_prompt(state);
-        if state.prompts.active_prompt.is_some() {
-            return Err(SessionError::persist(
-                "failed to persist prompt terminal state",
-            ));
+        if state.prompts.active_prompt.is_none() {
+            return Ok(());
         }
-        return Ok(());
+        return Err(SessionError::persist(
+            "failed to persist prompt terminal state",
+        ));
     }
     let Some(client_message_id) = state
         .prompts
@@ -259,9 +250,7 @@ pub(super) fn try_finalize_active_prompt(state: &mut TaskSessionState) {
                 .expect("active prompt retained");
             if !active.persist_error_reported {
                 active.persist_error_reported = true;
-                let events = vec![SessionServerEvent::Error {
-                    message: error.to_string(),
-                }];
+                let events = vec![error_event(error.to_string())];
                 if state.unpersisted.is_empty() {
                     let _ = state.append_to_log(events);
                 } else {
@@ -282,9 +271,7 @@ pub(super) fn try_finalize_active_prompt(state: &mut TaskSessionState) {
         .take()
         .and_then(|active| active.terminal)
         .expect("terminal prompt retained");
-    if !terminal.events.is_empty() {
-        let _ = state.append_to_log(terminal.events);
-    }
+    let _ = state.append_to_log(terminal.events);
 }
 
 pub(super) fn recover_prompt_ledger(state: &mut TaskSessionState) -> Result<(), SessionError> {
@@ -387,9 +374,7 @@ pub(super) fn submit_prompt(
         if let Some(entry) = state.prompts.prompt_ledger.entry(&client_message_id) {
             match entry.phase {
                 PromptPhase::Interrupted => {
-                    state.append_to_log(vec![SessionServerEvent::PromptAccepted {
-                        client_message_id: client_message_id.clone(),
-                    }])?;
+                    state.append_to_log(vec![accepted_event(client_message_id.clone())])?;
                     return Err(SessionError::operator(format!(
                         "prompt {client_message_id} was interrupted and was not executed"
                     )));
@@ -404,9 +389,7 @@ pub(super) fn submit_prompt(
                     );
                 }
                 PromptPhase::Completed | PromptPhase::Dispatching => {
-                    state.append_to_log(vec![SessionServerEvent::PromptAccepted {
-                        client_message_id,
-                    }])?;
+                    state.append_to_log(vec![accepted_event(client_message_id)])?;
                     return Ok(());
                 }
             }
@@ -436,9 +419,7 @@ pub(super) fn submit_prompt(
                 },
                 vec![
                     user_event.clone(),
-                    SessionServerEvent::PromptAccepted {
-                        client_message_id: client_message_id.clone(),
-                    },
+                    accepted_event(client_message_id.clone()),
                 ],
             )?;
         }
@@ -498,9 +479,7 @@ pub(super) fn submit_prompt(
         (!client_message_id.is_empty()).then_some(client_message_id.clone()),
     ));
     if !client_message_id.is_empty() {
-        state.append_to_log(vec![SessionServerEvent::PromptAccepted {
-            client_message_id,
-        }])?;
+        state.append_to_log(vec![accepted_event(client_message_id)])?;
     }
     Ok(())
 }
@@ -509,14 +488,10 @@ fn persist_fresh_session_id(state: &mut TaskSessionState) {
     if !state.acp.session_id_unsaved {
         return;
     }
-    let Some(session_id) = state
-        .acp
-        .agent
-        .client()
-        .map(|client| client.session_id().to_string())
-    else {
+    let Some(client) = state.acp.agent.client() else {
         return;
     };
+    let session_id = client.session_id().to_string();
     match web_session_store::save_acp_session_id(
         &state.storage.registry_store(),
         &state.storage.state_dir,
@@ -588,11 +563,9 @@ pub(super) fn begin_failure_events(
 ) -> Vec<SessionServerEvent> {
     let mut events = Vec::new();
     if let Some(client_message_id) = client_message_id.filter(|_| !acknowledged) {
-        events.push(SessionServerEvent::PromptAccepted {
-            client_message_id: client_message_id.to_string(),
-        });
+        events.push(accepted_event(client_message_id));
     }
-    events.push(SessionServerEvent::Error { message });
+    events.push(error_event(message));
     events
 }
 
@@ -688,9 +661,7 @@ fn withdraw_queued_prompt(
         return Ok(());
     };
     if entry.phase != PromptPhase::Queued {
-        state.append_to_log(vec![SessionServerEvent::PromptAccepted {
-            client_message_id,
-        }])?;
+        state.append_to_log(vec![accepted_event(client_message_id)])?;
         return Ok(());
     }
     persist_ledger_update(state, |ledger| ledger.remove_entry(&client_message_id))?;
@@ -698,9 +669,7 @@ fn withdraw_queued_prompt(
         .prompts
         .queued
         .retain(|entry| entry.client_message_id != client_message_id);
-    state.append_to_log(vec![SessionServerEvent::PromptAccepted {
-        client_message_id,
-    }])?;
+    state.append_to_log(vec![accepted_event(client_message_id)])?;
     Ok(())
 }
 
@@ -759,19 +728,15 @@ pub(super) fn try_dispatch_next_if_idle(state: &mut TaskSessionState) {
     let Some(next) = state.prompts.queued.front().cloned() else {
         return;
     };
-    match dispatch_queued_prompt(state, &next) {
-        Ok(()) => {
-            state.prompts.queued.pop_front();
-            state.prompts.queue_persist_error_reported = false;
-        }
-        Err(error) if !state.prompts.queue_persist_error_reported => {
+    if let Err(error) = dispatch_queued_prompt(state, &next) {
+        if !state.prompts.queue_persist_error_reported {
             state.prompts.queue_persist_error_reported = true;
-            let _ = state.append_to_log(vec![SessionServerEvent::Error {
-                message: error.to_string(),
-            }]);
+            let _ = state.append_to_log(vec![error_event(error.to_string())]);
         }
-        Err(_) => {}
+        return;
     }
+    state.prompts.queued.pop_front();
+    state.prompts.queue_persist_error_reported = false;
 }
 
 #[cfg(test)]

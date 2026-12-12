@@ -29,6 +29,31 @@ fn apply_spawn_capabilities(state: &mut TaskSessionState, report: &SessionSpawnR
     state.acp.session_prompt_capabilities = Some(report.prompt_capabilities.clone());
 }
 
+fn discard_slot_client(state: &mut TaskSessionState) {
+    if let Some(client) = state.acp.agent.take_client() {
+        discard_staged_client(client);
+    }
+}
+
+fn install_client(state: &mut TaskSessionState, client: SessionClient) -> Result<(), SessionError> {
+    state.acp.agent.install(client);
+    state
+        .record_child_identity()
+        .inspect_err(|_| discard_slot_client(state))
+}
+
+fn mark_spawned_live(state: &mut TaskSessionState, report: &SessionSpawnReport) {
+    state.acp.applied_model = report.applied_model.clone();
+    apply_spawn_capabilities(state, report);
+    state.stream_normalizer = super::normalize::StreamNormalizer::seeded_from(&state.log.events);
+    state.acp.usage_deduper = super::acp_usage::UsageDeduper::default();
+    if let Some(error) = &report.model_apply_error {
+        let _ = state.append_to_log(vec![SessionServerEvent::Error {
+            message: error.clone(),
+        }]);
+    }
+}
+
 pub(super) async fn acquire(
     state: &mut TaskSessionState,
     worktree_path: &Path,
@@ -58,14 +83,12 @@ pub(super) async fn acquire(
             &state.qualified_handle,
         )?;
         release_live_client(state, resume_id.is_none(), "attach replaced a dead slot")?;
-        if try_adopt(state)? {
-            state.acquire_holder();
-            return Ok(());
+        if !try_adopt(state)? {
+            reject_foreign_live_child(state)?;
+            let (new_client, report) =
+                spawn_acp(agent, worktree_path, model, resume_id.as_deref()).await?;
+            install_replaced_client(state, new_client, &report, model)?;
         }
-        reject_foreign_live_child(state)?;
-        let (new_client, report) =
-            spawn_acp(agent, worktree_path, model, resume_id.as_deref()).await?;
-        install_replaced_client(state, new_client, &report, model)?;
         state.acquire_holder();
         return Ok(());
     }
@@ -75,15 +98,7 @@ pub(super) async fn acquire(
         state.reset_holders_to_one();
         return Ok(());
     }
-    let stored: StoredSession<SessionServerEvent> = web_session_store::try_load(
-        &state.storage.registry_store(),
-        &state.storage.state_dir,
-        &state.qualified_handle,
-        agent_client_name(agent),
-    )
-    .map_err(unreadable_session)?;
-    state.evidence.transcript_corruption =
-        web_session_store::corruption_warning(stored.corrupt_lines);
+    let stored = load_stored_session(state, agent)?;
     let resume_id = stored
         .acp_session_id
         .as_deref()
@@ -91,50 +106,22 @@ pub(super) async fn acquire(
     reject_foreign_live_child(state)?;
     let (client, report) = spawn_acp(agent, worktree_path, model, resume_id).await?;
 
-    state.acp.agent.install(client);
-    if let Err(error) = state.record_child_identity() {
-        if let Some(client) = state.acp.agent.take_client() {
-            discard_staged_client(client);
-        }
-        return Err(error);
-    }
-    state.acp.model = model.to_string();
+    install_client(state, client)?;
     state.acp.applied_model = report.applied_model.clone();
     apply_spawn_capabilities(state, &report);
     state.generation = 0;
     state.last_released = None;
-    match adopt_stored_session(state, stored.events, stored.dropped) {
-        Ok(()) => finish_first_acquire(state, &report, model),
-        Err(error) => {
-            if let Some(client) = state.acp.agent.take_client() {
-                discard_staged_client(client);
-            }
-            Err(error)
-        }
+    if let Err(error) = adopt_stored_session(state, stored.events, stored.dropped) {
+        discard_slot_client(state);
+        return Err(error);
     }
+    finish_first_acquire(state, &report, model)
 }
 
-fn adopt_stored_session(
+fn load_stored_session(
     state: &mut TaskSessionState,
-    events: Vec<SessionServerEvent>,
-    dropped: usize,
-) -> Result<(), SessionError> {
-    state.log = super::transcript::TranscriptLog::from_events(events, dropped);
-    state.stream_normalizer = super::normalize::StreamNormalizer::seeded_from(&state.log.events);
-    match recover_prompt_ledger(state) {
-        Ok(()) => {
-            state.stored_loaded = true;
-            Ok(())
-        }
-        Err(error) => {
-            state.log = super::transcript::TranscriptLog::default();
-            state.stream_normalizer = super::normalize::StreamNormalizer::seeded_from(&[]);
-            Err(error)
-        }
-    }
-}
-
-fn load_cold_session(state: &mut TaskSessionState, agent: AgentClient) -> Result<(), SessionError> {
+    agent: AgentClient,
+) -> Result<StoredSession<SessionServerEvent>, SessionError> {
     let stored = web_session_store::try_load::<SessionServerEvent>(
         &state.storage.registry_store(),
         &state.storage.state_dir,
@@ -144,6 +131,27 @@ fn load_cold_session(state: &mut TaskSessionState, agent: AgentClient) -> Result
     .map_err(unreadable_session)?;
     state.evidence.transcript_corruption =
         web_session_store::corruption_warning(stored.corrupt_lines);
+    Ok(stored)
+}
+
+fn adopt_stored_session(
+    state: &mut TaskSessionState,
+    events: Vec<SessionServerEvent>,
+    dropped: usize,
+) -> Result<(), SessionError> {
+    state.log = super::transcript::TranscriptLog::from_events(events, dropped);
+    state.stream_normalizer = super::normalize::StreamNormalizer::seeded_from(&state.log.events);
+    if let Err(error) = recover_prompt_ledger(state) {
+        state.log = super::transcript::TranscriptLog::default();
+        state.stream_normalizer = super::normalize::StreamNormalizer::seeded_from(&[]);
+        return Err(error);
+    }
+    state.stored_loaded = true;
+    Ok(())
+}
+
+fn load_cold_session(state: &mut TaskSessionState, agent: AgentClient) -> Result<(), SessionError> {
+    let stored = load_stored_session(state, agent)?;
     adopt_stored_session(state, stored.events, stored.dropped)
 }
 
@@ -178,8 +186,7 @@ pub(super) async fn apply_config_option(
     }
 
     let generation_before = state.generation;
-    let apply_result = tokio::task::block_in_place(|| client.apply_config_option(config_id, value));
-    match apply_result {
+    match tokio::task::block_in_place(|| client.apply_config_option(config_id, value)) {
         Ok(outcome) if outcome.error.is_none() => {
             state.acp.applied_model = outcome.applied_model.clone();
             if let Some(options) = outcome.config_options.as_deref() {
@@ -248,15 +255,9 @@ pub(super) async fn respawn(
     if let Err(message) = state.ownership.check() {
         return Err(SessionError::operator(message));
     }
-    if state.acp.agent.client().is_none() {
+    let Some(host_exited) = state.acp.agent.client_mut().map(|c| c.host_exited()) else {
         return Err(SessionError::protocol("session slot missing"));
-    }
-    let host_exited = state
-        .acp
-        .agent
-        .client_mut()
-        .map(|client| client.host_exited())
-        .unwrap_or(true);
+    };
     if !force && !slot_must_replace(state.acp.agent.is_live(), host_exited) {
         return Ok(state.generation);
     }
@@ -285,7 +286,7 @@ pub(super) async fn reset_harness_context(
         Err(error) => return Err(switch_spawn_failed(state, agent, error)),
     };
 
-    if let Err(error) = retire_previous_client(state) {
+    if let Err(error) = retire_client(state, "harness switch") {
         discard_staged_client(new_client);
         return Err(error);
     }
@@ -294,26 +295,12 @@ pub(super) async fn reset_harness_context(
         return Err(error);
     }
 
-    state.acp.agent.install(new_client);
-    if let Err(error) = state.record_child_identity() {
-        if let Some(client) = state.acp.agent.take_client() {
-            discard_staged_client(client);
-        }
-        return Err(error);
-    }
+    install_client(state, new_client)?;
     state.acp.model = model.to_string();
-    state.acp.applied_model = report.applied_model.clone();
-    apply_spawn_capabilities(state, &report);
     state.agent = agent;
     state.generation = state.generation.saturating_add(1);
     state.acp.agent.mark_live();
-    state.stream_normalizer = super::normalize::StreamNormalizer::seeded_from(&state.log.events);
-    state.acp.usage_deduper = super::acp_usage::UsageDeduper::default();
-    if let Some(error) = &report.model_apply_error {
-        let _ = state.append_to_log(vec![SessionServerEvent::Error {
-            message: error.clone(),
-        }]);
-    }
+    mark_spawned_live(state, &report);
     Ok(state.generation)
 }
 
@@ -336,11 +323,11 @@ fn switch_spawn_failed(
     SessionError::spawn(message)
 }
 
-fn retire_previous_client(state: &mut TaskSessionState) -> Result<(), SessionError> {
+fn retire_client(state: &mut TaskSessionState, reason: &'static str) -> Result<(), SessionError> {
     state.evidence.transcript_durability_fault = None;
     state.commit_ledger_with_events(|ledger| ledger.remove_queued(), vec![])?;
     apply_cancel_to_queue(&mut state.prompts.queued, false);
-    release_live_client(state, true, "harness switch")?;
+    release_live_client(state, true, reason)?;
 
     web_session_store::clear_acp_session_id(
         &state.storage.registry_store(),
@@ -353,6 +340,29 @@ fn retire_previous_client(state: &mut TaskSessionState) -> Result<(), SessionErr
     })
 }
 
+fn save_new_session(
+    state: &mut TaskSessionState,
+    client: &SessionClient,
+    report: &SessionSpawnReport,
+    model: &str,
+    agent: AgentClient,
+) -> Result<(), SessionError> {
+    let defer_session_id = agent == AgentClient::Claude;
+    web_session_store::try_save_meta(
+        &state.storage.registry_store(),
+        &state.storage.state_dir,
+        &state.qualified_handle,
+        agent_client_name(agent),
+        (!defer_session_id).then(|| client.session_id()),
+        &meta_model_for_persist(report, model),
+    )
+    .map_err(|error| {
+        SessionError::persist(format!("new session id could not be saved: {error}"))
+    })?;
+    state.acp.session_id_unsaved = defer_session_id;
+    Ok(())
+}
+
 fn commit_switched_client(
     state: &mut TaskSessionState,
     new_client: &SessionClient,
@@ -360,21 +370,7 @@ fn commit_switched_client(
     model: &str,
     agent: AgentClient,
 ) -> Result<(), SessionError> {
-    let defer_session_id = agent == AgentClient::Claude;
-
-    web_session_store::try_save_meta(
-        &state.storage.registry_store(),
-        &state.storage.state_dir,
-        &state.qualified_handle,
-        agent_client_name(agent),
-        (!defer_session_id).then(|| new_client.session_id()),
-        &meta_model_for_persist(report, model),
-    )
-    .map_err(|error| {
-        SessionError::persist(format!("new session id could not be saved: {error}"))
-    })?;
-    state.acp.session_id_unsaved = defer_session_id;
-
+    save_new_session(state, new_client, report, model, agent)?;
     let note = harness_switch_note(state.stream_normalizer.fresh_item_id());
     state.append_to_log(vec![note, SessionServerEvent::UsageReset])
 }
@@ -389,61 +385,22 @@ pub(super) async fn clear_session_context(
     if !state.stored_loaded {
         load_cold_session(state, agent)?;
     }
-    state.evidence.transcript_durability_fault = None;
-    state.commit_ledger_with_events(|ledger| ledger.remove_queued(), vec![])?;
-    apply_cancel_to_queue(&mut state.prompts.queued, false);
-    release_live_client(state, true, "clear context")?;
-
-    web_session_store::clear_acp_session_id(
-        &state.storage.registry_store(),
-        &state.storage.state_dir,
-        &state.qualified_handle,
-        agent_client_name(agent),
-    )
-    .map_err(|error| {
-        SessionError::persist(format!("stored session id could not be cleared: {error}"))
-    })?;
+    retire_client(state, "clear context")?;
 
     reject_foreign_live_child(state)?;
     let (new_client, report) = spawn_acp(agent, worktree_path, &model, None).await?;
-    let defer_session_id = agent == AgentClient::Claude;
-
-    if let Err(error) = web_session_store::try_save_meta(
-        &state.storage.registry_store(),
-        &state.storage.state_dir,
-        &state.qualified_handle,
-        agent_client_name(agent),
-        (!defer_session_id).then(|| new_client.session_id()),
-        &meta_model_for_persist(&report, &model),
-    ) {
+    if let Err(error) = save_new_session(state, &new_client, &report, &model, agent) {
         discard_staged_client(new_client);
-        return Err(SessionError::persist(format!(
-            "new session id could not be saved: {error}"
-        )));
+        return Err(error);
     }
-    state.acp.session_id_unsaved = defer_session_id;
 
     let note = context_cleared_note(state.stream_normalizer.fresh_item_id());
     state.append_to_log(vec![note, SessionServerEvent::UsageReset])?;
 
-    state.acp.agent.install(new_client);
-    if let Err(error) = state.record_child_identity() {
-        if let Some(client) = state.acp.agent.take_client() {
-            discard_staged_client(client);
-        }
-        return Err(error);
-    }
-    state.acp.applied_model = report.applied_model.clone();
-    apply_spawn_capabilities(state, &report);
+    install_client(state, new_client)?;
     state.generation = state.generation.saturating_add(1);
     state.acp.agent.mark_live();
-    state.stream_normalizer = super::normalize::StreamNormalizer::seeded_from(&state.log.events);
-    state.acp.usage_deduper = super::acp_usage::UsageDeduper::default();
-    if let Some(error) = &report.model_apply_error {
-        let _ = state.append_to_log(vec![SessionServerEvent::Error {
-            message: error.clone(),
-        }]);
-    }
+    mark_spawned_live(state, &report);
     if take_holder {
         state.acquire_holder();
     }
@@ -543,9 +500,7 @@ fn release_child(
         Ok(())
     })();
     state.prompts.suppress_exit_evidence = false;
-    if result.is_ok() {
-        state.prompts.child_exit_reconciled = true;
-    }
+    state.prompts.child_exit_reconciled |= result.is_ok();
     result
 }
 
@@ -559,22 +514,21 @@ fn reject_foreign_live_child(state: &TaskSessionState) -> Result<(), SessionErro
         .registry_store()
         .latest_run_for_task(&state.qualified_handle)
         .map_err(|error| SessionError::persist(format!("run row could not be read: {error}")))?;
-    let Some(run) = run else {
+    let foreign = run.is_some_and(|run| {
+        foreign_live_child(
+            run.child,
+            run.child_started.as_deref(),
+            run.owner_boot_id.as_deref(),
+            state.ownership.boot_id(),
+        )
+        .is_some()
+    });
+    if !foreign {
         return Ok(());
-    };
-    if foreign_live_child(
-        run.child,
-        run.child_started.as_deref(),
-        run.owner_boot_id.as_deref(),
-        state.ownership.boot_id(),
-    )
-    .is_some()
-    {
-        return Err(SessionError::persist(
-            "previous host's agent for this chat is still shutting down; retry shortly",
-        ));
     }
-    Ok(())
+    Err(SessionError::persist(
+        "previous host's agent for this chat is still shutting down; retry shortly",
+    ))
 }
 
 fn replace_resume_id(
@@ -598,10 +552,8 @@ async fn spawn_acp(
     model: &str,
     resume_id: Option<&str>,
 ) -> Result<(SessionClient, SessionSpawnReport), SessionError> {
-    let worktree = worktree_path.to_path_buf();
-    let resume = resume_id.map(str::to_string);
     tokio::task::block_in_place(|| {
-        SessionClient::spawn_with_operator_pin(agent, &worktree, model, resume.as_deref())
+        SessionClient::spawn_with_operator_pin(agent, worktree_path, model, resume_id)
             .map_err(SessionError::classify_spawn)
     })
 }

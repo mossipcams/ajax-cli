@@ -19,26 +19,17 @@ fn agent_label(client: crate::models::AgentClient) -> &'static str {
     }
 }
 
-fn transport_checks(
-    prefix: &str,
-    programs: Vec<(crate::models::AgentClient, &'static str, &'static str)>,
-    environment: &DoctorEnvironment,
-) -> Vec<DoctorCheck> {
-    programs
-        .into_iter()
-        .map(|(client, program, hint)| {
-            let ok = environment.has_tool(program);
-            DoctorCheck {
-                name: format!("{prefix}:{}", agent_label(client)),
-                ok,
-                message: if ok {
-                    format!("{program} available")
-                } else {
-                    format!("{program} not found on PATH — {hint}")
-                },
-            }
-        })
-        .collect()
+fn check(
+    name: String,
+    ok: bool,
+    done: impl Into<String>,
+    missing: impl Into<String>,
+) -> DoctorCheck {
+    DoctorCheck {
+        name,
+        ok,
+        message: if ok { done.into() } else { missing.into() },
+    }
 }
 
 pub fn doctor<R: Registry>(context: &CommandContext<R>) -> DoctorResponse {
@@ -62,63 +53,55 @@ pub fn doctor_with_environment<R: Registry>(
         },
     ];
 
-    checks.extend(REQUIRED_DOCTOR_TOOLS.iter().map(|tool| {
-        let ok = environment.has_tool(tool);
-        DoctorCheck {
-            name: format!("tool:{tool}"),
-            ok,
-            message: if ok {
-                "available".to_string()
-            } else {
-                "not found on PATH".to_string()
-            },
+    for tool in REQUIRED_DOCTOR_TOOLS {
+        checks.push(check(
+            format!("tool:{tool}"),
+            environment.has_tool(tool),
+            "available",
+            "not found on PATH",
+        ));
+    }
+    for (client, program, package) in acp_adapter_packages() {
+        checks.push(check(
+            format!("acp:{}", agent_label(client)),
+            environment.has_tool(program),
+            format!("{program} available"),
+            format!("{program} not found on PATH — npm install -g {package}"),
+        ));
+    }
+    for (prefix, programs) in [
+        ("rpc", rpc_harness_programs()),
+        ("sdk", sdk_harness_programs()),
+    ] {
+        for (client, program, hint) in programs {
+            checks.push(check(
+                format!("{prefix}:{}", agent_label(client)),
+                environment.has_tool(program),
+                format!("{program} available"),
+                format!("{program} not found on PATH — {hint}"),
+            ));
         }
-    }));
-    checks.extend(
-        acp_adapter_packages()
-            .into_iter()
-            .map(|(client, program, package)| {
-                let ok = environment.has_tool(program);
-                DoctorCheck {
-                    name: format!("acp:{}", agent_label(client)),
-                    ok,
-                    message: if ok {
-                        format!("{program} available")
-                    } else {
-                        format!("{program} not found on PATH — npm install -g {package}")
-                    },
-                }
-            }),
-    );
-    checks.extend(transport_checks("rpc", rpc_harness_programs(), environment));
-    checks.extend(transport_checks("sdk", sdk_harness_programs(), environment));
+    }
     checks.push(repo_name_check(context));
     for repo in &context.config.repos {
-        let repo_path_exists = environment.path_exists(&repo.path);
-        checks.push(DoctorCheck {
-            name: format!("repo:{}:path", repo.name),
-            ok: repo_path_exists,
-            message: if repo_path_exists {
-                format!("path exists: {}", repo.path.display())
-            } else {
-                format!("path missing: {}", repo.path.display())
-            },
-        });
+        checks.push(check(
+            format!("repo:{}:path", repo.name),
+            environment.path_exists(&repo.path),
+            format!("path exists: {}", repo.path.display()),
+            format!("path missing: {}", repo.path.display()),
+        ));
 
         let has_test_command = context
             .config
             .test_commands
             .iter()
             .any(|test_command| test_command.repo == repo.name);
-        checks.push(DoctorCheck {
-            name: format!("repo:{}:test-command", repo.name),
-            ok: has_test_command,
-            message: if has_test_command {
-                "test command configured".to_string()
-            } else {
-                "no test command configured".to_string()
-            },
-        });
+        checks.push(check(
+            format!("repo:{}:test-command", repo.name),
+            has_test_command,
+            "test command configured",
+            "no test command configured",
+        ));
     }
 
     DoctorResponse { checks }
@@ -129,22 +112,16 @@ fn repo_name_check<R: Registry>(context: &CommandContext<R>) -> DoctorCheck {
     let mut duplicates = BTreeSet::new();
 
     for repo in &context.config.repos {
-        if !seen.insert(repo.name.clone()) {
-            duplicates.insert(repo.name.clone());
+        if !seen.insert(repo.name.as_str()) {
+            duplicates.insert(repo.name.as_str());
         }
     }
 
-    if let Some(duplicate) = duplicates.into_iter().next() {
-        DoctorCheck {
-            name: "config:repo-names".to_string(),
-            ok: false,
-            message: format!("duplicate repo name: {duplicate}"),
-        }
-    } else {
-        DoctorCheck {
-            name: "config:repo-names".to_string(),
-            ok: true,
-            message: "repo names unique".to_string(),
-        }
-    }
+    let duplicate = duplicates.first();
+    check(
+        "config:repo-names".to_string(),
+        duplicate.is_none(),
+        "repo names unique",
+        duplicate.map_or_else(String::new, |name| format!("duplicate repo name: {name}")),
+    )
 }

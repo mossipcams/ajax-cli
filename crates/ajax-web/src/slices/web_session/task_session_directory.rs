@@ -16,6 +16,7 @@ mod shutdown;
 pub(crate) type DeferredActivityPending = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 type LiveActivityMap = Mutex<HashMap<String, (u64, SessionActivity)>>;
+type ReplySender<T> = tokio::sync::oneshot::Sender<Result<T, SessionError>>;
 
 #[derive(Clone)]
 pub(super) struct LiveActivitySlot {
@@ -38,11 +39,10 @@ impl LiveActivitySlot {
     }
 
     pub(super) fn retire(&self, handle: &str) {
-        let owner = self.owner;
         self.entries
             .lock()
             .unwrap()
-            .retain(|key, (current, _)| key != handle || *current != owner);
+            .retain(|key, (current, _)| key != handle || *current != self.owner);
     }
 }
 
@@ -194,20 +194,18 @@ impl TaskSessionDirectory {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
     pub(crate) fn unfinished_prompt_count(&self, handle: &str) -> usize {
-        match crate::adapters::web_session_store::prompt_ledger::try_load(
+        let Ok(ledger) = crate::adapters::web_session_store::prompt_ledger::try_load(
             &self.storage.registry_store(),
             &self.storage.state_dir,
             handle,
-        ) {
-            Ok(ledger) => ledger
-                .entries
-                .iter()
-                .filter(|entry| {
-                    matches!(entry.phase, PromptPhase::Queued | PromptPhase::Dispatching)
-                })
-                .count(),
-            Err(_) => 1,
-        }
+        ) else {
+            return 1;
+        };
+        ledger
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry.phase, PromptPhase::Queued | PromptPhase::Dispatching))
+            .count()
     }
 
     pub(crate) fn heartbeat_execution_ownership(&self) {
@@ -236,7 +234,7 @@ impl TaskSessionDirectory {
         };
         let mut failed = Vec::new();
         for handle in self.ownership.take_recovered_handles() {
-            if self.has_live_actor(&handle) || self.run_started_this_boot(&handle) {
+            if self.has_live_entry(&handle) || self.run_started_this_boot(&handle) {
                 continue;
             }
             if !report(&handle, super::SessionActivity::TurnFailed) {
@@ -244,10 +242,6 @@ impl TaskSessionDirectory {
             }
         }
         self.ownership.requeue_recovered_handles(failed);
-    }
-
-    fn has_live_actor(&self, handle: &str) -> bool {
-        self.sessions.lock().unwrap().contains_key(handle)
     }
 
     fn run_started_this_boot(&self, handle: &str) -> bool {
@@ -349,33 +343,25 @@ impl TaskSessionDirectory {
                 .iter()
                 .filter_map(|(handle, entry)| {
                     let released = entry.last_released?;
-                    if released.elapsed() < grace {
-                        return None;
-                    }
-                    Some((handle.clone(), released, entry.command_tx.clone()))
+                    (released.elapsed() >= grace)
+                        .then(|| (handle.clone(), released, entry.command_tx.clone()))
                 })
                 .collect()
         };
 
         let mut idle = Vec::new();
         for (handle, released, tx) in candidates {
-            if let Ok(snapshot) = eviction_snapshot(&tx).await {
-                if snapshot.evictable {
-                    idle.push((handle, released));
-                }
+            if matches!(eviction_snapshot(&tx).await, Ok(snapshot) if snapshot.evictable) {
+                idle.push((handle, released));
             }
         }
         if idle.len() < MAX_IDLE_SESSIONS {
             return;
         }
         idle.sort_by_key(|(_, released)| *released);
-        let to_evict: Vec<String> = idle
-            .iter()
-            .take(idle.len() - MAX_IDLE_SESSIONS + 1)
-            .map(|(handle, _)| handle.clone())
-            .collect();
+        let overflow = idle.len() - MAX_IDLE_SESSIONS + 1;
 
-        for handle in to_evict {
+        for (handle, _) in idle.into_iter().take(overflow) {
             let tx = {
                 let sessions = self.sessions.lock().unwrap();
                 sessions
@@ -386,11 +372,7 @@ impl TaskSessionDirectory {
                 continue;
             };
 
-            if let Ok(snapshot) = eviction_snapshot(&tx).await {
-                if !snapshot.evictable {
-                    continue;
-                }
-            } else {
+            if !matches!(eviction_snapshot(&tx).await, Ok(snapshot) if snapshot.evictable) {
                 continue;
             }
 
@@ -437,11 +419,9 @@ impl TaskSessionDirectory {
             .ensure_entry_for_acquire(qualified_handle)
             .await
             .map_err(SessionError::protocol)?;
-        let worktree_path = worktree_path.to_path_buf();
-        let model = model.to_string();
         send_command(&tx, |reply| TaskSessionCommand::Acquire {
-            worktree_path,
-            model,
+            worktree_path: worktree_path.to_path_buf(),
+            model: model.to_string(),
             agent,
             reply,
         })
@@ -450,24 +430,18 @@ impl TaskSessionDirectory {
     }
 
     pub async fn release(&self, handle: &str) {
-        let tx = {
-            let sessions = self.sessions.lock().unwrap();
-            sessions.get(handle).map(|entry| entry.command_tx.clone())
+        let Some(tx) = self.command_tx(handle).ok() else {
+            return;
         };
-        if let Some(tx) = tx {
-            let _ = send_command(&tx, |reply| TaskSessionCommand::Release { reply }).await;
-            let mut sessions = self.sessions.lock().unwrap();
-            if let Some(entry) = sessions.get_mut(handle) {
-                entry.last_released = Some(Instant::now());
-            }
+        let _ = send_command(&tx, |reply| TaskSessionCommand::Release { reply }).await;
+        let mut sessions = self.sessions.lock().unwrap();
+        if let Some(entry) = sessions.get_mut(handle) {
+            entry.last_released = Some(Instant::now());
         }
     }
 
     pub async fn drop_session(&self, handle: &str) {
-        let removed = {
-            let mut sessions = self.sessions.lock().unwrap();
-            sessions.remove(handle)
-        };
+        let removed = self.sessions.lock().unwrap().remove(handle);
         if let Some(entry) = removed {
             let _ = entry
                 .command_tx
@@ -510,10 +484,7 @@ impl TaskSessionDirectory {
     }
 
     pub async fn cleanup_unowned(&self, is_owned: impl Fn(&str) -> bool + Send) {
-        let live: Vec<String> = {
-            let sessions = self.sessions.lock().unwrap();
-            sessions.keys().cloned().collect()
-        };
+        let live: Vec<String> = self.sessions.lock().unwrap().keys().cloned().collect();
         let unowned: Vec<String> = live
             .into_iter()
             .filter(|handle| !is_owned(handle))
@@ -542,6 +513,15 @@ impl TaskSessionDirectory {
         super::session_cleanup::prune_stale_persisted_sessions(&self.storage, owned);
     }
 
+    async fn dispatch<T>(
+        &self,
+        handle: &str,
+        build: impl FnOnce(ReplySender<T>) -> TaskSessionCommand,
+    ) -> Result<T, String> {
+        let tx = self.command_tx(handle)?;
+        send_command(&tx, build).await?.map_err(Into::into)
+    }
+
     pub async fn submit_prompt_with_id(
         &self,
         handle: &str,
@@ -549,25 +529,21 @@ impl TaskSessionDirectory {
         text: String,
         content_blocks: Vec<super::prompt_content::PromptContentBlockWire>,
     ) -> Result<(), String> {
-        let tx = self.command_tx(handle)?;
-        send_command(&tx, |reply| TaskSessionCommand::SubmitPrompt {
+        self.dispatch(handle, |reply| TaskSessionCommand::SubmitPrompt {
             client_message_id,
             text,
             content_blocks,
             reply,
         })
-        .await?
-        .map_err(Into::into)
+        .await
     }
 
     pub async fn cancel(&self, handle: &str, keep_queue: bool) -> Result<(), String> {
-        let tx = self.command_tx(handle)?;
-        send_command(&tx, |reply| TaskSessionCommand::Cancel {
+        self.dispatch(handle, |reply| TaskSessionCommand::Cancel {
             keep_queue,
             reply,
         })
-        .await?
-        .map_err(Into::into)
+        .await
     }
 
     pub async fn answer_permission(
@@ -577,15 +553,13 @@ impl TaskSessionDirectory {
         approved: bool,
         reason: Option<&str>,
     ) -> Result<(), String> {
-        let tx = self.command_tx(handle)?;
-        send_command(&tx, |reply| TaskSessionCommand::AnswerPermission {
+        self.dispatch(handle, |reply| TaskSessionCommand::AnswerPermission {
             request_id: request_id.to_string(),
             approved,
             reason: reason.map(str::to_string),
             reply,
         })
-        .await?
-        .map_err(Into::into)
+        .await
     }
 
     pub async fn answer_elicitation(
@@ -595,15 +569,13 @@ impl TaskSessionDirectory {
         action: &str,
         content: Option<serde_json::Value>,
     ) -> Result<(), String> {
-        let tx = self.command_tx(handle)?;
-        send_command(&tx, |reply| TaskSessionCommand::AnswerElicitation {
+        self.dispatch(handle, |reply| TaskSessionCommand::AnswerElicitation {
             request_id: request_id.to_string(),
             action: action.to_string(),
             content,
             reply,
         })
-        .await?
-        .map_err(Into::into)
+        .await
     }
 
     pub async fn apply_config_option(
@@ -612,15 +584,12 @@ impl TaskSessionDirectory {
         config_id: &str,
         value: crate::adapters::web_session_acp::SessionConfigValue,
     ) -> Result<task_session_spawn::ApplyConfigOptionResult, String> {
-        let tx = self.command_tx(handle)?;
-        let config_id = config_id.to_string();
-        send_command(&tx, |reply| TaskSessionCommand::ApplyConfigOption {
-            config_id,
+        self.dispatch(handle, |reply| TaskSessionCommand::ApplyConfigOption {
+            config_id: config_id.to_string(),
             value,
             reply,
         })
-        .await?
-        .map_err(Into::into)
+        .await
     }
 
     pub async fn reset_harness_context(
@@ -630,22 +599,18 @@ impl TaskSessionDirectory {
         agent: AgentClient,
         model: &str,
     ) -> Result<(), String> {
-        if self.has_live_entry(handle) {
-            let tx = self.command_tx(handle)?;
-            let worktree_path = worktree_path.to_path_buf();
-            let model = model.to_string();
-            send_command(&tx, |reply| TaskSessionCommand::ResetHarness {
-                worktree_path,
-                model,
-                agent,
-                reply,
-            })
-            .await??;
-            Ok(())
-        } else {
+        if !self.has_live_entry(handle) {
             discard_queued_prompts(&self.storage, handle)?;
-            clear_stored_session_id(&self.storage, handle)
+            return clear_stored_session_id(&self.storage, handle);
         }
+        self.dispatch(handle, |reply| TaskSessionCommand::ResetHarness {
+            worktree_path: worktree_path.to_path_buf(),
+            model: model.to_string(),
+            agent,
+            reply,
+        })
+        .await?;
+        Ok(())
     }
 
     pub async fn clear_context(&self, handle: &str, worktree_path: &Path) -> Result<u64, String> {
@@ -665,19 +630,15 @@ impl TaskSessionDirectory {
         worktree_path: &Path,
         take_holder: bool,
     ) -> Result<u64, String> {
-        if self.has_live_entry(handle) {
-            let tx = self.command_tx(handle)?;
-            let worktree_path = worktree_path.to_path_buf();
-            send_command(&tx, |reply| TaskSessionCommand::ClearContext {
-                worktree_path,
-                take_holder,
-                reply,
-            })
-            .await?
-            .map_err(Into::into)
-        } else {
-            clear_stored_session_id(&self.storage, handle).map(|()| 0)
+        if !self.has_live_entry(handle) {
+            return clear_stored_session_id(&self.storage, handle).map(|()| 0);
         }
+        self.dispatch(handle, |reply| TaskSessionCommand::ClearContext {
+            worktree_path: worktree_path.to_path_buf(),
+            take_holder,
+            reply,
+        })
+        .await
     }
 
     pub async fn attach_snapshot(
@@ -879,19 +840,13 @@ pub(crate) async fn apply_client_message(
             directory
                 .submit_prompt_with_id(handle, client_message_id, text, content_blocks)
                 .await?;
-            Ok(ApplyClientMessageOutcome::Applied)
         }
-        SessionClientMessage::Cancel { keep_queue } => {
-            directory.cancel(handle, keep_queue).await?;
-            Ok(ApplyClientMessageOutcome::Applied)
-        }
+        SessionClientMessage::Cancel { keep_queue } => directory.cancel(handle, keep_queue).await?,
         SessionClientMessage::Clear | SessionClientMessage::StartFresh => {
             *generation = directory.clear_context(handle, worktree_path).await?;
-            Ok(ApplyClientMessageOutcome::Applied)
         }
         SessionClientMessage::Restart | SessionClientMessage::RetryRestore => {
             directory.restart_agent(handle, worktree_path).await?;
-            Ok(ApplyClientMessageOutcome::Applied)
         }
         SessionClientMessage::SetConfigOption { config_id, value } => {
             let config_id = config_id.trim().to_string();
@@ -915,7 +870,7 @@ pub(crate) async fn apply_client_message(
                 })
                 .map(|warn| format!("Model changed but could not save to task — {warn}"));
             let persist_warning = outcome.persist_warning.or(persistence_warning);
-            Ok(ApplyClientMessageOutcome::ModelChanged { persist_warning })
+            return Ok(ApplyClientMessageOutcome::ModelChanged { persist_warning });
         }
         SessionClientMessage::Permission {
             request_id,
@@ -925,7 +880,6 @@ pub(crate) async fn apply_client_message(
             directory
                 .answer_permission(handle, &request_id, approved, reason.as_deref())
                 .await?;
-            Ok(ApplyClientMessageOutcome::Applied)
         }
         SessionClientMessage::Elicitation {
             request_id,
@@ -935,9 +889,9 @@ pub(crate) async fn apply_client_message(
             directory
                 .answer_elicitation(handle, &request_id, &action, content)
                 .await?;
-            Ok(ApplyClientMessageOutcome::Applied)
         }
     }
+    Ok(ApplyClientMessageOutcome::Applied)
 }
 
 fn clear_stored_session_id(storage: &SessionStorage, handle: &str) -> Result<(), String> {

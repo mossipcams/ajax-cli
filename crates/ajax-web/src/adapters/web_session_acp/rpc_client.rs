@@ -12,6 +12,7 @@ pub struct RpcClientCore {
     commands: Mutex<Option<Vec<NativeCommand>>>,
 }
 
+#[derive(Default)]
 struct CoreInner {
     session: Option<RpcSession>,
     event_queue: VecDeque<AgentEvent>,
@@ -23,18 +24,29 @@ struct CoreInner {
     on_run_finished: Option<RunFinishedHook>,
 }
 
+impl CoreInner {
+    fn session_mut(&mut self) -> Result<&mut RpcSession, String> {
+        self.session
+            .as_mut()
+            .ok_or_else(|| "session not available (shut down)".to_string())
+    }
+
+    fn next_request(&mut self) -> u64 {
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        self.active_request_id = Some(id);
+        id
+    }
+}
+
 impl RpcClientCore {
     pub fn new(session: RpcSession, on_run_finished: Option<RunFinishedHook>) -> Self {
         Self {
             inner: Mutex::new(CoreInner {
                 session: Some(session),
-                event_queue: VecDeque::new(),
-                active_request_id: None,
                 next_request_id: 1,
-                held_run_error: None,
-                held_rate_limit: None,
-                host_exited: false,
                 on_run_finished,
+                ..CoreInner::default()
             }),
             commands: Mutex::new(None),
         }
@@ -56,10 +68,7 @@ impl RpcClientCore {
 
     pub fn session_id(&self) -> String {
         let g = self.inner.lock().expect("rpc_client mutex poisoned");
-        g.session
-            .as_ref()
-            .map(|s| s.session_id().to_string())
-            .unwrap_or_default()
+        String::from(g.session.as_ref().map_or("", RpcSession::session_id))
     }
 
     pub fn set_available_commands(&self, commands: Vec<NativeCommand>) {
@@ -89,46 +98,24 @@ impl RpcClientCore {
         if message.is_empty() && images.is_empty() {
             return Err("empty prompt content: no blocks supplied".to_string());
         }
-
         let mut g = self.inner.lock().expect("rpc_client mutex poisoned");
-        let session = g
-            .session
-            .as_mut()
-            .ok_or_else(|| "session not available (shut down)".to_string())?;
-        session
+        g.session_mut()?
             .begin_prompt_with_images(message, images)
             .map_err(|e| format!("begin_prompt failed: {e}"))?;
-
-        let id = g.next_request_id;
-        g.next_request_id += 1;
-        g.active_request_id = Some(id);
-
-        Ok(id)
+        Ok(g.next_request())
     }
 
     pub fn begin_command(&self, command: &str, fields: Value) -> Result<u64, String> {
         let mut g = self.inner.lock().expect("rpc_client mutex poisoned");
-        let session = g
-            .session
-            .as_mut()
-            .ok_or_else(|| "session not available (shut down)".to_string())?;
-        session
+        g.session_mut()?
             .begin_command(command, fields)
             .map_err(|e| format!("begin_command failed: {e}"))?;
-
-        let id = g.next_request_id;
-        g.next_request_id += 1;
-        g.active_request_id = Some(id);
-
-        Ok(id)
+        Ok(g.next_request())
     }
 
     pub fn cancel(&self) -> Result<(), String> {
         let mut g = self.inner.lock().expect("rpc_client mutex poisoned");
-        let session = g
-            .session
-            .as_mut()
-            .ok_or_else(|| "session not available (shut down)".to_string())?;
+        let session = g.session_mut()?;
         session.abort().map_err(|e| format!("cancel failed: {e}"))
     }
 
@@ -138,8 +125,7 @@ impl RpcClientCore {
         id: &str,
         fields: serde_json::Value,
     ) -> Result<(), String> {
-        self.with_session(|s| s.respond(command_type, id, fields))
-            .and_then(Result::<_, String>::into)
+        self.with_session(|s| s.respond(command_type, id, fields))?
     }
 
     pub fn prompt_in_flight(&self) -> bool {
@@ -157,108 +143,82 @@ impl RpcClientCore {
     }
 
     pub fn wait_event(&self, timeout: Duration) -> Option<AgentEvent> {
-        let mut guard = self.inner.lock().expect("rpc_client mutex poisoned");
-        let g = &mut *guard;
-
-        if let Some(ev) = g.event_queue.pop_front() {
-            return Some(ev);
-        }
-
+        let mut g = self.inner.lock().expect("rpc_client mutex poisoned");
         loop {
+            if let Some(ev) = g.event_queue.pop_front() {
+                return Some(ev);
+            }
+
+            let held = g.active_request_id.is_some();
             let session = g.session.as_mut()?;
 
             match session.next_step(timeout) {
                 RpcStep::Events(evs) => {
                     for ev in evs {
                         match ev {
-                            AgentEvent::Native(NativeEvent::Error(text))
-                                if g.active_request_id.is_some() =>
-                            {
+                            AgentEvent::Native(NativeEvent::Error(text)) if held => {
                                 g.held_run_error = Some(join_held(g.held_run_error.take(), text));
                             }
-                            AgentEvent::Native(NativeEvent::RateLimited { message })
-                                if g.active_request_id.is_some() =>
-                            {
+                            AgentEvent::Native(NativeEvent::RateLimited { message }) if held => {
                                 g.held_rate_limit =
                                     Some(join_held(g.held_rate_limit.take(), message));
                             }
                             other => g.event_queue.push_back(other),
                         }
                     }
-                    if let Some(ev) = g.event_queue.pop_front() {
-                        return Some(ev);
-                    }
                 }
                 RpcStep::RunFinished { aborted } => {
                     let id = g.active_request_id.take().unwrap_or(0);
                     let held_error = g.held_run_error.take();
-                    let held_limit = g.held_rate_limit.take();
-                    let mut forwarded = Vec::new();
-                    let finished = match (aborted, held_limit) {
-                        (false, Some(message)) => {
-                            AgentEvent::Native(NativeEvent::TurnRateLimited {
-                                request_id: id,
-                                message,
-                            })
-                        }
-                        (false, None) => {
-                            let result = match held_error {
-                                Some(text) => Err(text),
-                                None => Ok("end_turn".to_string()),
-                            };
-                            AgentEvent::Native(NativeEvent::TurnFinished {
-                                request_id: id,
-                                result,
-                            })
-                        }
+                    let native = match (aborted, g.held_rate_limit.take()) {
+                        (false, Some(message)) => NativeEvent::TurnRateLimited {
+                            request_id: id,
+                            message,
+                        },
+                        (false, None) => NativeEvent::TurnFinished {
+                            request_id: id,
+                            result: held_error.map_or_else(|| Ok("end_turn".to_string()), Err),
+                        },
                         (true, limit) => {
-                            forwarded.extend(
-                                held_error.map(|text| AgentEvent::Native(NativeEvent::Error(text))),
-                            );
-                            forwarded.extend(limit.map(|message| {
-                                AgentEvent::Native(NativeEvent::RateLimited { message })
-                            }));
-                            AgentEvent::Native(NativeEvent::TurnFinished {
+                            let held = held_error
+                                .map(NativeEvent::Error)
+                                .into_iter()
+                                .chain(limit.map(|message| NativeEvent::RateLimited { message }));
+                            g.event_queue.extend(held.map(AgentEvent::Native));
+                            NativeEvent::TurnFinished {
                                 request_id: id,
                                 result: Ok("cancelled".to_string()),
-                            })
+                            }
                         }
                     };
-
-                    let on_run_finished = g.on_run_finished;
-                    let usage = match (on_run_finished, g.session.as_mut()) {
-                        (Some(hook), Some(session)) => hook(session),
-                        _ => None,
-                    };
-
-                    g.event_queue.extend(forwarded);
+                    let usage = g
+                        .on_run_finished
+                        .and_then(|hook| g.session.as_mut().and_then(hook));
                     g.event_queue.extend(usage);
-                    g.event_queue.push_back(finished);
+                    g.event_queue.push_back(AgentEvent::Native(native));
                     return g.event_queue.pop_front();
                 }
                 RpcStep::PromptRejected(e) => {
                     let id = g.active_request_id.take().unwrap_or(0);
-                    let finished = match g.held_rate_limit.take() {
+                    let native = match g.held_rate_limit.take() {
                         Some(message) => {
                             g.held_run_error = None;
-                            AgentEvent::Native(NativeEvent::TurnRateLimited {
+                            NativeEvent::TurnRateLimited {
                                 request_id: id,
                                 message,
-                            })
+                            }
                         }
-                        None => AgentEvent::Native(NativeEvent::TurnFinished {
+                        None => NativeEvent::TurnFinished {
                             request_id: id,
                             result: Err(e),
-                        }),
+                        },
                     };
-                    return forward_held_error(g, finished);
+                    return forward_held_error(&mut g, native);
                 }
-                RpcStep::Error(t) => {
-                    return forward_held_error(g, AgentEvent::Native(NativeEvent::Error(t)));
-                }
+                RpcStep::Error(t) => return forward_held_error(&mut g, NativeEvent::Error(t)),
                 RpcStep::Exited => {
                     g.host_exited = true;
-                    return forward_held_error(g, AgentEvent::Native(NativeEvent::Exited));
+                    return forward_held_error(&mut g, NativeEvent::Exited);
                 }
                 RpcStep::Idle => return None,
             }
@@ -267,13 +227,10 @@ impl RpcClientCore {
 
     pub fn shutdown(&self) -> Option<String> {
         let mut g = self.inner.lock().expect("rpc_client mutex poisoned");
-        if let Some(session) = g.session.take() {
-            let id = session.session_id().to_string();
-            g.host_exited = true;
-            Some(id)
-        } else {
-            None
-        }
+        let session = g.session.take()?;
+        let id = session.session_id().to_string();
+        g.host_exited = true;
+        Some(id)
     }
 
     pub fn host_exited(&self) -> bool {
@@ -288,11 +245,7 @@ impl RpcClientCore {
 
     pub fn with_session<R>(&self, f: impl FnOnce(&mut RpcSession) -> R) -> Result<R, String> {
         let mut g = self.inner.lock().expect("rpc_client mutex poisoned");
-        let session = g
-            .session
-            .as_mut()
-            .ok_or_else(|| "session not available (shut down)".to_string())?;
-        Ok(f(session))
+        Ok(f(g.session_mut()?))
     }
 }
 
@@ -303,17 +256,15 @@ fn join_held(earlier: Option<String>, text: String) -> String {
     }
 }
 
-fn forward_held_error(g: &mut CoreInner, event: AgentEvent) -> Option<AgentEvent> {
-    match (g.held_rate_limit.take(), g.held_run_error.take()) {
-        (Some(message), _) => g
-            .event_queue
-            .push_back(AgentEvent::Native(NativeEvent::RateLimited { message })),
-        (None, Some(text)) => g
-            .event_queue
-            .push_back(AgentEvent::Native(NativeEvent::Error(text))),
-        (None, None) => {}
-    }
-    g.event_queue.push_back(event);
+fn forward_held_error(g: &mut CoreInner, event: NativeEvent) -> Option<AgentEvent> {
+    let rate_limit = g
+        .held_rate_limit
+        .take()
+        .map(|message| NativeEvent::RateLimited { message });
+    let run_error = g.held_run_error.take().map(NativeEvent::Error);
+    g.event_queue
+        .extend(rate_limit.or(run_error).map(AgentEvent::Native));
+    g.event_queue.push_back(AgentEvent::Native(event));
     g.event_queue.pop_front()
 }
 

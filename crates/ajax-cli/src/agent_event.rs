@@ -5,9 +5,12 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use ajax_core::canonical_agent_event::CanonicalEventKind::{
+    self, ActivityFinished, ActivityStarted, AttentionCleared, AttentionRequested, ChildSettled,
+    ChildStarted, SessionClosed, SessionOpened, TurnSettled, TurnStarted,
+};
 use ajax_core::canonical_agent_event::{
-    ActivityKind, AttentionReason, CanonicalEventDetail, CanonicalEventKind, ParsedEnvelope,
-    TurnOutcome,
+    ActivityKind, AttentionReason, CanonicalEventDetail, ParsedEnvelope, TurnOutcome,
 };
 use clap::ArgMatches;
 use serde::Serialize;
@@ -71,12 +74,11 @@ pub(crate) fn run_agent_event_command(matches: &ArgMatches) -> Result<String, Cl
     let payload = read_stdin_payload();
     let identity = resolve_agent_event_identity(client, &payload);
     match run_agent_event(identity.as_ref(), client, event, &payload) {
-        Ok(AgentEventOutcome::NoIdentity) | Ok(AgentEventOutcome::Ignored) => {}
-        Ok(AgentEventOutcome::RejectedByRuntime) => {}
-        Ok(AgentEventOutcome::Appended) => {}
-        Err(AgentEventError::Runtime(error)) => {
-            return Err(error);
-        }
+        Ok(AgentEventOutcome::NoIdentity)
+        | Ok(AgentEventOutcome::Ignored)
+        | Ok(AgentEventOutcome::RejectedByRuntime)
+        | Ok(AgentEventOutcome::Appended) => {}
+        Err(AgentEventError::Runtime(error)) => return Err(error),
         Err(AgentEventError::Io(error)) => {
             return Err(CliError::CommandFailed(format!(
                 "agent event write failed: {error}"
@@ -130,79 +132,60 @@ fn translate_native_event(
     payload: &serde_json::Value,
 ) -> Option<CanonicalAgentEvent> {
     match (client, event) {
-        ("claude", "UserPromptSubmit") => Some(turn_started()),
-        ("claude", "PreToolUse") => {
-            if claude_tool_name(payload) == "AskUserQuestion" {
-                Some(attention_requested(AttentionReason::Question))
-            } else {
-                Some(activity_started(payload))
-            }
-        }
-        ("claude", "PostToolUse") => {
-            if claude_tool_name(payload) == "AskUserQuestion" {
-                Some(attention_cleared())
-            } else {
-                Some(activity_finished(payload))
+        ("claude", "PreToolUse" | "PostToolUse") => {
+            let asked = payload["tool_name"] == "AskUserQuestion";
+            match (event, asked) {
+                ("PreToolUse", true) => Some(attention(AttentionReason::Question)),
+                ("PreToolUse", false) => Some(activity(ActivityStarted, payload)),
+                (_, true) => Some(canonical(AttentionCleared)),
+                (_, false) => Some(activity(ActivityFinished, payload)),
             }
         }
         ("claude", "Notification") => Some(claude_notification(payload)),
-        ("claude", "Notification:permission_prompt") => {
-            Some(attention_requested(AttentionReason::Permission))
+        ("claude" | "cursor", "Notification:permission_prompt") => {
+            Some(attention(AttentionReason::Permission))
         }
-        ("claude", "Notification:elicitation_dialog")
-        | ("claude", "Notification:agent_needs_input") => {
-            Some(attention_requested(AttentionReason::Question))
-        }
-        ("claude", "Notification:idle_prompt") => {
-            Some(attention_requested(AttentionReason::Question))
+        ("claude" | "cursor", "Notification:elicitation_dialog")
+        | ("claude", "Notification:agent_needs_input" | "Notification:idle_prompt") => {
+            Some(attention(AttentionReason::Question))
         }
         ("claude", "Notification:agent_completed") => Some(turn_settled(TurnOutcome::Completed)),
         ("claude", "Stop") => Some(claude_stop(payload)),
         ("claude", "StopFailure") => Some(turn_settled(TurnOutcome::Interrupted)),
-        ("claude", "SessionStart") => Some(session_opened()),
-        ("claude", "SessionEnd") => Some(session_closed()),
-        ("codex", "UserPromptSubmit") => Some(turn_started()),
-        ("codex", "PreToolUse") => Some(activity_started(payload)),
-        ("codex", "PostToolUse") => Some(activity_finished(payload)),
-        ("codex", "PermissionRequest") => Some(attention_requested(AttentionReason::Permission)),
-        ("codex", "Stop") => Some(turn_settled(TurnOutcome::Completed)),
-        ("codex", "SessionStart") => Some(session_opened()),
-        ("codex", "SessionEnd") => Some(session_closed()),
-        ("cursor", "beforeSubmitPrompt") => Some(turn_started()),
-        ("cursor", "preToolUse") => Some(activity_started(payload)),
-        ("cursor", "postToolUse") => Some(activity_finished(payload)),
-        ("cursor", "postToolUseFailure") => Some(activity_finished(payload)),
-        ("cursor", "beforeShellExecution") | ("cursor", "beforeMCPExecution") => {
-            Some(attention_requested(AttentionReason::Permission))
+        ("claude" | "codex", "UserPromptSubmit")
+        | ("cursor", "beforeSubmitPrompt" | "ElicitationResult")
+        | ("pi", "before_agent_start") => Some(canonical(TurnStarted)),
+        ("codex", "PreToolUse") | ("cursor", "preToolUse") => {
+            Some(activity(ActivityStarted, payload))
         }
-        ("cursor", "subagentStart") => Some(child_started()),
-        ("cursor", "subagentStop") => Some(child_settled()),
+        ("codex", "PostToolUse") | ("cursor", "postToolUse" | "postToolUseFailure") => {
+            Some(activity(ActivityFinished, payload))
+        }
+        ("codex", "PermissionRequest")
+        | ("cursor", "beforeShellExecution" | "beforeMCPExecution") => {
+            Some(attention(AttentionReason::Permission))
+        }
+        ("codex", "Stop") | ("pi", "agent_settled") => Some(turn_settled(TurnOutcome::Completed)),
+        ("claude" | "codex", "SessionStart") | ("cursor", "sessionStart") => {
+            Some(canonical(SessionOpened))
+        }
+        ("claude" | "codex", "SessionEnd") | ("cursor", "sessionEnd") => {
+            Some(canonical(SessionClosed))
+        }
+        ("cursor", "subagentStart") => Some(canonical(ChildStarted)),
+        ("cursor", "subagentStop") => Some(canonical(ChildSettled)),
         ("cursor", "stop") => Some(cursor_stop(payload)),
-        ("cursor", "Notification:permission_prompt") => {
-            Some(attention_requested(AttentionReason::Permission))
-        }
-        ("cursor", "Notification:elicitation_dialog") => {
-            Some(attention_requested(AttentionReason::Question))
-        }
-        ("cursor", "ElicitationResult") => Some(turn_started()),
-        ("cursor", "sessionStart") => Some(session_opened()),
-        ("cursor", "sessionEnd") => Some(session_closed()),
-        ("pi", "before_agent_start") => Some(turn_started()),
-        ("pi", "agent_settled") => Some(turn_settled(TurnOutcome::Completed)),
         _ => None,
     }
 }
 
-fn turn_started() -> CanonicalAgentEvent {
-    CanonicalAgentEvent {
-        kind: CanonicalEventKind::TurnStarted,
-        detail: None,
-    }
+fn canonical(kind: CanonicalEventKind) -> CanonicalAgentEvent {
+    CanonicalAgentEvent { kind, detail: None }
 }
 
-fn activity_started(payload: &serde_json::Value) -> CanonicalAgentEvent {
+fn activity(kind: CanonicalEventKind, payload: &serde_json::Value) -> CanonicalAgentEvent {
     CanonicalAgentEvent {
-        kind: CanonicalEventKind::ActivityStarted,
+        kind,
         detail: Some(CanonicalEventDetail::Activity {
             activity: ActivityKind::Tool,
             activity_id: activity_id_from_payload(payload),
@@ -210,82 +193,27 @@ fn activity_started(payload: &serde_json::Value) -> CanonicalAgentEvent {
     }
 }
 
-fn activity_finished(payload: &serde_json::Value) -> CanonicalAgentEvent {
+fn attention(reason: AttentionReason) -> CanonicalAgentEvent {
     CanonicalAgentEvent {
-        kind: CanonicalEventKind::ActivityFinished,
-        detail: Some(CanonicalEventDetail::Activity {
-            activity: ActivityKind::Tool,
-            activity_id: activity_id_from_payload(payload),
-        }),
-    }
-}
-
-fn attention_requested(reason: AttentionReason) -> CanonicalAgentEvent {
-    CanonicalAgentEvent {
-        kind: CanonicalEventKind::AttentionRequested,
+        kind: AttentionRequested,
         detail: Some(CanonicalEventDetail::Attention { attention: reason }),
-    }
-}
-
-fn attention_cleared() -> CanonicalAgentEvent {
-    CanonicalAgentEvent {
-        kind: CanonicalEventKind::AttentionCleared,
-        detail: None,
-    }
-}
-
-fn child_started() -> CanonicalAgentEvent {
-    CanonicalAgentEvent {
-        kind: CanonicalEventKind::ChildStarted,
-        detail: None,
-    }
-}
-
-fn child_settled() -> CanonicalAgentEvent {
-    CanonicalAgentEvent {
-        kind: CanonicalEventKind::ChildSettled,
-        detail: None,
     }
 }
 
 fn turn_settled(outcome: TurnOutcome) -> CanonicalAgentEvent {
     CanonicalAgentEvent {
-        kind: CanonicalEventKind::TurnSettled,
+        kind: TurnSettled,
         detail: Some(CanonicalEventDetail::Outcome { outcome }),
     }
 }
 
-fn session_opened() -> CanonicalAgentEvent {
-    CanonicalAgentEvent {
-        kind: CanonicalEventKind::SessionOpened,
-        detail: None,
-    }
-}
-
-fn session_closed() -> CanonicalAgentEvent {
-    CanonicalAgentEvent {
-        kind: CanonicalEventKind::SessionClosed,
-        detail: None,
-    }
-}
-
-fn claude_tool_name(payload: &serde_json::Value) -> &str {
-    payload
-        .get("tool_name")
-        .and_then(|value| value.as_str())
-        .unwrap_or("")
-}
-
 fn claude_notification(payload: &serde_json::Value) -> CanonicalAgentEvent {
-    let message = payload
-        .get("message")
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
-    if message.to_ascii_lowercase().contains("permission") {
-        attention_requested(AttentionReason::Permission)
-    } else {
-        attention_requested(AttentionReason::Question)
+    if let Some(message) = payload["message"].as_str() {
+        if message.to_ascii_lowercase().contains("permission") {
+            return attention(AttentionReason::Permission);
+        }
     }
+    attention(AttentionReason::Question)
 }
 
 fn claude_stop(payload: &serde_json::Value) -> CanonicalAgentEvent {
@@ -294,21 +222,14 @@ fn claude_stop(payload: &serde_json::Value) -> CanonicalAgentEvent {
         .and_then(|value| value.as_array())
         .is_some_and(|tasks| !tasks.is_empty())
     {
-        CanonicalAgentEvent {
-            kind: CanonicalEventKind::TurnStarted,
-            detail: None,
-        }
+        canonical(TurnStarted)
     } else {
         turn_settled(TurnOutcome::Completed)
     }
 }
 
 fn cursor_stop(payload: &serde_json::Value) -> CanonicalAgentEvent {
-    let status = payload
-        .get("status")
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
-    let outcome = match status {
+    let outcome = match payload["status"].as_str().unwrap_or("") {
         "error" => TurnOutcome::Failed,
         "aborted" => TurnOutcome::Interrupted,
         _ => TurnOutcome::Completed,
@@ -334,11 +255,7 @@ fn append_agent_event_jsonl(
     fs::create_dir_all(&identity.events_dir)?;
     let seq = EVENT_SEQ.fetch_add(1, Ordering::Relaxed);
     let event_id = format!("{}-{}-{}", received_at_unix_millis, std::process::id(), seq);
-    let parent_run_id = if identity.run_id == "primary" {
-        None
-    } else {
-        Some("primary".to_string())
-    };
+    let parent_run_id = (identity.run_id != "primary").then_some("primary".to_string());
     let envelope = AgentEventEnvelope {
         schema_version: 1,
         event_id,
@@ -370,12 +287,10 @@ pub(crate) fn notify_socket_path(events_dir: &Path) -> PathBuf {
     if let Some(path) = test_notify_socket_override() {
         return path;
     }
-    if let Ok(path) = std::env::var("AJAX_AGENT_EVENTS_SOCKET") {
-        if !path.is_empty() {
-            return PathBuf::from(path);
-        }
+    match std::env::var("AJAX_AGENT_EVENTS_SOCKET") {
+        Ok(path) if !path.is_empty() => PathBuf::from(path),
+        _ => events_dir.join("notify.sock"),
     }
-    events_dir.join("notify.sock")
 }
 
 #[cfg(test)]
@@ -426,14 +341,12 @@ pub(crate) fn parse_envelopes_from_jsonl(path: &Path) -> Vec<ParsedEnvelope> {
 }
 
 fn read_agent_event_identity() -> Option<AgentEventIdentity> {
-    let task_id = std::env::var("AJAX_TASK_ID").ok()?;
-    if task_id.is_empty() {
-        return None;
-    }
-    let events_dir = std::env::var("AJAX_AGENT_EVENTS_DIR").ok()?;
-    if events_dir.is_empty() {
-        return None;
-    }
+    let task_id = std::env::var("AJAX_TASK_ID")
+        .ok()
+        .filter(|id| !id.is_empty())?;
+    let events_dir = std::env::var("AJAX_AGENT_EVENTS_DIR")
+        .ok()
+        .filter(|dir| !dir.is_empty())?;
     let run_id = std::env::var("AJAX_RUN_ID").unwrap_or_else(|_| "primary".to_string());
     Some(AgentEventIdentity {
         task_id,
@@ -451,29 +364,25 @@ fn resolve_agent_event_identity(
     }
 
     let project_dir = cursor_project_dir(payload);
+    let events_dir = std::env::var("AJAX_AGENT_EVENTS_DIR")
+        .ok()
+        .filter(|dir| !dir.is_empty());
 
-    if let Ok(events_dir) = std::env::var("AJAX_AGENT_EVENTS_DIR") {
-        if !events_dir.is_empty() {
-            if let Some(project_dir) = project_dir.as_deref() {
-                if let Some(entry) = read_cwd_index_entry(Path::new(&events_dir), project_dir) {
-                    return Some(cwd_index_entry_to_identity(entry));
-                }
-            }
+    if let (Some(events_dir), Some(project_dir)) = (events_dir.as_deref(), project_dir.as_deref()) {
+        if let Some(identity) = identity_from_cwd_index(Path::new(events_dir), project_dir) {
+            return Some(identity);
         }
     }
 
-    if client == "cursor" {
-        if let Some(project_dir) = project_dir {
-            return resolve_cursor_identity(
-                &project_dir,
-                payload,
-                std::env::var_os("HOME").map(PathBuf::from).as_deref(),
-                std::env::var_os("AJAX_HOME").map(PathBuf::from).as_deref(),
-            );
-        }
+    if client != "cursor" {
+        return None;
     }
-
-    None
+    resolve_cursor_identity(
+        &project_dir?,
+        payload,
+        std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+        std::env::var_os("AJAX_HOME").map(PathBuf::from).as_deref(),
+    )
 }
 
 fn cursor_project_dir(payload: &serde_json::Value) -> Option<String> {
@@ -489,6 +398,10 @@ fn cursor_project_dir(payload: &serde_json::Value) -> Option<String> {
         .map(str::to_string)
 }
 
+fn identity_from_cwd_index(events_dir: &Path, project_dir: &str) -> Option<AgentEventIdentity> {
+    read_cwd_index_entry(events_dir, project_dir).map(cwd_index_entry_to_identity)
+}
+
 fn read_cwd_index_entry(
     events_dir: &Path,
     project_dir: &str,
@@ -498,10 +411,7 @@ fn read_cwd_index_entry(
     let index_path = agent_runtime::cwd_index_path(events_dir, &project);
     let content = fs::read_to_string(&index_path).ok()?;
     let entry: agent_runtime::CwdIndexEntry = serde_json::from_str(&content).ok()?;
-    if entry.task_id.is_empty() || entry.events_dir.is_empty() {
-        return None;
-    }
-    Some(entry)
+    (!entry.task_id.is_empty() && !entry.events_dir.is_empty()).then_some(entry)
 }
 
 fn cwd_index_entry_to_identity(entry: agent_runtime::CwdIndexEntry) -> AgentEventIdentity {
@@ -522,12 +432,9 @@ fn resolve_cursor_identity(
     home: Option<&Path>,
     ajax_home: Option<&Path>,
 ) -> Option<AgentEventIdentity> {
-    for events_dir in cursor_identity_discovery_roots(project_dir, home, ajax_home) {
-        if let Some(entry) = read_cwd_index_entry(&events_dir, project_dir) {
-            return Some(cwd_index_entry_to_identity(entry));
-        }
-    }
-    None
+    cursor_identity_discovery_roots(project_dir, home, ajax_home)
+        .into_iter()
+        .find_map(|events_dir| identity_from_cwd_index(&events_dir, project_dir))
 }
 
 fn cursor_identity_discovery_roots(

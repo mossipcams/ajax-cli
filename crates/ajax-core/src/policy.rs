@@ -3,75 +3,61 @@ use crate::models::{
 };
 
 pub fn merge_safety(task: &Task) -> SafetyReport {
-    let mut classification = SafetyClassification::Safe;
-    let mut reasons = Vec::new();
-
     if !matches!(
         task.lifecycle_status,
         LifecycleStatus::Reviewable | LifecycleStatus::Mergeable
     ) {
-        return SafetyReport {
-            classification: SafetyClassification::Blocked,
-            reasons: vec!["lifecycle is not reviewable or mergeable".to_string()],
-        };
+        return blocked("lifecycle is not reviewable or mergeable");
     }
 
-    let Some(git_status) = task.git_status.as_ref() else {
-        return SafetyReport {
-            classification: SafetyClassification::Blocked,
-            reasons: vec!["git status is unknown".to_string()],
-        };
-    };
-
-    apply_worktree_git_safety_checks(task, git_status, &mut classification, &mut reasons);
-
-    if git_status.has_unpushed_work() || task.has_side_flag(SideFlag::Unpushed) {
-        mark(
-            &mut classification,
-            SafetyClassification::NeedsConfirmation,
-            &mut reasons,
-            "branch has unpushed commits",
-        );
-    }
-
-    SafetyReport {
-        classification,
-        reasons,
-    }
+    build_safety_report(task, |git_status, classification, reasons| {
+        if git_status.has_unpushed_work() || task.has_side_flag(SideFlag::Unpushed) {
+            mark(
+                classification,
+                SafetyClassification::NeedsConfirmation,
+                reasons,
+                "branch has unpushed commits",
+            );
+        }
+    })
 }
 
 pub fn cleanup_safety(task: &Task) -> SafetyReport {
+    build_safety_report(task, |git_status, classification, reasons| {
+        if git_status.merged {
+            reasons.push("branch is merged".to_string());
+        } else {
+            mark(
+                classification,
+                SafetyClassification::NeedsConfirmation,
+                reasons,
+                "branch is not merged",
+            );
+        }
+
+        if git_status.has_unpushed_work() || task.has_side_flag(SideFlag::Unpushed) {
+            mark(
+                classification,
+                SafetyClassification::NeedsConfirmation,
+                reasons,
+                "branch has unpushed commits",
+            );
+        }
+    })
+}
+
+fn build_safety_report(
+    task: &Task,
+    extra: impl FnOnce(&GitStatus, &mut SafetyClassification, &mut Vec<String>),
+) -> SafetyReport {
     let mut classification = SafetyClassification::Safe;
     let mut reasons = Vec::new();
-
     let Some(git_status) = task.git_status.as_ref() else {
-        return SafetyReport {
-            classification: SafetyClassification::Blocked,
-            reasons: vec!["git status is unknown".to_string()],
-        };
+        return blocked("git status is unknown");
     };
-
     apply_worktree_git_safety_checks(task, git_status, &mut classification, &mut reasons);
 
-    if !git_status.merged {
-        mark(
-            &mut classification,
-            SafetyClassification::NeedsConfirmation,
-            &mut reasons,
-            "branch is not merged",
-        );
-    } else {
-        reasons.push("branch is merged".to_string());
-    }
-
-    if git_status.has_unpushed_work() || task.has_side_flag(SideFlag::Unpushed) {
-        mark(
-            &mut classification,
-            SafetyClassification::NeedsConfirmation,
-            &mut reasons,
-            "branch has unpushed commits",
-        );
-    }
+    extra(git_status, &mut classification, &mut reasons);
 
     SafetyReport {
         classification,
@@ -85,51 +71,23 @@ fn apply_worktree_git_safety_checks(
     classification: &mut SafetyClassification,
     reasons: &mut Vec<String>,
 ) {
-    if task.has_missing_worktree() {
-        mark(
-            classification,
-            SafetyClassification::Blocked,
-            reasons,
-            "worktree is missing",
-        );
-    }
+    use SafetyClassification::{Blocked, Dangerous, NeedsConfirmation};
 
-    if task.has_missing_branch() {
-        mark(
-            classification,
-            SafetyClassification::Blocked,
-            reasons,
-            "branch is missing",
-        );
-    }
+    let mismatch = task.checkout_mismatch_explanation().unwrap_or_default();
+    let conflicted = git_status.conflicted || task.has_side_flag(SideFlag::Conflicted);
+    let dirty =
+        git_status.dirty || git_status.untracked_files > 0 || task.has_side_flag(SideFlag::Dirty);
 
-    if task.has_checkout_mismatch() {
-        if let Some(explanation) = task.checkout_mismatch_explanation() {
-            mark(
-                classification,
-                SafetyClassification::Blocked,
-                reasons,
-                &explanation,
-            );
+    for (condition, candidate, reason) in [
+        (task.has_missing_worktree(), Blocked, "worktree is missing"),
+        (task.has_missing_branch(), Blocked, "branch is missing"),
+        (task.has_checkout_mismatch(), Blocked, mismatch.as_str()),
+        (conflicted, Dangerous, "working tree has conflicts"),
+        (dirty, NeedsConfirmation, "working tree has local changes"),
+    ] {
+        if condition {
+            mark(classification, candidate, reasons, reason);
         }
-    }
-
-    if git_status.conflicted || task.has_side_flag(SideFlag::Conflicted) {
-        mark(
-            classification,
-            SafetyClassification::Dangerous,
-            reasons,
-            "working tree has conflicts",
-        );
-    }
-
-    if git_status.dirty || git_status.untracked_files > 0 || task.has_side_flag(SideFlag::Dirty) {
-        mark(
-            classification,
-            SafetyClassification::NeedsConfirmation,
-            reasons,
-            "working tree has local changes",
-        );
     }
 }
 
@@ -152,6 +110,13 @@ fn severity(classification: SafetyClassification) -> u8 {
         SafetyClassification::NeedsConfirmation => 1,
         SafetyClassification::Dangerous => 2,
         SafetyClassification::Blocked => 3,
+    }
+}
+
+fn blocked(reason: &str) -> SafetyReport {
+    SafetyReport {
+        classification: SafetyClassification::Blocked,
+        reasons: vec![reason.to_string()],
     }
 }
 

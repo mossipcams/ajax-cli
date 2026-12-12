@@ -1,8 +1,8 @@
+use super::config_option_descriptors::{config_option_descriptors, ConfigOptionDescriptor};
 use agent_client_protocol::v1::schema::{
     SessionConfigBoolean, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
     SessionConfigSelect, SessionConfigSelectOption, SessionConfigSelectOptions,
 };
-use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NeutralConfigCategory {
@@ -130,15 +130,11 @@ impl From<&NeutralConfigCategory> for SessionConfigOptionCategory {
         match category {
             NeutralConfigCategory::Model => Self::Model,
             NeutralConfigCategory::ThoughtLevel => Self::ThoughtLevel,
-            NeutralConfigCategory::Other(name) => {
-                if name == "mode" {
-                    Self::Mode
-                } else if name == "model_config" {
-                    Self::ModelConfig
-                } else {
-                    Self::Other(name.clone())
-                }
-            }
+            NeutralConfigCategory::Other(name) => match name.as_str() {
+                "mode" => Self::Mode,
+                "model_config" => Self::ModelConfig,
+                _ => Self::Other(name.clone()),
+            },
         }
     }
 }
@@ -150,50 +146,13 @@ pub fn acp_options(options: &[NeutralConfigOption]) -> Vec<SessionConfigOption> 
     options.iter().map(SessionConfigOption::from).collect()
 }
 
-pub fn descriptors_from_neutral(
-    options: &[NeutralConfigOption],
-) -> Vec<super::config_option_descriptors::ConfigOptionDescriptor> {
-    use super::config_option_descriptors::{ConfigOptionChoiceDescriptor, ConfigOptionDescriptor};
-
-    options
+pub fn descriptors_from_neutral(options: &[NeutralConfigOption]) -> Vec<ConfigOptionDescriptor> {
+    let supported: Vec<SessionConfigOption> = options
         .iter()
-        .filter_map(|option| {
-            let (kind, current_value, choices) = match &option.kind {
-                NeutralConfigKind::Select {
-                    current_value,
-                    choices,
-                } => (
-                    "select".to_string(),
-                    Value::String(current_value.clone()),
-                    choices
-                        .iter()
-                        .map(|choice| ConfigOptionChoiceDescriptor {
-                            value: choice.value.clone(),
-                            name: choice.name.clone(),
-                        })
-                        .collect(),
-                ),
-                NeutralConfigKind::Boolean { current_value } => (
-                    "boolean".to_string(),
-                    Value::Bool(*current_value),
-                    Vec::new(),
-                ),
-                NeutralConfigKind::Unsupported => return None,
-            };
-            Some(ConfigOptionDescriptor {
-                id: option.id.clone(),
-                category: option.category.as_ref().map(|category| match category {
-                    NeutralConfigCategory::Model => "model".to_string(),
-                    NeutralConfigCategory::ThoughtLevel => "thought_level".to_string(),
-                    NeutralConfigCategory::Other(name) => name.clone(),
-                }),
-                name: option.name.clone(),
-                kind,
-                current_value,
-                choices,
-            })
-        })
-        .collect()
+        .filter(|option| !matches!(option.kind, NeutralConfigKind::Unsupported))
+        .map(SessionConfigOption::from)
+        .collect();
+    config_option_descriptors(&supported)
 }
 
 pub fn persisted_model_id(options: &[NeutralConfigOption]) -> Result<String, String> {

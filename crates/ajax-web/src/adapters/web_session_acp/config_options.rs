@@ -23,6 +23,13 @@ pub struct ConfigApplyStep {
     pub value: SessionConfigOptionValue,
 }
 
+fn apply_step(option: &SessionConfigOption, value: SessionConfigOptionValue) -> ConfigApplyStep {
+    ConfigApplyStep {
+        config_id: option.id.0.to_string(),
+        value,
+    }
+}
+
 pub fn category_name(category: &SessionConfigOptionCategory) -> &str {
     match category {
         SessionConfigOptionCategory::Mode => "mode",
@@ -45,8 +52,15 @@ pub fn find_option_by_category<'a>(
         .or_else(|| {
             fallback_ids
                 .iter()
-                .find_map(|id| options.iter().find(|option| option.id.0.as_ref() == *id))
+                .find_map(|id| find_option_by_id(options, id))
         })
+}
+
+fn find_option_by_id<'a>(
+    options: &'a [SessionConfigOption],
+    id: &str,
+) -> Option<&'a SessionConfigOption> {
+    options.iter().find(|option| option.id.0.as_ref() == id)
 }
 
 pub fn model_option(options: &[SessionConfigOption]) -> Option<&SessionConfigOption> {
@@ -54,27 +68,17 @@ pub fn model_option(options: &[SessionConfigOption]) -> Option<&SessionConfigOpt
 }
 
 pub fn thought_level_option(options: &[SessionConfigOption]) -> Option<&SessionConfigOption> {
-    if let Some(effort) = options
-        .iter()
-        .find(|option| option.id.0.as_ref() == "effort")
-    {
-        return Some(effort);
-    }
-    find_option_by_category(
-        options,
-        SessionConfigOptionCategory::ThoughtLevel,
-        &["thought_level", "reasoning"],
-    )
+    find_option_by_id(options, "effort").or_else(|| {
+        find_option_by_category(
+            options,
+            SessionConfigOptionCategory::ThoughtLevel,
+            &["thought_level", "reasoning"],
+        )
+    })
 }
 
 fn fast_option_advertised(option: &SessionConfigOption) -> bool {
-    match &option.kind {
-        SessionConfigKind::Boolean(_) => true,
-        SessionConfigKind::Select(select) => {
-            select_value_advertised(select, "true") && select_value_advertised(select, "false")
-        }
-        _ => false,
-    }
+    option_value_advertised(option, "true") && option_value_advertised(option, "false")
 }
 
 pub fn model_config_boolean_option(
@@ -94,25 +98,21 @@ pub fn model_config_boolean_option(
 }
 
 pub fn read_fast_current_value(option: &SessionConfigOption) -> Option<bool> {
-    if let Some(value) = read_boolean_current_value(option) {
-        return Some(value);
-    }
-    let SessionConfigKind::Select(select) = &option.kind else {
-        return None;
-    };
-    match select.current_value.0.as_ref() {
-        "true" => Some(true),
-        "false" => Some(false),
+    match &option.kind {
+        SessionConfigKind::Select(select) => match select.current_value.0.as_ref() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        },
+        SessionConfigKind::Boolean(boolean) => Some(boolean.current_value),
         _ => None,
     }
 }
 
 fn fast_apply_value(option: &SessionConfigOption, want: bool) -> SessionConfigOptionValue {
+    let text = if want { "true" } else { "false" };
     match &option.kind {
-        SessionConfigKind::Boolean(_) => SessionConfigOptionValue::boolean(want),
-        SessionConfigKind::Select(_) => {
-            SessionConfigOptionValue::value_id(if want { "true" } else { "false" })
-        }
+        SessionConfigKind::Select(_) => SessionConfigOptionValue::value_id(text),
         _ => SessionConfigOptionValue::boolean(want),
     }
 }
@@ -129,13 +129,6 @@ pub fn read_select_current_value(option: &SessionConfigOption) -> Option<String>
     (!value.is_empty()).then(|| value.to_string())
 }
 
-pub fn read_boolean_current_value(option: &SessionConfigOption) -> Option<bool> {
-    let SessionConfigKind::Boolean(boolean) = &option.kind else {
-        return None;
-    };
-    Some(boolean.current_value)
-}
-
 pub fn config_value_text(value: &SessionConfigOptionValue) -> String {
     match value {
         SessionConfigOptionValue::ValueId { value } => value.0.to_string(),
@@ -149,18 +142,7 @@ pub fn read_model_applied(options: Option<&[SessionConfigOption]>) -> Option<Str
 }
 
 pub fn select_value_advertised(select: &SessionConfigSelect, value: &str) -> bool {
-    match &select.options {
-        SessionConfigSelectOptions::Ungrouped(options) => options
-            .iter()
-            .any(|option| option.value.0.as_ref() == value),
-        SessionConfigSelectOptions::Grouped(groups) => groups.iter().any(|group| {
-            group
-                .options
-                .iter()
-                .any(|option| option.value.0.as_ref() == value)
-        }),
-        _ => false,
-    }
+    select_option_ids(select).iter().any(|id| id == value)
 }
 
 pub fn option_value_advertised(option: &SessionConfigOption, value: &str) -> bool {
@@ -199,9 +181,7 @@ pub fn validate_config_change(
     config_id: &str,
     value: &SessionConfigOptionValue,
 ) -> Result<(), String> {
-    let option = options
-        .iter()
-        .find(|option| option.id.0.as_ref() == config_id)
+    let option = find_option_by_id(options, config_id)
         .ok_or_else(|| format!("config option {config_id} is not advertised on this session"))?;
     match (&option.kind, value) {
         (SessionConfigKind::Select(select), SessionConfigOptionValue::ValueId { value })
@@ -226,16 +206,13 @@ pub fn validate_config_change(
     }
 }
 
-fn option_is_model_category(options: &[SessionConfigOption], config_id: &str) -> bool {
-    options.iter().any(|option| {
+pub fn option_triggers_model_persist(options: &[SessionConfigOption], config_id: &str) -> bool {
+    let is_model = options.iter().any(|option| {
         option.id.0.as_ref() == config_id
             && (option.category.as_ref() == Some(&SessionConfigOptionCategory::Model)
                 || config_id == "model")
-    })
-}
-
-pub fn option_triggers_model_persist(options: &[SessionConfigOption], config_id: &str) -> bool {
-    option_is_model_category(options, config_id)
+    });
+    is_model
         || thought_level_option(options).is_some_and(|option| option.id.0.as_ref() == config_id)
         || model_config_boolean_option(options)
             .is_some_and(|option| option.id.0.as_ref() == config_id)
@@ -274,15 +251,7 @@ fn model_selection_from_advertised_options(
         if let Some(effort) = &intent.effort {
             extras.push(("effort".to_string(), effort.clone()));
         }
-        extras.push((
-            "fast".to_string(),
-            if intent.fast.unwrap_or(false) {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-        ));
+        extras.push(("fast".to_string(), intent.fast.unwrap_or(false).to_string()));
         return Some(ModelSelection {
             model: ajax_pipe_model_base(intent),
             options: extras,
@@ -300,10 +269,7 @@ fn model_selection_from_advertised_options(
     }
     if let Some(fast) = model_config_boolean_option(options) {
         if let Some(on) = read_fast_current_value(fast) {
-            extras.push((
-                fast.id.0.to_string(),
-                if on { "true" } else { "false" }.to_string(),
-            ));
+            extras.push((fast.id.0.to_string(), on.to_string()));
         }
     }
     Some(ModelSelection {
@@ -323,17 +289,17 @@ pub fn sync_session_result_config_options(
     session_result: &mut Value,
     config_options: &[SessionConfigOption],
 ) {
+    let Value::Object(map) = session_result else {
+        return;
+    };
     if let Ok(json) = serde_json::to_value(config_options) {
-        if let Value::Object(ref mut map) = session_result {
-            map.insert("configOptions".to_string(), json);
-        }
+        map.insert("configOptions".to_string(), json);
     }
-    if let Some(model) = read_model_applied(Some(config_options)) {
-        if let Value::Object(ref mut map) = session_result {
-            if let Some(models) = map.get_mut("models").and_then(Value::as_object_mut) {
-                models.insert("currentModelId".to_string(), Value::String(model));
-            }
-        }
+    let Some(model) = read_model_applied(Some(config_options)) else {
+        return;
+    };
+    if let Some(models) = map.get_mut("models").and_then(Value::as_object_mut) {
+        models.insert("currentModelId".to_string(), Value::String(model));
     }
 }
 
@@ -341,10 +307,7 @@ pub(crate) fn step_matches_current(
     options: &[SessionConfigOption],
     step: &ConfigApplyStep,
 ) -> bool {
-    let Some(option) = options
-        .iter()
-        .find(|option| option.id.0.as_ref() == step.config_id)
-    else {
+    let Some(option) = find_option_by_id(options, &step.config_id) else {
         return false;
     };
     match (&option.kind, &step.value) {
@@ -376,84 +339,62 @@ pub fn pin_satisfied(
         if !model_pins_at_spawn {
             return true;
         }
-        let Some(applied) = read_model_applied(Some(options)) else {
-            return false;
-        };
-        if !cursor_unspecified_spawn_satisfied(&applied) {
-            return false;
-        }
-        if let Some(fast) = model_config_boolean_option(options) {
-            return read_fast_current_value(fast) == Some(false);
-        }
-        return true;
+        return read_model_applied(Some(options))
+            .is_some_and(|applied| cursor_unspecified_spawn_satisfied(&applied))
+            && model_config_boolean_option(options)
+                .is_none_or(|fast| read_fast_current_value(fast) == Some(false));
     }
-    if cursor_canonical_pin(desired) {
-        if let Some(wanted) = parse_cursor_model_intent(desired) {
-            if split_axis_contract_satisfies(options, &wanted) {
-                return map_pin_to_apply_steps(options, desired, model_pins_at_spawn)
-                    .ok()
-                    .is_some_and(|steps| {
-                        steps.iter().all(|step| step_matches_current(options, step))
-                    });
-            }
+    if let Some(wanted) = parsed_pin_intent(desired) {
+        if cursor_canonical_pin(desired) && split_axis_contract_satisfies(options, &wanted) {
+            return apply_steps_match(options, desired, model_pins_at_spawn);
+        }
+        if read_model_applied(Some(options))
+            .is_some_and(|applied_id| model_select_value_advertised(options, &applied_id))
+        {
             if let Some(applied) = applied_cursor_intent(options) {
-                if read_model_applied(Some(options))
-                    .is_some_and(|applied_id| model_select_value_advertised(options, &applied_id))
+                if cursor_model_intents_match(&wanted, &applied)
+                    || partial_effort_pin_satisfied(options, &wanted, &applied)
                 {
-                    if cursor_model_intents_match(&wanted, &applied) {
-                        return true;
-                    }
-                    if partial_effort_pin_satisfied(options, &wanted, &applied) {
-                        return true;
-                    }
-                }
-            }
-        }
-    } else if let Some(wanted) = parse_cursor_model_intent(desired.trim()) {
-        if let Some(applied_id) = read_model_applied(Some(options)) {
-            if model_select_value_advertised(options, &applied_id) {
-                if let Some(applied) = applied_cursor_intent(options) {
-                    if cursor_model_intents_match(&wanted, &applied) {
-                        return true;
-                    }
-                    if partial_effort_pin_satisfied(options, &wanted, &applied) {
-                        return true;
-                    }
+                    return true;
                 }
             }
         }
     }
+    apply_steps_match(options, desired, model_pins_at_spawn)
+}
+
+fn parsed_pin_intent(desired: &str) -> Option<CursorModelIntent> {
+    if cursor_canonical_pin(desired) {
+        return parse_cursor_model_intent(desired);
+    }
+    parse_cursor_model_intent(desired.trim())
+}
+
+fn apply_steps_match(
+    options: &[SessionConfigOption],
+    desired: &str,
+    model_pins_at_spawn: bool,
+) -> bool {
     map_pin_to_apply_steps(options, desired, model_pins_at_spawn)
         .ok()
         .is_some_and(|steps| steps.iter().all(|step| step_matches_current(options, step)))
 }
 
 fn cursor_canonical_pin(raw: &str) -> bool {
-    raw.contains('|')
-        && parse_model_selection(raw).is_some_and(|selection| {
-            !selection.options.is_empty()
-                && selection
-                    .options
-                    .iter()
-                    .all(|(key, _)| key == "effort" || key == "fast")
-        })
+    let Some(selection) = parse_model_selection(raw).filter(|_| raw.contains('|')) else {
+        return false;
+    };
+    let keys = selection.options;
+    !keys.is_empty() && keys.iter().all(|(key, _)| key == "effort" || key == "fast")
 }
 
 fn applied_cursor_intent(options: &[SessionConfigOption]) -> Option<CursorModelIntent> {
     let model = read_model_applied(Some(options))?;
     let mut intent = parse_cursor_model_intent(&model)?;
-    if intent.effort.is_some() {
-        return Some(intent);
-    }
-    if let Some(thought) = thought_level_option(options) {
-        if let Some(level) = read_select_current_value(thought) {
-            intent.effort = Some(level);
-        }
-    }
-    if let Some(fast) = model_config_boolean_option(options) {
-        if let Some(on) = read_fast_current_value(fast) {
-            intent.fast = Some(on);
-        }
+    if intent.effort.is_none() {
+        let fast = model_config_boolean_option(options);
+        intent.fast = fast.and_then(read_fast_current_value).or(intent.fast);
+        intent.effort = thought_level_option(options).and_then(read_select_current_value);
     }
     Some(intent)
 }
@@ -510,17 +451,9 @@ fn partial_effort_apply_ok(
 ) -> bool {
     let wanted = canonical_cursor_model_intent(wanted);
     let applied = canonical_cursor_model_intent(applied);
-    if wanted.base != applied.base {
-        return false;
-    }
-    if wanted.thinking.unwrap_or(false) != applied.thinking.unwrap_or(false) {
-        return false;
-    }
-    match &wanted.effort {
-        Some(_) if effort_tier_advertised(options, &wanted) => false,
-        Some(_) => true,
-        None => false,
-    }
+    let same_base = wanted.base == applied.base
+        && wanted.thinking.unwrap_or(false) == applied.thinking.unwrap_or(false);
+    same_base && wanted.effort.is_some() && !effort_tier_advertised(options, &wanted)
 }
 
 fn partial_effort_pin_satisfied(
@@ -528,12 +461,9 @@ fn partial_effort_pin_satisfied(
     wanted: &CursorModelIntent,
     applied: &CursorModelIntent,
 ) -> bool {
-    if !partial_effort_apply_ok(options, wanted, applied) {
-        return false;
-    }
-    let wanted = canonical_cursor_model_intent(wanted);
-    let applied = canonical_cursor_model_intent(applied);
-    wanted.fast.unwrap_or(false) == applied.fast.unwrap_or(false)
+    let fast_of = |intent: &CursorModelIntent| canonical_cursor_model_intent(intent).fast;
+    partial_effort_apply_ok(options, wanted, applied)
+        && fast_of(wanted).unwrap_or(false) == fast_of(applied).unwrap_or(false)
 }
 
 fn split_axis_contract_satisfies(
@@ -560,6 +490,12 @@ pub fn is_unspecified_model(raw: Option<&str>) -> bool {
         || matches!(raw.map(str::trim), Some("default" | "default[]"))
 }
 
+fn invalid_pin_error(raw: &str) -> String {
+    format!(
+        "session model {raw:?} is invalid — model id must not contain whitespace or exceed 128 chars"
+    )
+}
+
 pub fn map_pin_to_apply_steps(
     options: &[SessionConfigOption],
     desired: &str,
@@ -569,15 +505,9 @@ pub fn map_pin_to_apply_steps(
         return map_unspecified_apply_steps(options, model_pins_at_spawn);
     }
     let raw = desired.trim();
-    if raw.contains('|') {
-        let selection = parse_model_selection(raw).ok_or_else(|| {
-            format!(
-                "session model {raw:?} is invalid — model id must not contain whitespace or exceed 128 chars"
-            )
-        })?;
-        if !cursor_canonical_pin(raw) {
-            return map_selection_to_steps(options, &selection);
-        }
+    if raw.contains('|') && !cursor_canonical_pin(raw) {
+        let selection = parse_model_selection(raw).ok_or_else(|| invalid_pin_error(raw))?;
+        return map_selection_to_steps(options, &selection);
     }
     if let Some(intent) = parse_cursor_model_intent(raw) {
         if split_axis_contract_satisfies(options, &intent) {
@@ -593,11 +523,7 @@ pub fn map_pin_to_apply_steps(
         }
         return map_intent_to_model_select_steps(options, &intent, model_pins_at_spawn);
     }
-    let selection = parse_model_selection(raw).ok_or_else(|| {
-        format!(
-            "session model {raw:?} is invalid — model id must not contain whitespace or exceed 128 chars"
-        )
-    })?;
+    let selection = parse_model_selection(raw).ok_or_else(|| invalid_pin_error(raw))?;
     map_selection_to_steps(options, &selection)
 }
 
@@ -611,84 +537,63 @@ fn map_unspecified_apply_steps(
     let mut steps = Vec::new();
     if let Some(fast) = model_config_boolean_option(options) {
         if read_fast_current_value(fast) != Some(false) {
-            steps.push(ConfigApplyStep {
-                config_id: fast.id.0.to_string(),
-                value: fast_apply_value(fast, false),
-            });
+            steps.push(apply_step(fast, fast_apply_value(fast, false)));
         }
     }
-    if let Some(model) = model_option(options) {
-        let current = read_select_current_value(model).unwrap_or_default();
-        if !cursor_unspecified_spawn_satisfied(&current) {
-            if select_value_advertised(
-                match &model.kind {
-                    SessionConfigKind::Select(select) => select,
-                    _ => return Ok(steps),
-                },
-                CURSOR_DEFAULT_SPAWN_MODEL,
-            ) {
-                steps.push(ConfigApplyStep {
-                    config_id: model.id.0.to_string(),
-                    value: SessionConfigOptionValue::value_id(CURSOR_DEFAULT_SPAWN_MODEL),
-                });
-            } else if let SessionConfigKind::Select(select) = &model.kind {
-                let default_intent = parse_cursor_model_intent(CURSOR_DEFAULT_SPAWN_MODEL)
-                    .unwrap_or(CursorModelIntent {
-                        base: CURSOR_DEFAULT_SPAWN_MODEL.to_string(),
-                        effort: None,
-                        fast: Some(false),
-                        thinking: None,
-                    });
-                if let Some(id) = find_advertised_model_value(select, &default_intent, true) {
-                    steps.push(ConfigApplyStep {
-                        config_id: model.id.0.to_string(),
-                        value: SessionConfigOptionValue::value_id(id),
-                    });
-                }
-            }
-        }
+    let Some(model) = model_option(options) else {
+        return Ok(steps);
+    };
+    let current = read_select_current_value(model).unwrap_or_default();
+    if cursor_unspecified_spawn_satisfied(&current) {
+        return Ok(steps);
+    }
+    let SessionConfigKind::Select(select) = &model.kind else {
+        return Ok(steps);
+    };
+    if select_value_advertised(select, CURSOR_DEFAULT_SPAWN_MODEL) {
+        steps.push(apply_step(
+            model,
+            SessionConfigOptionValue::value_id(CURSOR_DEFAULT_SPAWN_MODEL),
+        ));
+        return Ok(steps);
+    }
+    let default_intent =
+        parse_cursor_model_intent(CURSOR_DEFAULT_SPAWN_MODEL).unwrap_or(CursorModelIntent {
+            base: CURSOR_DEFAULT_SPAWN_MODEL.to_string(),
+            effort: None,
+            fast: Some(false),
+            thinking: None,
+        });
+    if let Some(id) = find_advertised_model_value(select, &default_intent, true) {
+        steps.push(apply_step(model, SessionConfigOptionValue::value_id(id)));
     }
     Ok(steps)
+}
+
+fn model_step(options: &[SessionConfigOption], value: &str) -> Result<ConfigApplyStep, String> {
+    let model = model_option(options)
+        .ok_or_else(|| "harness did not advertise a model option".to_string())?;
+    if !option_value_advertised(model, value) {
+        return Err(format!("harness did not advertise model value {value}"));
+    }
+    let value = SessionConfigOptionValue::value_id(value.to_string());
+    Ok(apply_step(model, value))
 }
 
 fn map_intent_to_split_steps(
     options: &[SessionConfigOption],
     intent: &CursorModelIntent,
 ) -> Result<Vec<ConfigApplyStep>, String> {
-    let model = model_option(options)
-        .ok_or_else(|| "harness did not advertise a model option".to_string())?;
-    let model_base = split_axis_model_base(options, intent);
-    if !option_value_advertised(model, &model_base) {
-        return Err(format!(
-            "harness did not advertise model value {model_base}"
-        ));
-    }
-    let mut steps = vec![ConfigApplyStep {
-        config_id: model.id.0.to_string(),
-        value: SessionConfigOptionValue::value_id(model_base),
-    }];
+    let base = split_axis_model_base(options, intent);
+    let mut steps = vec![model_step(options, &base)?];
     if let Some(effort) = &intent.effort {
         let thought = thought_level_option(options)
+            .filter(|thought| option_value_advertised(thought, effort))
             .ok_or_else(|| format!("harness did not advertise effort value {effort}"))?;
-        if !option_value_advertised(thought, effort) {
-            return Err(format!("harness did not advertise effort value {effort}"));
-        }
-        steps.push(ConfigApplyStep {
-            config_id: thought.id.0.to_string(),
-            value: SessionConfigOptionValue::value_id(effort.clone()),
-        });
+        let value = SessionConfigOptionValue::value_id(effort.clone());
+        steps.push(apply_step(thought, value));
     }
-    if let Some(fast) = model_config_boolean_option(options) {
-        let want = intent.fast.unwrap_or(false);
-        if read_fast_current_value(fast) != Some(want) {
-            steps.push(ConfigApplyStep {
-                config_id: fast.id.0.to_string(),
-                value: fast_apply_value(fast, want),
-            });
-        }
-    } else if intent.fast == Some(true) {
-        return Err("harness did not advertise a Fast config option".to_string());
-    }
+    steps.extend(map_partial_effort_steps(options, intent)?);
     Ok(steps)
 }
 
@@ -696,17 +601,14 @@ fn map_partial_effort_steps(
     options: &[SessionConfigOption],
     intent: &CursorModelIntent,
 ) -> Result<Vec<ConfigApplyStep>, String> {
+    let want = intent.fast.unwrap_or(false);
     let mut steps = Vec::new();
-    if let Some(fast) = model_config_boolean_option(options) {
-        let want = intent.fast.unwrap_or(false);
-        if read_fast_current_value(fast) != Some(want) {
-            steps.push(ConfigApplyStep {
-                config_id: fast.id.0.to_string(),
-                value: fast_apply_value(fast, want),
-            });
+    match model_config_boolean_option(options) {
+        None if want => return Err("harness did not advertise a Fast config option".to_string()),
+        Some(fast) if read_fast_current_value(fast) != Some(want) => {
+            steps.push(apply_step(fast, fast_apply_value(fast, want)));
         }
-    } else if intent.fast == Some(true) {
-        return Err("harness did not advertise a Fast config option".to_string());
+        _ => {}
     }
     Ok(steps)
 }
@@ -723,10 +625,8 @@ fn map_intent_to_model_select_steps(
     };
     let advertised_id = find_advertised_model_value(select, intent, model_pins_at_spawn)
         .ok_or_else(|| "harness did not advertise a matching model value".to_string())?;
-    Ok(vec![ConfigApplyStep {
-        config_id: model.id.0.to_string(),
-        value: SessionConfigOptionValue::value_id(advertised_id),
-    }])
+    let value = SessionConfigOptionValue::value_id(advertised_id);
+    Ok(vec![apply_step(model, value)])
 }
 
 fn find_advertised_model_value(
@@ -735,11 +635,9 @@ fn find_advertised_model_value(
     model_pins_at_spawn: bool,
 ) -> Option<String> {
     let ids = select_option_ids(select);
-    if ids.iter().any(|id| id == &intent.base)
-        && intent.effort.is_none()
-        && intent.fast != Some(true)
-        && intent.thinking != Some(true)
-    {
+    let no_axes =
+        intent.effort.is_none() && intent.fast != Some(true) && intent.thinking != Some(true);
+    if no_axes && select_value_advertised(select, &intent.base) {
         return Some(intent.base.clone());
     }
     let bracket = cursor_bracket_token_from_intent(intent);
@@ -775,35 +673,18 @@ fn map_selection_to_steps(
     options: &[SessionConfigOption],
     selection: &ModelSelection,
 ) -> Result<Vec<ConfigApplyStep>, String> {
-    let model = model_option(options)
-        .ok_or_else(|| "harness did not advertise a model option".to_string())?;
-    if !option_value_advertised(model, &selection.model) {
-        return Err(format!(
-            "harness did not advertise model value {}",
-            selection.model
-        ));
-    }
-    let mut steps = vec![ConfigApplyStep {
-        config_id: model.id.0.to_string(),
-        value: SessionConfigOptionValue::value_id(selection.model.clone()),
-    }];
+    let mut steps = vec![model_step(options, &selection.model)?];
     for (key, value) in &selection.options {
-        let option = options
-            .iter()
-            .find(|option| option.id.0.as_ref() == key.as_str())
+        let option = find_option_by_id(options, key)
             .ok_or_else(|| format!("harness did not advertise config option {key}"))?;
         let apply_value = if option_boolean_advertised(option) {
-            let enabled = value == "true";
-            SessionConfigOptionValue::boolean(enabled)
+            SessionConfigOptionValue::boolean(value == "true")
         } else if option_value_advertised(option, value) {
             SessionConfigOptionValue::value_id(value.clone())
         } else {
             return Err(format!("harness did not advertise value {value} for {key}"));
         };
-        steps.push(ConfigApplyStep {
-            config_id: key.clone(),
-            value: apply_value,
-        });
+        steps.push(apply_step(option, apply_value));
     }
     Ok(steps)
 }

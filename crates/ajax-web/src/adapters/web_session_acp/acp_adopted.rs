@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -34,18 +34,9 @@ pub(super) fn session_update_event(notification: SessionNotification) -> Option<
 }
 
 fn session_title_from_update(update: &SessionInfoUpdate) -> Option<Option<String>> {
-    match update.title.as_opt_ref() {
-        None => None,
-        Some(None) => Some(None),
-        Some(Some(title)) => {
-            let trimmed = title.trim();
-            if trimmed.is_empty() {
-                Some(None)
-            } else {
-                Some(Some(trimmed.to_string()))
-            }
-        }
-    }
+    let title = update.title.as_opt_ref()?;
+    let trimmed = title.map(|title| title.trim().to_string());
+    Some(trimmed.filter(|title| !title.is_empty()))
 }
 
 type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
@@ -175,25 +166,19 @@ impl AcpAdoptedClient {
     }
 }
 
-fn replay_lines(mut reader: Box<dyn Read + Send>, state: &ReplayState) {
-    let mut pending = Vec::new();
-    let mut chunk = [0_u8; 4096];
-    loop {
-        let count = match reader.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(count) => count,
-            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(_) => break,
-        };
-        pending.extend_from_slice(&chunk[..count]);
-        while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
-            let line: Vec<u8> = pending.drain(..=end).collect();
-            if !replay_line(&line, state) {
-                return;
-            }
+fn replay_lines(reader: Box<dyn Read + Send>, state: &ReplayState) {
+    let mut reader = BufReader::new(reader);
+    let mut line = Vec::new();
+    while let Ok(count) = reader.read_until(b'\n', &mut line) {
+        if count == 0 {
+            break;
         }
+        if !replay_line(&line, state) {
+            return;
+        }
+        line.clear();
     }
-    if !pending.is_empty() && !replay_line(&pending, state) {
+    if !line.is_empty() && !replay_line(&line, state) {
         return;
     }
     state.exit();
@@ -238,8 +223,6 @@ fn replay_line(line: &[u8], state: &ReplayState) -> bool {
 }
 
 fn rpc_error_text(error: &Value) -> String {
-    error
-        .get("message")
-        .and_then(Value::as_str)
-        .map_or_else(|| error.to_string(), str::to_owned)
+    let message = error.get("message").and_then(Value::as_str);
+    message.map_or_else(|| error.to_string(), str::to_owned)
 }

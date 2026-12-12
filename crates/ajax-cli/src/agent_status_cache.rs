@@ -28,20 +28,10 @@ struct FileStamp {
     len: u64,
 }
 
-struct JsonlCacheEntry {
-    stamp: FileStamp,
-    observations: Vec<StatusObservation>,
-}
-
-struct RuntimeCacheEntry {
-    stamp: FileStamp,
-    snapshot: Option<AgentRuntimeSnapshot>,
-}
-
 #[derive(Default)]
 struct AgentStatusCaches {
-    jsonl: HashMap<String, JsonlCacheEntry>,
-    runtime: HashMap<String, RuntimeCacheEntry>,
+    jsonl: HashMap<String, (FileStamp, Vec<StatusObservation>)>,
+    runtime: HashMap<String, (FileStamp, Option<AgentRuntimeSnapshot>)>,
 }
 
 pub(crate) struct AgentStatusFiles {
@@ -63,10 +53,8 @@ impl AgentStatusFiles {
         let mut slot = SHARED_AGENT_STATUS
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some((cached_dir, shared)) = slot.as_ref() {
-            if cached_dir == cache_dir {
-                return Arc::clone(shared);
-            }
+        if let Some((_, shared)) = slot.as_ref().filter(|(dir, _)| dir == cache_dir) {
+            return Arc::clone(shared);
         }
         let shared = Arc::new(Self::from_runtime_cache(cache_dir));
         *slot = Some((cache_dir.to_path_buf(), Arc::clone(&shared)));
@@ -83,15 +71,10 @@ impl AgentStatusFiles {
     }
 
     fn file_stamp(path: &Path) -> FileStamp {
-        match fs::metadata(path) {
-            Ok(meta) => FileStamp {
-                mtime: meta.modified().ok(),
-                len: meta.len(),
-            },
-            Err(_) => FileStamp {
-                mtime: None,
-                len: 0,
-            },
+        let meta = fs::metadata(path).ok();
+        FileStamp {
+            mtime: meta.as_ref().and_then(|meta| meta.modified().ok()),
+            len: meta.as_ref().map_or(0, fs::Metadata::len),
         }
     }
 
@@ -103,24 +86,11 @@ impl AgentStatusFiles {
     ) -> Vec<StatusObservation> {
         let path = self.events_dir.join(format!("{stem}.jsonl"));
         let stamp = Self::file_stamp(&path);
-        if let Some(entry) = caches.jsonl.get(stem) {
-            if entry.stamp == stamp {
-                return entry.observations.clone();
-            }
-        }
-
-        #[cfg(test)]
-        test_counters::JSONL_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-
-        let observations = observations_from_jsonl(&path, now);
-        caches.jsonl.insert(
-            stem.to_string(),
-            JsonlCacheEntry {
-                stamp,
-                observations: observations.clone(),
-            },
-        );
-        observations
+        cached(&mut caches.jsonl, stem, stamp, || {
+            #[cfg(test)]
+            test_counters::JSONL_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            observations_from_jsonl(&path, now)
+        })
     }
 
     fn runtime_snapshot_for_stem(
@@ -130,9 +100,9 @@ impl AgentStatusFiles {
     ) -> Option<AgentRuntimeSnapshot> {
         let path = self.runtime_dir.join(format!("{stem}.json"));
         let stamp = Self::file_stamp(&path);
-        if let Some(entry) = caches.runtime.get(stem) {
-            if entry.stamp == stamp {
-                return entry.snapshot.clone();
+        if let Some((cached_stamp, snapshot)) = caches.runtime.get(stem) {
+            if *cached_stamp == stamp {
+                return snapshot.clone();
             }
         }
 
@@ -144,15 +114,25 @@ impl AgentStatusFiles {
         } else {
             serde_json::from_str(&fs::read_to_string(&path).ok()?).ok()
         };
-        caches.runtime.insert(
-            stem.to_string(),
-            RuntimeCacheEntry {
-                stamp,
-                snapshot: snapshot.clone(),
-            },
-        );
+        caches
+            .runtime
+            .insert(stem.to_string(), (stamp, snapshot.clone()));
         snapshot
     }
+}
+
+fn cached<T: Clone>(
+    cache: &mut HashMap<String, (FileStamp, T)>,
+    stem: &str,
+    stamp: FileStamp,
+    load: impl FnOnce() -> T,
+) -> T {
+    if let Some((_, value)) = cache.get(stem).filter(|(cached, _)| *cached == stamp) {
+        return value.clone();
+    }
+    let value = load();
+    cache.insert(stem.to_string(), (stamp, value.clone()));
+    value
 }
 
 impl AgentStatusSource for AgentStatusFiles {
@@ -161,13 +141,10 @@ impl AgentStatusSource for AgentStatusFiles {
         let stem = task_file_stem(task_id.as_str());
         let mut caches = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         let mut observations = self.jsonl_observations_for_stem(&stem, now, &mut caches);
-
-        if let Some(snapshot) = self.runtime_snapshot_for_stem(&stem, &mut caches) {
-            if let Some(observation) = wrapper_exit_observation(&snapshot) {
-                observations.push(observation);
-            }
-        }
-
+        let exit = self
+            .runtime_snapshot_for_stem(&stem, &mut caches)
+            .and_then(wrapper_exit_observation);
+        observations.extend(exit);
         observations
     }
 
@@ -185,7 +162,7 @@ impl AgentStatusSource for AgentStatusFiles {
     }
 }
 
-fn wrapper_exit_observation(snapshot: &AgentRuntimeSnapshot) -> Option<StatusObservation> {
+fn wrapper_exit_observation(snapshot: AgentRuntimeSnapshot) -> Option<StatusObservation> {
     let kind = match snapshot.state {
         AgentRuntimeState::ExitedSuccess => ActivityKind::Done,
         AgentRuntimeState::ExitedFailure => ActivityKind::Failed,
@@ -213,35 +190,26 @@ fn observations_from_jsonl(jsonl: &Path, now: SystemTime) -> Vec<StatusObservati
             .and_then(millis_to_systemtime)
             .unwrap_or(now);
         let snapshot = fold_envelopes(&envelopes);
-        observations.extend(
-            observations_from_run_snapshot(&snapshot, observed_at, &run_id)
-                .into_iter()
-                .map(|observation| StatusObservation {
-                    parent_run_id: parent_run_id.clone(),
-                    ..observation
-                }),
-        );
+        for mut observation in observations_from_run_snapshot(&snapshot, observed_at, &run_id) {
+            observation.parent_run_id = parent_run_id.clone();
+            observations.push(observation);
+        }
     }
     observations
+}
+
+fn non_blank(value: &str) -> Option<&str> {
+    (!value.trim().is_empty()).then_some(value)
 }
 
 fn group_envelopes_by_run(jsonl: &Path) -> Vec<(String, Option<String>, Vec<ParsedEnvelope>)> {
     let mut runs: Vec<(String, Option<String>, Vec<ParsedEnvelope>)> = Vec::new();
     for envelope in parse_envelopes_from_jsonl(jsonl) {
-        let run_id = envelope
-            .run_id
-            .clone()
-            .filter(|run| !run.trim().is_empty())
-            .unwrap_or_else(|| PRIMARY_RUN_ID.to_string());
-        let parent_run_id = if run_id == PRIMARY_RUN_ID {
-            None
-        } else {
-            envelope
-                .parent_run_id
-                .clone()
-                .filter(|parent| !parent.trim().is_empty())
-                .or_else(|| Some(PRIMARY_RUN_ID.to_string()))
-        };
+        let run = envelope.run_id.as_deref().unwrap_or_default();
+        let run_id = non_blank(run).unwrap_or(PRIMARY_RUN_ID).to_string();
+        let parent = envelope.parent_run_id.as_deref().unwrap_or_default();
+        let parent = non_blank(parent).unwrap_or(PRIMARY_RUN_ID);
+        let parent_run_id = (run_id != PRIMARY_RUN_ID).then(|| parent.to_string());
         match runs.iter_mut().find(|(id, _, _)| *id == run_id) {
             Some((_, _, envelopes)) => envelopes.push(envelope),
             None => runs.push((run_id, parent_run_id, vec![envelope])),
@@ -251,8 +219,7 @@ fn group_envelopes_by_run(jsonl: &Path) -> Vec<(String, Option<String>, Vec<Pars
 }
 
 fn millis_to_systemtime(millis: u128) -> Option<SystemTime> {
-    let millis = u64::try_from(millis).ok()?;
-    Some(SystemTime::UNIX_EPOCH + Duration::from_millis(millis))
+    Some(SystemTime::UNIX_EPOCH + Duration::from_millis(u64::try_from(millis).ok()?))
 }
 
 #[cfg(test)]

@@ -108,9 +108,7 @@ pub fn build_tmux_attach_command_plan(plan: &TerminalAttachPlan) -> TmuxAttachCo
 
 pub(crate) fn build_tmux_attach_command(command_plan: &TmuxAttachCommandPlan) -> CommandBuilder {
     let mut command = CommandBuilder::new(&command_plan.program);
-    for arg in &command_plan.args {
-        command.arg(arg);
-    }
+    command.args(&command_plan.args);
     command.env("TERM", BROWSER_TMUX_TERM);
     command
 }
@@ -161,16 +159,13 @@ pub fn ephemeral_client_token(client_id: &str) -> String {
     }
     let mut hash: u64 = 0xcbf29ce484222325;
     for &byte in trimmed.as_bytes() {
-        hash ^= byte as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
     }
-    let full = format!("{hash:016x}");
-    full[..12].to_string()
+    format!("{hash:016x}")[..12].to_string()
 }
 
 fn kill_session_command(session: &str) -> TmuxCommand {
-    let target = tmux_session_target(session);
-    TmuxCommand::new(["kill-session", "-t", &target])
+    TmuxCommand::new(["kill-session", "-t", &tmux_session_target(session)])
 }
 
 pub fn destroy_ephemeral_session_commands(ephemeral_session: &str) -> Vec<TmuxCommand> {
@@ -182,45 +177,34 @@ pub(crate) fn should_ignore_setup_failure(command: &TmuxCommand, stderr: &str) -
         && stderr.contains("duplicate session")
 }
 
+fn session_option_command(target: &str, name: &str, value: &str) -> TmuxCommand {
+    TmuxCommand::new(["set-option", "-t", target, name, value])
+}
+
 pub(crate) fn build_isolated_attach_plan_with_token(
     plan: &TerminalAttachPlan,
     token: &str,
 ) -> IsolatedAttachPlan {
     let ephemeral = format!("{}{EPHEMERAL_SESSION_INFIX}{token}", plan.tmux_session);
-    let history_target = tmux_window_target(&ephemeral, &plan.task_window);
     let base_target = tmux_session_target(&plan.tmux_session);
     let ephemeral_options = tmux_session_slot_target(&ephemeral);
     let ephemeral_plan = TerminalAttachPlan {
-        qualified_handle: plan.qualified_handle.clone(),
         tmux_session: ephemeral.clone(),
-        task_window: plan.task_window.clone(),
-        worktree_path: plan.worktree_path.clone(),
+        ..plan.clone()
     };
     IsolatedAttachPlan {
         setup: vec![
             TmuxCommand::new(["new-session", "-d", "-s", &ephemeral, "-t", &base_target]),
-            TmuxCommand::new([
-                "set-option",
-                "-t",
-                &ephemeral_options,
-                "status-interval",
-                "5",
-            ]),
-            TmuxCommand::new([
-                "set-option",
-                "-t",
-                &ephemeral_options,
-                "visual-activity",
-                "off",
-            ]),
-            TmuxCommand::new(["set-option", "-t", &ephemeral_options, "visual-bell", "off"]),
+            session_option_command(&ephemeral_options, "status-interval", "5"),
+            session_option_command(&ephemeral_options, "visual-activity", "off"),
+            session_option_command(&ephemeral_options, "visual-bell", "off"),
         ],
         history: TmuxCommand::new([
             "capture-pane",
             "-p",
             "-e",
             "-t",
-            &history_target,
+            &tmux_window_target(&ephemeral, &plan.task_window),
             "-S",
             "-10000",
             "-E",
@@ -237,8 +221,8 @@ fn random_session_token() -> String {
     if getrandom::fill(&mut bytes).is_err() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_nanos())
-            .unwrap_or(0);
+            .unwrap_or_default()
+            .as_nanos();
         bytes.copy_from_slice(&nanos.to_le_bytes()[..6]);
     }
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -253,24 +237,20 @@ pub(crate) fn run_tmux_command_blocking(
 }
 
 pub fn is_ephemeral_session_name(name: &str) -> bool {
-    match name.rfind(EPHEMERAL_SESSION_INFIX) {
-        Some(index) if index > 0 => {
-            let token = &name[index + EPHEMERAL_SESSION_INFIX.len()..];
-            token.len() == 12
-                && token
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        }
-        _ => false,
-    }
+    let Some((prefix, token)) = name.rsplit_once(EPHEMERAL_SESSION_INFIX) else {
+        return false;
+    };
+    !prefix.is_empty()
+        && token.len() == 12
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 pub fn ephemeral_sessions_to_reap(names: &[String]) -> Vec<String> {
+    let mut names = names.to_vec();
+    names.retain(|name| is_ephemeral_session_name(name));
     names
-        .iter()
-        .filter(|name| is_ephemeral_session_name(name))
-        .cloned()
-        .collect()
 }
 
 pub fn ephemeral_sessions_to_reap_detached(
@@ -285,34 +265,30 @@ pub fn ephemeral_sessions_to_reap_detached(
         .collect()
 }
 
+fn tmux_session_listing(format: &str) -> Option<Vec<u8>> {
+    let command = TmuxCommand::new(["list-sessions", "-F", format]);
+    let output = run_tmux_command_blocking(&command).ok()?;
+    output.status.success().then_some(output.stdout)
+}
+
+fn kill_sessions(sessions: Vec<String>) {
+    for session in sessions {
+        let _ = run_tmux_command_blocking(&kill_session_command(&session));
+    }
+}
+
 pub fn reap_orphan_terminal_sessions() {
-    let listing = match run_tmux_command_blocking(&TmuxCommand::new([
-        "list-sessions",
-        "-F",
-        "#{session_name}",
-    ])) {
-        Ok(output) if output.status.success() => output.stdout,
-        _ => return,
-    };
+    let listing = tmux_session_listing("#{session_name}").unwrap_or_default();
     let names: Vec<String> = String::from_utf8_lossy(&listing)
         .lines()
         .map(|line| line.trim().to_string())
         .filter(|line| !line.is_empty())
         .collect();
-    for session in ephemeral_sessions_to_reap(&names) {
-        let _ = run_tmux_command_blocking(&kill_session_command(&session));
-    }
+    kill_sessions(ephemeral_sessions_to_reap(&names));
 }
 
 pub fn reap_detached_ephemeral_terminal_sessions_except(keep: Option<&str>) {
-    let listing = match run_tmux_command_blocking(&TmuxCommand::new([
-        "list-sessions",
-        "-F",
-        "#{session_name} #{session_attached}",
-    ])) {
-        Ok(output) if output.status.success() => output.stdout,
-        _ => return,
-    };
+    let listing = tmux_session_listing("#{session_name} #{session_attached}").unwrap_or_default();
     let rows: Vec<(String, u32)> = String::from_utf8_lossy(&listing)
         .lines()
         .filter_map(|line| {
@@ -322,7 +298,5 @@ pub fn reap_detached_ephemeral_terminal_sessions_except(keep: Option<&str>) {
             Some((name, attached))
         })
         .collect();
-    for session in ephemeral_sessions_to_reap_detached(&rows, keep) {
-        let _ = run_tmux_command_blocking(&kill_session_command(&session));
-    }
+    kill_sessions(ephemeral_sessions_to_reap_detached(&rows, keep));
 }

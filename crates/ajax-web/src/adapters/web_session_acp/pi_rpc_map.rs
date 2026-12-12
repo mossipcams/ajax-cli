@@ -5,24 +5,14 @@ use super::rpc_session::RpcMapping;
 
 pub fn map_record(record: &Value, _session_id: &str) -> RpcMapping {
     let mut events = Vec::new();
-    let finished = match record.get("type").and_then(Value::as_str).unwrap_or("") {
+    let kind = record.get("type").and_then(Value::as_str).unwrap_or("");
+    match kind {
         "message_update" => map_message_update(record, &mut events),
-        "tool_execution_start" => {
-            if let Some(tool_call) = tool_call_started(record) {
-                events.push(AgentEvent::Native(tool_call));
-            }
-            false
-        }
+        "tool_execution_start" => events.extend(tool_call_started(record).map(AgentEvent::Native)),
         "tool_execution_update" => {
-            if let Some(update) = tool_call_progress(record) {
-                events.push(AgentEvent::Native(update));
-            }
-            false
+            events.extend(tool_call_progress(record).map(AgentEvent::Native))
         }
-        "tool_execution_end" => {
-            events.push(AgentEvent::Native(tool_call_finished(record)));
-            false
-        }
+        "tool_execution_end" => events.push(AgentEvent::Native(tool_call_finished(record))),
         "compaction_end" => {
             if record.get("reason").and_then(Value::as_str) == Some("manual")
                 && record.get("aborted").and_then(Value::as_bool) != Some(true)
@@ -32,17 +22,14 @@ pub fn map_record(record: &Value, _session_id: &str) -> RpcMapping {
                     manual_compaction_text(record),
                 )));
             }
-            false
         }
-        "agent_settled" => true,
-        "extension_ui_request" => {
-            if let Some(event) = dialog_request(record).or_else(|| notify_event(record)) {
-                events.push(AgentEvent::Native(event));
-            }
-            false
-        }
-        _ => false,
-    };
+        "extension_ui_request" => events.extend(
+            dialog_request(record)
+                .or_else(|| notify_event(record))
+                .map(AgentEvent::Native),
+        ),
+        _ => {}
+    }
     match run_error(record) {
         Some(PiRunError::Failed(text)) if is_limit_error_text(&text) => {
             events.push(AgentEvent::Native(NativeEvent::RateLimited {
@@ -56,7 +43,7 @@ pub fn map_record(record: &Value, _session_id: &str) -> RpcMapping {
     }
     RpcMapping {
         events,
-        finished,
+        finished: kind == "agent_settled",
         ended_aborted: record_reports_aborted(record),
     }
 }
@@ -122,7 +109,8 @@ pub(super) fn run_error(record: &Value) -> Option<PiRunError> {
 
 fn dialog_request(record: &Value) -> Option<NativeEvent> {
     let request_id = record.get("id")?.as_str()?.to_string();
-    match record.get("method")?.as_str()? {
+    let method = record.get("method")?.as_str()?;
+    match method {
         "confirm" => {
             let text = string_field(record, "message").or_else(|| string_field(record, "title"))?;
             Some(NativeEvent::ElicitationRequest {
@@ -153,31 +141,20 @@ fn dialog_request(record: &Value) -> Option<NativeEvent> {
                 }),
             })
         }
-        "input" => {
+        "input" | "editor" => {
             let title = string_field(record, "title")?;
             let mut schema = json!({
                 "type": "object",
                 "properties": { "value": { "type": "string", "title": title } },
                 "required": ["value"]
             });
-            if let Some(placeholder) = string_field(record, "placeholder") {
-                schema["properties"]["value"]["description"] = json!(placeholder);
-            }
-            Some(NativeEvent::ElicitationRequest {
-                request_id,
-                message: title,
-                schema,
-            })
-        }
-        "editor" => {
-            let title = string_field(record, "title")?;
-            let mut schema = json!({
-                "type": "object",
-                "properties": { "value": { "type": "string", "title": title } },
-                "required": ["value"]
-            });
-            if let Some(prefill) = record.get("prefill") {
-                schema["properties"]["value"]["default"] = prefill.clone();
+            let description = string_field(record, "placeholder").map(Value::from);
+            let (field, extra) = match method {
+                "editor" => ("default", record.get("prefill").cloned()),
+                _ => ("description", description),
+            };
+            if let Some(extra) = extra {
+                schema["properties"]["value"][field] = extra;
             }
             Some(NativeEvent::ElicitationRequest {
                 request_id,
@@ -193,47 +170,39 @@ fn notify_event(record: &Value) -> Option<NativeEvent> {
     if record.get("method")?.as_str()? != "notify" {
         return None;
     }
-    let message = string_field(record, "message")?;
-    if message.trim().is_empty() {
-        return None;
+    let message = string_field(record, "message").filter(|message| !message.trim().is_empty())?;
+    if record.get("notifyType").and_then(Value::as_str) == Some("error") {
+        return Some(NativeEvent::Error(message));
     }
-    Some(
-        if record.get("notifyType").and_then(Value::as_str) == Some("error") {
-            NativeEvent::Error(message)
-        } else {
-            NativeEvent::AgentText(format!("{message}\n"))
-        },
-    )
+    Some(NativeEvent::AgentText(format!("{message}\n")))
 }
 
 fn string_field(record: &Value, key: &str) -> Option<String> {
     record.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
-fn map_message_update(record: &Value, events: &mut Vec<AgentEvent>) -> bool {
+fn map_message_update(record: &Value, events: &mut Vec<AgentEvent>) {
     let Some(event) = record.get("assistantMessageEvent") else {
-        return false;
+        return;
     };
     let Some(delta) = event.get("delta").and_then(Value::as_str) else {
-        return false;
+        return;
     };
     let update = match event.get("type").and_then(Value::as_str) {
         Some("text_delta") => NativeEvent::AgentText(delta.to_string()),
         Some("thinking_delta") => NativeEvent::AgentThought(delta.to_string()),
-        _ => return false,
+        _ => return,
     };
     events.push(AgentEvent::Native(update));
-    false
 }
 
 fn tool_call_started(record: &Value) -> Option<NativeEvent> {
     let id = record.get("toolCallId").and_then(Value::as_str)?;
     let name = record.get("toolName").and_then(Value::as_str)?;
     let args = record.get("args").filter(|args| args.is_object());
-    let title = match args.and_then(tool_call_detail) {
-        Some(detail) => format!("{name}: {detail}"),
-        None => name.to_string(),
-    };
+    let title = args
+        .and_then(tool_call_detail)
+        .map_or_else(|| name.to_string(), |detail| format!("{name}: {detail}"));
     Some(NativeEvent::ToolCall {
         id: id.to_string(),
         title,
@@ -255,14 +224,10 @@ fn tool_kind(tool_name: &str) -> String {
 }
 
 fn tool_call_detail(args: &Value) -> Option<String> {
-    for key in ["command", "pattern", "path"] {
-        if let Some(detail) = args.get(key).and_then(Value::as_str) {
-            if !detail.trim().is_empty() {
-                return Some(detail.to_string());
-            }
-        }
-    }
-    None
+    ["command", "pattern", "path"]
+        .into_iter()
+        .filter_map(|key| string_field(args, key))
+        .find(|detail| !detail.trim().is_empty())
 }
 
 fn tool_call_progress(record: &Value) -> Option<NativeEvent> {
@@ -279,15 +244,8 @@ fn tool_call_progress(record: &Value) -> Option<NativeEvent> {
 }
 
 fn tool_call_finished(record: &Value) -> NativeEvent {
-    let id = record
-        .get("toolCallId")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let status = if record
-        .get("isError")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+    let id = string_field(record, "toolCallId").unwrap_or_default();
+    let status = if record.get("isError").and_then(Value::as_bool) == Some(true) {
         "failed".to_string()
     } else {
         "completed".to_string()
@@ -299,7 +257,7 @@ fn tool_call_finished(record: &Value) -> NativeEvent {
         .map(|blocks| pi_text_blocks(blocks))
         .unwrap_or_default();
     NativeEvent::ToolCallUpdate {
-        id: id.to_string(),
+        id,
         status,
         content: Some(texts.join("")),
         images: Vec::new(),
@@ -308,24 +266,14 @@ fn tool_call_finished(record: &Value) -> NativeEvent {
 }
 
 fn record_reports_aborted(record: &Value) -> bool {
-    matches!(
-        record
-            .get("message")
-            .and_then(|m| m.get("stopReason"))
-            .and_then(Value::as_str),
-        Some("aborted")
-    )
+    let stop_reason = record.get("message").and_then(|m| m.get("stopReason"));
+    stop_reason.and_then(Value::as_str) == Some("aborted")
 }
 
 fn manual_compaction_text(record: &Value) -> String {
     let result = record.get("result");
-    let before = result
-        .and_then(|r| r.get("tokensBefore"))
-        .and_then(Value::as_u64);
-    let after = result
-        .and_then(|r| r.get("estimatedTokensAfter"))
-        .and_then(Value::as_u64);
-    match (before, after) {
+    let count = |key| -> Option<u64> { result?.get(key)?.as_u64() };
+    match (count("tokensBefore"), count("estimatedTokensAfter")) {
         (Some(before), Some(after)) => {
             format!("Context compacted: {before} \u{2192} {after} tokens.\n")
         }
@@ -336,11 +284,6 @@ fn manual_compaction_text(record: &Value) -> String {
 fn pi_text_blocks(blocks: &[Value]) -> Vec<String> {
     blocks
         .iter()
-        .filter_map(|block| {
-            block
-                .get("text")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
+        .filter_map(|block| string_field(block, "text"))
         .collect()
 }

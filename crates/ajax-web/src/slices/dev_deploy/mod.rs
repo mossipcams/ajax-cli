@@ -1,7 +1,7 @@
 use ajax_core::{commands::CommandContext, config::ManagedRepo, models::Task, registry::Registry};
 use serde::{Deserialize, Serialize};
 use std::{
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex, MutexGuard},
@@ -141,14 +141,7 @@ impl DevDeploySlot {
         }
         self.phase = DevDeployPhase::Building;
         self.error = None;
-        self.occupant = Some(DevSlotOccupant {
-            task_handle: source.task_handle.clone(),
-            title: source.title.clone(),
-            branch: source.branch.clone(),
-            commit_sha: source.commit_sha.clone(),
-            dirty: source.dirty,
-            deployed_at_unix_secs: 0,
-        });
+        self.occupant = Some(Self::occupant(source, 0));
         Ok(())
     }
 
@@ -160,19 +153,23 @@ impl DevDeploySlot {
     pub fn set_ready(&mut self, source: &DevDeploySource) {
         self.phase = DevDeployPhase::DevReady;
         self.error = None;
-        self.occupant = Some(DevSlotOccupant {
-            task_handle: source.task_handle.clone(),
-            title: source.title.clone(),
-            branch: source.branch.clone(),
-            commit_sha: source.commit_sha.clone(),
-            dirty: source.dirty,
-            deployed_at_unix_secs: unix_secs_now(),
-        });
+        self.occupant = Some(Self::occupant(source, unix_secs_now()));
     }
 
     pub fn set_failed(&mut self, message: impl Into<String>) {
         self.phase = DevDeployPhase::Failed;
         self.error = Some(message.into());
+    }
+
+    fn occupant(source: &DevDeploySource, deployed_at_unix_secs: u64) -> DevSlotOccupant {
+        DevSlotOccupant {
+            task_handle: source.task_handle.clone(),
+            title: source.title.clone(),
+            branch: source.branch.clone(),
+            commit_sha: source.commit_sha.clone(),
+            dirty: source.dirty,
+            deployed_at_unix_secs,
+        }
     }
 }
 
@@ -199,7 +196,12 @@ pub fn resolve_ajax_dev_deploy_source<R: Registry>(
         return Err(DevDeployError::NotAjaxRepo { repo: task.repo });
     }
 
-    let managed = configured_ajax_repo(context).ok_or(DevDeployError::RepoNotConfigured)?;
+    let managed = context
+        .config
+        .repos
+        .iter()
+        .find(|repo| repo.name == AJAX_SELF_REPO)
+        .ok_or(DevDeployError::RepoNotConfigured)?;
     validate_managed_ajax_worktree(managed, &task)?;
 
     let (commit_sha, dirty) = source_revision(&task);
@@ -213,14 +215,6 @@ pub fn resolve_ajax_dev_deploy_source<R: Registry>(
     })
 }
 
-fn configured_ajax_repo<R: Registry>(context: &CommandContext<R>) -> Option<&ManagedRepo> {
-    context
-        .config
-        .repos
-        .iter()
-        .find(|repo| repo.name == AJAX_SELF_REPO)
-}
-
 fn validate_managed_ajax_worktree(
     managed: &ManagedRepo,
     task: &Task,
@@ -230,154 +224,99 @@ fn validate_managed_ajax_worktree(
         return Err(DevDeployError::WorktreeMissing(worktree.clone()));
     }
 
+    let managed_common = git_common_dir(&managed.path);
     let worktrees_root = legacy_worktrees_root(&managed.path);
-    let under_legacy = worktree.starts_with(&worktrees_root);
-    if !under_legacy {
-        if !same_git_common_dir(&managed.path, worktree) {
-            return Err(DevDeployError::WorktreeNotManaged {
-                path: worktree.clone(),
-                reason: format!(
-                    "path is outside {} and does not share git common-dir with {}",
-                    worktrees_root.display(),
-                    managed.path.display()
-                ),
-            });
-        }
-    } else if !same_git_common_dir(&managed.path, worktree) {
-        return Err(DevDeployError::WorktreeNotManaged {
-            path: worktree.clone(),
-            reason: "git common-dir does not match the configured ajax-cli repository".to_string(),
-        });
+    if managed_common.is_some() && managed_common == git_common_dir(worktree) {
+        return Ok(());
     }
 
-    Ok(())
+    let root = worktrees_root.display();
+    let configured = managed.path.display();
+    let reason = if worktree.starts_with(&worktrees_root) {
+        "git common-dir does not match the configured ajax-cli repository".to_string()
+    } else {
+        format!("path is outside {root} and does not share git common-dir with {configured}")
+    };
+    Err(DevDeployError::WorktreeNotManaged {
+        path: worktree.clone(),
+        reason,
+    })
 }
 
 fn legacy_worktrees_root(repo_path: &Path) -> PathBuf {
-    let repo_dir = repo_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("repo");
-    repo_path
-        .parent()
-        .unwrap_or(repo_path)
-        .join(format!("{repo_dir}__worktrees"))
+    let parent = repo_path.parent().unwrap_or(repo_path);
+    let repo_dir = repo_path.file_name().and_then(|name| name.to_str());
+    parent.join(format!("{}__worktrees", repo_dir.unwrap_or("repo")))
 }
 
-fn same_git_common_dir(repo_path: &Path, worktree_path: &Path) -> bool {
-    match (git_common_dir(repo_path), git_common_dir(worktree_path)) {
-        (Some(left), Some(right)) => left == right,
-        _ => false,
-    }
-}
-
-fn git_probe() -> Command {
-    let mut cmd = Command::new("git");
-    cmd.env_remove("GIT_DIR")
+fn git_output(path: &Path, args: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_INDEX_FILE");
-    cmd
+        .env_remove("GIT_INDEX_FILE")
+        .args(["-C", path.to_str()?])
+        .args(args)
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn git_common_dir(path: &Path) -> Option<PathBuf> {
-    let output = git_probe()
-        .args([
-            "-C",
-            path.to_str()?,
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if raw.is_empty() {
-        return None;
-    }
-    Some(PathBuf::from(raw))
+    git_output(
+        path,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .map(|raw| PathBuf::from(raw.trim()))
+    .filter(|dir| !dir.as_os_str().is_empty())
 }
 
 fn source_revision(task: &Task) -> (String, bool) {
-    let dirty = task.git_status.as_ref().is_some_and(|git| git.dirty)
-        || worktree_is_dirty(&task.worktree_path);
-    let sha = task
-        .git_status
-        .as_ref()
+    let git_status = task.git_status.as_ref();
+    let dirty = git_status.is_some_and(|git| git.dirty) || worktree_is_dirty(&task.worktree_path);
+    let sha = git_status
         .and_then(|git| git.last_commit.as_deref())
         .and_then(short_sha_from_last_commit)
-        .or_else(|| git_short_sha(&task.worktree_path))
+        .or_else(|| git_output(&task.worktree_path, &["rev-parse", "--short=12", "HEAD"]))
+        .map(|raw| raw.trim().to_string())
+        .filter(|sha| !sha.is_empty())
         .unwrap_or_else(|| "unknown".to_string());
     (sha, dirty)
 }
 
 fn short_sha_from_last_commit(last_commit: &str) -> Option<String> {
     let token = last_commit.split_whitespace().next()?;
-    if token.is_empty() {
-        return None;
-    }
     Some(token.chars().take(12).collect())
 }
 
-fn git_short_sha(worktree: &Path) -> Option<String> {
-    let output = git_probe()
-        .args(["-C", worktree.to_str()?, "rev-parse", "--short=12", "HEAD"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    (!sha.is_empty()).then_some(sha)
-}
-
 fn worktree_is_dirty(worktree: &Path) -> bool {
-    let output = git_probe()
-        .args([
-            "-C",
-            worktree.to_str().unwrap_or(""),
-            "status",
-            "--porcelain",
-        ])
-        .output();
-    match output {
-        Ok(output) if output.status.success() => !output.stdout.is_empty(),
-        _ => false,
-    }
+    git_output(worktree, &["status", "--porcelain"]).is_some_and(|raw| !raw.is_empty())
 }
 
 fn unix_secs_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |duration| duration.as_secs())
 }
 
 pub fn restart_script_from_env() -> Result<PathBuf, DevDeployError> {
     let path = std::env::var_os(RESTART_SCRIPT_ENV)
         .map(PathBuf::from)
         .ok_or(DevDeployError::RestartScriptMissing)?;
-    if !path.is_file() {
-        return Err(DevDeployError::RestartScriptMissing);
-    }
-    Ok(path)
+    path.is_file()
+        .then_some(path)
+        .ok_or(DevDeployError::RestartScriptMissing)
 }
 
 pub fn resolve_restart_script(worktree: &Path) -> Result<PathBuf, DevDeployError> {
     let candidate = worktree.join("scripts/dev-web-restart.sh");
-    if candidate.is_file() {
-        return Ok(candidate);
-    }
-    restart_script_from_env()
-}
-
-fn restart_command(script: &Path, worktree: &Path) -> Command {
-    let mut command = Command::new(script);
-    command.args(test_in_dev_command_args(worktree));
-    command
+    candidate
+        .is_file()
+        .then_some(candidate)
+        .map_or_else(restart_script_from_env, Ok)
 }
 
 pub(crate) fn run_test_in_dev_job(
@@ -386,7 +325,8 @@ pub(crate) fn run_test_in_dev_job(
     source: DevDeploySource,
     worktree: PathBuf,
 ) {
-    let mut child = match restart_command(&script, &worktree)
+    let mut child = match Command::new(script)
+        .args(test_in_dev_command_args(&worktree))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -398,66 +338,53 @@ pub(crate) fn run_test_in_dev_job(
         }
     };
 
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let slot_for_stdout = Arc::clone(&slot);
-    let stdout_thread = stdout.map(|stdout| {
-        std::thread::spawn(move || {
-            let mut log = String::new();
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if line.contains("AJAX_DEV_DEPLOY_PHASE=restarting") {
-                    lock_slot(&slot_for_stdout).set_restarting();
-                }
-                log.push_str(&line);
-                log.push('\n');
-            }
-            log
-        })
-    });
-    let stderr_thread = stderr.map(|stderr| {
-        std::thread::spawn(move || {
-            let mut log = String::new();
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                log.push_str(&line);
-                log.push('\n');
-            }
-            log
-        })
-    });
+    let stdout_thread = child
+        .stdout
+        .take()
+        .map(|s| spawn_log_reader(s, Some(Arc::clone(&slot))));
+    let stderr_thread = child.stderr.take().map(|s| spawn_log_reader(s, None));
 
     let status = child.wait();
-    let stdout_log = stdout_thread
-        .and_then(|handle| handle.join().ok())
-        .unwrap_or_default();
-    let stderr_log = stderr_thread
-        .and_then(|handle| handle.join().ok())
-        .unwrap_or_default();
-    let combined = format!("{stdout_log}{stderr_log}");
+    let combined = joined_log(stdout_thread) + &joined_log(stderr_thread);
 
     match status {
-        Ok(status) if status.success() => {
-            lock_slot(&slot).set_ready(&source);
+        Ok(status) if status.success() => lock_slot(&slot).set_ready(&source),
+        Ok(status) => lock_slot(&slot).set_failed(failure_message(status, &combined)),
+        Err(error) => lock_slot(&slot).set_failed(format!("dev deploy wait failed: {error}")),
+    }
+}
+
+fn spawn_log_reader<R: Read + Send + 'static>(
+    reader: R,
+    slot: Option<Arc<SharedDevDeploySlot>>,
+) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut log = String::new();
+        let marker = "AJAX_DEV_DEPLOY_PHASE=restarting";
+        for line in BufReader::new(reader).lines().map_while(Result::ok) {
+            if let Some(slot) = slot.as_ref().filter(|_| line.contains(marker)) {
+                lock_slot(slot).set_restarting();
+            }
+            log.push_str(&line);
+            log.push('\n');
         }
-        Ok(status) => {
-            let tail = combined
-                .lines()
-                .rev()
-                .take(12)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<Vec<_>>()
-                .join("\n");
-            let message = if tail.is_empty() {
-                format!("dev deploy failed with status {status}")
-            } else {
-                format!("dev deploy failed with status {status}\n{tail}")
-            };
-            lock_slot(&slot).set_failed(message);
-        }
-        Err(error) => {
-            lock_slot(&slot).set_failed(format!("dev deploy wait failed: {error}"));
-        }
+        log
+    })
+}
+
+fn joined_log(handle: Option<std::thread::JoinHandle<String>>) -> String {
+    handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default()
+}
+
+fn failure_message(status: std::process::ExitStatus, combined: &str) -> String {
+    let lines = combined.lines().collect::<Vec<_>>();
+    let tail = lines[lines.len().saturating_sub(12)..].join("\n");
+    if tail.is_empty() {
+        format!("dev deploy failed with status {status}")
+    } else {
+        format!("dev deploy failed with status {status}\n{tail}")
     }
 }
 

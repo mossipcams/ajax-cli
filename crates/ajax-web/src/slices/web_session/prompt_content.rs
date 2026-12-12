@@ -61,7 +61,7 @@ pub fn build_prompt_payload(
         blocks.push(ContentBlock::Text(TextContent::new(trimmed)));
     }
     for block in wire_blocks {
-        blocks.push(wire_to_content_block(block, caps)?);
+        blocks.push(wire_to_content_block(block)?);
     }
     Ok(PromptPayload {
         transcript_text: transcript_summary(trimmed, wire_blocks),
@@ -69,10 +69,7 @@ pub fn build_prompt_payload(
     })
 }
 
-fn wire_to_content_block(
-    block: &PromptContentBlockWire,
-    caps: &PromptCapabilityDescriptor,
-) -> Result<ContentBlock, String> {
+fn wire_to_content_block(block: &PromptContentBlockWire) -> Result<ContentBlock, String> {
     match block {
         PromptContentBlockWire::ResourceLink {
             name,
@@ -81,86 +78,47 @@ fn wire_to_content_block(
             title,
             description,
         } => {
-            let name = name.trim();
-            let uri = uri.trim();
-            if name.is_empty() || uri.is_empty() {
+            if name.trim().is_empty() || uri.trim().is_empty() {
                 return Err("resource_link name and uri are required".to_string());
             }
-            let mut link = ResourceLink::new(name, uri);
-            if let Some(mime_type) = mime_type
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                link = link.mime_type(mime_type);
-            }
-            if let Some(title) = title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                link = link.title(title);
-            }
-            if let Some(description) = description
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                link = link.description(description);
-            }
+            let mut link = ResourceLink::new(name.trim(), uri.trim());
+            link.mime_type = non_empty_trimmed(mime_type.as_deref()).map(str::to_string);
+            link.title = non_empty_trimmed(title.as_deref()).map(str::to_string);
+            link.description = non_empty_trimmed(description.as_deref()).map(str::to_string);
             Ok(ContentBlock::ResourceLink(link))
         }
-        PromptContentBlockWire::Image { data, mime_type } => {
-            if !caps.image {
-                return Err("agent did not advertise image prompt content".to_string());
-            }
-            let data = data.trim();
-            let mime_type = mime_type.trim();
-            if data.is_empty() || mime_type.is_empty() {
-                return Err("image data and mimeType are required".to_string());
-            }
-            Ok(ContentBlock::Image(ImageContent::new(data, mime_type)))
-        }
+        PromptContentBlockWire::Image { data, mime_type } => Ok(ContentBlock::Image(
+            ImageContent::new(data.trim(), mime_type.trim()),
+        )),
         PromptContentBlockWire::Resource {
             uri,
             mime_type,
             text,
             blob,
         } => {
-            if !caps.embedded_context {
-                return Err("agent did not advertise embeddedContext prompt content".to_string());
-            }
             let uri = uri.trim();
             if uri.is_empty() {
                 return Err("embedded resource uri is required".to_string());
             }
-            let has_text = text
-                .as_deref()
-                .map(str::trim)
-                .is_some_and(|s| !s.is_empty());
-            let has_blob = blob
-                .as_deref()
-                .map(str::trim)
-                .is_some_and(|s| !s.is_empty());
-            if has_text == has_blob {
-                return Err("embedded resource requires exactly one of text or blob".to_string());
-            }
-            let resource = if has_text {
-                let mut contents = TextResourceContents::new(text.as_ref().unwrap().trim(), uri);
-                if let Some(mime_type) = mime_type
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    contents = contents.mime_type(mime_type);
+            let mime = non_empty_trimmed(mime_type.as_deref());
+            let payload = (
+                non_empty_trimmed(text.as_deref()),
+                non_empty_trimmed(blob.as_deref()),
+            );
+            let resource = match payload {
+                (Some(text), None) => {
+                    let mut contents = TextResourceContents::new(text, uri);
+                    contents.mime_type = mime.map(str::to_string);
+                    EmbeddedResourceResource::TextResourceContents(contents)
                 }
-                EmbeddedResourceResource::TextResourceContents(contents)
-            } else {
-                let mut contents = BlobResourceContents::new(blob.as_ref().unwrap().trim(), uri);
-                if let Some(mime_type) = mime_type
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    contents = contents.mime_type(mime_type);
+                (None, Some(blob)) => {
+                    let mut contents = BlobResourceContents::new(blob, uri);
+                    contents.mime_type = mime.map(str::to_string);
+                    EmbeddedResourceResource::BlobResourceContents(contents)
                 }
-                EmbeddedResourceResource::BlobResourceContents(contents)
+                _ => {
+                    return Err("embedded resource requires exactly one of text or blob".to_string())
+                }
             };
             Ok(ContentBlock::Resource(EmbeddedResource::new(resource)))
         }
@@ -171,20 +129,17 @@ pub fn reject_disallowed_wire_blocks(
     wire_blocks: &[PromptContentBlockWire],
     caps: &PromptCapabilityDescriptor,
 ) -> Result<(), String> {
-    for block in wire_blocks {
-        match block {
-            PromptContentBlockWire::ResourceLink { .. } => {}
-            PromptContentBlockWire::Image { .. } if caps.image => {}
-            PromptContentBlockWire::Image { .. } => {
-                return Err("agent did not advertise image prompt content".to_string());
-            }
-            PromptContentBlockWire::Resource { .. } if caps.embedded_context => {}
-            PromptContentBlockWire::Resource { .. } => {
-                return Err("agent did not advertise embeddedContext prompt content".to_string());
-            }
+    wire_blocks.iter().try_for_each(|block| match block {
+        PromptContentBlockWire::ResourceLink { .. } => Ok(()),
+        PromptContentBlockWire::Image { .. } if caps.image => Ok(()),
+        PromptContentBlockWire::Image { .. } => {
+            Err("agent did not advertise image prompt content".to_string())
         }
-    }
-    Ok(())
+        PromptContentBlockWire::Resource { .. } if caps.embedded_context => Ok(()),
+        PromptContentBlockWire::Resource { .. } => {
+            Err("agent did not advertise embeddedContext prompt content".to_string())
+        }
+    })
 }
 
 pub fn validate_prompt_content(
@@ -193,11 +148,12 @@ pub fn validate_prompt_content(
     caps: &PromptCapabilityDescriptor,
 ) -> Result<(), String> {
     reject_disallowed_wire_blocks(wire_blocks, caps)?;
-    let image_count = wire_blocks
+    if wire_blocks
         .iter()
         .filter(|block| matches!(block, PromptContentBlockWire::Image { .. }))
-        .count();
-    if image_count > MAX_IMAGE_BLOCKS {
+        .count()
+        > MAX_IMAGE_BLOCKS
+    {
         return Err(format!(
             "prompt exceeds maximum of {MAX_IMAGE_BLOCKS} image blocks"
         ));
@@ -247,22 +203,18 @@ fn max_image_base64_chars(
     text: &str,
     wire_blocks: &[PromptContentBlockWire],
 ) -> Result<usize, String> {
-    let non_image_blocks: Vec<_> = wire_blocks
+    let mut probe: Vec<_> = wire_blocks
         .iter()
         .filter(|block| !matches!(block, PromptContentBlockWire::Image { .. }))
         .cloned()
         .collect();
-    let empty_image = PromptContentBlockWire::Image {
+    probe.push(PromptContentBlockWire::Image {
         data: String::new(),
         mime_type: "image/jpeg".to_string(),
-    };
-    let mut probe = non_image_blocks;
-    probe.push(empty_image);
-    let frame_without_image_data = estimate_prompt_frame_bytes(text, &probe)?;
-    let budget = MAX_PROMPT_FRAME_BYTES
+    });
+    Ok(MAX_PROMPT_FRAME_BYTES
         .saturating_sub(PROMPT_FRAME_HEADROOM_BYTES)
-        .saturating_sub(frame_without_image_data);
-    Ok(budget)
+        .saturating_sub(estimate_prompt_frame_bytes(text, &probe)?))
 }
 
 fn validate_image_block(
@@ -276,14 +228,10 @@ fn validate_image_block(
     if data.is_empty() || mime_type.is_empty() {
         return Err("image data and mimeType are required".to_string());
     }
-    if !mime_type.starts_with("image/") {
-        return Err(format!("unsupported image mimeType: {mime_type}"));
-    }
     if !supported_image_mime(mime_type) {
         return Err(format!("unsupported image mimeType: {mime_type}"));
     }
-    let max_base64 = max_image_base64_chars(text, wire_blocks)?;
-    if data.len() > max_base64 {
+    if data.len() > max_image_base64_chars(text, wire_blocks)? {
         return Err("image payload exceeds prompt frame budget".to_string());
     }
     let decoded = base64::engine::general_purpose::STANDARD
@@ -325,13 +273,11 @@ pub fn default_prompt_capabilities() -> PromptCapabilityDescriptor {
 
 fn transcript_summary(text: &str, wire_blocks: &[PromptContentBlockWire]) -> String {
     let labels: Vec<String> = wire_blocks.iter().filter_map(block_label).collect();
-    if labels.is_empty() {
-        return text.to_string();
+    match (labels.is_empty(), text.is_empty()) {
+        (true, _) => text.to_string(),
+        (false, true) => format!("[attached: {}]", labels.join(", ")),
+        (false, false) => format!("{text}\n\n[attached: {}]", labels.join(", ")),
     }
-    if text.is_empty() {
-        return format!("[attached: {}]", labels.join(", "));
-    }
-    format!("{text}\n\n[attached: {}]", labels.join(", "))
 }
 
 fn block_label(block: &PromptContentBlockWire) -> Option<String> {
@@ -347,23 +293,21 @@ fn block_label(block: &PromptContentBlockWire) -> Option<String> {
                 return None;
             }
             let name = uri.rsplit('/').next().unwrap_or(uri);
-            mime_type
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|mime| format!("{name} ({mime})"))
-                .or_else(|| Some(name.to_string()))
+            Some(
+                non_empty_trimmed(mime_type.as_deref())
+                    .map_or_else(|| name.to_string(), |mime| format!("{name} ({mime})")),
+            )
         }
     }
 }
 
+fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|text| !text.is_empty())
+}
+
 fn image_label(mime_type: &str) -> String {
-    if mime_type.starts_with("image/") {
-        format!(
-            "image ({})",
-            mime_type.strip_prefix("image/").unwrap_or(mime_type)
-        )
-    } else {
-        format!("image ({mime_type})")
-    }
+    format!(
+        "image ({})",
+        mime_type.strip_prefix("image/").unwrap_or(mime_type)
+    )
 }

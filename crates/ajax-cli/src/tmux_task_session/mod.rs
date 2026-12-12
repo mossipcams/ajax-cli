@@ -1,10 +1,12 @@
 use ajax_core::adapters::{CommandMode, CommandOutput, CommandRunner, CommandSpec};
 use ajax_core::commands;
-use nix::sys::termios::Termios;
 use nix::{
     poll::PollFlags,
     pty::Winsize,
-    sys::{termios::tcgetattr, wait::WaitStatus},
+    sys::{
+        termios::{tcgetattr, Termios},
+        wait::WaitStatus,
+    },
 };
 use std::{
     env,
@@ -44,10 +46,8 @@ pub(crate) enum TaskSessionEnd {
 }
 
 fn repo_from_task_handle(handle: &str) -> Option<String> {
-    handle
-        .split_once('/')
-        .map(|(repo, _)| repo.to_string())
-        .or_else(|| (!handle.is_empty()).then(|| handle.to_string()))
+    let repo = handle.split_once('/').map_or(handle, |(repo, _)| repo);
+    (!handle.is_empty()).then(|| repo.to_string())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -103,13 +103,12 @@ pub(super) struct TaskSessionTrace {
 
 impl TaskSessionTrace {
     fn from_env() -> Result<Self, CliError> {
-        let path = trace_path_from_env(env::var_os(TASK_SESSION_TRACE_ENV));
-        Self::from_path(path)
+        Self::from_path(trace_path_from_env(env::var_os(TASK_SESSION_TRACE_ENV)))
     }
 
     fn from_path(path: Option<PathBuf>) -> Result<Self, CliError> {
-        let file = match path {
-            Some(path) => Some(
+        let file = path
+            .map(|path| {
                 OpenOptions::new()
                     .create(true)
                     .append(true)
@@ -119,10 +118,9 @@ impl TaskSessionTrace {
                             "failed to open task session trace {}: {error}",
                             path.display()
                         ))
-                    })?,
-            ),
-            None => None,
-        };
+                    })
+            })
+            .transpose()?;
         Ok(Self {
             started: Instant::now(),
             file,
@@ -234,121 +232,81 @@ pub(crate) fn execute_task_entry_plan<R: CommandRunner, S: TaskSessionRunner>(
     }
 }
 
+fn filtered_task_input(action: TaskInputAction, bytes: Vec<u8>) -> FilteredTaskInput {
+    FilteredTaskInput { action, bytes }
+}
+
 fn filter_task_input(input: &[u8]) -> FilteredTaskInput {
     let mut bytes = Vec::with_capacity(input.len());
     let mut index = 0;
-    while index < input.len() {
-        if let Some(len) = terminal_owned_sequence_len(&input[index..]) {
-            index += len;
+    while let Some(&byte) = input.get(index) {
+        if let Some(sequence) = terminal_owned_sequence(&input[index..]) {
+            index += sequence.len();
             continue;
         }
-
-        match input[index] {
-            0x11 => {
-                return FilteredTaskInput {
-                    action: TaskInputAction::ReturnToCockpit,
-                    bytes,
-                };
-            }
-            0x14 => {
-                return FilteredTaskInput {
-                    action: TaskInputAction::OpenNewTask,
-                    bytes,
-                };
-            }
+        match byte {
+            0x11 => return filtered_task_input(TaskInputAction::ReturnToCockpit, bytes),
+            0x14 => return filtered_task_input(TaskInputAction::OpenNewTask, bytes),
             0x13 => {}
             byte => bytes.push(byte),
         }
         index += 1;
     }
 
-    FilteredTaskInput {
-        action: TaskInputAction::Forward,
-        bytes,
-    }
+    filtered_task_input(TaskInputAction::Forward, bytes)
 }
 
 fn filter_task_input_after_startup_grace_period(
     input: &[u8],
     elapsed_since_attach: Duration,
 ) -> FilteredTaskInput {
-    if elapsed_since_attach < STARTUP_INPUT_SUPPRESSION && is_startup_terminal_probe(input) {
-        return FilteredTaskInput {
-            action: TaskInputAction::Forward,
-            bytes: Vec::new(),
-        };
+    if elapsed_since_attach < STARTUP_INPUT_SUPPRESSION
+        && terminal_owned_sequence(input).map(TerminalOwnedSequence::len) == Some(input.len())
+    {
+        return filtered_task_input(TaskInputAction::Forward, Vec::new());
     }
     filter_task_input(input)
 }
 
-fn is_startup_terminal_probe(input: &[u8]) -> bool {
-    terminal_owned_sequence_len(input) == Some(input.len())
-}
-
-fn terminal_owned_sequence_len(input: &[u8]) -> Option<usize> {
-    terminal_owned_sequence(input).map(TerminalOwnedSequence::len)
-}
-
 fn terminal_owned_sequence(input: &[u8]) -> Option<TerminalOwnedSequence> {
-    if input.starts_with(b"\x1b[I") || input.starts_with(b"\x1b[O") {
-        return Some(TerminalOwnedSequence::FocusReport { len: 3 });
+    match *input {
+        [0x1b, b'[', b'I' | b'O', ..] => Some(TerminalOwnedSequence::FocusReport { len: 3 }),
+        [0x1b, b'[', b'?', ..] => {
+            report_len(input, 3, b"cn").map(|len| TerminalOwnedSequence::CsiReport { len })
+        }
+        [0x1b, b'[', b'<', ..] => {
+            let (button_code, len) = sgr_mouse_sequence(input)?;
+            (button_code & 64 == 0).then_some(TerminalOwnedSequence::SgrMouse { len })
+        }
+        [0x1b, b'[', b'M', button, _, _, ..] => {
+            let button_code = (button as usize).saturating_sub(32);
+            (button_code & 64 == 0).then_some(TerminalOwnedSequence::X10Mouse { len: 6 })
+        }
+        _ => None,
     }
-    if input.starts_with(b"\x1b[?") {
-        return terminal_csi_report_len(input).map(|len| TerminalOwnedSequence::CsiReport { len });
-    }
-    if input.starts_with(b"\x1b[<") {
-        return sgr_mouse_sequence(input).and_then(|(button_code, len)| {
-            (!is_scroll_mouse_button_code(button_code))
-                .then_some(TerminalOwnedSequence::SgrMouse { len })
-        });
-    }
-    if input.starts_with(b"\x1b[M") && input.len() >= 6 {
-        let button_code = (input[3] as usize).saturating_sub(32);
-        return (!is_scroll_mouse_button_code(button_code))
-            .then_some(TerminalOwnedSequence::X10Mouse { len: 6 });
-    }
-    None
 }
 
-fn terminal_csi_report_len(input: &[u8]) -> Option<usize> {
-    for (offset, byte) in input.iter().enumerate().skip(3) {
-        if byte.is_ascii_digit() || *byte == b';' {
-            continue;
-        }
-        return (*byte == b'c' || *byte == b'n').then_some(offset + 1);
-    }
-    None
+fn report_len(input: &[u8], start: usize, terminators: &[u8]) -> Option<usize> {
+    let (offset, byte) = input
+        .iter()
+        .enumerate()
+        .skip(start)
+        .find(|(_, byte)| !byte.is_ascii_digit() && **byte != b';')?;
+    terminators.contains(byte).then_some(offset + 1)
 }
 
 fn sgr_mouse_sequence(input: &[u8]) -> Option<(usize, usize)> {
-    let mut offset = 3;
-    let mut button_code = 0usize;
-    let mut saw_digit = false;
-    while let Some(byte) = input.get(offset) {
-        if !byte.is_ascii_digit() {
-            break;
-        }
-        saw_digit = true;
-        button_code = button_code
-            .checked_mul(10)?
-            .checked_add((byte - b'0') as usize)?;
-        offset += 1;
+    let mut digits_end = 3;
+    while input.get(digits_end).is_some_and(u8::is_ascii_digit) {
+        digits_end += 1;
     }
-    if !saw_digit || input.get(offset) != Some(&b';') {
+    if digits_end == 3 || input.get(digits_end) != Some(&b';') {
         return None;
     }
-
-    for (offset, byte) in input.iter().enumerate().skip(offset + 1) {
-        if byte.is_ascii_digit() || *byte == b';' {
-            continue;
-        }
-        return (*byte == b'M' || *byte == b'm').then_some((button_code, offset + 1));
-    }
-    None
-}
-
-fn is_scroll_mouse_button_code(button_code: usize) -> bool {
-    button_code & 64 != 0
+    let button_code = input[3..digits_end].iter().try_fold(0usize, |code, byte| {
+        code.checked_mul(10)?.checked_add((byte - b'0') as usize)
+    })?;
+    report_len(input, digits_end + 1, b"Mm").map(|len| (button_code, len))
 }
 
 fn task_child_shutdown_action(
@@ -357,23 +315,22 @@ fn task_child_shutdown_action(
     sent_kill: bool,
 ) -> TaskChildShutdownAction {
     if elapsed >= KILL_ATTACH_AFTER && !sent_kill {
-        return TaskChildShutdownAction::Kill;
+        TaskChildShutdownAction::Kill
+    } else if elapsed >= TERM_ATTACH_AFTER && !sent_terminate {
+        TaskChildShutdownAction::Terminate
+    } else {
+        TaskChildShutdownAction::Wait
     }
-    if elapsed >= TERM_ATTACH_AFTER && !sent_terminate {
-        return TaskChildShutdownAction::Terminate;
-    }
-    TaskChildShutdownAction::Wait
 }
 
 fn classify_task_poll_events(tty_flags: PollFlags, master_flags: PollFlags) -> TaskPollAction {
     if tty_flags.contains(PollFlags::POLLNVAL) {
         return TaskPollAction::Detach;
     }
-    if master_flags.contains(PollFlags::POLLNVAL) {
-        return TaskPollAction::Close;
-    }
     let master_ready = master_flags.contains(PollFlags::POLLIN);
-    if master_flags.intersects(PollFlags::POLLERR | PollFlags::POLLHUP) && !master_ready {
+    let master_closed = master_flags.contains(PollFlags::POLLNVAL)
+        || (master_flags.intersects(PollFlags::POLLERR | PollFlags::POLLHUP) && !master_ready);
+    if master_closed {
         return TaskPollAction::Close;
     }
 
@@ -385,24 +342,15 @@ fn classify_task_poll_events(tty_flags: PollFlags, master_flags: PollFlags) -> T
 }
 
 fn attach_exit_allows_retry(exit: &TaskAttachExit) -> bool {
-    !attach_status_succeeded(exit.status.as_ref())
-        && attach_output_mentions_interrupted(&exit.output)
-}
-
-fn attach_status_succeeded(status: Option<&WaitStatus>) -> bool {
-    matches!(status, Some(WaitStatus::Exited(_, 0)))
-}
-
-fn attach_output_mentions_interrupted(output: &[u8]) -> bool {
-    let output = String::from_utf8_lossy(output).to_ascii_lowercase();
-    output.contains("eintr") || output.contains("interrupted system call")
+    let output = String::from_utf8_lossy(&exit.output).to_ascii_lowercase();
+    !matches!(exit.status.as_ref(), Some(WaitStatus::Exited(_, 0)))
+        && (output.contains("eintr") || output.contains("interrupted system call"))
 }
 
 fn classify_task_poll_error(error: nix::errno::Errno) -> TaskPollErrorAction {
-    if error == nix::errno::Errno::EINTR {
-        TaskPollErrorAction::Retry
-    } else {
-        TaskPollErrorAction::Fatal
+    match error {
+        nix::errno::Errno::EINTR => TaskPollErrorAction::Retry,
+        _ => TaskPollErrorAction::Fatal,
     }
 }
 
@@ -425,31 +373,20 @@ fn trace_path_from_env(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
 }
 
 fn format_task_session_trace_line(elapsed: Duration, event: &str, detail: &str) -> String {
+    let elapsed_ms = elapsed.as_millis();
     let event = trace_field(event);
-    let detail = trace_detail(detail);
-    format!(
-        "elapsed_ms={} event={} {}\n",
-        elapsed.as_millis(),
-        event,
-        detail
-    )
+    let detail = detail.replace(['\r', '\n'], "\\n");
+    format!("elapsed_ms={elapsed_ms} event={event} {detail}\n")
 }
 
 fn trace_field(value: &str) -> String {
     value
         .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.' | ':') {
-                character
-            } else {
-                '_'
-            }
+        .map(|character| match character {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '-' | '.' | ':' => character,
+            _ => '_',
         })
         .collect()
-}
-
-fn trace_detail(value: &str) -> String {
-    value.replace(['\r', '\n'], "\\n")
 }
 
 fn command_for_trace(command: &CommandSpec) -> String {
@@ -477,90 +414,85 @@ impl TaskSessionRunner for PtyTaskSessionRunner {
         command: &CommandSpec,
         context: &TaskSessionContext,
     ) -> Result<TaskSessionEnd, CliError> {
-        run_pty_task_session(command, context)
-    }
-}
+        let prepared = PreparedTaskCommand::new(command)?;
+        debug_assert_eq!(prepared.argv.len(), prepared.args.len() + 1);
+        let stdin = io::stdin();
+        let original_termios =
+            tcgetattr(stdin.as_fd()).map_err(tty_error("failed to read terminal mode"))?;
+        let child_winsize = read_task_terminal_winsize(stdin.as_raw_fd())?;
+        let fork_config = task_pty_fork_config(
+            &original_termios,
+            child_winsize.ws_row,
+            child_winsize.ws_col,
+        );
+        let mut terminal = TaskOperatorTerminal::open()?;
+        let _guard = terminal.enter_raw_mode(original_termios, &fork_config.raw_termios)?;
+        let _winch_guard = TaskWinchGuard::install()?;
+        let _screen_guard = TaskScreenGuard::enter(&mut terminal.output)?;
+        let mut trace = TaskSessionTrace::from_env()?;
+        trace.log(
+            "session_start",
+            format!("command={}", command_for_trace(command)),
+        );
+        let mut consecutive_interrupted_retries = 0;
 
-fn run_pty_task_session(
-    command: &CommandSpec,
-    context: &TaskSessionContext,
-) -> Result<TaskSessionEnd, CliError> {
-    let prepared = PreparedTaskCommand::new(command)?;
-    debug_assert_eq!(prepared.argv.len(), prepared.args.len() + 1);
-    let stdin = io::stdin();
-    let original_termios =
-        tcgetattr(stdin.as_fd()).map_err(tty_error("failed to read terminal mode"))?;
-    let child_winsize = read_task_terminal_winsize(stdin.as_raw_fd())?;
-    let fork_config = task_pty_fork_config(
-        &original_termios,
-        child_winsize.ws_row,
-        child_winsize.ws_col,
-    );
-    let mut terminal = TaskOperatorTerminal::open()?;
-    let _guard = terminal.enter_raw_mode(original_termios, &fork_config.raw_termios)?;
-    let _winch_guard = TaskWinchGuard::install()?;
-    let _screen_guard = TaskScreenGuard::enter(&mut terminal.output)?;
-    let mut trace = TaskSessionTrace::from_env()?;
-    trace.log(
-        "session_start",
-        format!("command={}", command_for_trace(command)),
-    );
-    let mut consecutive_interrupted_retries = 0;
-
-    loop {
-        match run_pty_task_attach(
-            &prepared,
-            &fork_config,
-            &mut terminal.input,
-            &mut terminal.output,
-            &mut trace,
-            context,
-        )? {
-            PtyAttachResult::Detached {
-                open_new_task: false,
-            } => {
-                trace.log("session_end", "outcome=detached");
-                return Ok(TaskSessionEnd::Normal);
-            }
-            PtyAttachResult::Detached {
-                open_new_task: true,
-            } => {
-                trace.log("session_end", "outcome=detached reason=ctrl_t");
-                return Ok(TaskSessionEnd::OpenNewTask);
-            }
-            PtyAttachResult::ClientExit(exit) => {
-                if !attach_exit_allows_retry(&exit) {
+        loop {
+            match run_pty_task_attach(
+                &prepared,
+                &fork_config,
+                &mut terminal.input,
+                &mut terminal.output,
+                &mut trace,
+                context,
+            )? {
+                PtyAttachResult::Detached { open_new_task } => {
+                    let (detail, end) = if open_new_task {
+                        (
+                            "outcome=detached reason=ctrl_t",
+                            TaskSessionEnd::OpenNewTask,
+                        )
+                    } else {
+                        ("outcome=detached", TaskSessionEnd::Normal)
+                    };
+                    trace.log("session_end", detail);
+                    return Ok(end);
+                }
+                PtyAttachResult::ClientExit(exit) => {
+                    if !attach_exit_allows_retry(&exit) {
+                        trace.log(
+                            "session_end",
+                            format!(
+                                "outcome=attach_client_exited retry=false attached_ms={}",
+                                exit.attached_for.as_millis()
+                            ),
+                        );
+                        return Ok(TaskSessionEnd::Normal);
+                    }
+                    if exit.attached_for >= ATTACH_RETRY_STABLE_AFTER {
+                        consecutive_interrupted_retries = 0;
+                    }
+                    if consecutive_interrupted_retries >= MAX_INTERRUPTED_ATTACH_RETRIES {
+                        trace.log(
+                            "session_end",
+                            format!(
+                                "outcome=retry_limit retries={consecutive_interrupted_retries}"
+                            ),
+                        );
+                        return Err(CliError::CommandFailed(
+                            "task attach client repeatedly exited after interrupted system call"
+                                .to_string(),
+                        ));
+                    }
                     trace.log(
-                        "session_end",
+                        "reattach",
                         format!(
-                            "outcome=attach_client_exited retry=false attached_ms={}",
+                            "reason=interrupted_attach retries={} attached_ms={}",
+                            consecutive_interrupted_retries + 1,
                             exit.attached_for.as_millis()
                         ),
                     );
-                    return Ok(TaskSessionEnd::Normal);
+                    consecutive_interrupted_retries += 1;
                 }
-                if exit.attached_for >= ATTACH_RETRY_STABLE_AFTER {
-                    consecutive_interrupted_retries = 0;
-                }
-                if consecutive_interrupted_retries >= MAX_INTERRUPTED_ATTACH_RETRIES {
-                    trace.log(
-                        "session_end",
-                        format!("outcome=retry_limit retries={consecutive_interrupted_retries}"),
-                    );
-                    return Err(CliError::CommandFailed(
-                        "task attach client repeatedly exited after interrupted system call"
-                            .to_string(),
-                    ));
-                }
-                trace.log(
-                    "reattach",
-                    format!(
-                        "reason=interrupted_attach retries={} attached_ms={}",
-                        consecutive_interrupted_retries + 1,
-                        exit.attached_for.as_millis()
-                    ),
-                );
-                consecutive_interrupted_retries += 1;
             }
         }
     }

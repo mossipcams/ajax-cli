@@ -10,6 +10,10 @@ fn task_exec_id(run_id: &str, key: &str) -> String {
     format!("{run_id}:prompt:{key}")
 }
 
+fn is_withdrawn(state: ExecutionState) -> bool {
+    matches!(state, ExecutionState::Failed | ExecutionState::Cancelled)
+}
+
 fn entry_content_json(entry: &PromptLedgerEntry) -> String {
     serde_json::json!({
         "transcript_text": entry.transcript_text,
@@ -30,51 +34,32 @@ type ContentFields = (
 );
 
 fn content_fields(content_json: &str) -> ContentFields {
-    let object = serde_json::from_str::<serde_json::Value>(content_json)
-        .ok()
-        .and_then(|value| value.as_object().cloned());
-    match object {
-        Some(object) => (
-            object
-                .get("transcript_text")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            object
-                .get("prompt_text")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            object
-                .get("content_blocks")
-                .and_then(serde_json::Value::as_array)
-                .cloned()
-                .unwrap_or_default(),
-            object
-                .get("shim_offset")
-                .and_then(serde_json::Value::as_u64),
-            object
-                .get("transcript_cursor")
-                .and_then(serde_json::Value::as_u64),
-        ),
-        None => (String::new(), String::new(), Vec::new(), None, None),
-    }
+    let value = serde_json::from_str::<serde_json::Value>(content_json).unwrap_or_default();
+    let text = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
+    let number = |key: &str| value.get(key).and_then(serde_json::Value::as_u64);
+    (
+        text("transcript_text").unwrap_or_default().to_string(),
+        text("prompt_text").unwrap_or_default().to_string(),
+        value
+            .get("content_blocks")
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+        number("shim_offset"),
+        number("transcript_cursor"),
+    )
 }
 
 pub(super) fn ledger_from_prompts(prompts: &[RunPrompt]) -> PromptLedger {
     let mut entries = Vec::with_capacity(prompts.len());
     for prompt in prompts {
-        if matches!(
-            prompt.state,
-            ExecutionState::Failed | ExecutionState::Cancelled
-        ) {
+        if is_withdrawn(prompt.state) {
             continue;
         }
         let (transcript_text, prompt_text, content_blocks, shim_offset, transcript_cursor) =
-            if prompt.state == ExecutionState::Completed {
-                (String::new(), String::new(), Vec::new(), None, None)
-            } else {
-                content_fields(&prompt.content_json)
+            match prompt.state {
+                ExecutionState::Completed => Default::default(),
+                _ => content_fields(&prompt.content_json),
             };
         let phase = match prompt.state {
             ExecutionState::Pending => PromptPhase::Queued,
@@ -112,22 +97,20 @@ fn transition_path(
     to: ExecutionState,
 ) -> Result<Vec<ExecutionState>, (ExecutionState, ExecutionState)> {
     use ExecutionState::*;
-    if from == to {
-        return Ok(Vec::new());
-    }
-    let steps = match (from, to) {
-        (Pending, Running) => vec![Running],
-        (Pending, Interrupted) => vec![Running, Interrupted],
-        (Pending, Completed) => vec![Running, Completing, Completed],
-        (Running, Pending) => vec![Interrupted, Pending],
-        (Running, Interrupted) => vec![Interrupted],
-        (Running, Completed) => vec![Completing, Completed],
-        (Interrupted, Pending) => vec![Pending],
-        (Interrupted, Running) => vec![Pending, Running],
-        (Interrupted, Completed) => vec![Pending, Running, Completing, Completed],
+    let steps: &[ExecutionState] = match (from, to) {
+        (from, to) if from == to => &[],
+        (Pending, Running) => &[Running],
+        (Pending, Interrupted) => &[Running, Interrupted],
+        (Pending, Completed) => &[Running, Completing, Completed],
+        (Running, Pending) => &[Interrupted, Pending],
+        (Running, Interrupted) => &[Interrupted],
+        (Running, Completed) => &[Completing, Completed],
+        (Interrupted, Pending) => &[Pending],
+        (Interrupted, Running) => &[Pending, Running],
+        (Interrupted, Completed) => &[Pending, Running, Completing, Completed],
         _ => return Err((from, to)),
     };
-    Ok(steps)
+    Ok(steps.to_vec())
 }
 
 pub(super) fn plan_commit(
@@ -136,49 +119,37 @@ pub(super) fn plan_commit(
     desired: &PromptLedger,
 ) -> Result<Option<ExecutionCommit>, String> {
     let mut commit = ExecutionCommit::default();
+    let mut to_clear: Vec<&str> = Vec::new();
 
     for entry in &desired.entries {
         let key = entry.client_message_id.as_str();
         let exec_id = task_exec_id(run_id, key);
-        let mut existing_content_json: Option<String> = None;
-        match current.iter().find(|prompt| prompt.idempotency_key == key) {
-            None => {
-                commit.new_tasks.push(NewExecutionTask {
-                    task_exec_id: exec_id.clone(),
-                    parent_id: None,
-                    kind: "prompt".into(),
-                });
-                commit.prompts.push(NewPrompt {
-                    idempotency_key: key.to_string(),
-                    task_exec_id: exec_id.clone(),
-                    content_json: if entry.phase == PromptPhase::Completed {
-                        "{}".to_string()
-                    } else {
-                        entry_content_json(entry)
-                    },
-                });
-            }
-            Some(prompt) => {
-                if matches!(
-                    prompt.state,
-                    ExecutionState::Failed | ExecutionState::Cancelled
-                ) {
-                    return Err(format!("prompt {key} was already withdrawn"));
-                }
-                existing_content_json = Some(prompt.content_json.clone());
-            }
+        let existing = current.iter().find(|prompt| prompt.idempotency_key == key);
+        if existing.is_some_and(|prompt| is_withdrawn(prompt.state)) {
+            return Err(format!("prompt {key} was already withdrawn"));
         }
-
-        let start = current
-            .iter()
-            .find(|prompt| prompt.idempotency_key == key)
-            .map(|prompt| prompt.state)
-            .unwrap_or(ExecutionState::Pending);
+        if existing.is_none() {
+            commit.new_tasks.push(NewExecutionTask {
+                task_exec_id: exec_id.clone(),
+                parent_id: None,
+                kind: "prompt".into(),
+            });
+            commit.prompts.push(NewPrompt {
+                idempotency_key: key.to_string(),
+                task_exec_id: exec_id.clone(),
+                content_json: if entry.phase == PromptPhase::Completed {
+                    "{}".to_string()
+                } else {
+                    entry_content_json(entry)
+                },
+            });
+        }
+        let start = existing.map_or(ExecutionState::Pending, |prompt| prompt.state);
         let target = target_state(entry.phase);
         let steps = transition_path(start, target).map_err(|(from, to)| {
             format!("unsupported prompt state change {from:?} -> {to:?} for {key}")
         })?;
-        if !steps.is_empty() && matches!(steps.last(), Some(ExecutionState::Running)) {
+        if steps.last() == Some(&ExecutionState::Running) {
             commit.checkpoint_intents.push(CheckpointIntent {
                 task_exec_id: exec_id.clone(),
                 operation: Operation::PromptDispatch,
@@ -193,22 +164,24 @@ pub(super) fn plan_commit(
                 result_json: "{}".into(),
             });
         }
-        for step in steps {
-            commit.transitions.push(TaskTransition {
-                task_exec_id: exec_id.clone(),
-                to: step,
-                outcome_json: None,
-            });
-        }
-
-        if let Some(current_content) = existing_content_json {
+        let transitions = steps.into_iter().map(|to| TaskTransition {
+            task_exec_id: exec_id.clone(),
+            to,
+            outcome_json: None,
+        });
+        commit.transitions.extend(transitions);
+        if let Some(prompt) = existing {
+            let content_json = entry_content_json(entry);
             let rewritable = target == ExecutionState::Pending
                 || (start == ExecutionState::Pending && target == ExecutionState::Running);
-            if rewritable && entry_content_json(entry) != current_content {
+            if rewritable && content_json != prompt.content_json {
                 commit.prompt_content_updates.push(PromptContentUpdate {
                     idempotency_key: key.to_string(),
-                    content_json: entry_content_json(entry),
+                    content_json,
                 });
+            }
+            if target == ExecutionState::Completed && prompt.content_json != "{}" {
+                to_clear.push(key);
             }
         }
     }
@@ -219,46 +192,29 @@ pub(super) fn plan_commit(
         .map(|entry| entry.client_message_id.as_str())
         .collect::<std::collections::HashSet<_>>();
     for prompt in current {
-        if !desired_keys.contains(prompt.idempotency_key.as_str()) && !prompt.state.is_terminal() {
+        if desired_keys.contains(prompt.idempotency_key.as_str()) {
+            continue;
+        }
+        if !prompt.state.is_terminal() {
             commit.transitions.push(TaskTransition {
                 task_exec_id: task_exec_id(run_id, &prompt.idempotency_key),
                 to: ExecutionState::Cancelled,
                 outcome_json: None,
             });
         }
+        if prompt.content_json != "{}" {
+            to_clear.push(prompt.idempotency_key.as_str());
+        }
     }
-
-    let mut to_clear: Vec<&str> = desired
-        .entries
-        .iter()
-        .filter(|entry| {
-            target_state(entry.phase) == ExecutionState::Completed
-                && current.iter().any(|prompt| {
-                    prompt.idempotency_key == entry.client_message_id && prompt.content_json != "{}"
-                })
-        })
-        .map(|entry| entry.client_message_id.as_str())
-        .collect();
-    to_clear.extend(
-        current
-            .iter()
-            .filter(|prompt| {
-                !desired_keys.contains(prompt.idempotency_key.as_str())
-                    && prompt.content_json != "{}"
-            })
-            .map(|prompt| prompt.idempotency_key.as_str()),
-    );
     commit.prompt_content_clears = to_clear.into_iter().map(str::to_string).collect();
 
     let empty = commit.new_tasks.is_empty()
         && commit.prompts.is_empty()
         && commit.transitions.is_empty()
-        && commit.cancel_requests.is_empty()
         && commit.checkpoint_intents.is_empty()
         && commit.checkpoint_results.is_empty()
         && commit.prompt_content_updates.is_empty()
-        && commit.prompt_content_clears.is_empty()
-        && commit.events.is_empty();
+        && commit.prompt_content_clears.is_empty();
     if empty {
         Ok(None)
     } else {

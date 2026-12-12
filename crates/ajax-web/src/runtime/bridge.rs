@@ -128,28 +128,25 @@ pub(crate) fn handle_action_request<C: CommandRunner>(
     runner: &mut C,
     bridge: &mut impl RuntimeBridge<C>,
 ) -> Result<(Response, bool), WebError> {
-    if let Some(failure) = unsupported_operate_action(&request.action) {
+    let operate = crate::slices::operate::OperateRequest {
+        task_handle: request.task_handle,
+        action: request.action,
+        confirmed: request.confirmed,
+    };
+    if let Some(failure) = unsupported_operate_action(&operate.action) {
         return operation_error_response(failure, context).map(|response| (response, false));
     }
 
-    match bridge.execute_operate(
-        crate::slices::operate::OperateRequest {
-            task_handle: request.task_handle,
-            action: request.action,
-            confirmed: request.confirmed,
-        },
-        context,
-        runner,
-    ) {
-        Ok(outcome) => {
-            let durable = outcome.state_changed;
-            operation_success_response(outcome, context).map(|response| (response, durable))
-        }
-        Err(error) => {
-            let durable = error.state_changed;
-            operation_error_response(error, context).map(|response| (response, durable))
-        }
-    }
+    let result = bridge.execute_operate(operate, context, runner);
+    let durable = match &result {
+        Ok(outcome) => outcome.state_changed,
+        Err(error) => error.state_changed,
+    };
+    let response = match result {
+        Ok(outcome) => operation_success_response(outcome, context),
+        Err(error) => operation_error_response(error, context),
+    };
+    response.map(|response| (response, durable))
 }
 
 pub(crate) fn response_with_fresh_cockpit(
@@ -157,16 +154,14 @@ pub(crate) fn response_with_fresh_cockpit(
     context: &CommandContext<InMemoryRegistry>,
     request_id: Option<&str>,
 ) -> Response {
-    if response.content_type != "application/json; charset=utf-8" {
-        return crate::adapters::http::operation_response_with_request_id(response, request_id);
-    }
-    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&response.body) else {
-        return crate::adapters::http::operation_response_with_request_id(response, request_id);
-    };
-    value["cockpit"] = serde_json::to_value(cockpit::browser_cockpit_view(context))
-        .unwrap_or(serde_json::Value::Null);
-    if let Ok(body) = serde_json::to_vec(&value) {
-        response.body = body;
+    if response.content_type == "application/json; charset=utf-8" {
+        if let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&response.body) {
+            value["cockpit"] = serde_json::to_value(cockpit::browser_cockpit_view(context))
+                .unwrap_or(serde_json::Value::Null);
+            if let Ok(body) = serde_json::to_vec(&value) {
+                response.body = body;
+            }
+        }
     }
     crate::adapters::http::operation_response_with_request_id(response, request_id)
 }
@@ -204,17 +199,12 @@ pub(crate) fn operation_error_response(
 
 fn unsupported_operate_action(action: &str) -> Option<ActionFailure> {
     let operator_action = OperatorAction::from_label(action)?;
-    if supported_web_action(operator_action) {
-        return None;
-    }
-    let message = match operator_action {
-        OperatorAction::Start => {
+    (!supported_web_action(operator_action)).then(|| ActionFailure {
+        message: if matches!(operator_action, OperatorAction::Start) {
             "start uses the dedicated Web Cockpit new-task operation".to_string()
-        }
-        _ => format!("unsupported action: {action}"),
-    };
-    Some(ActionFailure {
-        message,
+        } else {
+            format!("unsupported action: {action}")
+        },
         code: "unsupported_action".to_string(),
         state_changed: false,
     })

@@ -1,6 +1,6 @@
 use ajax_core::{
     commands::{self, CommandContext},
-    models::{AgentAttempt, GitStatus, TmuxStatus},
+    models::{AgentAttempt, GitStatus, Task, TmuxStatus},
     output::{InboxResponse, ReposResponse, TaskCard},
     registry::Registry,
 };
@@ -47,7 +47,11 @@ pub fn browser_cockpit_json<R: Registry>(
 pub fn browser_cockpit_view<R: Registry>(context: &CommandContext<R>) -> BrowserCockpitView {
     let view = commands::cockpit_view(context);
     BrowserCockpitView {
-        backend: host_native_backend(),
+        backend: BrowserBackend {
+            authority: "host-native",
+            control_enabled: true,
+            warning: None,
+        },
         repos: view.repos,
         cards: view
             .cards
@@ -58,19 +62,8 @@ pub fn browser_cockpit_view<R: Registry>(context: &CommandContext<R>) -> Browser
     }
 }
 
-fn host_native_backend() -> BrowserBackend {
-    BrowserBackend {
-        authority: "host-native",
-        control_enabled: true,
-        warning: None,
-    }
-}
-
-fn session_capable<R: Registry>(
-    context: &CommandContext<R>,
-    id: &ajax_core::models::TaskId,
-) -> bool {
-    context.registry.get_task(id).is_some_and(|task| {
+fn session_capable(task: Option<&Task>) -> bool {
+    task.is_some_and(|task| {
         task.skip_interactive_agent()
             && ajax_core::adapters::acp_launch_for_agent(task.selected_agent).is_some()
     })
@@ -78,7 +71,7 @@ fn session_capable<R: Registry>(
 
 fn browser_task_card<R: Registry>(context: &CommandContext<R>, card: &TaskCard) -> BrowserTaskCard {
     BrowserTaskCard {
-        session_capable: session_capable(context, &card.id),
+        session_capable: session_capable(context.registry.get_task(&card.id)),
         id: card.id.as_str().to_string(),
         qualified_handle: card.qualified_handle.clone(),
         repo: repo_of_handle(&card.qualified_handle),
@@ -92,10 +85,10 @@ fn browser_task_card<R: Registry>(context: &CommandContext<R>, card: &TaskCard) 
 }
 
 fn repo_of_handle(qualified_handle: &str) -> String {
-    qualified_handle
-        .split_once('/')
-        .map(|(repo, _)| repo.to_string())
-        .unwrap_or_else(|| qualified_handle.to_string())
+    qualified_handle.split_once('/').map_or_else(
+        || qualified_handle.to_string(),
+        |(repo, _)| repo.to_string(),
+    )
 }
 
 #[derive(Serialize)]
@@ -143,18 +136,11 @@ pub fn browser_task_detail_view<R: Registry>(
         .cards
         .iter()
         .find(|card| card.qualified_handle == qualified_handle)?;
-    let task = context.registry.get_task(&card.id)?.clone();
+    let task = context.registry.get_task(&card.id)?;
     let actions = browser_actions(context, card);
-    let live_status_kind = task
-        .live_status
-        .as_ref()
-        .map(|live| format!("{:?}", live.kind));
-    let live_status_summary = task.live_status.as_ref().map(|live| live.summary.clone());
-    let agent_activity = live_status_summary.clone();
 
     Some(BrowserTaskDetail {
-        session_capable: task.skip_interactive_agent()
-            && ajax_core::adapters::acp_launch_for_agent(task.selected_agent).is_some(),
+        session_capable: session_capable(Some(task)),
         qualified_handle: task.qualified_handle(),
         repo: task.repo.clone(),
         title: task.title.clone(),
@@ -165,14 +151,17 @@ pub fn browser_task_detail_view<R: Registry>(
         lifecycle: format!("{:?}", task.lifecycle_status),
         agent: format!("{:?}", task.selected_agent),
         agent_status: format!("{:?}", task.agent_status),
-        ci_agent_delivery: ajax_core::agent_notification::delivery_for_task(&task),
+        ci_agent_delivery: ajax_core::agent_notification::delivery_for_task(task),
         status: card.status,
         status_explanation: card.status_explanation.clone(),
         runtime_observation_error: task.runtime_projection.observation_error.clone(),
         actions,
-        live_status_kind,
-        live_status_summary,
-        agent_activity,
+        live_status_kind: task
+            .live_status
+            .as_ref()
+            .map(|live| format!("{:?}", live.kind)),
+        live_status_summary: task.live_status.as_ref().map(|live| live.summary.clone()),
+        agent_activity: task.live_status.as_ref().map(|live| live.summary.clone()),
         git: task.git_status.clone(),
         tmux: task.tmux_status.clone(),
         annotations: task
@@ -192,8 +181,7 @@ pub fn browser_task_detail_view<R: Registry>(
 
 fn unix_secs(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |duration| duration.as_secs())
 }
 
 fn browser_agent_attempt(attempt: &AgentAttempt) -> BrowserAgentAttempt {

@@ -33,16 +33,18 @@ pub(super) fn handle_create_elicitation(
     events: &Sender<AcpClientEvent>,
 ) -> Result<(), Error> {
     let request_id = responder.id().to_string();
-    let mode = request.mode.clone();
-    match mode {
-        ElicitationMode::Form(form) => accept_form_elicitation(
-            request.message,
-            form,
-            request_id,
-            responder,
-            pending,
-            events,
-        ),
+    match request.mode.clone() {
+        ElicitationMode::Form(form) => {
+            let schema = form_schema_json(&form)?;
+            let mut pending = pending.lock().unwrap();
+            pending.insert(request_id.clone(), PendingElicitation { responder });
+            let _ = events.send(AcpClientEvent::ElicitationRequest {
+                request_id,
+                message: request.message,
+                schema,
+            });
+            Ok(())
+        }
         ElicitationMode::Url(_) => {
             Err(Error::invalid_params().data("URL elicitation is not advertised"))
         }
@@ -54,49 +56,28 @@ pub(super) fn handle_create_elicitation(
     }
 }
 
-fn accept_form_elicitation(
-    message: String,
-    form: ElicitationFormMode,
-    request_id: String,
-    responder: Responder<CreateElicitationResponse>,
-    pending: &PendingElicitations,
-    events: &Sender<AcpClientEvent>,
-) -> Result<(), Error> {
+fn form_schema_json(form: &ElicitationFormMode) -> Result<Value, Error> {
     if schema_collects_secrets(&form.requested_schema) {
         return Err(Error::invalid_params()
             .data("form elicitation must not collect secrets, passwords, or tokens"));
     }
-    let schema = serde_json::to_value(&form.requested_schema)
-        .map_err(|error| Error::internal_error().data(error.to_string()))?;
-    pending
-        .lock()
-        .unwrap()
-        .insert(request_id.clone(), PendingElicitation { responder });
-    let _ = events.send(AcpClientEvent::ElicitationRequest {
-        request_id,
-        message,
-        schema,
-    });
-    Ok(())
+    serde_json::to_value(&form.requested_schema)
+        .map_err(|error| Error::internal_error().data(error.to_string()))
 }
 
 fn schema_collects_secrets(schema: &ElicitationSchema) -> bool {
-    schema
-        .properties
-        .iter()
-        .any(|(name, property)| forbidden_field_name(name) || property_collects_secrets(property))
-}
-
-fn property_collects_secrets(property: &ElicitationPropertySchema) -> bool {
-    match property {
-        ElicitationPropertySchema::String(_) => false,
-        ElicitationPropertySchema::Number(_) => false,
-        ElicitationPropertySchema::Integer(_) => false,
-        ElicitationPropertySchema::Boolean(_) => false,
-        ElicitationPropertySchema::Array(_) => false,
-        ElicitationPropertySchema::Other(other) => other.type_.contains("password"),
-        _ => true,
-    }
+    schema.properties.iter().any(|(name, property)| {
+        forbidden_field_name(name)
+            || match property {
+                ElicitationPropertySchema::Other(other) => other.type_.contains("password"),
+                ElicitationPropertySchema::String(_)
+                | ElicitationPropertySchema::Number(_)
+                | ElicitationPropertySchema::Integer(_)
+                | ElicitationPropertySchema::Boolean(_)
+                | ElicitationPropertySchema::Array(_) => false,
+                _ => true,
+            }
+    })
 }
 
 fn forbidden_field_name(name: &str) -> bool {
@@ -111,12 +92,9 @@ pub(super) fn respond_elicitation(
     request_id: &str,
     action: ElicitationAction,
 ) -> Result<(), String> {
-    let item = pending
-        .lock()
-        .unwrap()
-        .remove(request_id)
-        .ok_or_else(|| "ACP elicitation request is no longer pending".to_string())?;
-    item.responder
+    let item = pending.lock().unwrap().remove(request_id);
+    item.ok_or_else(|| "ACP elicitation request is no longer pending".to_string())?
+        .responder
         .respond(CreateElicitationResponse::new(action))
         .map_err(|error| error.to_string())
 }
@@ -137,18 +115,12 @@ pub(super) fn cancel_elicitations(pending: &PendingElicitations) -> Vec<String> 
 fn wire_content_from_json(
     content: &Value,
 ) -> Result<BTreeMap<String, ElicitationContentValue>, String> {
-    let Some(object) = content.as_object() else {
-        return Err("elicitation content must be an object".to_string());
-    };
-    let mut mapped = BTreeMap::new();
-    for (key, value) in object {
-        mapped.insert(key.clone(), json_to_content_value(value)?);
-    }
-    Ok(mapped)
-}
-
-fn accept_action(content: BTreeMap<String, ElicitationContentValue>) -> ElicitationAction {
-    ElicitationAction::Accept(ElicitationAcceptAction::new().content(content))
+    content
+        .as_object()
+        .ok_or_else(|| "elicitation content must be an object".to_string())?
+        .iter()
+        .map(|(key, value)| Ok((key.clone(), json_to_content_value(value)?)))
+        .collect()
 }
 
 pub(crate) fn action_from_wire(
@@ -160,7 +132,9 @@ pub(crate) fn action_from_wire(
             let payload = content.ok_or_else(|| {
                 "elicitation accept requires content matching the requested schema".to_string()
             })?;
-            Ok(accept_action(wire_content_from_json(payload)?))
+            Ok(ElicitationAction::Accept(
+                ElicitationAcceptAction::new().content(wire_content_from_json(payload)?),
+            ))
         }
         "decline" => Ok(ElicitationAction::Decline),
         "cancel" => Ok(ElicitationAction::Cancel),
@@ -172,26 +146,17 @@ fn json_to_content_value(value: &Value) -> Result<ElicitationContentValue, Strin
     match value {
         Value::String(text) => Ok(ElicitationContentValue::String(text.clone())),
         Value::Bool(flag) => Ok(ElicitationContentValue::Boolean(*flag)),
-        Value::Number(number) => {
-            if let Some(integer) = number.as_i64() {
-                Ok(ElicitationContentValue::Integer(integer))
-            } else if let Some(float) = number.as_f64() {
-                Ok(ElicitationContentValue::Number(float))
-            } else {
-                Err("unsupported numeric elicitation value".to_string())
-            }
-        }
-        Value::Array(items) => {
-            let strings = items
-                .iter()
-                .map(|item| {
-                    item.as_str()
-                        .map(str::to_string)
-                        .ok_or_else(|| "elicitation array values must be strings".to_string())
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(ElicitationContentValue::StringArray(strings))
-        }
+        Value::Number(number) => number
+            .as_i64()
+            .map(ElicitationContentValue::Integer)
+            .or_else(|| number.as_f64().map(ElicitationContentValue::Number))
+            .ok_or_else(|| "unsupported numeric elicitation value".to_string()),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| "elicitation array values must be strings".to_string())
+            .map(ElicitationContentValue::StringArray),
         _ => Err("unsupported elicitation content value".to_string()),
     }
 }

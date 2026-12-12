@@ -158,6 +158,16 @@ where
         });
     }
 
+    fn snapshot(&self) -> (CommandContext<InMemoryRegistry>, C, B, u64) {
+        let guard = self.shared();
+        (
+            guard.context.clone(),
+            guard.runner.clone(),
+            guard.bridge.clone(),
+            guard.revision,
+        )
+    }
+
     pub(crate) fn run_optimistic(
         &self,
         request_id: Option<&str>,
@@ -168,15 +178,7 @@ where
         C: Send + 'static,
         B: Send + 'static,
     {
-        let (mut context, mut runner, mut bridge, base_revision) = {
-            let guard = self.shared();
-            (
-                guard.context.clone(),
-                guard.runner.clone(),
-                guard.bridge.clone(),
-                guard.revision,
-            )
-        };
+        let (mut context, mut runner, mut bridge, base_revision) = self.snapshot();
         let (response, durable) = operate(&mut context, &mut runner, &mut bridge);
         let mut guard = self.shared();
         if guard.revision == base_revision {
@@ -185,36 +187,36 @@ where
             guard.bridge = bridge;
             guard.revision = guard.revision.saturating_add(1);
             guard.cockpit_cache = None;
-            response
-        } else if durable {
-            let reload_result = {
-                let WebSharedState {
-                    context, bridge, ..
-                } = &mut *guard;
-                bridge.reload_registry_from_disk(context)
-            };
-            match reload_result {
-                Err(error) => return response_from_web_error(error, request_id),
-                Ok(false) => {
-                    guard.context = context;
-                    guard.runner = runner;
-                    guard.bridge = bridge;
-                }
-                Ok(true) => self.cleanup_unowned_sessions(),
-            }
-            guard.revision = guard.revision.saturating_add(1);
-            guard.cockpit_cache = None;
-            response_with_fresh_cockpit(response, &guard.context, request_id)
-        } else {
-            operation_response_with_request_id(
+            return response;
+        }
+        if !durable {
+            return operation_response_with_request_id(
                 json_response(
                     409,
                     serde_json::json!({ "ok": false, "error": conflict_message, "code": "conflict" }),
                 )
                 .unwrap_or_else(|error| response_from_web_error(error, request_id)),
                 request_id,
-            )
+            );
         }
+        let reloaded = {
+            let WebSharedState {
+                context, bridge, ..
+            } = &mut *guard;
+            bridge.reload_registry_from_disk(context)
+        };
+        match reloaded {
+            Err(error) => return response_from_web_error(error, request_id),
+            Ok(false) => {
+                guard.context = context;
+                guard.runner = runner;
+                guard.bridge = bridge;
+            }
+            Ok(true) => self.cleanup_unowned_sessions(),
+        }
+        guard.revision = guard.revision.saturating_add(1);
+        guard.cockpit_cache = None;
+        response_with_fresh_cockpit(response, &guard.context, request_id)
     }
 
     pub(crate) fn run_task_start(&self, request: StartTaskRequest, request_id: &str) -> Response
@@ -223,15 +225,9 @@ where
         B: Send + 'static,
     {
         let task_id = ajax_core::commands::start_task_identity(&request.repo, &request.title);
-        let (mut context, mut runner, mut bridge) = {
-            let _flight = self.refresh_flight.blocking_lock();
-            let guard = self.shared();
-            (
-                guard.context.clone(),
-                guard.runner.clone(),
-                guard.bridge.clone(),
-            )
-        };
+        let flight = self.refresh_flight.blocking_lock();
+        let (mut context, mut runner, mut bridge, _) = self.snapshot();
+        drop(flight);
         let mut delta = StartTaskDelta::new(task_id, &context);
         let result = bridge.execute_start_task_with_checkpoint(
             request,
@@ -309,15 +305,7 @@ where
         &self,
         operate: impl FnOnce(&mut CommandContext<InMemoryRegistry>, &mut C, &mut B) -> (Response, bool),
     ) -> Response {
-        let (mut context, mut runner, mut bridge, base_revision) = {
-            let guard = self.shared();
-            (
-                guard.context.clone(),
-                guard.runner.clone(),
-                guard.bridge.clone(),
-                guard.revision,
-            )
-        };
+        let (mut context, mut runner, mut bridge, base_revision) = self.snapshot();
         let (response, metadata_changed) = operate(&mut context, &mut runner, &mut bridge);
         if metadata_changed {
             let _ = bridge.persist_registry_snapshot(&mut context);
@@ -342,32 +330,19 @@ where
         C: Send + 'static,
         B: Send + 'static,
     {
-        let handle = handle.to_string();
         let state = self.clone();
         tokio::task::block_in_place(|| {
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                state.report_task_session_activity_on_control_lane(&handle, activity)
+                let _lane = state
+                    .control_lane
+                    .try_lock()
+                    .map_err(|_| CONTROL_LANE_BUSY_ERROR.to_string())?;
+                state.record_task_session_activity_under_lane(handle, activity)
             })) {
                 Ok(result) => result,
                 Err(_) => Err("session activity report panicked".to_string()),
             }
         })
-    }
-
-    fn report_task_session_activity_on_control_lane(
-        &self,
-        handle: &str,
-        activity: crate::slices::web_session::SessionActivity,
-    ) -> Result<(), String>
-    where
-        C: Send + 'static,
-        B: Send + 'static,
-    {
-        let _lane = self
-            .control_lane
-            .try_lock()
-            .map_err(|_| CONTROL_LANE_BUSY_ERROR.to_string())?;
-        self.record_task_session_activity_under_lane(handle, activity)
     }
 
     /// Applies a session activity report; the caller must already hold the control lane.
@@ -400,37 +375,19 @@ where
         if !reload && self.record_task_activity_in_place(handle, activity)? {
             return Ok(());
         }
-        let (mut context, runner, mut bridge, base_revision) = {
-            let guard = self.shared();
-            (
-                guard.context.clone(),
-                guard.runner.clone(),
-                guard.bridge.clone(),
-                guard.revision,
-            )
-        };
-        if reload {
-            bridge
-                .reload_registry_from_disk(&mut context)
-                .map_err(|error| error.to_string())?;
-        }
-        crate::slices::web_session::record_session_activity(
-            &mut context,
-            handle,
-            activity,
-            std::time::SystemTime::now(),
-        )?;
-        self.commit_durable(
-            context,
-            runner,
-            bridge,
-            base_revision,
+        self.apply_and_commit(
             "cockpit state changed while reporting session activity",
-        )?;
-        if reload {
-            self.cleanup_unowned_sessions();
-        }
-        Ok(())
+            reload,
+            |context| {
+                crate::slices::web_session::record_session_activity(
+                    context,
+                    handle,
+                    activity,
+                    std::time::SystemTime::now(),
+                )
+                .map_err(String::from)
+            },
+        )
     }
 
     /// Reports session activity without dropping it when the control lane is busy (#1472).
@@ -539,47 +496,24 @@ where
         C: Send + 'static,
         B: Send + 'static,
     {
-        let handle = handle.to_string();
-        let model = model.to_string();
         let state = self.clone();
         tokio::task::block_in_place(|| {
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                state.persist_task_session_model_on_control_lane(&handle, &model)
+                let _lane = state.control_lane.blocking_lock();
+                state.apply_and_commit(
+                    "cockpit state changed while updating session model",
+                    false,
+                    |context| {
+                        crate::slices::operate::set_task_session_model(context, handle, model)
+                            .map(|_| ())
+                            .map_err(|error| crate::slices::operate::format_operate_error(&error))
+                    },
+                )
             })) {
                 Ok(result) => result,
                 Err(_) => Err(SESSION_MODEL_PERSIST_RUNTIME_ERROR.to_string()),
             }
         })
-    }
-
-    fn persist_task_session_model_on_control_lane(
-        &self,
-        handle: &str,
-        model: &str,
-    ) -> Result<(), String>
-    where
-        C: Send + 'static,
-        B: Send + 'static,
-    {
-        let _lane = self.control_lane.blocking_lock();
-        let (mut context, runner, bridge, base_revision) = {
-            let guard = self.shared();
-            (
-                guard.context.clone(),
-                guard.runner.clone(),
-                guard.bridge.clone(),
-                guard.revision,
-            )
-        };
-        crate::slices::operate::set_task_session_model(&mut context, handle, model)
-            .map_err(|error| crate::slices::operate::format_operate_error(&error))?;
-        self.commit_durable(
-            context,
-            runner,
-            bridge,
-            base_revision,
-            "cockpit state changed while updating session model",
-        )
     }
 
     pub(crate) fn prepare_task_session_attach(
@@ -615,30 +549,21 @@ where
         B: Send + 'static,
     {
         let _lane = self.control_lane.blocking_lock();
-        let (mut context, mut runner, bridge, base_revision) = {
-            let guard = self.shared();
-            (
-                guard.context.clone(),
-                guard.runner.clone(),
-                guard.bridge.clone(),
-                guard.revision,
-            )
+        let (mut context, mut runner, bridge, base_revision) = self.snapshot();
+        let skips_agent = |context: &CommandContext<InMemoryRegistry>| {
+            context
+                .registry
+                .get_task(&ajax_core::models::TaskId::new(handle))
+                .is_some_and(|task| task.skip_interactive_agent())
         };
-        let skip_before = context
-            .registry
-            .get_task(&ajax_core::models::TaskId::new(handle))
-            .is_some_and(|task| task.skip_interactive_agent());
+        let skip_before = skips_agent(&context);
         let plan = crate::slices::web_session::prepare_task_session(
             &mut context,
             &mut runner,
             handle,
             model,
         )?;
-        let promoted = !skip_before
-            && context
-                .registry
-                .get_task(&ajax_core::models::TaskId::new(handle))
-                .is_some_and(|task| task.skip_interactive_agent());
+        let promoted = !skip_before && skips_agent(&context);
         if promoted {
             if self.shared().revision != base_revision {
                 return Ok(None);
@@ -696,6 +621,30 @@ where
             guard.runner = runner;
             guard.bridge = bridge;
         })
+    }
+
+    fn apply_and_commit(
+        &self,
+        conflict_message: &str,
+        reload: bool,
+        mutate: impl FnOnce(&mut CommandContext<InMemoryRegistry>) -> Result<(), String>,
+    ) -> Result<(), String>
+    where
+        C: Send + 'static,
+        B: Send + 'static,
+    {
+        let (mut context, runner, mut bridge, base_revision) = self.snapshot();
+        if reload {
+            bridge
+                .reload_registry_from_disk(&mut context)
+                .map_err(|error| error.to_string())?;
+        }
+        mutate(&mut context)?;
+        self.commit_durable(context, runner, bridge, base_revision, conflict_message)?;
+        if reload {
+            self.cleanup_unowned_sessions();
+        }
+        Ok(())
     }
 }
 
@@ -772,33 +721,28 @@ impl<C, B> WebAppState<C, B> {
         state
     }
 
-    pub fn mark_browser_cockpit_seen(&self) {
-        *self
-            .last_browser_cockpit_at
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
-    }
-
-    pub fn clear_browser_cockpit_seen(&self) {
-        *self
-            .last_browser_cockpit_at
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    }
-
-    pub fn browser_connected(&self) -> bool {
+    fn browser_cockpit_at(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
         self.last_browser_cockpit_at
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn mark_browser_cockpit_seen(&self) {
+        *self.browser_cockpit_at() = Some(Instant::now());
+    }
+
+    pub fn clear_browser_cockpit_seen(&self) {
+        *self.browser_cockpit_at() = None;
+    }
+
+    pub fn browser_connected(&self) -> bool {
+        self.browser_cockpit_at()
             .is_some_and(|at| at.elapsed() < BROWSER_CONNECTED_TTL)
     }
 
     #[cfg(test)]
     pub(crate) fn set_browser_cockpit_seen_at_for_test(&self, at: Instant) {
-        *self
-            .last_browser_cockpit_at
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(at);
+        *self.browser_cockpit_at() = Some(at);
     }
 
     pub fn load_or_create(
@@ -865,16 +809,12 @@ impl<C, B> WebAppState<C, B> {
     pub(crate) fn cached_cockpit_response(&self) -> Option<Response> {
         let guard = self.shared();
         let cache = guard.cockpit_cache.as_ref()?;
-        if cache.revision != guard.revision {
-            return None;
-        }
-        if cache.cached_at.elapsed() > COCKPIT_REFRESH_CACHE_TTL {
-            return None;
-        }
-        if self
-            .task_session_directory
-            .live_overlay(&guard.context)
-            .is_some()
+        if cache.revision != guard.revision
+            || cache.cached_at.elapsed() > COCKPIT_REFRESH_CACHE_TTL
+            || self
+                .task_session_directory
+                .live_overlay(&guard.context)
+                .is_some()
         {
             return None;
         }

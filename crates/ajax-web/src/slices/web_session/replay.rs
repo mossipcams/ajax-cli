@@ -17,22 +17,11 @@ pub(crate) struct ReplayPlan {
 pub(crate) fn plan_replay(client_cursor: Option<usize>, log: &TranscriptLog) -> ReplayPlan {
     let next = log.absolute_next_cursor();
     let dropped = log.dropped;
-    let Some(client) = client_cursor else {
-        return ReplayPlan {
-            reset: true,
-            from: 0,
-        };
-    };
-    if client < dropped || client > next {
-        ReplayPlan {
-            reset: true,
-            from: dropped,
-        }
-    } else {
-        ReplayPlan {
-            reset: false,
-            from: client,
-        }
+    let plan = |reset: bool, from: usize| ReplayPlan { reset, from };
+    match client_cursor {
+        Some(client) if client >= dropped && client <= next => plan(false, client),
+        Some(_) => plan(true, dropped),
+        None => plan(true, 0),
     }
 }
 
@@ -51,7 +40,7 @@ pub(crate) fn build_attach(
 ) -> (SessionSnapshot, Vec<SessionEventEnvelope>) {
     let plan = plan_replay(client_cursor, log);
     let (replayed, next) = log.read_from_enveloped(plan.from);
-    let snapshot = SessionSnapshot::new(
+    let mut snapshot = SessionSnapshot::new(
         next,
         model,
         busy,
@@ -60,11 +49,9 @@ pub(crate) fn build_attach(
         pending_elicitation(log),
         chrome,
     );
-    let snapshot = if plan.reset {
-        attach_inline_tail(snapshot, &replayed, next, log.dropped)
-    } else {
-        snapshot
-    };
+    if plan.reset {
+        snapshot = attach_inline_tail(snapshot, &replayed, next, log.dropped);
+    }
     (snapshot, replayed)
 }
 
@@ -93,58 +80,32 @@ fn tail_start_index(
     pending_perm: Option<&PendingPermission>,
     pending_eli: Option<&PendingElicitation>,
 ) -> usize {
-    let mut start = replayed.len().saturating_sub(TAIL_EVENT_LIMIT);
-    if let Some(pending) = pending_perm {
-        if let Some(index) = replayed.iter().position(|env| {
-            matches!(
-                &env.payload,
-                SessionServerEvent::PermissionRequest {
-                    request_id, ..
-                } if *request_id == pending.request_id
-            )
-        }) {
-            start = start.min(index);
+    let tail = replayed.len().saturating_sub(TAIL_EVENT_LIMIT);
+    let request = replayed.iter().position(|env| match &env.payload {
+        SessionServerEvent::PermissionRequest { request_id, .. } => {
+            pending_perm.is_some_and(|pending| pending.request_id == *request_id)
         }
-    }
-    if let Some(pending) = pending_eli {
-        if let Some(index) = replayed.iter().position(|env| {
-            matches!(
-                &env.payload,
-                SessionServerEvent::ElicitationRequest {
-                    request_id, ..
-                } if *request_id == pending.request_id
-            )
-        }) {
-            start = start.min(index);
+        SessionServerEvent::ElicitationRequest { request_id, .. } => {
+            pending_eli.is_some_and(|pending| pending.request_id == *request_id)
         }
-    }
-    if let Some(cursor) =
-        user_message_boundary(replayed, start, TAIL_EVENT_LIMIT).map(|idx| replayed[idx].cursor)
-    {
-        if let Some(index) = replayed.iter().position(|env| env.cursor == cursor) {
-            return index;
-        }
-    }
-    start
+        _ => false,
+    });
+    let start = request.map_or(tail, |index| tail.min(index));
+    user_message_boundary(replayed, start, TAIL_EVENT_LIMIT)
+        .map(|idx| replayed[idx].cursor)
+        .and_then(|cursor| replayed.iter().position(|env| env.cursor == cursor))
+        .unwrap_or(start)
 }
 
 pub(crate) fn read_before(log: &TranscriptLog, before: usize, limit: usize) -> TranscriptPage {
     let end = before.clamp(log.dropped, log.absolute_next_cursor());
     let (envelopes, _) = log.read_from_enveloped(log.dropped);
     let mut start = end.saturating_sub(limit).max(log.dropped);
-    if limit > 0 {
-        let bound_index = envelopes
-            .iter()
-            .rposition(|env| env.cursor < start)
-            .map_or(0, |i| i + 1);
-        if let Some(idx) = user_message_boundary(&envelopes, bound_index, limit) {
-            start = envelopes[idx].cursor;
-        }
+    let mut i0 = envelopes.partition_point(|env| env.cursor < start);
+    if let Some(idx) = user_message_boundary(&envelopes, i0, limit) {
+        start = envelopes[idx].cursor;
+        i0 = idx;
     }
-    let i0 = envelopes
-        .iter()
-        .rposition(|env| env.cursor < start)
-        .map_or(0, |i| i + 1);
     let i1 = envelopes.partition_point(|env| env.cursor < end);
     let events = compact_superseded_messages(envelopes[i0..i1].to_vec());
     let from = if events.is_empty() && limit > 0 {
@@ -164,17 +125,12 @@ fn user_message_boundary(
     start: usize,
     bound: usize,
 ) -> Option<usize> {
-    let mut seen = 0usize;
-    for (idx, env) in replayed[..start].iter().enumerate().rev() {
-        seen += 1;
-        if seen > bound {
-            break;
-        }
-        if matches!(&env.payload, SessionServerEvent::Message { ref role, .. } if role == "user") {
-            return Some(idx);
-        }
-    }
-    None
+    replayed[..start]
+        .iter()
+        .rposition(|env| {
+            matches!(&env.payload, SessionServerEvent::Message { role, .. } if role == "user")
+        })
+        .filter(|index| start - index <= bound)
 }
 
 fn compact_superseded_messages(events: Vec<SessionEventEnvelope>) -> Vec<SessionEventEnvelope> {
@@ -219,29 +175,21 @@ pub(crate) fn pending_permission(log: &TranscriptLog) -> Option<PendingPermissio
 }
 
 pub(crate) fn pending_elicitation(log: &TranscriptLog) -> Option<PendingElicitation> {
-    let mut open: Option<PendingElicitation> = None;
-    for event in &log.events {
-        match event {
-            SessionServerEvent::ElicitationRequest {
-                request_id,
-                message,
-                schema,
-            } => {
-                open = Some(PendingElicitation {
-                    request_id: request_id.clone(),
-                    message: message.clone(),
-                    schema: schema.clone(),
-                });
-            }
-            SessionServerEvent::ElicitationResolved { request_id, .. }
-                if open
-                    .as_ref()
-                    .is_some_and(|pending| pending.request_id == *request_id) =>
-            {
-                open = None;
-            }
-            _ => {}
+    log.events.iter().fold(None, |open, event| match event {
+        SessionServerEvent::ElicitationRequest {
+            request_id,
+            message,
+            schema,
+        } => Some(PendingElicitation {
+            request_id: request_id.clone(),
+            message: message.clone(),
+            schema: schema.clone(),
+        }),
+        SessionServerEvent::ElicitationResolved { request_id, .. }
+            if open.as_ref().map(|pending| &pending.request_id) == Some(request_id) =>
+        {
+            None
         }
-    }
-    open
+        _ => open,
+    })
 }

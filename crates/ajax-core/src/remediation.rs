@@ -2,7 +2,10 @@ use crate::{
     adapters::{CommandOutput, CommandRunner, TmuxAdapter},
     commands::CommandContext,
     diff_review::{stored_pull_requests, PullRequestState},
-    models::{LifecycleStatus, LiveStatusClass, LiveStatusKind, SideFlag, Task, TaskKind},
+    models::{
+        LifecycleStatus::{Error, Merged, Orphaned, Removed, Removing, TeardownIncomplete},
+        LiveStatusClass, LiveStatusKind, SideFlag, Task, TaskKind,
+    },
     operation::has_open_pull_request,
     registry::Registry,
 };
@@ -28,36 +31,28 @@ pub enum RemediationError {
 }
 
 pub fn remediations_for_task(task: &Task) -> Vec<RemediationOption> {
-    let mut options = Vec::new();
-    if has_merge_conflict(task) {
-        options.push(RemediationOption {
-            id: RESOLVE_MERGE_CONFLICTS.to_string(),
-            label: "Resolve merge conflicts".to_string(),
-            skill_name: "resolve-merge-conflicts".to_string(),
-        });
-    }
-    if has_ci_failure(task) {
-        options.push(RemediationOption {
-            id: FIX_CI.to_string(),
-            label: "Fix CI".to_string(),
-            skill_name: "gh-fix-ci".to_string(),
-        });
-    }
-    if offers_create_pr(task) {
-        options.push(RemediationOption {
-            id: CREATE_PR.to_string(),
-            label: "Create PR".to_string(),
-            skill_name: String::new(),
-        });
-    }
-    if offers_merge_pr(task) {
-        options.push(RemediationOption {
-            id: MERGE_PR.to_string(),
-            label: "Merge PR".to_string(),
-            skill_name: String::new(),
-        });
-    }
-    options
+    [
+        (
+            has_merge_conflict(task),
+            RESOLVE_MERGE_CONFLICTS,
+            "Resolve merge conflicts",
+        ),
+        (has_ci_failure(task), FIX_CI, "Fix CI"),
+        (offers_create_pr(task), CREATE_PR, "Create PR"),
+        (
+            is_open_chat_task(task) && has_open_pull_request(task),
+            MERGE_PR,
+            "Merge PR",
+        ),
+    ]
+    .into_iter()
+    .filter(|(offered, ..)| *offered)
+    .map(|(_, id, label)| RemediationOption {
+        id: id.to_string(),
+        label: label.to_string(),
+        skill_name: skill_name(id).unwrap_or_default().to_string(),
+    })
+    .collect()
 }
 
 pub fn is_remediation_action(action: &str) -> bool {
@@ -68,62 +63,39 @@ fn offers_create_pr(task: &Task) -> bool {
     is_open_chat_task(task)
         && !matches!(
             task.lifecycle_status,
-            LifecycleStatus::Removing
-                | LifecycleStatus::TeardownIncomplete
-                | LifecycleStatus::Error
-                | LifecycleStatus::Orphaned
+            Removing | TeardownIncomplete | Error | Orphaned
         )
-        && has_work_to_publish(task)
+        && task
+            .git_status
+            .as_ref()
+            .is_some_and(|git| git.dirty || git.has_unpushed_work())
         && !agent_is_running(task)
         && stored_pull_requests(task)
             .iter()
             .all(|pr| pr.state == PullRequestState::Closed)
 }
 
-fn has_work_to_publish(task: &Task) -> bool {
-    task.git_status
-        .as_ref()
-        .is_some_and(|git| git.dirty || git.has_unpushed_work())
+fn live_kind(task: &Task) -> Option<LiveStatusKind> {
+    task.live_status.as_ref().map(|live| live.kind)
 }
 
 fn agent_is_running(task: &Task) -> bool {
     task.has_side_flag(SideFlag::AgentRunning)
-        || task
-            .live_status
-            .as_ref()
-            .is_some_and(|live| live.kind.class() == LiveStatusClass::Running)
-}
-
-fn offers_merge_pr(task: &Task) -> bool {
-    is_open_chat_task(task) && has_open_pull_request(task)
+        || live_kind(task).is_some_and(|kind| kind.class() == LiveStatusClass::Running)
 }
 
 fn is_open_chat_task(task: &Task) -> bool {
-    task.kind() == TaskKind::Chat
-        && !matches!(
-            task.lifecycle_status,
-            LifecycleStatus::Merged | LifecycleStatus::Removed
-        )
+    task.kind() == TaskKind::Chat && !matches!(task.lifecycle_status, Merged | Removed)
 }
 
 fn has_merge_conflict(task: &Task) -> bool {
     task.has_side_flag(SideFlag::Conflicted)
-        || task
-            .git_status
-            .as_ref()
-            .is_some_and(|status| status.conflicted)
-        || task
-            .live_status
-            .as_ref()
-            .is_some_and(|live| live.kind == LiveStatusKind::MergeConflict)
+        || task.git_status.as_ref().is_some_and(|s| s.conflicted)
+        || live_kind(task) == Some(LiveStatusKind::MergeConflict)
 }
 
 fn has_ci_failure(task: &Task) -> bool {
-    task.has_side_flag(SideFlag::TestsFailed)
-        || task
-            .live_status
-            .as_ref()
-            .is_some_and(|live| live.kind == LiveStatusKind::CiFailed)
+    task.has_side_flag(SideFlag::TestsFailed) || live_kind(task) == Some(LiveStatusKind::CiFailed)
 }
 
 pub fn format_brief(remediation_id: &str, task: &Task, skill_path: &str) -> Option<String> {
@@ -162,25 +134,18 @@ pub fn chat_remediation_brief<R: Registry>(
     remediation_id: &str,
     skill_path: impl FnOnce(&str) -> Option<String>,
 ) -> Result<(Task, String), RemediationError> {
-    let skill = if remediation_id == CREATE_PR {
-        None
-    } else {
-        Some(
-            skill_name(remediation_id)
-                .ok_or_else(|| RemediationError::UnknownRemediation(remediation_id.to_string()))?,
-        )
-    };
+    let unknown = || RemediationError::UnknownRemediation(remediation_id.to_string());
+    let skill = (remediation_id != CREATE_PR)
+        .then(|| skill_name(remediation_id).ok_or_else(unknown))
+        .transpose()?;
     let task = find_task(context, task_handle)?;
     let skill_path = match skill {
-        Some(skill_name) => {
-            skill_path(skill_name).ok_or(RemediationError::UnsupportedCapability(
-                "required agent skill is not installed on the companion host",
-            ))?
-        }
+        Some(name) => skill_path(name).ok_or(RemediationError::UnsupportedCapability(
+            "required agent skill is not installed on the companion host",
+        ))?,
         None => String::new(),
     };
-    let brief = format_brief(remediation_id, task, &skill_path)
-        .ok_or_else(|| RemediationError::UnknownRemediation(remediation_id.to_string()))?;
+    let brief = format_brief(remediation_id, task, &skill_path).ok_or_else(unknown)?;
     Ok((task.clone(), brief))
 }
 
@@ -211,23 +176,17 @@ pub fn execute_remediation<R: Registry>(
     remediation_id: &str,
     skill_path: &str,
 ) -> Result<RemediationOutcome, RemediationError> {
+    let unknown = || RemediationError::UnknownRemediation(remediation_id.to_string());
     if !is_remediation_action(remediation_id) {
-        return Err(RemediationError::UnknownRemediation(
-            remediation_id.to_string(),
-        ));
+        return Err(unknown());
     }
 
     let task = find_task(context, task_handle)?;
 
-    let brief = format_brief(remediation_id, task, skill_path)
-        .ok_or_else(|| RemediationError::UnknownRemediation(remediation_id.to_string()))?;
+    let brief = format_brief(remediation_id, task, skill_path).ok_or_else(unknown)?;
 
     let tmux = TmuxAdapter::new("tmux");
-    if !task
-        .tmux_status
-        .as_ref()
-        .is_some_and(|status| status.exists)
-    {
+    if !task.tmux_status.as_ref().is_some_and(|s| s.exists) {
         return Err(RemediationError::UnsupportedCapability(
             "remediation requires an active tmux task session; open the task in native Cockpit first",
         ));
@@ -251,13 +210,10 @@ fn format_remediation_output(output: &CommandOutput, remediation_id: &str) -> St
         _ => remediation_id,
     };
     let mut parts = vec![format!("{label}: sent skill brief to task agent")];
-    let stdout = output.stdout.trim();
-    let stderr = output.stderr.trim();
-    if !stdout.is_empty() {
-        parts.push(stdout.to_string());
-    }
-    if !stderr.is_empty() {
-        parts.push(stderr.to_string());
+    for part in [output.stdout.as_str(), output.stderr.as_str()].map(str::trim) {
+        if !part.is_empty() {
+            parts.push(part.to_string());
+        }
     }
     parts.join("\n\n")
 }
