@@ -130,6 +130,10 @@ overlapping-scope check at spawn.
 `agent_notification` with the report path, heartbeats. Swarm comes out of this.
 
 ## Verification
+PR gate (2026-12-12, after merging main @ bd7d9bb9 / #1807): workspace nextest 3280/3280;
+workspace clippy -D warnings clean; `verify:arch` clean; vitest 1787 passed; `web:check`,
+`web:lint`, `web:build:check` ok; file-LOC check 0 errors. `rust:bylaw` was skipped because
+`cargo-bylaw` isn't installed on this host. Router side merged as ajax-model-router#13.
 Phase 1 gate (2026-12-11): `npm run verify:arch` passed (after 1g); workspace clippy
 `--all-targets --all-features -D warnings` passed; workspace nextest 3256/3257 passed. The
 one failure was the missing guard that 1g fixed, and `ajax-web architecture` passes 26/26
