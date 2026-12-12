@@ -139,7 +139,8 @@ no token → exit 3.
 - 2026-12-11: child ownership uses the handle string (`parent_handle`) instead of a DB
   read. `SqliteRegistryStore::delegate_session_handles` is currently unused; delete it
   if phase 3 doesn't need it.
-- Follow-ups: (1) on web restart, mark `running` rows failed or resume them, because today
-  `wait` sees `running` until the client times out; (2) the TLS follow-up is moot because the channel is now plain HTTP on loopback (1h).
+- Follow-ups: (1) DONE (2c): on startup, after the ownership claim, `running` rows are
+  re-driven and queues kicked. `drive` submits only when the child has no user message and
+  no unfinished prompt, so a restart never double-submits; (2) the TLS follow-up is moot because the channel is now plain HTTP on loopback (1h).
 - 2026-12-11: router repo is read-only inside Ajax sandboxes → 2a ships as a handoff
   task in `ajax-model-router`, not in this branch.

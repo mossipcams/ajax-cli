@@ -178,6 +178,43 @@ pub(crate) async fn send(
     }
 }
 
+pub(crate) fn resume(directory: &Arc<TaskSessionDirectory>, parents: Vec<ParentTask>) {
+    for parent in parents {
+        let runs = match directory
+            .storage
+            .registry_store()
+            .delegate_runs_for_task(&parent.handle)
+        {
+            Ok(runs) => runs,
+            Err(error) => {
+                tracing::warn!(
+                    target: "ajax_web",
+                    task = %parent.handle,
+                    error = %error,
+                    "failed to read delegate runs for resume"
+                );
+                continue;
+            }
+        };
+        let has_running = runs
+            .iter()
+            .any(|run| run.state == DelegateRunState::Running);
+        for run in runs {
+            if run.state == DelegateRunState::Running {
+                tokio::spawn(drive(Arc::clone(directory), parent.clone(), run));
+            }
+        }
+        if !has_running {
+            start_next(directory, &parent);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn insert_for_test(directory: &TaskSessionDirectory, run: &DelegateRun) {
+    let _ = directory.storage.registry_store().create_delegate_run(run);
+}
+
 async fn drive(directory: Arc<TaskSessionDirectory>, parent: ParentTask, run: DelegateRun) {
     let prompt = run
         .artifacts_json
@@ -203,19 +240,21 @@ async fn drive(directory: Arc<TaskSessionDirectory>, parent: ParentTask, run: De
         start_next(&directory, &parent);
         return;
     }
-    if let Err(error) = directory
-        .submit_prompt_with_id(
-            &run.session_handle,
-            String::new(),
-            prompt.clone(),
-            Vec::new(),
-        )
-        .await
-    {
-        fail(&directory, &run, &prompt, &error);
-        directory.release(&run.session_handle).await;
-        start_next(&directory, &parent);
-        return;
+    if !prompt_already_delivered(&directory, &run.session_handle) {
+        if let Err(error) = directory
+            .submit_prompt_with_id(
+                &run.session_handle,
+                String::new(),
+                prompt.clone(),
+                Vec::new(),
+            )
+            .await
+        {
+            fail(&directory, &run, &prompt, &error);
+            directory.release(&run.session_handle).await;
+            start_next(&directory, &parent);
+            return;
+        }
     }
     let outcome = wait_idle(
         &directory,
@@ -302,6 +341,19 @@ fn fail(directory: &TaskSessionDirectory, run: &DelegateRun, prompt: &str, error
             Some(&serde_json::json!({ "prompt": prompt, "error": error }).to_string()),
             unix_ms(),
         );
+}
+
+fn prompt_already_delivered(directory: &TaskSessionDirectory, session_handle: &str) -> bool {
+    if directory.unfinished_prompt_count(session_handle) > 0 {
+        return true;
+    }
+    let page = directory.retained_transcript_page(session_handle, None, Some(400));
+    page.events.iter().any(|envelope| {
+        matches!(
+            &envelope.payload,
+            SessionServerEvent::Message { role, .. } if role == "user"
+        )
+    })
 }
 
 fn last_turn_text(events: &[SessionEventEnvelope]) -> (String, Option<String>) {

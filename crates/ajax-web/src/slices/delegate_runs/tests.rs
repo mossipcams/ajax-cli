@@ -1,7 +1,14 @@
 use super::super::test_support::{fake_acp_fixture, scratch_dir, BlockingSessionDirectory};
+use super::super::SessionServerEvent;
 use crate::adapters::web_session_acp::with_test_acp_program;
-use ajax_core::{models::AgentClient, registry::DelegateRunState};
-use std::time::Duration;
+use ajax_core::{
+    models::AgentClient,
+    registry::{DelegateRun, DelegateRunState},
+};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 fn request(prompt: &str) -> super::SpawnRequest {
     super::SpawnRequest {
@@ -21,11 +28,33 @@ fn parent(handle: &str, worktree_path: std::path::PathBuf) -> super::ParentTask 
     }
 }
 
-fn wait_for(
-    directory: &BlockingSessionDirectory,
-    task_handle: &str,
-    run_id: &str,
-) -> ajax_core::registry::DelegateRun {
+fn unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
+}
+
+fn running_row(task_handle: &str, session_handle: &str, run_id: &str, prompt: &str) -> DelegateRun {
+    let now = unix_ms();
+    DelegateRun {
+        run_id: run_id.to_string(),
+        task_handle: task_handle.to_string(),
+        parent_run_id: None,
+        session_handle: session_handle.to_string(),
+        harness: "cursor".to_string(),
+        model: "auto".to_string(),
+        scope_json: serde_json::to_string(&["crates/ajax-web".to_string()]).unwrap(),
+        routing_json: serde_json::json!({ "agent": "cursor" }).to_string(),
+        isolation: "shared".to_string(),
+        state: DelegateRunState::Running,
+        report_path: None,
+        artifacts_json: serde_json::json!({ "prompt": prompt }).to_string(),
+        created_unix_ms: now,
+        updated_unix_ms: now,
+    }
+}
+
+fn wait_for(directory: &BlockingSessionDirectory, task_handle: &str, run_id: &str) -> DelegateRun {
     directory
         .runtime_handle()
         .block_on(super::wait(
@@ -100,6 +129,69 @@ fn status_filters_by_task_handle() {
         assert!(mismatched.is_none());
         let matched = super::status(directory.inner(), "web/swarm", &spawned.run_id).unwrap();
         assert!(matched.is_some());
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn resume_drives_a_running_row_that_was_never_submitted() {
+    let dir = scratch_dir("delegate-runs-resume-never-submitted");
+    let script = fake_acp_fixture();
+
+    with_test_acp_program(&script, || {
+        let directory = BlockingSessionDirectory::new(dir.clone());
+        let parent = parent("web/swarm", dir.clone());
+        let row = running_row("web/swarm", "web/swarm~resume01", "resume01", "hi");
+        super::insert_for_test(directory.inner(), &row);
+        let runtime = directory.runtime_handle();
+        runtime.block_on(async {
+            super::resume(&Arc::clone(directory.inner()), vec![parent.clone()]);
+        });
+        let final_run = wait_for(&directory, "web/swarm", "resume01");
+        assert_eq!(final_run.state, DelegateRunState::Completed);
+        let artifacts: serde_json::Value = serde_json::from_str(&final_run.artifacts_json).unwrap();
+        assert!(artifacts["message"].as_str().unwrap().contains("pong"));
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn resume_does_not_resubmit_a_delivered_prompt() {
+    let dir = scratch_dir("delegate-runs-resume-no-resubmit");
+    let script = fake_acp_fixture();
+
+    with_test_acp_program(&script, || {
+        let directory = BlockingSessionDirectory::new(dir.clone());
+        let parent = parent("web/swarm", dir.clone());
+        let runtime = directory.runtime_handle();
+        let first = runtime
+            .block_on(super::spawn(directory.inner(), &parent, request("ping")))
+            .unwrap();
+        wait_for(&directory, "web/swarm", &first.run_id);
+        let second = running_row("web/swarm", &first.session_handle, "resume02", "hi");
+        super::insert_for_test(directory.inner(), &second);
+        runtime.block_on(async {
+            super::resume(&Arc::clone(directory.inner()), vec![parent.clone()]);
+        });
+        let final_run = wait_for(&directory, "web/swarm", "resume02");
+        assert_eq!(final_run.state, DelegateRunState::Completed);
+        let artifacts: serde_json::Value = serde_json::from_str(&final_run.artifacts_json).unwrap();
+        assert!(artifacts["message"].as_str().unwrap().contains("pong"));
+        let page =
+            directory
+                .inner()
+                .retained_transcript_page(&first.session_handle, None, Some(400));
+        let user_messages = page
+            .events
+            .iter()
+            .filter(|envelope| {
+                matches!(
+                    &envelope.payload,
+                    SessionServerEvent::Message { role, .. } if role == "user"
+                )
+            })
+            .count();
+        assert_eq!(user_messages, 1);
     });
     let _ = std::fs::remove_dir_all(dir);
 }
