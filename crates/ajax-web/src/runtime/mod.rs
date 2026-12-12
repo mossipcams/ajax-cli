@@ -86,6 +86,7 @@ where
         .route("/app.js", get(axum_app_js))
         .route("/terminal.js", get(axum_terminal_js))
         .route("/v/{version}/{file}", get(axum_versioned_asset))
+        .route("/manifest.webmanifest", get(axum_manifest))
         .route("/icons/apple-touch-icon.png", get(axum_apple_touch_icon))
         .route("/api/health", get(axum_health))
         .route("/api/health/status", get(axum_health_status))
@@ -521,6 +522,10 @@ async fn axum_versioned_asset(
         Some(asset) => immutable_asset_response(asset.content_type, asset.body.to_vec()),
         None => text_axum_response(404, "not found"),
     }
+}
+
+async fn axum_manifest(headers: HeaderMap) -> AxumResponse {
+    static_asset_response("/manifest.webmanifest", &headers)
 }
 
 async fn axum_apple_touch_icon(headers: HeaderMap) -> AxumResponse {
