@@ -155,6 +155,93 @@ async fn free_control_lane_applies_activity_synchronously() {
     assert!(deferred.lock().unwrap().is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn child_handle_activity_bubbles_to_parent() {
+    let mut task = crate::test_support::fix_login_task();
+    task.set_skip_interactive_agent(true);
+    let context = crate::test_support::context_with_tasks(&["web"], vec![task]);
+    let (state, _cookie, _app) = app_with(context, TestBridge::default(), "child-activity-a");
+    let deferred = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+    let child = "web/fix-login~ab12cd34";
+
+    let state_for_report = state.clone();
+    let deferred_for_report = Arc::clone(&deferred);
+    let accepted = tokio::spawn(async move {
+        state_for_report.report_or_defer_task_session_activity(
+            &deferred_for_report,
+            child,
+            SessionActivity::AwaitingInput,
+        )
+    })
+    .await
+    .expect("report worker should not panic");
+    assert!(accepted);
+    assert_eq!(
+        live_kind(&state, "web/fix-login"),
+        Some(LiveStatusKind::WaitingForInput)
+    );
+
+    let state_for_report = state.clone();
+    let deferred_for_report = Arc::clone(&deferred);
+    let accepted = tokio::spawn(async move {
+        state_for_report.report_or_defer_task_session_activity(
+            &deferred_for_report,
+            child,
+            SessionActivity::TurnStarted,
+        )
+    })
+    .await
+    .expect("report worker should not panic");
+    assert!(accepted);
+    assert_eq!(
+        live_kind(&state, "web/fix-login"),
+        Some(LiveStatusKind::CommandRunning)
+    );
+
+    let state_for_report = state.clone();
+    let deferred_for_report = Arc::clone(&deferred);
+    let accepted = tokio::spawn(async move {
+        state_for_report.report_or_defer_task_session_activity(
+            &deferred_for_report,
+            child,
+            SessionActivity::TurnEnded,
+        )
+    })
+    .await
+    .expect("report worker should not panic");
+    assert!(accepted);
+    assert_eq!(
+        live_kind(&state, "web/fix-login"),
+        Some(LiveStatusKind::CommandRunning)
+    );
+    assert!(deferred.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn child_of_unknown_task_is_rejected_like_unknown_handle() {
+    let context = crate::test_support::context_with_fix_login_task();
+    let (state, _cookie, _app) = app_with(context, TestBridge::default(), "child-activity-b");
+    let deferred = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+
+    let state_for_report = state.clone();
+    let deferred_for_report = Arc::clone(&deferred);
+    let accepted = tokio::spawn(async move {
+        state_for_report.report_or_defer_task_session_activity(
+            &deferred_for_report,
+            "web/missing~ab12cd34",
+            SessionActivity::AwaitingInput,
+        )
+    })
+    .await
+    .expect("report worker should not panic");
+
+    assert!(
+        !accepted,
+        "unknown parent task is a real failure, not a busy lane"
+    );
+    assert!(deferred.lock().unwrap().is_empty());
+}
+
 #[test]
 fn deferred_activity_pending_matches_only_queued_handles() {
     let deferred: Arc<super::state::DeferredActivityReports> =

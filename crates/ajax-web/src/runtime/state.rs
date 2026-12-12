@@ -446,11 +446,16 @@ where
         C: Send + Sync + 'static,
         B: Send + Sync + 'static,
     {
+        let Some((handle, activity)) =
+            crate::slices::web_session::delegate_activity_target(handle, activity)
+        else {
+            return true;
+        };
         let mut queue = deferred
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if queue.is_empty() {
-            match self.report_task_session_activity(handle, activity) {
+            match self.report_task_session_activity(&handle, activity) {
                 Ok(()) => return true,
                 Err(error) if error == CONTROL_LANE_BUSY_ERROR => {}
                 Err(error) => {
