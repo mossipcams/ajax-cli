@@ -276,4 +276,29 @@ mod tests {
     fn log_offset_is_none_when_shim_is_not_enabled() {
         assert_eq!(log_offset(Path::new("/repo/worktree")), None);
     }
+
+    #[test]
+    #[allow(
+        clippy::needless_borrows_for_generic_args,
+        reason = "the probe closure is used twice and cannot move"
+    )]
+    fn child_session_launch_bypasses_the_worktree_shim() {
+        let config = SpawnConfig {
+            exe: PathBuf::from("../../target/no-such-session-shim"),
+            state_dir: PathBuf::from("../../target/shim-child-bypass"),
+        };
+        let probe = || {
+            let mut command = Command::new("true");
+            command.current_dir("../../target/shim-child-bypass/worktree");
+            shim_spawn_with(Some(&config), &command)
+        };
+
+        assert!(matches!(
+            crate::adapters::delegate_channel::with_launch_context("repo/task~abc123", &probe),
+            Ok(None)
+        ));
+        assert!(
+            crate::adapters::delegate_channel::with_launch_context("repo/task", &probe).is_err()
+        );
+    }
 }

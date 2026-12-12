@@ -576,13 +576,10 @@ async fn spawn_acp(
     resume_id: Option<&str>,
 ) -> Result<(SessionClient, SessionSpawnReport), SessionError> {
     tokio::task::block_in_place(|| {
-        crate::adapters::delegate_channel::with_launch_env(
-            crate::adapters::delegate_channel::launch_env(handle),
-            || {
-                SessionClient::spawn_with_operator_pin(agent, worktree_path, model, resume_id)
-                    .map_err(SessionError::classify_spawn)
-            },
-        )
+        crate::adapters::delegate_channel::with_launch_context(handle, || {
+            SessionClient::spawn_with_operator_pin(agent, worktree_path, model, resume_id)
+                .map_err(SessionError::classify_spawn)
+        })
     })
 }
 

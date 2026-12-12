@@ -86,11 +86,14 @@ policy in Rust, or MCP as the only interface.
       sessions, delegate channel), `architecture.md` invariant line.
 
 ### Phase 2 — execute seam
-- [ ] 2-pre **Blocking live check.** From inside a sandboxed task chat, run
+- [x] 2-pre **Blocking live check.** From inside a sandboxed task chat, run
       `ajax delegate list` and confirm it reaches the web server. This session's sandbox
       could not reach the web port (`:8787` answered plain-HTTP `401 Bearer`) but did reach
       its loopback SSH relay port, which is why the channel now uses its own loopback
       listener (1h). Confirm `ajax delegate list` from a real sandboxed chat.
+      Passed 2026-12-12 on stable `635613bf` (#1808, installed by Test in Stable): a sandboxed
+      chat had `AJAX_DELEGATE_URL=http://127.0.0.1:50169` and the token, `ajax` resolved to
+      `/usr/local/bin/ajax`, and `ajax delegate list` printed `[]` and exited 0.
 - [ ] 2a Router repo (handoff task, since that repo is read-only from Ajax sandboxes):
       in `lifecycle_hooks.execute`, when `AJAX_DELEGATE_TOKEN` is set and `ajax` is
       on PATH, run `ajax delegate spawn --wait --harness <tool> --model <model>

@@ -89,7 +89,7 @@ pub(crate) fn verify_configured(token: &str) -> Option<String> {
     verify(secret, token)
 }
 
-pub(crate) fn launch_env(task_handle: &str) -> Vec<(String, String)> {
+fn launch_env(task_handle: &str) -> Vec<(String, String)> {
     let Some((url, secret)) = CHANNEL.get() else {
         return Vec::new();
     };
@@ -110,11 +110,20 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-pub(crate) fn with_launch_env<T>(env: Vec<(String, String)>, run: impl FnOnce() -> T) -> T {
+fn with_launch_env<T>(env: Vec<(String, String)>, run: impl FnOnce() -> T) -> T {
     let previous = LAUNCH_ENV.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), env));
     let result = run();
     LAUNCH_ENV.with(|slot| *slot.borrow_mut() = previous);
     result
+}
+
+pub(crate) fn with_launch_context<T>(handle: &str, run: impl FnOnce() -> T) -> T {
+    let launch = || with_launch_env(launch_env(handle), run);
+    if is_child_handle(handle) {
+        crate::adapters::session_shim::spawn::without_shim(launch)
+    } else {
+        launch()
+    }
 }
 
 pub(crate) fn current_launch_env() -> Vec<(String, String)> {
