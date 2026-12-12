@@ -186,7 +186,7 @@ jobs:
       - name: Install cargo-fallow
         uses: taiki-e/install-action@eaa248e7e83aa1d4f575fb2e231e8a5da93dabc3
         with:
-          tool: cargo-fallow@0.5.0
+          tool: cargo-fallow@0.6.0
 
       - name: Cargo fallow gate
         run: npm run rust:fallow
@@ -359,7 +359,7 @@ jobs:
       ${{ !startsWith(github.head_ref, 'release-please--branches--main') &&
       (needs.changes.outputs.full == 'true' || needs.changes.outputs.web == 'true') }}
     container:
-      image: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+      image: mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
       options: --ipc=host
     timeout-minutes: 20
     env:
@@ -395,7 +395,7 @@ jobs:
       ${{ !startsWith(github.head_ref, 'release-please--branches--main') &&
       (needs.changes.outputs.full == 'true' || needs.changes.outputs.web == 'true') }}
     container:
-      image: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+      image: mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
       options: --ipc=host
     timeout-minutes: 40
     env:
