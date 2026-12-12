@@ -9,10 +9,7 @@ pub(crate) struct UsageDeduper {
 
 impl UsageDeduper {
     pub(crate) fn should_emit(&mut self, key: &str) -> bool {
-        if key.is_empty() {
-            return true;
-        }
-        self.seen.insert(key.to_string())
+        key.is_empty() || self.seen.insert(key.to_string())
     }
 }
 
@@ -26,8 +23,7 @@ pub(crate) struct NormalizedTurnUsage {
 }
 
 pub(crate) fn parse_turn_usage(raw: &Value) -> Option<NormalizedTurnUsage> {
-    let usage = raw.as_object()?;
-    let mut normalized = NormalizedTurnUsage {
+    let mut usage = NormalizedTurnUsage {
         input_tokens: read_present_u64(raw, &["inputTokens", "input_tokens"]),
         output_tokens: read_present_u64(raw, &["outputTokens", "output_tokens"]),
         cache_read_tokens: read_present_u64(
@@ -50,13 +46,8 @@ pub(crate) fn parse_turn_usage(raw: &Value) -> Option<NormalizedTurnUsage> {
         ),
         total_tokens: read_present_u64(raw, &["totalTokens", "total_tokens"]),
     };
-    if normalized.total_tokens.is_none() {
-        normalized.total_tokens = computed_total(&normalized);
-    }
-    if normalized.is_empty() && usage.is_empty() {
-        return None;
-    }
-    normalized.has_any_field().then_some(normalized)
+    usage.total_tokens = usage.total_tokens.or_else(|| computed_total(&usage));
+    usage.has_any_field().then_some(usage)
 }
 
 pub(crate) fn turn_usage_dedup_key(raw: &Value, request_id: Option<u64>) -> String {
@@ -88,13 +79,9 @@ pub(crate) fn map_prompt_result_usage(
     let usage_body = result.get("usage")?;
     let normalized = parse_turn_usage(usage_body)?;
     let dedup_key = turn_usage_dedup_key(usage_body, request_id);
-    if !deduper.should_emit(&dedup_key) {
-        return None;
-    }
-    Some(turn_usage_event(
-        normalized,
-        (!dedup_key.is_empty()).then_some(dedup_key),
-    ))
+    let emitted = deduper.should_emit(&dedup_key);
+    let turn_request_id = (!dedup_key.is_empty()).then_some(dedup_key);
+    emitted.then(|| turn_usage_event(normalized, turn_request_id))
 }
 
 pub(crate) fn turn_usage_event(
@@ -119,37 +106,22 @@ impl NormalizedTurnUsage {
             || self.cache_write_tokens.is_some()
             || self.total_tokens.is_some()
     }
-
-    fn is_empty(&self) -> bool {
-        !self.has_any_field()
-    }
 }
 
 fn computed_total(usage: &NormalizedTurnUsage) -> Option<u64> {
-    let parts = [
+    [
         usage.input_tokens,
         usage.output_tokens,
         usage.cache_read_tokens,
         usage.cache_write_tokens,
-    ];
-    let present: Vec<u64> = parts.into_iter().flatten().collect();
-    if present.is_empty() {
-        None
-    } else {
-        Some(present.iter().sum())
-    }
+    ]
+    .into_iter()
+    .flatten()
+    .reduce(|total, next| total + next)
 }
 
 fn read_present_u64(obj: &Value, keys: &[&str]) -> Option<u64> {
-    keys.iter().find_map(|key| {
-        obj.get(*key).and_then(|value| {
-            if value.is_null() {
-                None
-            } else {
-                parse_u64(value)
-            }
-        })
-    })
+    keys.iter().find_map(|key| parse_u64(obj.get(*key)?))
 }
 
 fn parse_u64(value: &Value) -> Option<u64> {

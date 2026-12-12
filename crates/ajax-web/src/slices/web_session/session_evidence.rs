@@ -35,11 +35,9 @@ impl SessionEvidence {
         let Some(id) = SessionError::spawn_error_id(generation, message) else {
             return false;
         };
-        if self.last_logged_spawn_error_id.as_deref() == Some(id.as_str()) {
-            return true;
-        }
+        let duplicate = self.last_logged_spawn_error_id.as_deref() == Some(id.as_str());
         self.last_logged_spawn_error_id = Some(id);
-        false
+        duplicate
     }
 
     pub(super) fn note_transcript_durability_fault(&mut self, reason: String) {
@@ -48,53 +46,41 @@ impl SessionEvidence {
     }
 
     pub(super) fn clear_transcript_durability_fault(&mut self) {
-        if self.transcript_durability_fault.take().is_some() {
-            self.pending_transcript_error_snapshot = true;
-        }
+        self.pending_transcript_error_snapshot |= self.transcript_durability_fault.take().is_some();
     }
 
     pub(super) fn transcript_error(&self) -> Option<String> {
         self.transcript_durability_fault
-            .clone()
-            .or_else(|| self.activity_report_fault.clone())
-            .or_else(|| self.transcript_corruption.clone())
+            .as_ref()
+            .or(self.activity_report_fault.as_ref())
+            .or(self.transcript_corruption.as_ref())
+            .cloned()
     }
 
     pub(super) fn prompts_blocked(&self) -> bool {
         self.transcript_durability_fault.is_some()
     }
 
-    fn clear_activity_report_fault(&mut self) {
-        if self.activity_report_fault.take().is_some() {
-            self.pending_transcript_error_snapshot = true;
-        }
-    }
-
     fn note_activity_report_failure(&mut self, error: &SessionError) {
         let message = activity_report_transcript_error(error);
-        if self.activity_report_fault.as_deref() != Some(message.as_str()) {
-            self.pending_activity_report_error_snapshot = true;
-        }
+        let changed = self.activity_report_fault.as_deref() != Some(message.as_str());
+        self.pending_activity_report_error_snapshot |= changed;
         self.activity_report_fault = Some(message);
-    }
-
-    fn clear_pending_activity_report(&mut self) {
-        self.pending_activity_report = None;
-        self.activity_retry = None;
     }
 
     pub(super) fn flush_pending_activity_report(&mut self, qualified_handle: &str) {
         let Some(pending) = self.pending_activity_report else {
             return;
         };
-        match try_report_session_activity(&self.report_activity, qualified_handle, pending) {
-            Ok(()) => {
-                self.activity_reporter.commit(pending);
-                self.clear_pending_activity_report();
-                self.clear_activity_report_fault();
-            }
-            Err(error) => self.note_activity_report_failure(&error),
+        let result = try_report_session_activity(&self.report_activity, qualified_handle, pending);
+        if let Err(error) = result {
+            self.note_activity_report_failure(&error);
+            return;
         }
+        self.activity_reporter.commit(pending);
+        self.pending_activity_report = None;
+        self.activity_retry = None;
+        self.pending_transcript_error_snapshot |= self.activity_report_fault.take().is_some();
     }
 
     pub(super) fn retry_pending_activity_report(&mut self, qualified_handle: &str, now: Instant) {
@@ -106,15 +92,14 @@ impl SessionEvidence {
             return;
         }
         self.flush_pending_activity_report(qualified_handle);
-        if self.pending_activity_report.is_none() {
-            self.activity_retry = None;
-            return;
-        }
-        let delay = match self.activity_retry {
-            Some((_, previous)) => (previous * 2).min(ACTIVITY_RETRY_MAX_DELAY),
-            None => ACTIVITY_RETRY_INITIAL_DELAY,
-        };
-        self.activity_retry = Some((now + delay, delay));
+        self.activity_retry = self.pending_activity_report.is_some().then(|| {
+            let delay = self
+                .activity_retry
+                .map_or(ACTIVITY_RETRY_INITIAL_DELAY, |(_, previous)| {
+                    (previous * 2).min(ACTIVITY_RETRY_MAX_DELAY)
+                });
+            (now + delay, delay)
+        });
     }
 
     #[cfg(test)]
@@ -128,30 +113,20 @@ impl SessionEvidence {
         event: &SessionServerEvent,
         probe: &mut dyn FnMut() -> Option<bool>,
     ) {
-        let Some(activity) = self
+        if let Some(activity) = self
             .activity_reporter
             .activity_for_event_with_probe(event, probe)
-        else {
-            return;
-        };
-        self.report(qualified_handle, activity);
+        {
+            self.report(qualified_handle, activity);
+        }
     }
 
     pub(super) fn report(&mut self, qualified_handle: &str, activity: SessionActivity) {
         if let Some(live) = &self.live_activity {
             live.publish(qualified_handle, activity);
         }
-        match try_report_session_activity(&self.report_activity, qualified_handle, activity) {
-            Ok(()) => {
-                self.activity_reporter.commit(activity);
-                self.clear_pending_activity_report();
-                self.clear_activity_report_fault();
-            }
-            Err(error) => {
-                self.note_activity_report_failure(&error);
-                self.pending_activity_report = Some(activity);
-            }
-        }
+        self.pending_activity_report = Some(activity);
+        self.flush_pending_activity_report(qualified_handle);
     }
 }
 

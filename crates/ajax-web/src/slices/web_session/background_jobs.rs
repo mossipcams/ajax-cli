@@ -39,25 +39,18 @@ impl BackgroundLevel {
         held: bool,
         now: Instant,
     ) -> Step {
-        if held && (root.is_none() || !turn_finished) {
-            return Step::Clear;
-        }
-        let Some(pid) = root else {
-            return Step::Skip;
+        let Some(pid) = root.filter(|_| turn_finished) else {
+            return if held { Step::Clear } else { Step::Skip };
         };
-        if !self.poll_due(turn_finished, held, now) {
+        let spacing = if held { POLL_EVERY } else { IDLE_POLL_EVERY };
+        if self
+            .last_poll
+            .is_some_and(|last| now.saturating_duration_since(last) < spacing)
+        {
             return Step::Skip;
         }
         self.last_poll = Some(now);
         Step::Poll(pid)
-    }
-
-    fn poll_due(&self, turn_finished: bool, held: bool, now: Instant) -> bool {
-        let spacing = if held { POLL_EVERY } else { IDLE_POLL_EVERY };
-        turn_finished
-            && self
-                .last_poll
-                .is_none_or(|last| now.saturating_duration_since(last) >= spacing)
     }
 
     pub(super) fn record_turn_end(&mut self, read: Option<bool>, now: Instant) {
@@ -66,31 +59,18 @@ impl BackgroundLevel {
 
     pub(super) fn record_poll(&mut self, read: Option<bool>, held: bool, now: Instant) -> bool {
         self.observe(read, now);
-        match read {
-            Some(true) => true,
-            Some(false) => {
-                held && self
-                    .last_seen
-                    .is_some_and(|seen| now.saturating_duration_since(seen) < END_DEBOUNCE)
-            }
-            None => {
-                held && self
-                    .last_good_scan
-                    .is_some_and(|good| now.saturating_duration_since(good) < SCAN_TTL)
-            }
-        }
+        let (mark, window) = match read {
+            Some(true) => return true,
+            Some(false) => (self.last_seen, END_DEBOUNCE),
+            None => (self.last_good_scan, SCAN_TTL),
+        };
+        held && mark.is_some_and(|at| now.saturating_duration_since(at) < window)
     }
 
     fn observe(&mut self, read: Option<bool>, now: Instant) {
-        match read {
-            Some(true) => {
-                self.last_seen = Some(now);
-                self.last_good_scan = Some(now);
-            }
-            Some(false) => {
-                self.last_good_scan = Some(now);
-            }
-            None => {}
+        if let Some(found) = read {
+            self.last_seen = found.then_some(now).or(self.last_seen);
+            self.last_good_scan = Some(now);
         }
     }
 }
@@ -113,18 +93,17 @@ pub(super) fn read_background(
     worktree: Option<&Path>,
     max_age: Duration,
 ) -> Option<bool> {
-    if pid.is_none() {
+    let Some(pid) = pid else {
         return Some(false);
-    }
+    };
     let server = worktree.map_or_else(
         program::sandbox_docker_server,
         program::sandbox_docker_server_for,
     );
-    match (server, worktree.map(task_key)) {
-        (None, _) => probe(pid, max_age),
-        (Some(server), Some(key)) => probe_containers(&server, &key),
-        (Some(_), None) => None,
-    }
+    let Some(server) = server else {
+        return probe(Some(pid), max_age);
+    };
+    probe_containers(&server, &worktree.map(task_key)?)
 }
 
 impl TaskSessionState {
@@ -137,12 +116,9 @@ impl TaskSessionState {
         let now = Instant::now();
         let turn_finished = self.evidence.activity_reporter.turn_finished();
         let held = self.evidence.activity_reporter.background_held();
-        let activity = match self.background.step(root, turn_finished, held, now) {
+        let (level, at) = match self.background.step(root, turn_finished, held, now) {
             Step::Skip => return,
-            Step::Clear => self
-                .evidence
-                .activity_reporter
-                .set_background(false, SystemTime::now()),
+            Step::Clear => (false, SystemTime::now()),
             Step::Poll(pid) => {
                 let max_age = if held { POLL_MAX_AGE } else { IDLE_POLL_EVERY };
                 let worktree = self.worktree_path.clone();
@@ -156,12 +132,10 @@ impl TaskSessionState {
                 if next == held {
                     return;
                 }
-                self.evidence
-                    .activity_reporter
-                    .set_background(next, SystemTime::now())
+                (next, SystemTime::now())
             }
         };
-        if let Some(activity) = activity {
+        if let Some(activity) = self.evidence.activity_reporter.set_background(level, at) {
             self.evidence.report(&self.qualified_handle, activity);
         }
     }
