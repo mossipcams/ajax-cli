@@ -50,6 +50,10 @@ pub(crate) fn parent_handle(handle: &str) -> Option<&str> {
     }
 }
 
+pub(crate) fn owned_with_parent(handle: &str, owned: impl Fn(&str) -> bool) -> bool {
+    owned(handle) || parent_handle(handle).is_some_and(&owned)
+}
+
 pub(crate) fn is_child_handle(handle: &str) -> bool {
     handle.contains(CHILD_SEPARATOR)
 }
@@ -163,6 +167,16 @@ mod tests {
         assert_eq!(parent_handle("web/fix~ab12"), Some("web/fix"));
         assert_eq!(parent_handle("web/fix"), None);
         assert_eq!(parent_handle("~ab"), None);
+    }
+
+    #[test]
+    fn owned_with_parent_cases() {
+        let owned_handles = ["web/fix", "repo/task-1"];
+        let owned = |handle: &str| owned_handles.contains(&handle);
+        assert!(owned_with_parent("web/fix", owned));
+        assert!(owned_with_parent("web/fix~ab12", owned));
+        assert!(!owned_with_parent("repo/other~xyz", owned));
+        assert!(!owned_with_parent("repo/unowned", owned));
     }
 
     #[test]

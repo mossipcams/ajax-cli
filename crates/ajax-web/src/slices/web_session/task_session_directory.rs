@@ -510,11 +510,8 @@ impl TaskSessionDirectory {
     }
 
     pub async fn cleanup_unowned(&self, owned: impl Fn(&str) -> bool + Send) {
-        let base_owned = owned;
-        let is_owned = |handle: &str| {
-            base_owned(handle)
-                || crate::adapters::delegate_channel::parent_handle(handle).is_some_and(&base_owned)
-        };
+        let is_owned =
+            |handle: &str| crate::adapters::delegate_channel::owned_with_parent(handle, &owned);
         let live: Vec<String> = {
             let sessions = self.sessions.lock().unwrap();
             sessions.keys().cloned().collect()
