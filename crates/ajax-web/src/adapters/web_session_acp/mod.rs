@@ -16,6 +16,7 @@ mod cursor_sdk_client;
 mod cursor_sdk_map;
 mod cursor_sdk_spawn;
 mod jsonl_process;
+mod launch_policy;
 mod native_prompt;
 mod pi_rpc_client;
 mod pi_rpc_handshake;
@@ -52,7 +53,7 @@ mod agent_event_tests;
 mod apply_model_tests;
 
 #[cfg(test)]
-mod claude_sidecar_tests;
+pub(super) mod claude_sidecar_tests;
 
 #[cfg(test)]
 mod claude_sidecar_pdf_tests;
@@ -62,6 +63,8 @@ mod claude_sidecar_override_tests;
 #[cfg(test)]
 mod claude_sidecar_resolution_tests;
 
+#[cfg(test)]
+mod claude_sidecar_read_only_tests;
 #[cfg(test)]
 mod claude_sidecar_resume_tests;
 
@@ -88,7 +91,10 @@ mod client_restore_tests;
 mod client_spawn_model_tests;
 
 #[cfg(test)]
-mod client_tests;
+pub(super) mod client_tests;
+
+#[cfg(test)]
+mod read_only_client_tests;
 
 #[cfg(test)]
 mod available_commands_tests;
@@ -141,6 +147,8 @@ mod session_client_claude_tests;
 #[cfg(test)]
 mod session_client_cursor_tests;
 #[cfg(test)]
+mod session_client_launch_tests;
+#[cfg(test)]
 mod session_client_pid_tests;
 #[cfg(test)]
 mod session_client_pin_tests;
@@ -163,6 +171,7 @@ pub use client::{
 };
 pub use cursor_login::{CursorCredentialStatus, CursorLogin, CursorLoginPhase};
 pub use cursor_sdk_client::CursorCatalogModel;
+pub(crate) use launch_policy::LaunchPolicy;
 pub(crate) use sdk_connection::CancelOutcome;
 pub(crate) use session_client::ADOPTED_PROMPT_REQUEST_ID;
 pub use session_client::{AcpEventSource, SessionClient, SessionConfigOutcome, SessionSpawnReport};

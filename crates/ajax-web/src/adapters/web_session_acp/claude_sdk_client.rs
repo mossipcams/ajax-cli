@@ -56,11 +56,34 @@ impl ClaudeSdkClient {
         resume: Option<&str>,
         init_timeout: Duration,
     ) -> Result<ClaudeSdkClient, String> {
+        Self::spawn_policy(
+            program,
+            program_args,
+            cwd,
+            model,
+            resume,
+            init_timeout,
+            super::launch_policy::LaunchPolicy::default(),
+        )
+    }
+
+    pub(crate) fn spawn_policy(
+        program: &Path,
+        program_args: &[String],
+        cwd: &Path,
+        model: Option<&str>,
+        resume: Option<&str>,
+        init_timeout: Duration,
+        policy: super::launch_policy::LaunchPolicy,
+    ) -> Result<ClaudeSdkClient, String> {
         let mut process = JsonlProcess::spawn(program, program_args, cwd)
             .map_err(|e| format!("failed to spawn claude sdk sidecar: {e}"))?;
         let mut fields = json!({ "cwd": cwd.to_string_lossy() });
-        if crate::adapters::delegate_channel::launch_read_only() {
-            fields["readOnly"] = json!(true);
+        if policy.read_only {
+            fields["readOnly"] = json!({
+                "allowedTools": super::launch_policy::CLAUDE_ALLOWED_TOOLS,
+                "disallowedTools": super::launch_policy::CLAUDE_DISALLOWED_TOOLS,
+            });
         }
         for (key, value) in [("model", model), ("resume", resume)] {
             if let Some(value) = value {

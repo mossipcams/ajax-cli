@@ -296,14 +296,16 @@ mod tests {
         assert!(matches!(
             crate::adapters::delegate_channel::with_launch_context(
                 "repo/task~abc123",
-                false,
+                Vec::new(),
                 &probe
             ),
             Ok(None)
         ));
-        assert!(
-            crate::adapters::delegate_channel::with_launch_context("repo/task", false, &probe)
-                .is_err()
-        );
+        assert!(crate::adapters::delegate_channel::with_launch_context(
+            "repo/task",
+            Vec::new(),
+            &probe
+        )
+        .is_err());
     }
 }

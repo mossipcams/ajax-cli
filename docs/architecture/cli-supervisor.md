@@ -60,8 +60,9 @@ otherwise the current directory.
 
 `__agent-runtime` runs the tmux agent in a `docker run` container via `ajax-core`
 `adapters::sandbox`, mounting the git common dir and the agent-events dir read-write
-alongside the worktree. Its containers carry the `ajax.server=cli` label (the
-supervisor uses `supervisor`).
+alongside the worktree. Read-only delegate children mount the worktree and the git
+common dir `:ro` and never receive the Docker socket. Its containers carry the
+`ajax.server=cli` label (the supervisor uses `supervisor`).
 
 Startup behavior should stay inside normal CLI parsing and dispatch. Bare
 invocations may choose a default operator surface, and flags may select runtime

@@ -1,4 +1,3 @@
-use super::delegate_runs;
 use super::process_identity::foreign_live_child;
 use super::session_storage::SessionStorage;
 use super::task_session::{agent_client_name, TaskSessionState};
@@ -11,10 +10,10 @@ use super::task_session_replacement::{
     meta_model_from_config_options,
 };
 use super::transcript::{context_cleared_note, harness_switch_note, slot_must_replace};
-use super::{apply_cancel_to_queue, SessionError, SessionServerEvent};
+use super::{apply_cancel_to_queue, delegate_runs, SessionError, SessionServerEvent};
 use crate::adapters::web_session_acp::{
-    descriptors_from_neutral, persisted_model_id, triggers_model_persist, SessionClient,
-    SessionConfigValue, SessionSpawnReport,
+    descriptors_from_neutral, persisted_model_id, triggers_model_persist, LaunchPolicy,
+    SessionClient, SessionConfigValue, SessionSpawnReport,
 };
 use crate::adapters::web_session_store::{self, StoredSession};
 use ajax_core::adapters::{parse_model_selection, ModelSelection};
@@ -87,8 +86,8 @@ pub(super) async fn acquire(
         if !try_adopt(state)? {
             reject_foreign_live_child(state)?;
             let (new_client, report) = spawn_acp(
+                &state.storage,
                 &state.qualified_handle,
-                delegate_runs::read_only_child(&state.storage, &state.qualified_handle),
                 agent,
                 worktree_path,
                 model,
@@ -113,8 +112,8 @@ pub(super) async fn acquire(
         .filter(|_| stored.harness == agent_client_name(agent));
     reject_foreign_live_child(state)?;
     let (client, report) = spawn_acp(
+        &state.storage,
         &state.qualified_handle,
-        delegate_runs::read_only_child(&state.storage, &state.qualified_handle),
         agent,
         worktree_path,
         model,
@@ -286,8 +285,8 @@ pub(super) async fn respawn(
     release_live_client(state, resume_id.is_none(), "respawn")?;
     reject_foreign_live_child(state)?;
     let (new_client, report) = spawn_acp(
+        &state.storage,
         &state.qualified_handle,
-        delegate_runs::read_only_child(&state.storage, &state.qualified_handle),
         agent,
         worktree_path,
         model,
@@ -306,8 +305,8 @@ pub(super) async fn reset_harness_context(
 ) -> Result<u64, SessionError> {
     reject_foreign_live_child(state)?;
     let (new_client, report) = match spawn_acp(
+        &state.storage,
         &state.qualified_handle,
-        delegate_runs::read_only_child(&state.storage, &state.qualified_handle),
         agent,
         worktree_path,
         model,
@@ -422,8 +421,8 @@ pub(super) async fn clear_session_context(
 
     reject_foreign_live_child(state)?;
     let (new_client, report) = spawn_acp(
+        &state.storage,
         &state.qualified_handle,
-        delegate_runs::read_only_child(&state.storage, &state.qualified_handle),
         agent,
         worktree_path,
         &model,
@@ -588,16 +587,17 @@ fn replace_resume_id(
 }
 
 async fn spawn_acp(
+    storage: &SessionStorage,
     handle: &str,
-    read_only: bool,
     agent: AgentClient,
-    worktree_path: &Path,
+    worktree: &Path,
     model: &str,
     resume_id: Option<&str>,
 ) -> Result<(SessionClient, SessionSpawnReport), SessionError> {
+    let policy = LaunchPolicy::new(delegate_runs::read_only_child(storage, handle));
     tokio::task::block_in_place(|| {
-        crate::adapters::delegate_channel::with_launch_context(handle, read_only, || {
-            SessionClient::spawn_with_operator_pin(agent, worktree_path, model, resume_id)
+        crate::adapters::delegate_channel::with_launch_context(handle, policy.env(), || {
+            SessionClient::spawn_with_operator_pin_policy(agent, worktree, model, resume_id, policy)
                 .map_err(SessionError::classify_spawn)
         })
     })

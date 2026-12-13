@@ -6,16 +6,6 @@ const OPTIONAL_CALL_TIMEOUT_MS = 15_000;
 const SHUTDOWN_PUMP_TIMEOUT_MS = 5_000;
 const DRAIN_FALLBACK_MS = 2_000;
 const INTERRUPT_DEADLINE_MS = 5_000;
-const READ_ONLY_DISALLOWED_TOOLS = [
-  "Edit",
-  "Write",
-  "MultiEdit",
-  "NotebookEdit",
-  "Bash",
-  "BashOutput",
-  "KillShell",
-];
-
 let pendingWrites = 0;
 let wantExit = false;
 
@@ -391,7 +381,29 @@ async function handleInit(cmd) {
   if (cmd.resume) options.resume = cmd.resume;
   else options.sessionId = sessionId;
   if (cmd.settingSources) options.settingSources = cmd.settingSources;
-  if (cmd.readOnly) options.disallowedTools = READ_ONLY_DISALLOWED_TOOLS;
+  if (cmd.readOnly !== undefined && cmd.readOnly !== null) {
+    const spec = cmd.readOnly;
+    if (typeof spec !== "object" || Array.isArray(spec)) {
+      return fail("init", cmd.id, "readOnly must be an object with allowedTools and disallowedTools");
+    }
+    const { allowedTools, disallowedTools } = spec;
+    if (
+      !Array.isArray(allowedTools) ||
+      !allowedTools.every((entry) => typeof entry === "string") ||
+      !Array.isArray(disallowedTools) ||
+      !disallowedTools.every((entry) => typeof entry === "string")
+    ) {
+      return fail("init", cmd.id, "readOnly allowedTools and disallowedTools must be string arrays");
+    }
+    const allowed = new Set(allowedTools);
+    options.permissionMode = "default";
+    delete options.allowDangerouslySkipPermissions;
+    options.canUseTool = async (toolName, input) =>
+      allowed.has(toolName)
+        ? { behavior: "allow", updatedInput: input }
+        : { behavior: "deny", message: "read-only delegate child" };
+    options.disallowedTools = disallowedTools;
+  }
   state.input = makeInput();
   state.query = mod.query({ prompt: state.input, options });
   state.sessionId = sessionId;

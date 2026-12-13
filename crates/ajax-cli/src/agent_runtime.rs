@@ -218,6 +218,7 @@ fn agent_command(
         &env,
         &[agent_events_dir.to_path_buf()],
         std::io::stdin().is_terminal(),
+        false,
     )?;
     let reaper = ContainerReaper::for_launch(&docker, &argv);
     Ok((docker.display().to_string(), argv, reaper))

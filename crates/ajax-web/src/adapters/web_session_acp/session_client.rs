@@ -11,14 +11,15 @@ use super::acp_adopted::AcpAdoptedClient;
 use super::agent_event::{AgentEvent, NativeCommand};
 use super::available_command_descriptors::AvailableCommandDescriptor;
 use super::claude_sdk_client::ClaudeSdkClient;
-use super::claude_sdk_spawn::{apply_pin_to_claude, spawn_claude_sdk};
+use super::claude_sdk_spawn::apply_pin_to_claude;
 use super::jsonl_process::JsonlProcess;
+use super::launch_policy::LaunchPolicy;
 
 use super::client::{
     AcpSpawnError, AcpStdioClient, RestoreFailure, RestoreMethod, SpawnReport, HANDSHAKE_TIMEOUT,
 };
 use super::cursor_sdk_client::CursorSdkClient;
-use super::cursor_sdk_spawn::{apply_pin_to_cursor, spawn_cursor_sdk};
+use super::cursor_sdk_spawn::apply_pin_to_cursor;
 use super::native_prompt::prompt_parts;
 use super::pi_rpc_client::PiRpcClient;
 use super::rpc_client::RpcClientCore;
@@ -255,24 +256,53 @@ impl SessionClient {
         operator_pin: &str,
         resume_session_id: Option<&str>,
     ) -> Result<(SessionClient, SessionSpawnReport), AcpSpawnError> {
+        Self::spawn_with_operator_pin_policy(
+            agent,
+            worktree_path,
+            operator_pin,
+            resume_session_id,
+            LaunchPolicy::default(),
+        )
+    }
+
+    pub(crate) fn spawn_with_operator_pin_policy(
+        agent: AgentClient,
+        worktree_path: &Path,
+        operator_pin: &str,
+        resume_session_id: Option<&str>,
+        policy: LaunchPolicy,
+    ) -> Result<(SessionClient, SessionSpawnReport), AcpSpawnError> {
         match transport_for(agent) {
             ajax_core::adapters::HarnessTransport::CursorSdk => {
-                spawn_cursor_sdk(worktree_path, operator_pin, resume_session_id)
-                    .map(|(client, report)| (SessionClient::from_cursor(client), report))
+                super::cursor_sdk_spawn::spawn_cursor_sdk_policy(
+                    worktree_path,
+                    operator_pin,
+                    resume_session_id,
+                    policy,
+                )
+                .map(|(client, report)| (SessionClient::from_cursor(client), report))
             }
             ajax_core::adapters::HarnessTransport::ClaudeSdk => {
-                spawn_claude_sdk(worktree_path, operator_pin, resume_session_id)
-                    .map(|(client, report)| (SessionClient::from_claude(client), report))
+                super::claude_sdk_spawn::spawn_claude_sdk_policy(
+                    worktree_path,
+                    operator_pin,
+                    resume_session_id,
+                    policy,
+                )
+                .map(|(client, report)| (SessionClient::from_claude(client), report))
             }
             ajax_core::adapters::HarnessTransport::PiRpc => {
-                SessionClient::spawn_pi_rpc(worktree_path, operator_pin, resume_session_id)
+                SessionClient::spawn_pi_rpc(worktree_path, operator_pin, resume_session_id, policy)
             }
-            ajax_core::adapters::HarnessTransport::Acp => AcpStdioClient::spawn_with_operator_pin(
-                agent,
-                worktree_path,
-                operator_pin,
-                resume_session_id,
-            )
+            ajax_core::adapters::HarnessTransport::Acp => {
+                AcpStdioClient::spawn_with_operator_pin_policy(
+                    agent,
+                    worktree_path,
+                    operator_pin,
+                    resume_session_id,
+                    policy,
+                )
+            }
             .map(|(client, report)| (SessionClient::from_acp(client), report.into_neutral())),
         }
     }
@@ -281,8 +311,9 @@ impl SessionClient {
         worktree_path: &Path,
         operator_pin: &str,
         resume_session_id: Option<&str>,
+        policy: LaunchPolicy,
     ) -> Result<(SessionClient, SessionSpawnReport), AcpSpawnError> {
-        let (program, extra_args) = pi_program_and_args(worktree_path)?;
+        let (program, extra_args) = pi_program_and_args_for_policy(worktree_path, policy)?;
         let client = PiRpcClient::spawn(
             &program,
             &extra_args,
@@ -749,19 +780,28 @@ fn apply_pin_to_pi(client: &PiRpcClient, pin: &str) -> Option<String> {
     first_error
 }
 
-const PI_READ_ONLY_ARGS: [&str; 3] = ["--tools", "read,grep,find,ls", "--no-mcp"];
-
 pub(super) fn pi_program_and_args(
     worktree: &Path,
 ) -> Result<(PathBuf, Vec<String>), AcpSpawnError> {
+    pi_program_and_args_for_policy(worktree, LaunchPolicy::default())
+}
+
+pub(super) fn pi_program_and_args_for_policy(
+    worktree: &Path,
+    policy: LaunchPolicy,
+) -> Result<(PathBuf, Vec<String>), AcpSpawnError> {
     let (program, mut args) = pi_program_for(sandbox_enabled_for(worktree))?;
-    if crate::adapters::delegate_channel::launch_read_only() {
-        args.extend(PI_READ_ONLY_ARGS.iter().map(|arg| arg.to_string()));
+    if policy.read_only {
+        args.extend(
+            super::launch_policy::PI_READ_ONLY_ARGS
+                .iter()
+                .map(|arg| arg.to_string()),
+        );
     }
     Ok((program, args))
 }
 
-fn pi_program_for(sandboxed: bool) -> Result<(PathBuf, Vec<String>), AcpSpawnError> {
+pub(super) fn pi_program_for(sandboxed: bool) -> Result<(PathBuf, Vec<String>), AcpSpawnError> {
     if sandboxed {
         return Ok((PathBuf::from("pi"), Vec::new()));
     }
@@ -817,47 +857,4 @@ pub(super) fn prompt_text(blocks: &[ContentBlock]) -> String {
     }
 
     parts.join("\n\n")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_sandboxed_pi_rpc_runs_the_bare_program_with_no_host_install() {
-        let (program, args) = pi_program_for(true).expect("docker launch needs no host pi");
-
-        assert_eq!(program, PathBuf::from("pi"));
-        assert!(args.is_empty());
-    }
-
-    #[test]
-    fn an_unsandboxed_pi_task_launches_the_host_pi_and_skips_the_docker_wrap() {
-        use crate::adapters::program::{
-            sandboxed_program, with_test_sandbox, with_test_unsandboxed, TEST_DOCKER,
-        };
-
-        let host_pi = Path::new("/ajax-test-bin/pi");
-        let unsandboxed = Path::new("/ajax-test-worktrees/unsandboxed");
-        let sandboxed = Path::new("/ajax-test-worktrees/sandboxed");
-        with_test_sandbox(true, || {
-            with_test_unsandboxed(unsandboxed, || {
-                with_test_pi_program(host_pi, &[], || {
-                    let (program, args) =
-                        pi_program_and_args(unsandboxed).expect("native pi launch");
-                    assert_eq!(program, host_pi);
-                    let (launched, _) = sandboxed_program(&program, &args, unsandboxed, &[])
-                        .expect("native pi launch needs no wrap");
-                    assert_eq!(launched, host_pi);
-
-                    let (program, args) =
-                        pi_program_and_args(sandboxed).expect("sandboxed pi launch");
-                    assert_eq!(program, PathBuf::from("pi"));
-                    let (launched, _) = sandboxed_program(&program, &args, sandboxed, &[])
-                        .expect("sandboxed pi launch is wrapped");
-                    assert_eq!(launched, PathBuf::from(TEST_DOCKER));
-                })
-            })
-        });
-    }
 }
