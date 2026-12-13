@@ -1365,12 +1365,20 @@ child; the model router only decides policy (harness, model, scope, verify,
 fallback, acceptance).
 
 - **Record.** `delegate_runs` (registry DB) holds one row per child: `run_id`, parent
-  `task_handle`, `session_handle`, harness, model, scope, routing JSON (optional
-  `budget_seconds` while queued), `access` (`write` or `read-only`), isolation
-  (`shared` only), state `queued|running|completed|failed|cancelled`,
-  `deadline_unix_ms` (written when the run starts, derived from `budget_seconds`), and
-  artifacts (`prompt`, then `message` or `error`). Only `queued`/`running` rows change
-  state.
+  `task_handle`, `session_handle`, harness, model, scope, routing JSON (opaque to
+  the server), `access` (`write` or `read-only`), `budget_seconds` (typed per-run
+  budget column), `resources_json` (JSON array of resource tags; each tag is
+  capacity 1 per parent task), `group_id` and `node_key` (the parent's plan group and
+  this node's key in it, both nullable), `depends_on_json` (node keys that must be
+  `completed` in the same group and task before this run may start; `[]` when it has no
+  dependencies), isolation (`shared` only), state
+  `queued|running|completed|failed|cancelled`, `deadline_unix_ms` (written when the run
+  starts, derived from the `budget_seconds` column), and artifacts (`prompt`, then
+  `message` or `error`). Only `queued`/`running` rows change state. `depends_on_json`
+  keeps existing group membership: the completed row must share the same `task_handle`
+  and the same `group_id`, so a matching node key in another group does not satisfy it,
+  while a retry attempt (a second run with the same `node_key` that reaches `completed`)
+  does.
 - **A child is a chat session.** Its session handle is `<task handle>~<run_id>`. The
   `ajax-web` `delegate_runs` slice acquires it through `TaskSessionDirectory` in the
   parent's worktree, submits the prompt, waits for the turn to go idle (the same wait
@@ -1378,8 +1386,18 @@ fallback, acceptance).
   child has the transcript, permissions, sandbox and recovery of any chat. Activity
   reports for child handles are no-ops, because no registry task has that handle.
   Cleanup and startup pruning count a child handle as owned when its parent is.
-- **One at a time.** With `shared` isolation a task runs one child. Later spawns are
-  `queued` and start when the running child ends.
+- **Scheduling.** `delegate_runs::plan_starts` decides which `queued` rows start. At most
+  three children run at once per parent task, at most one of them `write`, and at most one
+  per resource tag; a candidate that breaks a rule is skipped so later candidates can
+  start (FIFO with skip). A queued row with non-empty `depends_on` starts only when every
+  listed key already has a `completed` run in the same parent task and group; otherwise it
+  stays `queued`. "Blocked on dependencies" is therefore derived (`queued` with unmet
+  dependencies), not a state. Every run end re-plans, so a completed node starts the
+  dependents waiting on it.
+- **Verify.** A spawn may carry `verify` (CLI `--verify CMD`); after the child's turn goes
+  idle Ajax runs `/bin/sh -c CMD` in the parent worktree through the task sandbox (600 s
+  cap, stdout and stderr combined) and stores `artifacts.verify = { exit, timed_out, tail
+  }` (last 4000 bytes) for the router to judge while the run still completes.
 - **Channel.** The delegate API is served by a dedicated listener bound to
   127.0.0.1 only (not the web port, so the Cloudflare tunnel and LAN never see
   it), plain HTTP, on a port persisted as `web-delegate-port` in the web state
@@ -1389,10 +1407,9 @@ fallback, acceptance).
   `Authorization: Bearer <token>`. The token is an HS256 JWT `{task}` signed
   with a dedicated key persisted as `web-delegate-signing-key` in the web state
   dir. It has no expiry, because agent sessions outlive web restarts. The env
-  is attached around the single `spawn_acp` call site through a thread-local read by
-  the sandbox launch, so every harness transport gets it. Read-only delegate children
-  also launch with `AJAX_DELEGATE_ACCESS=read-only`; each harness enforces that mode
-  in its own transport. Unsandboxed sidecar
+  is attached around the single `spawn_acp` call site; harness transports receive a
+  `LaunchPolicy` (read-only vs write) whose env vars and per-harness rules live in
+  `crates/ajax-web/src/adapters/web_session_acp/launch_policy.rs`. Unsandboxed sidecar
   transports that spawn without `harness_launch` don't get it; the router then falls
   back to its own transport.
 - **Routes.** The web port does not route `/api/delegate/*` and the browser
@@ -1406,9 +1423,14 @@ fallback, acceptance).
   `ajax-core/src/adapters/ajax_delegate.py`. It's installed as `/usr/local/bin/ajax` in
   the agent image (the image tag hashes it), and the host binary's hidden `delegate`
   subcommand runs the same script with `python3`. `spawn` accepts optional
-  `--access {read-only,write}` (default write on the server when omitted) and
-  `--budget SECONDS` (1–86400, stored on the queued row and converted to
-  `deadline_unix_ms` at start). Exit codes: 0 completed, 1 failed/cancelled or HTTP error,
+  `--access {read-only,write}` (default write on the server when omitted),
+  `--budget SECONDS` (1–86400, stored in the `budget_seconds` column and converted
+  to `deadline_unix_ms` at start), repeatable `--resource NAME` (sent as `resources`
+  on spawn; omitted means no tags), and `--verify CMD`. Plan membership is `--group G
+  --node K --after K` (`--after` repeatable): group and node are 1–64 characters of
+  `[A-Za-z0-9._-]`, `after` holds at most 16 such keys and is deduped, `node`/`after`
+  without `group` is rejected and a node may not list itself, all as HTTP 400. Exit
+  codes: 0 completed, 1 failed/cancelled or HTTP error,
   3 not inside Ajax or channel unreachable before a run exists (callers fall back); while
   waiting, an unreachable channel is retried until --timeout. 124 timeout.
 - **Restart.** On startup, right after the ownership claim, Ajax re-drives every `running`
@@ -1429,6 +1451,14 @@ fallback, acceptance).
   `CommandRunning`, because it is blocked in `ajax delegate wait`. A child's turn end,
   failure and rate limit are dropped, because the parent's wait returns and the parent
   reports its own state.
+- **Slice boundary.** The `ajax-web` `delegate_runs` slice re-exports its entry points
+  from `delegate_runs.rs`, including `activity_target`; its private submodules (`plan`,
+  `execute`, `verify`, `request`, `activity`) are internal. No other production source in
+  the crate names `delegate_runs::<submodule>::`, and `architecture.rs` enforces that rule
+  over every production source. `delegate_runs/plan.rs` is a pure decision over registry
+  rows: no runtime handle, clock, filesystem, process, registry store, or session
+  directory type may appear in it, which keeps queue and lane planning testable without
+  a running host.
 - **Not yet.** Child worktrees and parallel children, in-place harness swap for fallback, and completion follow-ups pushed into the parent chat are later phases (`.planning/agent-plans/ajax-owned-child-runs.md`).
 
 ## Task actions from Ajax chat

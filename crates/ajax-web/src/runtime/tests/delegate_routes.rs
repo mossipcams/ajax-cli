@@ -35,10 +35,15 @@ fn insert_delegate_run(
         routing_json: serde_json::json!({ "agent": "cursor" }).to_string(),
         isolation: "shared".to_string(),
         access: DelegateAccess::Write,
+        resources: vec![],
+        group_id: None,
+        node_key: None,
+        depends_on: vec![],
         state: DelegateRunState::Running,
         report_path: None,
         artifacts_json: serde_json::json!({ "prompt": prompt }).to_string(),
         deadline_unix_ms: None,
+        budget_seconds: None,
         created_unix_ms: now,
         updated_unix_ms: now,
     };
@@ -202,4 +207,32 @@ fn child_attach_plan_uses_parent_worktree_and_delegate_agent() {
     assert_eq!(plan.agent, AgentClient::Cursor);
     assert_eq!(plan.worktree_path, parent.worktree_path);
     assert_eq!(plan.qualified_handle, child_handle);
+}
+
+#[tokio::test]
+async fn delegate_spawn_with_invalid_verify_is_bad_request() {
+    crate::adapters::delegate_channel::configure("https://127.0.0.1:1".to_string(), b"test-secret");
+    let (state, _cookie, _app) = app_with(
+        context_with_task(),
+        TestBridge::default(),
+        "delegate-invalid-verify",
+    );
+    let task_handle = state.shared().context.registry.list_tasks()[0].qualified_handle();
+    let token = crate::adapters::delegate_channel::mint(b"test-secret", &task_handle).unwrap();
+    let delegate_app = super::super::delegate_routes::delegate_router(state.clone());
+    let response = delegate_app
+        .oneshot(
+            AxumRequest::builder()
+                .uri("/api/delegate/spawn")
+                .method("POST")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::from(
+                    serde_json::json!({ "harness": "cursor", "prompt": "ping", "verify": "" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
