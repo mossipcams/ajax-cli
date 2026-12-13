@@ -1593,6 +1593,19 @@ Cockpit. Cards and details share one status contract (`status`,
 `status_explanation`) and one ordered `actions` collection containing only
 browser-executable action metadata.
 
+Each dashboard card also carries `delegates`: an array (empty when none) of
+that parent task's delegate child runs that are queued or running, or reached a
+terminal state within the last ten minutes. Entries are ordered with running and
+queued rows first, then by most recent `updated_unix_ms`. Each entry includes
+`run_id`, `session_handle` (the child `#/session/<handle>` target),
+`label` (`node_key` when set, otherwise the first non-empty trimmed line of the
+spawn prompt), `group_id` (or null), `state`
+(`queued`|`running`|`completed`|`failed`|`cancelled`), and `updated_unix_ms`. For
+a retried delegate group node, only the latest attempt per `(group_id, node_key)`
+is included. Delegate children never appear as top-level cockpit cards; a delegate
+store read failure for a task yields an empty `delegates` array without failing
+`GET /api/cockpit`.
+
 Cards additionally carry `attention`, the operator attention band
 (`needs-you`, `review`, `active`, `idle`) derived by
 `ajax_core::ui_state::attention_band` from the operator status and lifecycle.

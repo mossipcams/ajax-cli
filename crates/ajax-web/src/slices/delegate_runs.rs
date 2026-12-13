@@ -51,6 +51,10 @@ pub(crate) use isolation::{cleanup_handle_worktrees, cleanup_task_worktrees};
 #[path = "delegate_runs/deadlines.rs"]
 mod deadlines;
 
+#[path = "delegate_runs/cockpit.rs"]
+pub(crate) mod cockpit;
+pub(crate) use cockpit::attach_delegates_to_cockpit;
+
 #[derive(Clone)]
 pub(crate) struct ParentTask {
     pub handle: String,

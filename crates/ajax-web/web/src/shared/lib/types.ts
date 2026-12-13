@@ -108,6 +108,23 @@ interface BrowserBackend {
 }
 
 type AttentionBand = "needs-you" | "review" | "active" | "idle";
+
+export type CockpitDelegateState =
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface BrowserCockpitDelegate {
+  run_id: string;
+  session_handle: string;
+  label: string;
+  group_id: string | null;
+  state: CockpitDelegateState;
+  updated_unix_ms: number;
+}
+
 export interface BrowserTaskCard {
   id: string;
   qualified_handle: string;
@@ -119,6 +136,7 @@ export interface BrowserTaskCard {
   last_activity_unix_secs: number;
   actions: WebAction[];
   session_capable?: boolean;
+  delegates?: BrowserCockpitDelegate[];
 }
 
 export interface BrowserCockpitView {

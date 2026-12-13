@@ -225,6 +225,28 @@ impl SqliteRegistryStore {
         Ok(runs)
     }
 
+    pub fn delegate_runs_for_cockpit(
+        &self,
+        updated_cutoff_unix_ms: i64,
+    ) -> Result<Vec<DelegateRun>, RegistrySnapshotError> {
+        let connection = self.open()?;
+        let mut statement = connection
+            .prepare(&format!(
+                "SELECT {DELEGATE_RUN_COLUMNS} FROM delegate_runs \
+                 WHERE state IN ('queued', 'running') OR updated_unix_ms >= ?1 \
+                 ORDER BY task_handle ASC, created_unix_ms ASC, run_id ASC"
+            ))
+            .map_err(database_error)?;
+        let mut rows = statement
+            .query(params![updated_cutoff_unix_ms])
+            .map_err(database_error)?;
+        let mut runs = Vec::new();
+        while let Some(row) = rows.next().map_err(database_error)? {
+            runs.push(delegate_run_from_row(row)?);
+        }
+        Ok(runs)
+    }
+
     pub fn update_delegate_run_state(
         &self,
         run_id: &str,
@@ -593,5 +615,36 @@ mod tests {
         let store = store();
         let loaded = store.delegate_run("nope").expect("read");
         assert!(loaded.is_none());
+    }
+
+    #[test]
+    fn cockpit_query_keeps_active_and_recent_terminal_only() {
+        let store = store();
+        let cutoff = 1_000;
+        let mut active = sample_run("run-active", "task-alpha", 100);
+        active.state = DelegateRunState::Running;
+        active.updated_unix_ms = 50;
+        store.create_delegate_run(&active).expect("create active");
+
+        let mut queued = sample_run("run-queued", "task-alpha", 200);
+        queued.state = DelegateRunState::Queued;
+        queued.updated_unix_ms = 75;
+        store.create_delegate_run(&queued).expect("create queued");
+
+        let mut recent = sample_run("run-recent", "task-beta", 300);
+        recent.state = DelegateRunState::Completed;
+        recent.updated_unix_ms = 1_500;
+        store.create_delegate_run(&recent).expect("create recent");
+
+        let mut stale = sample_run("run-stale", "task-beta", 400);
+        stale.state = DelegateRunState::Failed;
+        stale.updated_unix_ms = 999;
+        store.create_delegate_run(&stale).expect("create stale");
+
+        let runs = store
+            .delegate_runs_for_cockpit(cutoff)
+            .expect("cockpit query");
+        let ids: Vec<&str> = runs.iter().map(|run| run.run_id.as_str()).collect();
+        assert_eq!(ids, ["run-active", "run-queued", "run-recent"]);
     }
 }

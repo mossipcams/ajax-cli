@@ -246,3 +246,53 @@
   background: var(--tone-bg);
   color: var(--tone);
 }
+
+.task-delegate-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 16px 10px 34px;
+}
+
+.task-delegate-item {
+  margin: 0;
+}
+
+.tasks .task-delegate-row {
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  padding: 6px 0;
+  min-height: 36px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.task-delegate-item:first-child .task-delegate-row {
+  border-top: none;
+  padding-top: 0;
+}
+
+.tasks .task-delegate-row .delegated-run-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  color: var(--ink);
+}
+
+.tasks .task-delegate-row .delegated-run-line {
+  min-width: 0;
+}
+
+.tasks .task-delegate-row .delegated-run-state {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 40%;
+  color: var(--ink-muted);
+}
+
+.tasks .task-delegate-row .delegated-run-state.tone-waiting,
+.tasks .task-delegate-row .delegated-run-state.tone-error {
+  color: var(--tone);
+}

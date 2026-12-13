@@ -9,8 +9,14 @@ import {
   type MouseEvent,
   type CSSProperties,
 } from "react";
-import type { BrowserCockpitView, BrowserTaskCard } from "@/shared/lib/types";
+import type { BrowserCockpitView, BrowserCockpitDelegate, BrowserTaskCard } from "@/shared/lib/types";
 import { filterByProject, relativeTime, sortCards, statusMeta, taskRowStatus } from "@/shared/lib/state";
+import { sessionHash } from "@/shared/lib/routes";
+import {
+  cockpitDelegateLabel,
+  cockpitDelegatePresentation,
+  cockpitDelegatesForCard,
+} from "./cockpitDelegateView";
 import { visibleTaskActions } from "./taskActions";
 import ActionBar from "./ActionBar";
 import { useRowFlip } from "./useRowFlip";
@@ -57,6 +63,36 @@ interface ActionProps {
   onMutated?: () => void;
   pendingConfirmAction?: string | null;
   onCancelPendingConfirm?: () => void;
+}
+
+function TaskDelegateRow({ delegate }: { delegate: BrowserCockpitDelegate }) {
+  const label = cockpitDelegateLabel(delegate);
+  const { tone, stateLabel } = cockpitDelegatePresentation(delegate.state);
+  const stateTone = tone === "waiting" || tone === "error" ? ` tone-${tone}` : "";
+
+  return (
+    <li className="task-delegate-item">
+      <a
+        className="delegated-run-row task-delegate-row"
+        data-testid={`task-delegate-row-${delegate.run_id}`}
+        href={sessionHash(delegate.session_handle)}
+        aria-label={`${label}, ${stateLabel}`}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <span
+          className={`status-dot tone-${tone}`}
+          data-testid={`task-delegate-dot-${delegate.run_id}`}
+          aria-hidden="true"
+        />
+        <span className="delegated-run-main">
+          <span className="delegated-run-line">
+            <span className="delegated-run-title">{label}</span>
+            <span className={`delegated-run-state${stateTone}`}>{stateLabel}</span>
+          </span>
+        </span>
+      </a>
+    </li>
+  );
 }
 
 interface TaskRowProps extends ActionProps {
@@ -159,9 +195,13 @@ const TaskRow = memo(function TaskRow({
     ? ({ [SWIPE_REVEAL_WIDTH_VAR]: `${SWIPE_REVEAL_WIDTH}px` } as CSSProperties)
     : undefined;
 
+  const delegates = cockpitDelegatesForCard(card);
+  const delegateListLabel = card.title || card.qualified_handle;
+
   return (
     <div
       ref={wrapRef}
+      role="listitem"
       className={[
         "task-row-wrap",
         `tone-${tone}`,
@@ -250,6 +290,17 @@ const TaskRow = memo(function TaskRow({
           ) : null}
         </div>
       </div>
+      {delegates.length > 0 ? (
+        <ul
+          className="task-delegate-list"
+          data-testid={`task-delegate-list-${card.qualified_handle}`}
+          aria-label={`Delegates for ${delegateListLabel}`}
+        >
+          {delegates.map((delegate) => (
+            <TaskDelegateRow key={delegate.run_id} delegate={delegate} />
+          ))}
+        </ul>
+      ) : null}
     </div>
   );
 });
@@ -551,7 +602,7 @@ export default function TaskList({
           aria-label="Tasks"
           onPointerDown={() => setPointerHeld(true)}
         >
-          <div className="task-list" ref={listRef}>
+          <div className="task-list" ref={listRef} role="list">
             {needsYou.map(renderRow)}
             {otherTasks.map(renderRow)}
           </div>
