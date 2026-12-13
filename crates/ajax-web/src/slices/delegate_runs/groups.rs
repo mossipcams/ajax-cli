@@ -5,8 +5,8 @@ use super::{
 use ajax_core::registry::{DelegateGroup, DelegateGroupState, GroupApproval};
 use std::sync::Arc;
 
-pub(super) const GROUP_CLOSED: &str = "group closed";
-pub(super) const MAX_ATTEMPTS_REACHED: &str = "max attempts reached";
+const GROUP_CLOSED: &str = "group closed";
+const MAX_ATTEMPTS_REACHED: &str = "max attempts reached";
 const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 const MAX_ATTEMPTS_LIMIT: i64 = 10;
 const MAX_BUDGET_SECONDS: i64 = 86_400;

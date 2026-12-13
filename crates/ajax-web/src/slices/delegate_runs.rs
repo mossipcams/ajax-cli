@@ -230,7 +230,7 @@ pub(crate) async fn cancel(
     status(directory, task_handle, run_id)
 }
 
-pub(super) async fn cancel_run(
+async fn cancel_run(
     directory: &Arc<TaskSessionDirectory>,
     run: &DelegateRun,
 ) -> Result<(), String> {
