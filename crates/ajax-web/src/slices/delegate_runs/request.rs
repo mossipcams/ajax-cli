@@ -10,6 +10,7 @@ pub(crate) struct SpawnRequest {
     pub routing: serde_json::Value,
     pub report_path: Option<String>,
     pub access: DelegateAccess,
+    pub isolation: &'static str,
     pub budget_seconds: Option<u64>,
     pub resources: Vec<String>,
     pub verify: Option<String>,
@@ -80,6 +81,8 @@ struct SpawnBody {
     node: Present,
     #[serde(default)]
     after: Present,
+    #[serde(default)]
+    isolation: Present,
 }
 
 pub(crate) fn parse_spawn(body: &serde_json::Value) -> Result<SpawnRequest, SpawnError> {
@@ -125,6 +128,19 @@ pub(crate) fn parse_spawn(body: &serde_json::Value) -> Result<SpawnRequest, Spaw
             _ => return Err(SpawnError::new("invalid access")),
         }
     };
+    let isolation = if body.isolation.is_absent() {
+        super::isolation::SHARED
+    } else {
+        match body
+            .isolation
+            .get()
+            .and_then(serde_json::Value::as_str)
+            .and_then(super::isolation::parse)
+        {
+            Some(isolation) => isolation,
+            None => return Err(SpawnError::new("invalid isolation")),
+        }
+    };
     let budget_seconds = if body.budget_seconds.is_absent() {
         None
     } else {
@@ -166,6 +182,7 @@ pub(crate) fn parse_spawn(body: &serde_json::Value) -> Result<SpawnRequest, Spaw
         routing,
         report_path,
         access,
+        isolation,
         budget_seconds,
         resources,
         verify,
@@ -403,6 +420,23 @@ mod tests {
         ] {
             assert_eq!(rejected(body), SpawnError::new(expected));
         }
+    }
+
+    #[test]
+    fn spawn_parses_isolation() {
+        let body = serde_json::json!({ "harness": "cursor", "prompt": "ping" });
+        assert_eq!(parse_spawn(&body).unwrap().isolation, "shared");
+        let body =
+            serde_json::json!({ "harness": "cursor", "prompt": "ping", "isolation": "shared" });
+        assert_eq!(parse_spawn(&body).unwrap().isolation, "shared");
+        let body =
+            serde_json::json!({ "harness": "cursor", "prompt": "ping", "isolation": "worktree" });
+        assert_eq!(parse_spawn(&body).unwrap().isolation, "worktree");
+        let body =
+            serde_json::json!({ "harness": "cursor", "prompt": "ping", "isolation": "isolated" });
+        assert_eq!(rejected(body), SpawnError::new("invalid isolation"));
+        let body = serde_json::json!({ "harness": "cursor", "prompt": "ping", "isolation": null });
+        assert_eq!(rejected(body), SpawnError::new("invalid isolation"));
     }
 
     #[test]

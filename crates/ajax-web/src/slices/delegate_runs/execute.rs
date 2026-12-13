@@ -35,10 +35,19 @@ pub(super) async fn drive(
                 .and_then(|command| command.as_str())
                 .map(str::to_string)
         });
+    let child_worktree = match super::isolation::prepare(&directory, &parent.worktree_path, &run) {
+        Ok(path) => path,
+        Err(error) => {
+            fail(&directory, &run, &prompt, &error);
+            start_next(&directory, &parent);
+            fan_in::notify_group_done(&directory, &parent.handle, run.group_id.as_deref()).await;
+            return;
+        }
+    };
     if let Err(error) = directory
         .acquire(
             &run.session_handle,
-            &parent.worktree_path,
+            &child_worktree,
             &run.model,
             super::model_change::agent_client_from_name(&run.harness),
         )
@@ -125,8 +134,7 @@ pub(super) async fn drive(
     };
     if state == DelegateRunState::Completed {
         if let Some(command) = verify_command.as_deref() {
-            let result =
-                verify::run(command, &parent.worktree_path, verify::TIMEOUT, run.access).await;
+            let result = verify::run(command, &child_worktree, verify::TIMEOUT, run.access).await;
             if let Some(object) = artifacts.as_object_mut() {
                 object.insert("verify_command".to_string(), serde_json::json!(command));
                 object.insert("verify".to_string(), result);
@@ -178,6 +186,7 @@ pub(super) fn start_next(directory: &Arc<TaskSessionDirectory>, parent: &ParentT
             )
             .is_ok_and(|changed| changed)
         {
+            super::groups::mark_running(directory, next.group_id.as_deref());
             tokio::spawn(drive(Arc::clone(directory), parent.clone(), next));
         }
     }

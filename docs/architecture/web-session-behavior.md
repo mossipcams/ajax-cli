@@ -1371,33 +1371,48 @@ fallback, acceptance).
   capacity 1 per parent task), `group_id` and `node_key` (the parent's plan group and
   this node's key in it, both nullable), `depends_on_json` (node keys that must be
   `completed` in the same group and task before this run may start; `[]` when it has no
-  dependencies), isolation (`shared` only), state
+  dependencies), isolation (`shared|worktree`; default `shared`), `base_commit` and
+  `worktree_path` (the child worktree's base commit and path, nullable until a run starts in
+  isolation), `apply_state` (`pending|applied|conflict`, nullable until apply runs), state
   `queued|running|completed|failed|cancelled`, `deadline_unix_ms` (written when the run
   starts, derived from the `budget_seconds` column), and artifacts (`prompt`, then
-  `message` or `error`). Only `queued`/`running` rows change state. `depends_on_json`
+  `message` or `error`, plus `apply` once the parent applied the child). Only
+  `queued`/`running` rows change state. `depends_on_json`
   keeps existing group membership: the completed row must share the same `task_handle`
   and the same `group_id`, so a matching node key in another group does not satisfy it,
   while a retry attempt (a second run with the same `node_key` that reaches `completed`)
   does.
 - **A child is a chat session.** Its session handle is `<task handle>~<run_id>`. The
   `ajax-web` `delegate_runs` slice acquires it through `TaskSessionDirectory` in the
-  parent's worktree, submits the prompt, waits for the turn to go idle (the same wait
-  as headless dispatch), stores the last turn's assistant text, and releases it. So a
-  child has the transcript, permissions, sandbox and recovery of any chat. Activity
-  reports for child handles are no-ops, because no registry task has that handle.
-  Cleanup and startup pruning count a child handle as owned when its parent is.
+  child's worktree (the parent's for a shared run), submits the prompt, waits for the turn
+  to go idle (the same wait as headless dispatch), stores the last turn's assistant text,
+  and releases it. So a child has the transcript, permissions, sandbox and recovery of
+  any chat. Activity reports for child handles are no-ops, because no registry task has
+  that handle. Cleanup and startup pruning count a child handle as owned when its parent is.
 - **Scheduling.** `delegate_runs::plan_starts` decides which `queued` rows start. At most
-  three children run at once per parent task, at most one of them `write`, and at most one
-  per resource tag; a candidate that breaks a rule is skipped so later candidates can
-  start (FIFO with skip). A queued row with non-empty `depends_on` starts only when every
+  three children run at once per parent task, at most one shared `write` child, and at most
+  one per resource tag; a candidate that breaks a rule is skipped so later candidates can
+  start (FIFO with skip). A `worktree` write child does not take the shared write lane:
+  two worktree writers of the same parent serialize only when their scopes overlap (one
+  scope path is a prefix of, or equal to, the other; an empty scope overlaps everything).
+  A queued row with non-empty `depends_on` starts only when every
   listed key already has a `completed` run in the same parent task and group; otherwise it
   stays `queued`. "Blocked on dependencies" is therefore derived (`queued` with unmet
   dependencies), not a state. Every run end re-plans, so a completed node starts the
   dependents waiting on it.
+- **Worktree isolation.** A `worktree` run starts isolated: before acquiring the child
+  session, `drive` reads the parent worktree's tracked-only base commit, creates
+  `<parent worktree dir>__delegate-<run_id>` beside it on branch `ajax/delegate-<run_id>`,
+  stores `base_commit` and `worktree_path` on the row, and acquires the child session in
+  that directory. Any failure fails the run with the error and no session is acquired. The
+  parent's tree is untouched until the router applies the child's patch, so child
+  worktrees outlive the run. Cleaning up the parent task's sessions also removes each
+  recorded child worktree (best effort, logged).
 - **Verify.** A spawn may carry `verify` (CLI `--verify CMD`); after the child's turn goes
-  idle Ajax runs `/bin/sh -c CMD` in the parent worktree through the task sandbox (600 s
-  cap, stdout and stderr combined) and stores `artifacts.verify = { exit, timed_out, tail
-  }` (last 4000 bytes) for the router to judge while the run still completes.
+  idle Ajax runs `/bin/sh -c CMD` in the child's worktree (the parent worktree for a
+  shared run) through the task sandbox (600 s cap, stdout and stderr combined) and stores
+  `artifacts.verify = { exit, timed_out, tail }` (last 4000 bytes) for the router to judge
+  while the run still completes.
 - **Channel.** The delegate API is served by a dedicated listener bound to
   127.0.0.1 only (not the web port, so the Cloudflare tunnel and LAN never see
   it), plain HTTP, on a port persisted as `web-delegate-port` in the web state
@@ -1414,10 +1429,13 @@ fallback, acceptance).
   back to its own transport.
 - **Routes.** The web port does not route `/api/delegate/*` and the browser
   middleware has no delegate exception; the dedicated listener serves
-  `POST /api/delegate/{spawn,status,wait,send,cancel,list}` requiring
+  `POST /api/delegate/{spawn,status,wait,send,cancel,list,apply}` and
+  `POST /api/delegate/group/{open,status,cancel,close}` plus
+  `POST /api/delegate/fail-node`, requiring
   `Authorization: Bearer <token>`. The browser cookie and Cloudflare checks don't
-  apply, and a failed token check is a 401. The server acts only on runs of the
-  token's task. It rejects tokens for child handles, so there is one level of
+  apply, and a failed token check is a 401. The server acts only on runs and
+  groups of the token's task, so another task's token sees 404 for the group. It
+  rejects tokens for child handles, so there is one level of
   children. `wait` long-polls for up to 30 s.
 - **Client.** `ajax delegate <verb>` is the stdlib Python script
   `ajax-core/src/adapters/ajax_delegate.py`. It's installed as `/usr/local/bin/ajax` in
@@ -1426,13 +1444,38 @@ fallback, acceptance).
   `--access {read-only,write}` (default write on the server when omitted),
   `--budget SECONDS` (1–86400, stored in the `budget_seconds` column and converted
   to `deadline_unix_ms` at start), repeatable `--resource NAME` (sent as `resources`
-  on spawn; omitted means no tags), and `--verify CMD`. Plan membership is `--group G
+  on spawn; omitted means no tags), `--isolation {shared,worktree}` (anything else is
+  HTTP 400 `invalid isolation`), and `--verify CMD`. Plan membership is `--group G
   --node K --after K` (`--after` repeatable): group and node are 1–64 characters of
   `[A-Za-z0-9._-]`, `after` holds at most 16 such keys and is deduped, `node`/`after`
-  without `group` is rejected and a node may not list itself, all as HTTP 400. Exit
-  codes: 0 completed, 1 failed/cancelled or HTTP error,
+  without `group` is rejected and a node may not list itself, all as HTTP 400. `apply RUN`
+  prints the run JSON. Exit codes: 0 completed (apply: applied), 1 failed/cancelled,
+  conflict or HTTP error,
   3 not inside Ajax or channel unreachable before a run exists (callers fall back); while
   waiting, an unreachable channel is retried until --timeout. 124 timeout.
+- **Group verbs.** `group open [--title T] [--id G] [--budget S] [--max-attempts N]`
+  creates an `open` `delegate_groups` row (id generated when `--id` is absent) and
+  returns it; `--budget S` (1–86400, HTTP 400 otherwise) stores
+  `deadline_unix_ms = open time + S`, and `--max-attempts N` (1–10, default 3,
+  HTTP 400 otherwise) stores the group's per-node attempt cap;
+  `group status G` returns the group, its runs and derived counts;
+  `group cancel G` cancels every `queued`/`running` run of the group through the
+  ordinary cancel path and sets the group `cancelled`; `group close G` sets
+  `done` and is a 400 while any run is still queued or running. `fail-node G K`
+  is the router giving up on a node: it cancels that node's own queued/running
+  runs, then cancels the queued runs that transitively depend on it
+  (`plan::plan_cancels`), then runs the fan-in check once. A spawn whose `group`
+  has no row creates it `open`, so existing plans keep working; a spawn into a
+  `cancelled` or `done` group is a 400 `group closed`. A group moves `open` to
+  `running` when its first run starts (best effort). A spawn whose `node` already
+  has `max_attempts` runs in that group is a 400 `max attempts reached`.
+- **Group deadlines.** Opening a group with a deadline arms one tokio task per
+  group that sleeps until `deadline_unix_ms` (immediately when it is past) and then
+  cancels the group through the ordinary cancel path plus one fan-in check, so a
+  passed deadline leaves the group `cancelled` with queued and running runs
+  cancelled and one partial-result follow-up; startup resume arms the same task
+  for every `open`/`running` group with a deadline, and no disarm is needed
+  because cancelling an already-closed group is a no-op.
 - **Restart.** On startup, right after the ownership claim, Ajax re-drives every `running`
   row and starts queued ones. `drive` submits the prompt only when the child session has no
   user message and no unfinished prompt, so a restart never sends a child's work order twice.
@@ -1444,6 +1487,17 @@ fallback, acceptance).
   is claimed once per `group:<task>:<group_id>:<run count>`, so a duplicate notify for the
   same settle is dropped while a retry that adds runs settles as a new episode, and runs
   without a `group_id` never notify.
+- **Apply.** `POST /api/delegate/apply {run_id}` lands a completed child worktree's diff in
+  the parent worktree. The router calls it after accepting a child's result, only for runs of
+  the token's task that are `completed`, `worktree` isolated, and carry `worktree_path` and
+  `base_commit`; anything else is a 400 with the reason. Applies take a per-parent async lock,
+  so one parent's working tree is never patched twice at once (a merge queue). The slice
+  diffs the child against `base_commit`, runs `child_worktree::apply` (a `git apply --3way
+  --check` first, so a conflict changes nothing), unstages exactly the touched files so the
+  change stays in the working tree but out of the index, then records `apply_state` and
+  `artifacts.apply` (`{ files }` applied, `{ conflict_files }` conflicting). An empty diff is
+  `applied` with no files. The response is the run JSON; the CLI exits 0 applied, 1
+  conflict or error.
 - **Opening a child.** A child opens in the normal chat route (`#/session/<task>~<run_id>`).
   `GET /api/tasks/<child>` returns the parent's detail rewritten for the child: title from
   the work order, the child's harness, no actions, `parent_handle` and `run`. The session
@@ -1461,14 +1515,14 @@ fallback, acceptance).
   reports its own state.
 - **Slice boundary.** The `ajax-web` `delegate_runs` slice re-exports its entry points
   from `delegate_runs.rs`, including `activity_target`; its private submodules (`plan`,
-  `execute`, `verify`, `request`, `activity`, `fan_in`) are internal. No other production
-  source in the crate names `delegate_runs::<submodule>::`, and `architecture.rs` enforces
-  that rule over every production source. `delegate_runs/plan.rs` is a pure decision over
-  rows: no runtime handle, clock, filesystem, process, registry store, or session
-  directory type may appear in it, which keeps queue and lane planning testable without
-  a running host.
-- **Not yet.** Child worktrees and parallel children, and in-place harness swap for
-  fallback, are later phases (`.planning/agent-plans/ajax-owned-child-runs.md`).
+  `execute`, `verify`, `request`, `activity`, `fan_in`, `apply`, `groups`, `isolation`, `deadlines`)
+  are internal. No other production source in the crate names
+  `delegate_runs::<submodule>::`, and `architecture.rs` enforces that rule over every
+  production source. `delegate_runs/plan.rs` is a pure decision over rows: no runtime
+  handle, clock, filesystem, process, registry store, or session directory type may appear
+  in it, which keeps queue and lane planning testable without a running host.
+- **Not yet.** In-place harness swap for fallback is a later phase
+  (`.planning/agent-plans/ajax-owned-child-runs.md`).
 
 ## Task actions from Ajax chat
 
