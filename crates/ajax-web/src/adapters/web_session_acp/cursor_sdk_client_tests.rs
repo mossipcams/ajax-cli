@@ -306,5 +306,29 @@ fn config_model_mode_and_catalog() {
     });
 }
 
+#[test]
+fn read_only_init_forces_plan_mode() {
+    let client =
+        crate::adapters::delegate_channel::with_launch_context("repo/task~ro", true, || {
+            spawn_in(&scratch("read-only"), None, None)
+        });
+    client.core().begin_prompt("hi").expect("begin prompt");
+    let joined = format!("{:?}", drain_turn(&client));
+    assert!(joined.contains("mode=plan"), "events: {joined}");
+    let err = client.set_mode("agent").expect_err("agent mode locked");
+    assert!(
+        err.contains("read-only session is locked to plan mode"),
+        "error: {err}"
+    );
+    client.set_mode("plan").expect("plan mode still allowed");
+    client.core().shutdown();
+
+    with_client("normal-mode", None, None, |client| {
+        client.set_mode("agent").expect("agent mode");
+        client.core().begin_prompt("hi").expect("begin prompt");
+        let joined = format!("{:?}", drain_turn(client));
+        assert!(joined.contains("mode=agent"), "events: {joined}");
+    });
+}
 #[path = "cursor_sdk_grok_issue_tests.rs"]
 mod cursor_sdk_grok_issue_tests;

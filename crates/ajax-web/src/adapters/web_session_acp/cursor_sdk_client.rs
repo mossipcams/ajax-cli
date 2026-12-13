@@ -221,6 +221,10 @@ impl CursorSdkClient {
             "cwd": cwd.to_string_lossy(),
             "model": selection_json(&selection),
         });
+        if crate::adapters::delegate_channel::launch_read_only() {
+            fields["mode"] = json!("plan");
+            fields["readOnly"] = json!(true);
+        }
         if let Some(resume) = resume {
             fields["resume"] = json!(resume);
         }

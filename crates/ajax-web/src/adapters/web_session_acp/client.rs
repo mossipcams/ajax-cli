@@ -21,6 +21,7 @@ use super::acp_launch::spawn_acp_process;
 use super::apply_model::{operator_pin_satisfied, ApplyModelOutcome};
 use super::jsonl_process::{request_shim_shutdown, wait_for_exit, SHIM_EXIT_GRACE};
 use super::sdk_connection::{self, ClientCommand, ConnectionReady, RunOptions};
+use crate::adapters::delegate_channel;
 use agent_client_protocol::v1::schema::{ContentBlock, SessionConfigOption, SessionNotification};
 
 #[cfg(test)]
@@ -453,6 +454,7 @@ impl AcpStdioClient {
             .map(|_| restore_handshake_timeout());
         let startup_deadline = handshake_deadline + restore_timeout.unwrap_or_default();
         let connection_stderr_tail = Arc::clone(&stderr_tail);
+        let read_only = delegate_channel::launch_read_only();
         let connection = thread::spawn(move || {
             sdk_connection::run(RunOptions {
                 stdin: Box::new(stdin),
@@ -468,6 +470,7 @@ impl AcpStdioClient {
                 stderr_tail: connection_stderr_tail,
                 handshake_deadline,
                 restore_timeout,
+                read_only,
             });
         });
         let ready = match ready_rx.recv_timeout(

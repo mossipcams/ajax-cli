@@ -96,3 +96,34 @@ fn pi_spawn_resume_image_prompt_and_restore_rejection() {
         "the override must be cleared after with_test_pi_program returns"
     );
 }
+
+#[test]
+fn pi_program_and_args_appends_read_only_flags() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi_rpc.js");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    with_test_pi_program(&fixture, &["--extra"], || {
+        let read_only =
+            crate::adapters::delegate_channel::with_launch_context("repo/task~ro", true, || {
+                super::session_client::pi_program_and_args(dir).expect("read-only pi program args")
+            });
+        assert_eq!(
+            read_only.1,
+            vec![
+                "--extra".to_string(),
+                "--tools".to_string(),
+                "read,grep,find,ls".to_string(),
+                "--no-mcp".to_string(),
+            ]
+        );
+
+        let write =
+            crate::adapters::delegate_channel::with_launch_context("repo/task~ro", false, || {
+                super::session_client::pi_program_and_args(dir).expect("write pi program args")
+            });
+        assert_eq!(write.1, vec!["--extra".to_string()]);
+
+        let bare = super::session_client::pi_program_and_args(dir)
+            .expect("outside launch context pi program args");
+        assert_eq!(bare.1, vec!["--extra".to_string()]);
+    });
+}

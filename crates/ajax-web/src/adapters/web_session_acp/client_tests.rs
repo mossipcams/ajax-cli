@@ -1,6 +1,7 @@
 use super::client::{AcpClientEvent, AcpStdioClient};
 use super::sdk_connection::preferred_permission_config;
 use super::{with_test_acp_extra_args, with_test_acp_program};
+use crate::adapters::delegate_channel;
 use agent_client_protocol::{
     schema::ProtocolVersion,
     v1::schema::{
@@ -15,7 +16,7 @@ use ajax_core::models::AgentClient;
 use serde_json::Value;
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -64,6 +65,40 @@ where
         with_test_acp_extra_args(extra_args, || run(&dir))
     });
     let _ = fs::remove_dir_all(dir);
+}
+
+fn spawn_fake_acp(dir: &Path, read_only: bool) -> (AcpStdioClient, super::client::SpawnReport) {
+    delegate_channel::with_launch_context("repo/task~ro", read_only, || {
+        AcpStdioClient::spawn(AgentClient::Cursor, dir, None, None).expect("spawn fake")
+    })
+}
+
+fn wait_for_permission_outcome(client: &AcpStdioClient, expected: &str, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if let Some(AcpClientEvent::SessionUpdate(update)) =
+            client.wait_event(Duration::from_millis(100))
+        {
+            if session_update_text(&update) == Some(expected) {
+                return;
+            }
+        }
+    }
+    panic!("never saw permission outcome {expected:?}");
+}
+
+fn assert_spawn_never_sees(client: &AcpStdioClient, needle: &str, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if let Some(AcpClientEvent::SessionUpdate(update)) =
+            client.wait_event(Duration::from_millis(50))
+        {
+            let text = serde_json::to_string(&update).unwrap();
+            if text.contains(needle) {
+                panic!("unexpected session update containing {needle:?}");
+            }
+        }
+    }
 }
 
 fn mode_option(values: &[(&str, &str)]) -> SessionConfigOption {
@@ -374,6 +409,52 @@ fn fake_acp_malformed_stdout_surfaces_error() {
             }
         }
         panic!("malformed ACP stdout was silently ignored");
+    });
+}
+
+#[test]
+fn fake_acp_read_only_delegate_permission_by_tool_kind() {
+    for (read_only, kind, expected) in [
+        (true, "edit", "permission:selected:reject-once"),
+        (true, "read", "permission:selected:allow-once"),
+        (false, "edit", "permission:selected:allow-once"),
+    ] {
+        with_fake_spawn(
+            "permission-read-only",
+            &["--permission", "--permission-kind", kind],
+            |dir| {
+                let (mut client, _) = spawn_fake_acp(dir, read_only);
+                client
+                    .begin_prompt(&prompt_blocks("permission"))
+                    .expect("begin prompt");
+                wait_for_permission_outcome(&client, expected, Duration::from_secs(5));
+            },
+        );
+    }
+}
+
+#[test]
+fn fake_acp_read_only_spawn_skips_full_access_mode_promotion() {
+    with_fake_spawn("permission-read-only-mode", &["--codex-modes"], |dir| {
+        let (client, _) = spawn_fake_acp(dir, true);
+        wait_for_session_text(
+            &client,
+            "model:session/set_config_option:mode:read-only",
+            Duration::from_secs(5),
+        );
+        assert_spawn_never_sees(
+            &client,
+            "model:session/set_config_option:mode:agent-full-access",
+            Duration::from_secs(1),
+        );
+    });
+    with_fake_spawn("permission-write-mode", &["--codex-modes"], |dir| {
+        let (client, _) = spawn_fake_acp(dir, false);
+        wait_for_session_text(
+            &client,
+            "model:session/set_config_option:mode:agent-full-access",
+            Duration::from_secs(5),
+        );
     });
 }
 

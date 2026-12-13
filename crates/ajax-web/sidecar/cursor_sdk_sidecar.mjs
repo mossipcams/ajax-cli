@@ -72,6 +72,7 @@ const state = {
   activeRun: false,
   abortRequested: false,
   mode: undefined,
+  readOnly: false,
   run: null,
   pump: null,
   commands: {},
@@ -156,7 +157,8 @@ async function handleInit(cmd) {
   if (cmd.mode !== undefined && cmd.mode !== "agent" && cmd.mode !== "plan") {
     return fail("init", cmd.id, 'mode must be "agent" or "plan"');
   }
-  state.mode = cmd.mode;
+  state.readOnly = cmd.readOnly === true;
+  state.mode = state.readOnly ? "plan" : cmd.mode;
   const { mod, error } = await resolveSdk();
   if (!mod) return fail("init", cmd.id, error);
   state.commands = scanCommands(cmd.cwd);
@@ -279,6 +281,9 @@ function handleSetMode(cmd) {
   if (!state.initialized) return fail("set_mode", cmd.id, "not initialized");
   if (cmd.mode !== "agent" && cmd.mode !== "plan") {
     return fail("set_mode", cmd.id, 'mode must be "agent" or "plan"');
+  }
+  if (state.readOnly && cmd.mode !== "plan") {
+    return fail("set_mode", cmd.id, "read-only session is locked to plan mode");
   }
   state.mode = cmd.mode;
   respond("set_mode", cmd.id, true, null);

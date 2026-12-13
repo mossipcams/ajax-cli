@@ -803,3 +803,30 @@ fn claude_init_options_and_task_tools_issues_1333_1357() {
         .expect("turn result forwarded");
     assert!(plan_positions[3] < result_index);
 }
+
+#[test]
+fn init_read_only_flag_controls_disallowed_tools() {
+    use sidecar_harness::query_options;
+
+    let mut sidecar = Sidecar::spawn();
+    sidecar.init_fields(json!({ "cwd": env!("CARGO_MANIFEST_DIR"), "readOnly": true }));
+    let options = query_options(&mut sidecar);
+    let disallowed = options
+        .get("disallowedTools")
+        .and_then(Value::as_array)
+        .expect("disallowedTools for read-only init");
+    for tool in ["Edit", "Write", "Bash"] {
+        assert!(
+            disallowed.iter().any(|entry| entry.as_str() == Some(tool)),
+            "read-only init must disallow {tool}"
+        );
+    }
+
+    let mut sidecar = Sidecar::spawn();
+    sidecar.init();
+    let options = query_options(&mut sidecar);
+    assert!(
+        options.get("disallowedTools").is_none(),
+        "normal init must not pass disallowedTools"
+    );
+}

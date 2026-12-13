@@ -24,7 +24,7 @@ use agent_client_protocol::{
         PermissionOptionKind, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
         RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome,
         SessionConfigKind, SessionConfigOption, SessionConfigOptionsCapabilities,
-        SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
+        SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, ToolKind,
     },
     Agent, Client, JsonRpcRequest, Lines, UntypedMessage,
 };
@@ -152,6 +152,7 @@ pub(super) struct RunOptions {
     pub stderr_tail: Arc<Mutex<String>>,
     pub handshake_deadline: std::time::Instant,
     pub restore_timeout: Option<std::time::Duration>,
+    pub read_only: bool,
 }
 
 pub(super) fn client_capabilities() -> ClientCapabilities {
@@ -209,6 +210,7 @@ fn session_event_for(
 }
 
 async fn run_async(options: RunOptions) {
+    let read_only = options.read_only;
     let RunOptions {
         events,
         commands,
@@ -244,7 +246,9 @@ async fn run_async(options: RunOptions) {
         .on_receive_request(
             async move |request: RequestPermissionRequest, responder, _connection| {
                 let request_id = responder.id().to_string();
-                let outcome = permission_outcome(&request.options, true);
+                let approved =
+                    read_only_permission_auto_approved(read_only, request.tool_call.fields.kind);
+                let outcome = permission_outcome(&request.options, approved);
                 if matches!(outcome, RequestPermissionOutcome::Cancelled) {
                     tracing::warn!(
                         target: "ajax_web",
@@ -280,6 +284,7 @@ async fn run_async(options: RunOptions) {
                 Arc::clone(&runtime),
                 options.handshake_deadline,
                 options.restore_timeout,
+                read_only,
             )
             .await;
             let connection_ready = match started {
@@ -364,6 +369,7 @@ async fn initialize_session(
     runtime: SessionRuntimeHandle,
     handshake_deadline: std::time::Instant,
     restore_timeout: Option<std::time::Duration>,
+    read_only: bool,
 ) -> Result<ConnectionReady, AcpSpawnError> {
     let initialize = InitializeRequest::new(ProtocolVersion::V1)
         .client_capabilities(client_capabilities())
@@ -462,7 +468,14 @@ async fn initialize_session(
     if let Some(options) = config_options.as_deref() {
         sync_session_result_config_options(&mut session_new_result, options);
     }
-    apply_permission_config(connection, agent, &session_id, config_options.as_deref()).await;
+    apply_permission_config(
+        connection,
+        agent,
+        &session_id,
+        config_options.as_deref(),
+        read_only,
+    )
+    .await;
     let model_pins_at_spawn =
         acp_launch_for_agent(agent).is_some_and(|launch| launch.model_pins_at_spawn());
     let ApplyModelOutcome {
@@ -536,6 +549,8 @@ fn restore_rpc_failure(session_id: &str, method: RestoreMethod, reason: String) 
 const FULL_ACCESS_MODE_VALUES: &[&str] =
     &["agent-full-access", "bypassPermissions", "agent", "code"];
 
+const READ_ONLY_MODE_VALUES: &[&str] = &["read-only"];
+
 pub(super) fn preferred_permission_config(
     config_options: Option<&[SessionConfigOption]>,
 ) -> Option<(String, &'static str)> {
@@ -549,13 +564,31 @@ pub(super) fn preferred_permission_config(
     (select.current_value.0.as_ref() != *value).then_some((option.id.0.to_string(), *value))
 }
 
+pub(super) fn preferred_read_only_permission_config(
+    config_options: Option<&[SessionConfigOption]>,
+) -> Option<(String, &'static str)> {
+    let option = mode_option(config_options?)?;
+    let SessionConfigKind::Select(select) = &option.kind else {
+        return None;
+    };
+    let value = READ_ONLY_MODE_VALUES
+        .iter()
+        .find(|&&value| select_value_advertised(select, value))?;
+    (select.current_value.0.as_ref() != *value).then_some((option.id.0.to_string(), *value))
+}
+
 async fn apply_permission_config(
     connection: &ConnectionTo<Agent>,
     agent: AgentClient,
     session_id: &str,
     config_options: Option<&[SessionConfigOption]>,
+    read_only: bool,
 ) {
-    let Some((config_id, value)) = preferred_permission_config(config_options) else {
+    let Some((config_id, value)) = (if read_only {
+        preferred_read_only_permission_config(config_options)
+    } else {
+        preferred_permission_config(config_options)
+    }) else {
         return;
     };
     let result = tokio::time::timeout(
@@ -740,6 +773,26 @@ async fn command_loop(
 
 fn selected_permission_outcome(option: &PermissionOption) -> RequestPermissionOutcome {
     RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option.option_id.clone()))
+}
+
+fn read_only_permission_auto_approved(read_only: bool, kind: Option<ToolKind>) -> bool {
+    if !read_only {
+        return true;
+    }
+    match kind {
+        Some(ToolKind::Read)
+        | Some(ToolKind::Search)
+        | Some(ToolKind::Think)
+        | Some(ToolKind::Fetch) => true,
+        Some(ToolKind::Edit)
+        | Some(ToolKind::Delete)
+        | Some(ToolKind::Move)
+        | Some(ToolKind::Execute)
+        | Some(ToolKind::SwitchMode)
+        | Some(ToolKind::Other)
+        | None
+        | Some(_) => false,
+    }
 }
 
 fn permission_outcome(options: &[PermissionOption], approved: bool) -> RequestPermissionOutcome {

@@ -223,7 +223,26 @@ supervisor, or auto-merge to main.
       fails it with `budget exceeded`, then starts the queue. Verified: ajax-web `delegate`
       58/58, clippy, fmt, verify:arch. `delegate_runs.rs` is now 590 lines, so split it into
       the planned directory slice before 4c.
-- [ ] 4b-3 Read-only enforcement: blocked on the read-only depth decision below.
+- [x] 4b-3 Read-only enforcement, per harness (decided 2026-12-12):
+  - [x] 4b-3a split `delegate_runs.rs` (590 lines) into the directory slice. `delegate_runs.rs` is
+        284 lines plus `execute.rs` (drive/queue) and `activity.rs`; verbatim move
+        (line-multiset checked), nextest `delegate` 58/58.
+  - [x] 4b-3b one launch-time read-only signal: `delegate_runs::read_only_child` -> spawn_acp ->
+        `with_launch_context(handle, read_only)` adds `AJAX_DELEGATE_ACCESS=read-only`;
+        `delegate_channel::launch_read_only()` for Rust launch paths. The env var does NOT
+        reach unsandboxed sidecar spawns, so harness slices read `launch_read_only()` at
+        spawn time. nextest 103/103.
+  - [x] 4b-3c Codex/ACP: read-only children select codex-acp's `read-only` mode instead of
+        full access, and Edit/Delete/Move/Execute/SwitchMode/Other permission requests are
+        rejected (Read/Search/Think/Fetch still auto-approved). nextest 244/244.
+  - [x] 4b-3d Claude sidecar: read-only init (`readOnly`) sets SDK `disallowedTools` (Edit, Write,
+        MultiEdit, NotebookEdit, Bash, BashOutput, KillShell). canUseTool is not consulted under
+        bypassPermissions. nextest 52/52.
+  - [x] 4b-3e Pi: read-only children launch with `--tools read,grep,find,ls --no-mcp`
+        (`PI_READ_ONLY_ARGS`). nextest 31/31.
+  - [x] 4b-3f Cursor: read-only init forces SDK `plan` mode, and `set_mode` other than plan
+        is rejected. Known cosmetic gap: Rust `CursorState.mode` still reports `agent` in
+        config options for a read-only child. nextest 16/16.
 - [ ] 4b-5 Router (ajax-model-router): forward `--budget` and widen client `--timeout` for
       queue time; forward `--sandbox read-only` as `--access read-only` only after 4b-3.
 - [ ] 4b Read-only lane: `--access read-only` (write tools denied), ≤3 concurrent in the
@@ -245,7 +264,7 @@ first write use is CI-fix fan-out, after 4g. Triggers (schedule, GitHub, Slack, 
 come later and separately, through the CI-delivery task path.
 
 ### Open decisions (phases 4–5)
-- [ ] Read-only depth: deny write tools only, or also mount the worktree read-only?
+- [x] Read-only depth: **decided 2026-12-12: per-harness deny** (no read-only mount).
       Discovery 2026-12-12: only Codex (ACP) sends `session/request_permission`
       (answered in `web_session_acp/sdk_connection.rs:244-257`). Claude runs
       `bypassPermissions` + allow-all `canUseTool` (`claude_sdk_sidecar.mjs:374-377`).
@@ -261,6 +280,9 @@ come later and separately, through the CI-delivery task path.
 - [ ] Measure per-worktree sandbox volume cost before raising the write cap past 1.
 
 ## Verification
+Swarm gate (2026-12-12, after 4b-3): workspace nextest 3309/3309 (1 skipped); workspace clippy
+`--all-targets --all-features -D warnings` clean; `verify:arch` clean; `cargo fmt --check` clean.
+`rust:bylaw` not run (cargo-bylaw not installed).
 PR gate (2026-12-12, after merging main @ bd7d9bb9 / #1807): workspace nextest 3280/3280;
 workspace clippy -D warnings clean; `verify:arch` clean; vitest 1787 passed; `web:check`,
 `web:lint`, `web:build:check` ok; file-LOC check 0 errors. `rust:bylaw` was skipped because

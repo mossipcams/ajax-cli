@@ -21,6 +21,11 @@ const permissionMode = process.argv.includes('--permission');
 const permissionRejectOnly = process.argv.includes('--permission-reject-only');
 const permissionAllowAlways = process.argv.includes('--permission-allow-always');
 const permissionHold = process.argv.includes('--permission-hold');
+const permissionKind = (() => {
+  const idx = process.argv.indexOf('--permission-kind');
+  if (idx === -1 || idx + 1 >= process.argv.length) return null;
+  return process.argv[idx + 1];
+})();
 const resumeMode = process.argv.includes('--resume') || process.argv.includes('--resume-fail');
 const resumeFail = process.argv.includes('--resume-fail');
 const resumeTransportDie = process.argv.includes('--resume-transport-die');
@@ -35,6 +40,7 @@ const cursorModels = process.argv.includes('--cursor-models');
 const cursorLiveModels = process.argv.includes('--cursor-live-models');
 const cursorParameterizedModels = process.argv.includes('--cursor-parameterized-models');
 const cursorMode = process.argv.includes('--cursor-mode');
+const codexModes = process.argv.includes('--codex-modes');
 const ignoreSpawnModelOnce = process.argv.includes('--ignore-spawn-model-once');
 const refuseInBandOnce = process.argv.includes('--refuse-in-band-once');
 const exclusiveSessionNew = process.argv.includes('--exclusive-session-new');
@@ -252,6 +258,21 @@ function modelConfigOptions() {
       options: [
         { value: 'default', name: 'Default' },
         { value: 'agent', name: 'Agent' },
+      ],
+    });
+  }
+  if (codexModes) {
+    configOptions.push({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      currentValue: currentMode,
+      options: [
+        { value: 'default', name: 'Default' },
+        { value: 'read-only', name: 'Read only' },
+        { value: 'agent', name: 'Agent' },
+        { value: 'agent-full-access', name: 'Full access' },
       ],
     });
   }
@@ -607,13 +628,17 @@ function handleRequest(msg) {
               { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
               { optionId: 'reject-once', name: 'Reject once', kind: 'reject_once' },
             ];
+      const toolCall = { toolCallId: 'call-1', title: 'Run tests' };
+      if (permissionKind) {
+        toolCall.kind = permissionKind;
+      }
       send({
         jsonrpc: '2.0',
         id: 42,
         method: 'session/request_permission',
         params: {
           sessionId,
-          toolCall: { toolCallId: 'call-1', title: 'Run tests' },
+          toolCall,
           options,
         },
       });

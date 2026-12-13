@@ -59,6 +59,9 @@ impl ClaudeSdkClient {
         let mut process = JsonlProcess::spawn(program, program_args, cwd)
             .map_err(|e| format!("failed to spawn claude sdk sidecar: {e}"))?;
         let mut fields = json!({ "cwd": cwd.to_string_lossy() });
+        if crate::adapters::delegate_channel::launch_read_only() {
+            fields["readOnly"] = json!(true);
+        }
         for (key, value) in [("model", model), ("resume", resume)] {
             if let Some(value) = value {
                 fields[key] = json!(value);

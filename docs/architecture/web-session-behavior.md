@@ -1390,7 +1390,9 @@ fallback, acceptance).
   with a dedicated key persisted as `web-delegate-signing-key` in the web state
   dir. It has no expiry, because agent sessions outlive web restarts. The env
   is attached around the single `spawn_acp` call site through a thread-local read by
-  the sandbox launch, so every harness transport gets it. Unsandboxed sidecar
+  the sandbox launch, so every harness transport gets it. Read-only delegate children
+  also launch with `AJAX_DELEGATE_ACCESS=read-only`; each harness enforces that mode
+  in its own transport. Unsandboxed sidecar
   transports that spawn without `harness_launch` don't get it; the router then falls
   back to its own transport.
 - **Routes.** The web port does not route `/api/delegate/*` and the browser

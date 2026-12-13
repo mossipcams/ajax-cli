@@ -8,15 +8,22 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use super::{
-    headless_dispatch::wait_idle, SessionEventEnvelope, SessionServerEvent, TaskSessionDirectory,
-};
+pub(super) use super::model_change;
+use super::{SessionActivity, SessionEventEnvelope, SessionServerEvent, TaskSessionDirectory};
 use crate::adapters::delegate_channel::CHILD_SEPARATOR;
 
-static QUEUE: Mutex<()> = Mutex::new(());
+pub(super) static QUEUE: Mutex<()> = Mutex::new(());
 
 #[path = "delegate_runs/plan.rs"]
 mod plan;
+
+#[path = "delegate_runs/activity.rs"]
+mod activity;
+pub(crate) use activity::activity_target;
+
+#[path = "delegate_runs/execute.rs"]
+mod execute;
+use execute::{drive, running_deadline_unix_ms, start_next, stop_child};
 
 #[derive(Clone)]
 pub(crate) struct ParentTask {
@@ -116,6 +123,17 @@ pub(crate) fn status(
         .delegate_run(run_id)
         .map_err(store_error)?;
     Ok(run.filter(|run| run.task_handle == task_handle))
+}
+
+pub(crate) fn read_only_child(storage: &super::SessionStorage, handle: &str) -> bool {
+    let (_, run_id) = match handle.split_once(CHILD_SEPARATOR) {
+        Some(pair) if !pair.0.is_empty() => pair,
+        _ => return false,
+    };
+    let Ok(Some(run)) = storage.registry_store().delegate_run(run_id) else {
+        return false;
+    };
+    run.session_handle == handle && run.access == DelegateAccess::ReadOnly
 }
 
 pub(crate) fn has_active_runs(storage: &super::SessionStorage, parent_handle: &str) -> bool {
@@ -249,207 +267,6 @@ fn insert_for_test(directory: &TaskSessionDirectory, run: &DelegateRun) {
     let _ = directory.storage.registry_store().create_delegate_run(run);
 }
 
-async fn drive(directory: Arc<TaskSessionDirectory>, parent: ParentTask, run: DelegateRun) {
-    let prompt = run
-        .artifacts_json
-        .parse::<serde_json::Value>()
-        .ok()
-        .and_then(|value| {
-            value
-                .get("prompt")
-                .and_then(|prompt| prompt.as_str())
-                .map(str::to_string)
-        })
-        .unwrap_or_default();
-    if let Err(error) = directory
-        .acquire(
-            &run.session_handle,
-            &parent.worktree_path,
-            &run.model,
-            super::model_change::agent_client_from_name(&run.harness),
-        )
-        .await
-    {
-        fail(&directory, &run, &prompt, &error);
-        start_next(&directory, &parent);
-        return;
-    }
-    if !prompt_already_delivered(&directory, &run.session_handle) {
-        if let Err(error) = directory
-            .submit_prompt_with_id(
-                &run.session_handle,
-                String::new(),
-                prompt.clone(),
-                Vec::new(),
-            )
-            .await
-        {
-            fail(&directory, &run, &prompt, &error);
-            directory.release(&run.session_handle).await;
-            start_next(&directory, &parent);
-            return;
-        }
-    }
-    let outcome = match run.deadline_unix_ms {
-        Some(deadline) => {
-            let remaining_ms = deadline.saturating_sub(unix_ms()).max(0) as u64;
-            match tokio::time::timeout(
-                Duration::from_millis(remaining_ms),
-                wait_idle(
-                    &directory,
-                    &run.session_handle,
-                    &run.model,
-                    Duration::from_secs(3 * 3600),
-                ),
-            )
-            .await
-            {
-                Ok(outcome) => outcome,
-                Err(_) => {
-                    stop_child(&directory, &run).await;
-                    fail(&directory, &run, &prompt, "budget exceeded");
-                    directory.release(&run.session_handle).await;
-                    start_next(&directory, &parent);
-                    return;
-                }
-            }
-        }
-        None => {
-            wait_idle(
-                &directory,
-                &run.session_handle,
-                &run.model,
-                Duration::from_secs(3 * 3600),
-            )
-            .await
-        }
-    };
-    if let Err(error) = outcome {
-        stop_child(&directory, &run).await;
-        fail(&directory, &run, &prompt, &error);
-        directory.release(&run.session_handle).await;
-        start_next(&directory, &parent);
-        return;
-    }
-    let page = directory.retained_transcript_page(&run.session_handle, None, Some(400));
-    let (text, last_error) = last_turn_text(&page.events);
-    let updated = match (text.is_empty(), &last_error) {
-        (false, _) | (true, None) => directory
-            .storage
-            .registry_store()
-            .update_delegate_run_state(
-                &run.run_id,
-                DelegateRunState::Completed,
-                Some(&serde_json::json!({ "prompt": prompt, "message": text }).to_string()),
-                unix_ms(),
-                None,
-            ),
-        (true, Some(message)) => directory
-            .storage
-            .registry_store()
-            .update_delegate_run_state(
-                &run.run_id,
-                DelegateRunState::Failed,
-                Some(&serde_json::json!({ "prompt": prompt, "error": message }).to_string()),
-                unix_ms(),
-                None,
-            ),
-    };
-    let _ = updated.map_err(store_error);
-    directory.release(&run.session_handle).await;
-    start_next(&directory, &parent);
-}
-
-fn start_next(directory: &Arc<TaskSessionDirectory>, parent: &ParentTask) {
-    let Ok(_guard) = QUEUE.lock() else {
-        return;
-    };
-    let Ok(runs) = directory
-        .storage
-        .registry_store()
-        .delegate_runs_for_task(&parent.handle)
-    else {
-        return;
-    };
-    for next_id in plan::plan_starts(&runs) {
-        let Some(next) = runs.iter().find(|run| run.run_id == next_id).cloned() else {
-            continue;
-        };
-        let start_ms = unix_ms();
-        let deadline_unix_ms = running_deadline_unix_ms(&next.routing_json, start_ms);
-        if directory
-            .storage
-            .registry_store()
-            .update_delegate_run_state(
-                &next.run_id,
-                DelegateRunState::Running,
-                None,
-                start_ms,
-                deadline_unix_ms,
-            )
-            .is_ok_and(|changed| changed)
-        {
-            tokio::spawn(drive(Arc::clone(directory), parent.clone(), next));
-        }
-    }
-}
-
-async fn stop_child(directory: &Arc<TaskSessionDirectory>, run: &DelegateRun) {
-    let _ = directory.cancel(&run.session_handle, false).await;
-}
-fn fail(directory: &TaskSessionDirectory, run: &DelegateRun, prompt: &str, error: &str) {
-    let _ = directory
-        .storage
-        .registry_store()
-        .update_delegate_run_state(
-            &run.run_id,
-            DelegateRunState::Failed,
-            Some(&serde_json::json!({ "prompt": prompt, "error": error }).to_string()),
-            unix_ms(),
-            None,
-        );
-}
-
-fn running_deadline_unix_ms(routing_json: &str, start_unix_ms: i64) -> Option<i64> {
-    let value = serde_json::from_str::<serde_json::Value>(routing_json).ok()?;
-    let budget_seconds = value.get("budget_seconds")?.as_u64()?;
-    Some(start_unix_ms + budget_seconds.saturating_mul(1_000) as i64)
-}
-
-fn prompt_already_delivered(directory: &TaskSessionDirectory, session_handle: &str) -> bool {
-    if directory.unfinished_prompt_count(session_handle) > 0 {
-        return true;
-    }
-    let page = directory.retained_transcript_page(session_handle, None, Some(400));
-    page.events.iter().any(|envelope| {
-        matches!(
-            &envelope.payload,
-            SessionServerEvent::Message { role, .. } if role == "user"
-        )
-    })
-}
-
-fn last_turn_text(events: &[SessionEventEnvelope]) -> (String, Option<String>) {
-    let mut messages: Vec<String> = Vec::new();
-    let mut last_error = None;
-    for envelope in events.iter().rev() {
-        match &envelope.payload {
-            SessionServerEvent::Message { role, text, .. } if role == "user" => break,
-            SessionServerEvent::Message { role, text, .. }
-                if !text.is_empty() && (role == "assistant" || role == "agent") =>
-            {
-                messages.push(text.clone());
-            }
-            SessionServerEvent::Error { message } if last_error.is_none() => {
-                last_error = Some(message.clone());
-            }
-            _ => {}
-        }
-    }
-    messages.reverse();
-    (messages.join("\n\n"), last_error)
-}
-
 fn harness_name(client: AgentClient) -> Result<&'static str, String> {
     match client {
         AgentClient::Other => Err("unsupported delegate harness".to_string()),
@@ -463,126 +280,14 @@ fn new_run_id() -> Result<String, String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn unix_ms() -> i64 {
+pub(super) fn unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
-fn store_error(error: impl std::fmt::Display) -> String {
+pub(super) fn store_error(error: impl std::fmt::Display) -> String {
     error.to_string()
-}
-
-pub(crate) fn activity_target(
-    handle: &str,
-    activity: super::SessionActivity,
-) -> Option<(String, super::SessionActivity)> {
-    let Some(parent) = crate::adapters::delegate_channel::parent_handle(handle) else {
-        return Some((handle.to_string(), activity));
-    };
-    match activity {
-        super::SessionActivity::AwaitingOperator | super::SessionActivity::AwaitingInput => {
-            Some((parent.to_string(), activity))
-        }
-        super::SessionActivity::TurnStarted
-        | super::SessionActivity::CommandRunning
-        | super::SessionActivity::TestsRunning
-        | super::SessionActivity::BackgroundRunning => {
-            Some((parent.to_string(), super::SessionActivity::CommandRunning))
-        }
-        super::SessionActivity::TurnEnded
-        | super::SessionActivity::TurnFailed
-        | super::SessionActivity::RateLimited => None,
-    }
-}
-
-#[cfg(test)]
-mod activity_target_tests {
-    use super::super::SessionActivity;
-    use super::activity_target;
-
-    #[test]
-    fn non_child_handle_is_unchanged() {
-        assert_eq!(
-            activity_target("web/fix-login", SessionActivity::TurnStarted),
-            Some(("web/fix-login".to_string(), SessionActivity::TurnStarted))
-        );
-    }
-
-    #[test]
-    fn child_awaiting_operator_bubbles_to_parent() {
-        assert_eq!(
-            activity_target("web/fix-login~ab12cd34", SessionActivity::AwaitingOperator),
-            Some((
-                "web/fix-login".to_string(),
-                SessionActivity::AwaitingOperator
-            ))
-        );
-    }
-
-    #[test]
-    fn child_awaiting_input_bubbles_to_parent() {
-        assert_eq!(
-            activity_target("web/fix-login~ab12cd34", SessionActivity::AwaitingInput),
-            Some(("web/fix-login".to_string(), SessionActivity::AwaitingInput))
-        );
-    }
-
-    #[test]
-    fn child_turn_started_maps_parent_command_running() {
-        assert_eq!(
-            activity_target("web/fix-login~ab12cd34", SessionActivity::TurnStarted),
-            Some(("web/fix-login".to_string(), SessionActivity::CommandRunning))
-        );
-    }
-
-    #[test]
-    fn child_command_running_maps_parent_command_running() {
-        assert_eq!(
-            activity_target("web/fix-login~ab12cd34", SessionActivity::CommandRunning),
-            Some(("web/fix-login".to_string(), SessionActivity::CommandRunning))
-        );
-    }
-
-    #[test]
-    fn child_tests_running_maps_parent_command_running() {
-        assert_eq!(
-            activity_target("web/fix-login~ab12cd34", SessionActivity::TestsRunning),
-            Some(("web/fix-login".to_string(), SessionActivity::CommandRunning))
-        );
-    }
-
-    #[test]
-    fn child_background_running_maps_parent_command_running() {
-        assert_eq!(
-            activity_target("web/fix-login~ab12cd34", SessionActivity::BackgroundRunning),
-            Some(("web/fix-login".to_string(), SessionActivity::CommandRunning))
-        );
-    }
-
-    #[test]
-    fn child_turn_ended_is_dropped() {
-        assert_eq!(
-            activity_target("web/fix-login~ab12cd34", SessionActivity::TurnEnded),
-            None
-        );
-    }
-
-    #[test]
-    fn child_turn_failed_is_dropped() {
-        assert_eq!(
-            activity_target("web/fix-login~ab12cd34", SessionActivity::TurnFailed),
-            None
-        );
-    }
-
-    #[test]
-    fn child_rate_limited_is_dropped() {
-        assert_eq!(
-            activity_target("web/fix-login~ab12cd34", SessionActivity::RateLimited),
-            None
-        );
-    }
 }
 
 #[cfg(test)]

@@ -48,6 +48,18 @@ fn unix_ms() -> i64 {
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
+fn row_with_access(
+    task_handle: &str,
+    session_handle: &str,
+    run_id: &str,
+    prompt: &str,
+    access: DelegateAccess,
+) -> DelegateRun {
+    let mut row = running_row(task_handle, session_handle, run_id, prompt);
+    row.access = access;
+    row
+}
+
 fn running_row(task_handle: &str, session_handle: &str, run_id: &str, prompt: &str) -> DelegateRun {
     let now = unix_ms();
     DelegateRun {
@@ -196,6 +208,32 @@ fn two_read_only_children_run_at_once() {
             assert_eq!(final_run.state, DelegateRunState::Completed);
         }
     });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn read_only_child_handle_cases() {
+    let dir = scratch_dir("delegate-runs-read-only-child");
+    let storage = super::super::SessionStorage::under(dir.clone());
+    let directory = BlockingSessionDirectory::new(dir.clone());
+    let handle = "web/swarm~ro001";
+    let read_row = row_with_access(
+        "web/swarm",
+        handle,
+        "ro001",
+        "ping",
+        DelegateAccess::ReadOnly,
+    );
+    super::insert_for_test(directory.inner(), &read_row);
+    assert!(super::read_only_child(&storage, handle));
+    assert!(!super::read_only_child(&storage, "web/swarm~write01"));
+    super::insert_for_test(
+        directory.inner(),
+        &running_row("web/swarm", "web/swarm~write01", "write01", "pong"),
+    );
+    assert!(!super::read_only_child(&storage, "web/swarm~write01"));
+    assert!(!super::read_only_child(&storage, "web/swarm~missing"));
+    assert!(!super::read_only_child(&storage, "web/swarm"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
