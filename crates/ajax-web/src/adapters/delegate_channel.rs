@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 pub(crate) const CHILD_SEPARATOR: char = '~';
-const ACCESS_ENV: &str = "AJAX_DELEGATE_ACCESS";
+pub(crate) const ACCESS_ENV: &str = "AJAX_DELEGATE_ACCESS";
 
 const DELEGATE_PORT_FILE: &str = "web-delegate-port";
 
