@@ -57,12 +57,13 @@ pub(super) async fn notify_group_done(
     }
     let nodes = latest_nodes(&group);
     let push = group_done_push(&episode_id, &nodes);
-    let notification = AgentNotification::GroupDone {
+    let notification = group_done_notification(
+        &task,
+        group_id,
+        directory.group_titles(task_handle).get(group_id),
         episode_id,
-        task_id: task.id.clone(),
-        group_id: group_id.to_string(),
         nodes,
-    };
+    );
     if let Err(error) = ci_agent_delivery::deliver(directory, &task, &notification).await {
         tracing::warn!(
             target: "ajax_web",
@@ -73,6 +74,23 @@ pub(super) async fn notify_group_done(
         );
     }
     notify(push);
+}
+
+fn group_done_notification(
+    task: &Task,
+    group_id: &str,
+    stored_title: Option<&String>,
+    episode_id: String,
+    nodes: Vec<GroupNodeSummary>,
+) -> AgentNotification {
+    let title = stored_title.filter(|title| !title.is_empty()).cloned();
+    AgentNotification::GroupDone {
+        episode_id,
+        task_id: task.id.clone(),
+        group_id: group_id.to_string(),
+        title,
+        nodes,
+    }
 }
 
 fn claim(episode_id: &str) -> bool {

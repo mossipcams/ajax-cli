@@ -1483,7 +1483,11 @@ fallback, acceptance).
   `cancel` then read every run of that `task_handle` + `group_id`, keep the latest attempt
   per `node_key`, and hand one `AgentNotification::GroupDone` to the same delivery path CI
   follow-ups use, so the parent chat gets one message listing each node's state, verify
-  exit and report path and telling it to retry failed nodes, apply, or Create PR. Delivery
+  exit and report path and telling it to retry failed nodes, apply, or Create PR. When the
+  group has a non-empty title from `delegate group open --title`, the follow-up says
+  ``Delegate group "<title>" (`<id>`) has finished: ...``; otherwise it keeps
+  ``Delegate group `<id>` has finished: ...``. The notification always keeps the real
+  `group_id` plus an optional `title` field for the stored display name. Delivery
   is claimed once per `group:<task>:<group_id>:<run count>`, so a duplicate notify for the
   same settle is dropped while a retry that adds runs settles as a new episode, and runs
   without a `group_id` never notify.
@@ -1503,7 +1507,8 @@ fallback, acceptance).
   the work order, the child's harness, no actions, `parent_handle` and `run`. The session
   WebSocket, transcript and image routes resolve the child handle through `delegate_runs`
   to the parent's worktree and the child's harness and model. `GET /api/tasks/<task>/runs`
-  lists a task's children.
+  lists a task's children; each run object includes `group_title` when its `group_id` has a
+  stored title (`null` when the run is ungrouped or the group has no title).
 - **Phone.** The parent's Task details sheet has a `Delegated runs` panel (status dot, title,
   harness; each row opens the child chat). A child's sheet shows `Delegated by` and read-only
   details, with no task tools. Back from a child returns to the parent in its preferred view.

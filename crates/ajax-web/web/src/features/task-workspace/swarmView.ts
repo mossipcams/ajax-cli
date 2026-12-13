@@ -37,6 +37,7 @@ interface SwarmSummary {
   running: number;
   waiting: number;
   failed: number;
+  cancelled: number;
   done: number;
 }
 
@@ -193,6 +194,14 @@ function nodeOrder(a: SwarmNodeView, b: SwarmNodeView): number {
   return RANKS[a.stateLabel] - RANKS[b.stateLabel] || a.label.localeCompare(b.label);
 }
 
+function titleOf(id: string, members: TaskRunView[]): string {
+  for (const run of members) {
+    const title = run.group_title?.trim();
+    if (title) return title;
+  }
+  return id;
+}
+
 function buildGroup(id: string, members: TaskRunView[], now: number): SwarmGroupView {
   const attempts = latestAttempts(members);
   const completed = new Set<string>();
@@ -207,7 +216,7 @@ function buildGroup(id: string, members: TaskRunView[], now: number): SwarmGroup
   const nodes = rows.map((row) => row.node);
   return {
     id,
-    title: id,
+    title: titleOf(id, members),
     nodes,
     done: nodes.filter((node) => node.stateLabel === "Done").length,
     total: nodes.length,
@@ -226,6 +235,7 @@ function summarize(nodes: SwarmNodeView[]): SwarmSummary {
     running: count("Running"),
     waiting: count("Waiting"),
     failed: count("Failed") + count("Conflict"),
+    cancelled: count("Cancelled"),
     done: count("Done"),
   };
 }
@@ -259,6 +269,7 @@ export function swarmSummaryLine(summary: SwarmSummary): string {
   if (summary.running > 0) parts.push(`${summary.running} running`);
   if (summary.waiting > 0) parts.push(`${summary.waiting} waiting`);
   if (summary.failed > 0) parts.push(`${summary.failed} failed`);
+  if (summary.cancelled > 0) parts.push(`${summary.cancelled} cancelled`);
   if (summary.done > 0) parts.push(`${summary.done} done`);
   return parts.length > 0 ? parts.join(" · ") : "No active delegates";
 }
@@ -272,7 +283,8 @@ function isPendingNode(node: SwarmNodeView): boolean {
 }
 
 export function swarmStripGroup(view: SwarmView): SwarmGroupView | null {
-  return view.groups.find((group) => group.running > 0 || group.waiting > 0) ?? view.groups[0] ?? null;
+  const active = view.groups.find((group) => group.running > 0 || group.waiting > 0);
+  return active ?? view.groups.find((group) => group.failed > 0) ?? view.groups[0] ?? null;
 }
 
 export function activeGroupCount(view: SwarmView): number {
