@@ -2,7 +2,7 @@ use super::isolation::WORKTREE as ISOLATION_WORKTREE;
 use ajax_core::registry::{DelegateAccess, DelegateRun, DelegateRunState};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const PER_PARENT_CAP: usize = 3;
+const PER_PARENT_CAP: usize = 3;
 
 struct Lanes {
     running: usize,
@@ -160,10 +160,7 @@ fn dependencies_met(run: &DelegateRun, completed: &BTreeSet<(&str, Option<&str>,
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn plan_cancels(
-    runs: &[DelegateRun],
-    failed_nodes: &[(String, String, String)],
-) -> Vec<String> {
+fn plan_cancels(runs: &[DelegateRun], failed_nodes: &[(String, String, String)]) -> Vec<String> {
     let failed: BTreeSet<(&str, &str, &str)> = failed_nodes
         .iter()
         .map(|(task_handle, group_id, node_key)| {
