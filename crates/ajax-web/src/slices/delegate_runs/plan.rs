@@ -1,7 +1,7 @@
 use ajax_core::registry::{DelegateAccess, DelegateRun, DelegateRunState};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const PER_PARENT_CAP: usize = 3;
+const PER_PARENT_CAP: usize = 3;
 
 struct Lanes {
     running: usize,

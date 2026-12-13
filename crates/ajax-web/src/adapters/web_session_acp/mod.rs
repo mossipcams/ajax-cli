@@ -53,7 +53,7 @@ mod agent_event_tests;
 mod apply_model_tests;
 
 #[cfg(test)]
-pub(super) mod claude_sidecar_tests;
+mod claude_sidecar_tests;
 
 #[cfg(test)]
 mod claude_sidecar_pdf_tests;
@@ -91,7 +91,7 @@ mod client_restore_tests;
 mod client_spawn_model_tests;
 
 #[cfg(test)]
-pub(super) mod client_tests;
+mod client_tests;
 
 #[cfg(test)]
 mod read_only_client_tests;
