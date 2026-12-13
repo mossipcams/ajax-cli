@@ -19,7 +19,7 @@ impl TrackedOnlyBaseCommit {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ApplyOutcome {
-    Applied,
+    Applied { files: Vec<String> },
     Conflict { files: Vec<String> },
 }
 
@@ -149,7 +149,7 @@ pub fn diff(child_path: &Path, base: &str) -> Result<Vec<u8>, ChildWorktreeError
 
 pub fn apply(parent_worktree: &Path, patch: &[u8]) -> Result<ApplyOutcome, ChildWorktreeError> {
     if patch.is_empty() {
-        return Ok(ApplyOutcome::Applied);
+        return Ok(ApplyOutcome::Applied { files: Vec::new() });
     }
     let index = ScratchFile::empty("child-worktree-apply-index");
     run_staged(
@@ -178,11 +178,43 @@ pub fn apply(parent_worktree: &Path, patch: &[u8]) -> Result<ApplyOutcome, Child
             false,
         ))?;
         ensure_success(&applied, parent_worktree)?;
-        return Ok(ApplyOutcome::Applied);
+        return Ok(ApplyOutcome::Applied {
+            files: patched_files(patch),
+        });
     }
     Ok(ApplyOutcome::Conflict {
         files: conflict_files(&report, patch),
     })
+}
+
+pub fn unstage(parent_worktree: &Path, files: &[String]) -> Result<(), ChildWorktreeError> {
+    let tracked = tracked_entries(parent_worktree, files)?;
+    if tracked.is_empty() {
+        return Ok(());
+    }
+    let mut args: Vec<OsString> = vec!["restore".into(), "--staged".into(), "--".into()];
+    args.extend(tracked.into_iter().map(OsString::from));
+    run_successful(git(parent_worktree, args), parent_worktree)?;
+    Ok(())
+}
+
+fn tracked_entries(worktree: &Path, files: &[String]) -> Result<Vec<String>, ChildWorktreeError> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args: Vec<OsString> = vec![
+        "ls-files".into(),
+        "--cached".into(),
+        "-z".into(),
+        "--".into(),
+    ];
+    args.extend(files.iter().map(OsString::from));
+    let stdout = run_successful(git(worktree, args), worktree)?;
+    Ok(String::from_utf8_lossy(&stdout)
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
+        .collect())
 }
 
 pub fn remove(child_path: &Path) -> Result<(), ChildWorktreeError> {

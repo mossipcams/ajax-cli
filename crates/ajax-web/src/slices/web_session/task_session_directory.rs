@@ -476,6 +476,7 @@ impl TaskSessionDirectory {
 
     pub async fn cleanup_session(&self, handle: &str) {
         self.drop_session(handle).await;
+        super::delegate_runs::cleanup_task_worktrees(&self.storage, handle).await;
         web_session_store::delete_session(
             &self.storage.registry_store(),
             &self.storage.state_dir,

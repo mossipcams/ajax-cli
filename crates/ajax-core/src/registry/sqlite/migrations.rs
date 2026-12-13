@@ -113,6 +113,9 @@ fn ensure_delegate_runs_columns(connection: &Connection) -> Result<(), RegistryS
             "depends_on_json",
             "depends_on_json TEXT NOT NULL DEFAULT '[]'",
         ),
+        ("base_commit", "base_commit TEXT"),
+        ("worktree_path", "worktree_path TEXT"),
+        ("apply_state", "apply_state TEXT"),
     ] {
         if !table_has_column(connection, "delegate_runs", column)? {
             connection

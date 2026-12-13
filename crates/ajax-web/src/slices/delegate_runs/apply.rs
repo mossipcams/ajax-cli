@@ -1,0 +1,150 @@
+use super::{status, store_error, unix_ms, ParentTask, TaskSessionDirectory};
+use ajax_core::commands::child_worktree::{self, ApplyOutcome};
+use ajax_core::registry::{DelegateRun, DelegateRunState};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
+};
+use tokio::sync::Mutex as AsyncMutex;
+
+const WORKTREE_ISOLATION: &str = "worktree";
+const APPLY_PENDING: &str = "pending";
+const APPLY_APPLIED: &str = "applied";
+const APPLY_CONFLICT: &str = "conflict";
+
+static APPLY_QUEUES: OnceLock<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>> = OnceLock::new();
+
+#[cfg(test)]
+type ApplyProbe = Arc<dyn Fn() + Send + Sync>;
+
+#[cfg(test)]
+static APPLY_PROBE: Mutex<Option<ApplyProbe>> = Mutex::new(None);
+
+#[cfg(test)]
+fn set_apply_probe(probe: Option<ApplyProbe>) {
+    let mut guard = APPLY_PROBE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *guard = probe;
+}
+
+#[cfg(test)]
+fn run_apply_probe() {
+    let probe = APPLY_PROBE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some(probe) = probe {
+        probe();
+    }
+}
+
+pub(crate) async fn apply(
+    directory: &TaskSessionDirectory,
+    parent: &ParentTask,
+    run_id: &str,
+) -> Result<DelegateRun, String> {
+    eligible(&existing(directory, parent, run_id)?)?;
+    let queue = queue_for(&parent.handle);
+    let _guard = queue.lock().await;
+    #[cfg(test)]
+    run_apply_probe();
+    let run = existing(directory, parent, run_id)?;
+    let (child_path, base) = eligible(&run)?;
+    let patch = child_worktree::diff(&child_path, &base).map_err(|error| error.to_string())?;
+    let outcome =
+        child_worktree::apply(&parent.worktree_path, &patch).map_err(|error| error.to_string())?;
+    let (apply_state, apply_json) = match outcome {
+        ApplyOutcome::Applied { files } => {
+            child_worktree::unstage(&parent.worktree_path, &files)
+                .map_err(|error| error.to_string())?;
+            (APPLY_APPLIED, serde_json::json!({ "files": files }))
+        }
+        ApplyOutcome::Conflict { files } => (
+            APPLY_CONFLICT,
+            serde_json::json!({ "conflict_files": files }),
+        ),
+    };
+    let artifacts = artifacts_with_apply(&run, apply_json);
+    let recorded = directory
+        .storage
+        .registry_store()
+        .update_delegate_run_apply_state(run_id, apply_state, &artifacts, unix_ms())
+        .map_err(store_error)?;
+    if !recorded {
+        return Err(format!(
+            "delegate run {run_id} could not record its apply outcome"
+        ));
+    }
+    existing(directory, parent, run_id)
+}
+
+fn existing(
+    directory: &TaskSessionDirectory,
+    parent: &ParentTask,
+    run_id: &str,
+) -> Result<DelegateRun, String> {
+    status(directory, &parent.handle, run_id)?
+        .ok_or_else(|| format!("delegate run not found: {run_id}"))
+}
+
+fn eligible(run: &DelegateRun) -> Result<(PathBuf, String), String> {
+    if run.state != DelegateRunState::Completed {
+        return Err(format!(
+            "delegate run {} is {}; apply needs a completed run",
+            run.run_id,
+            run.state.as_str()
+        ));
+    }
+    if run.isolation != WORKTREE_ISOLATION {
+        return Err(format!(
+            "delegate run {} uses {} isolation; apply needs a worktree run",
+            run.run_id, run.isolation
+        ));
+    }
+    match run.apply_state.as_deref() {
+        None | Some(APPLY_PENDING) => {}
+        Some(state) => {
+            return Err(format!(
+                "delegate run {} already recorded an apply outcome: {state}",
+                run.run_id
+            ))
+        }
+    }
+    let child_path = run.worktree_path.clone().ok_or_else(|| {
+        format!(
+            "delegate run {} has no worktree_path; apply needs its child worktree",
+            run.run_id
+        )
+    })?;
+    let base = run.base_commit.clone().ok_or_else(|| {
+        format!(
+            "delegate run {} has no base_commit; apply cannot diff the child worktree",
+            run.run_id
+        )
+    })?;
+    Ok((PathBuf::from(child_path), base))
+}
+
+fn queue_for(parent_handle: &str) -> Arc<AsyncMutex<()>> {
+    let queues = APPLY_QUEUES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = queues
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(guard.entry(parent_handle.to_string()).or_default())
+}
+
+fn artifacts_with_apply(run: &DelegateRun, apply: serde_json::Value) -> String {
+    let mut artifacts = serde_json::from_str::<serde_json::Value>(&run.artifacts_json)
+        .unwrap_or_else(|_| serde_json::json!({}));
+    if !artifacts.is_object() {
+        artifacts = serde_json::json!({});
+    }
+    artifacts["apply"] = apply;
+    artifacts.to_string()
+}
+
+#[cfg(test)]
+#[path = "apply_tests.rs"]
+mod tests;

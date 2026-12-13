@@ -20,6 +20,7 @@ fn request(prompt: &str) -> super::SpawnRequest {
         routing: serde_json::json!({ "agent": "cursor" }),
         report_path: None,
         access: DelegateAccess::Write,
+        isolation: super::isolation::SHARED,
         budget_seconds: None,
         resources: vec![],
         verify: None,
@@ -586,4 +587,139 @@ fn running_deadline_clamps_huge_budget_seconds() {
         Some(1_000 + 60_000)
     );
     assert_eq!(super::running_deadline_unix_ms(None, 1_000), None);
+}
+
+fn git_in(dir: &std::path::Path, args: &[&str]) {
+    let mut command = std::process::Command::new("git");
+    command.arg("-C").arg(dir).args(args);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn git_repo(root: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let repo = root.join(name);
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["config", "user.email", "delegate@example.invalid"],
+        vec!["config", "user.name", "delegate worktree"],
+        vec!["config", "commit.gpgsign", "false"],
+    ] {
+        git_in(&repo, &args);
+    }
+    std::fs::write(repo.join("tracked.txt"), "alpha\n").unwrap();
+    git_in(&repo, &["add", "--all"]);
+    git_in(&repo, &["commit", "-q", "-m", "init"]);
+    repo
+}
+
+fn canonical(path: &std::path::Path) -> std::path::PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[test]
+fn worktree_run_creates_child_worktree_and_cleanup_removes_it() {
+    let root = scratch_dir("delegate-runs-worktree");
+    let script = fake_acp_fixture();
+    let parent_worktree = git_repo(&root, "parent-repo");
+    let cwd_record = root.join("child-cwd.txt");
+    let wrapper = root.join("acp_cwd_wrapper.js");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "require('fs').writeFileSync({}, process.cwd());\nrequire({});\n",
+            serde_json::to_string(&cwd_record.to_string_lossy().to_string()).unwrap(),
+            serde_json::to_string(&script.to_string_lossy().to_string()).unwrap()
+        ),
+    )
+    .unwrap();
+
+    with_test_acp_program(&wrapper, || {
+        let directory = BlockingSessionDirectory::new(root.clone());
+        let parent = parent("web/swarm", parent_worktree.clone());
+        let runtime = directory.runtime_handle();
+        let mut req = request("ping");
+        req.isolation = super::isolation::WORKTREE;
+        let spawned = runtime
+            .block_on(super::spawn(directory.inner(), &parent, req))
+            .unwrap();
+        assert_eq!(spawned.state, DelegateRunState::Running);
+        let final_run = wait_for(&directory, "web/swarm", &spawned.run_id);
+        assert_eq!(final_run.state, DelegateRunState::Completed);
+        let expected = parent_worktree
+            .parent()
+            .unwrap()
+            .join(format!("parent-repo__delegate-{}", spawned.run_id));
+        assert!(
+            expected.is_dir(),
+            "child worktree must be created at {}",
+            expected.display()
+        );
+        let recorded_path = final_run.worktree_path.clone().expect("worktree path");
+        assert_eq!(
+            canonical(std::path::Path::new(&recorded_path)),
+            canonical(&expected)
+        );
+        let base = final_run.base_commit.clone().expect("base commit");
+        assert_eq!(base.len(), 40);
+        assert!(parent_worktree.join(".git").exists());
+
+        let acp_cwd = std::fs::read_to_string(&cwd_record).unwrap();
+        assert_eq!(
+            canonical(std::path::Path::new(acp_cwd.trim())),
+            canonical(&expected),
+            "child session worktree must be the child worktree"
+        );
+        assert!(expected.join("tracked.txt").is_file());
+
+        directory.cleanup_session("web/swarm");
+        assert!(
+            !expected.exists(),
+            "task cleanup must remove the child worktree"
+        );
+        assert!(parent_worktree.join("tracked.txt").is_file());
+    });
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn stale_sweep_removes_child_worktrees_of_dropped_child_sessions() {
+    let root = scratch_dir("delegate-runs-sweep");
+    let parent_worktree = git_repo(&root, "parent-repo");
+    let child = parent_worktree
+        .parent()
+        .unwrap()
+        .join("parent-repo__delegate-run-sweep");
+    let base = ajax_core::commands::child_worktree::base_commit(&parent_worktree).unwrap();
+    ajax_core::commands::child_worktree::create(
+        &parent_worktree,
+        &child,
+        "ajax/delegate-run-sweep",
+        base.as_str(),
+    )
+    .unwrap();
+    assert!(child.is_dir());
+
+    let _directory = BlockingSessionDirectory::new(root.clone());
+    let mut run = delegate_run("web/swarm", "run-sweep", DelegateRunState::Completed);
+    run.isolation = super::isolation::WORKTREE.to_string();
+    run.worktree_path = Some(child.to_string_lossy().to_string());
+    run.base_commit = Some(base.as_str().to_string());
+    let storage = super::super::SessionStorage::under(root.clone());
+    storage.registry_store().create_delegate_run(&run).unwrap();
+
+    super::isolation::cleanup_handle_worktrees(&storage, &[run.session_handle.clone()]);
+
+    assert!(!child.exists(), "sweep must remove the child worktree");
+    assert!(parent_worktree.join("tracked.txt").is_file());
+    let _ = std::fs::remove_dir_all(root);
 }

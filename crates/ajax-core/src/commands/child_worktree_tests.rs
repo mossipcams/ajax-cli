@@ -1,4 +1,4 @@
-use super::{apply, base_commit, create, diff, remove, ApplyOutcome};
+use super::{apply, base_commit, create, diff, remove, unstage, ApplyOutcome};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -210,7 +210,12 @@ fn apply_onto_untouched_parent_applies_the_child_patch() {
 
     let outcome = apply(&repo, &patch).unwrap();
 
-    assert_eq!(outcome, ApplyOutcome::Applied);
+    assert_eq!(
+        outcome,
+        ApplyOutcome::Applied {
+            files: vec!["new.txt".to_string(), "tracked.txt".to_string()]
+        }
+    );
     assert_eq!(
         fs::read_to_string(repo.join("tracked.txt")).unwrap(),
         "alpha\nCHILD\ngamma\n"
@@ -271,7 +276,12 @@ fn apply_onto_parent_with_the_same_tracked_edits_applies_the_child_patch() {
 
     let outcome = apply(&repo, &patch).unwrap();
 
-    assert_eq!(outcome, ApplyOutcome::Applied);
+    assert_eq!(
+        outcome,
+        ApplyOutcome::Applied {
+            files: vec!["tracked.txt".to_string()]
+        }
+    );
     assert_eq!(
         fs::read_to_string(repo.join("tracked.txt")).unwrap(),
         "alpha\nbeta\ngamma\nparent edit\nchild more\n"
@@ -319,7 +329,12 @@ fn diff_and_apply_carry_binary_content_through_the_patch() {
 
     let outcome = apply(&repo, &patch).unwrap();
 
-    assert_eq!(outcome, ApplyOutcome::Applied);
+    assert_eq!(
+        outcome,
+        ApplyOutcome::Applied {
+            files: vec!["blob.bin".to_string()]
+        }
+    );
     assert_eq!(fs::read(repo.join("blob.bin")).unwrap(), bytes);
 }
 
@@ -421,5 +436,73 @@ fn base_commit_diff_and_apply_do_not_run_the_parents_fsmonitor() {
 
     let outcome = apply(&repo, &patch).unwrap();
     assert!(!marker.exists(), "apply ran the parent's fsmonitor");
-    assert_eq!(outcome, ApplyOutcome::Applied);
+    assert_eq!(
+        outcome,
+        ApplyOutcome::Applied {
+            files: vec!["tracked.txt".to_string()]
+        }
+    );
+}
+
+#[test]
+fn applied_changes_stay_in_the_parent_working_tree_and_unstage_clears_the_index() {
+    let fixture = Fixture::new("unstage-clean");
+    let repo = fixture.repo();
+    let child = fixture.child();
+    let base = base_commit(&repo).unwrap();
+    create(&repo, &child, "ajax/child", base.as_str()).unwrap();
+    fs::write(child.join("tracked.txt"), "alpha\nCHILD\ngamma\n").unwrap();
+    fs::write(child.join("new.txt"), "brand new\n").unwrap();
+    let patch = diff(&child, base.as_str()).unwrap();
+
+    let ApplyOutcome::Applied { files } = apply(&repo, &patch).unwrap() else {
+        panic!("apply reported a conflict");
+    };
+
+    unstage(&repo, &files).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(repo.join("tracked.txt")).unwrap(),
+        "alpha\nCHILD\ngamma\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("new.txt")).unwrap(),
+        "brand new\n"
+    );
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "");
+}
+
+#[test]
+fn unstage_restores_the_index_and_leaves_the_working_tree_edit_in_place() {
+    let fixture = Fixture::new("unstage-staged");
+    let repo = fixture.repo();
+    fs::write(repo.join("tracked.txt"), "alpha\nSTAGED\ngamma\n").unwrap();
+    git(&repo, &["add", "--", "tracked.txt"]);
+    assert_eq!(
+        git(&repo, &["diff", "--cached", "--name-only"]),
+        "tracked.txt\n"
+    );
+
+    unstage(&repo, &["tracked.txt".to_string()]).unwrap();
+
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "");
+    assert_eq!(
+        fs::read_to_string(repo.join("tracked.txt")).unwrap(),
+        "alpha\nSTAGED\ngamma\n"
+    );
+    assert_eq!(
+        git(&repo, &["status", "--porcelain=v1"]),
+        " M tracked.txt\n"
+    );
+}
+
+#[test]
+fn unstage_ignores_paths_the_parent_never_tracked() {
+    let fixture = Fixture::new("unstage-untracked");
+    let repo = fixture.repo();
+    fs::write(repo.join("new.txt"), "brand new\n").unwrap();
+
+    unstage(&repo, &["new.txt".to_string()]).unwrap();
+
+    assert_eq!(git(&repo, &["status", "--porcelain=v1"]), "?? new.txt\n");
 }

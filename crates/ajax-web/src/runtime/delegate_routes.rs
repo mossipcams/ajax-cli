@@ -1,6 +1,6 @@
 use ajax_core::adapters::CommandRunner;
 use ajax_core::models::{AgentClient, LifecycleStatus, Task};
-use ajax_core::registry::{DelegateRun, DelegateRunState, Registry};
+use ajax_core::registry::{DelegateGroup, DelegateRun, DelegateRunState, Registry};
 use axum::{
     body::Bytes,
     extract::{Path, State},
@@ -21,12 +21,42 @@ where
             "/api/delegate/{verb}",
             axum::routing::post(axum_delegate::<C, B>),
         )
+        .route(
+            "/api/delegate/group/{verb}",
+            axum::routing::post(axum_delegate_group::<C, B>),
+        )
         .with_state(state)
 }
 
 async fn axum_delegate<C, B>(
     State(state): State<WebAppState<C, B>>,
     Path(verb): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> AxumResponse
+where
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
+{
+    delegate_request(state, verb, headers, body).await
+}
+
+async fn axum_delegate_group<C, B>(
+    State(state): State<WebAppState<C, B>>,
+    Path(verb): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> AxumResponse
+where
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
+{
+    delegate_request(state, format!("group/{verb}"), headers, body).await
+}
+
+async fn delegate_request<C, B>(
+    state: WebAppState<C, B>,
+    verb: String,
     headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> AxumResponse
@@ -91,6 +121,15 @@ where
                     );
                 }
             };
+            if let Some(group_id) = request.group_id.as_deref() {
+                if let Err((status, error)) = directory.group_spawn_gate(
+                    &parent.handle,
+                    group_id,
+                    request.node_key.as_deref(),
+                ) {
+                    return delegate_error(status, &error);
+                }
+            }
             match crate::slices::web_session::spawn_delegate_run(directory, &parent, request).await
             {
                 Ok(run) => crate::adapters::http::json_value_response(
@@ -122,6 +161,24 @@ where
                 ),
                 Err(error) => crate::adapters::http::json_value_response(
                     409,
+                    serde_json::json!({ "ok": false, "error": error }),
+                ),
+            }
+        }
+        "apply" => {
+            let Some(run_id) = payload.get("run_id").and_then(serde_json::Value::as_str) else {
+                return crate::adapters::http::json_value_response(
+                    400,
+                    serde_json::json!({ "ok": false, "error": "run_id required" }),
+                );
+            };
+            match crate::slices::web_session::apply_delegate_run(directory, &parent, run_id).await {
+                Ok(run) => crate::adapters::http::json_value_response(
+                    200,
+                    serde_json::json!({ "ok": true, "run": run_json(&run) }),
+                ),
+                Err(error) => crate::adapters::http::json_value_response(
+                    400,
                     serde_json::json!({ "ok": false, "error": error }),
                 ),
             }
@@ -225,6 +282,62 @@ where
                 serde_json::json!({ "ok": false, "error": error }),
             ),
         },
+        "group/open" => {
+            let group_id = payload.get("group_id").and_then(serde_json::Value::as_str);
+            let title = payload.get("title").and_then(serde_json::Value::as_str);
+            let budget_seconds = match optional_integer(&payload, "budget_seconds") {
+                Ok(value) => value,
+                Err(()) => return delegate_error(400, "invalid budget_seconds"),
+            };
+            let max_attempts = match optional_integer(&payload, "max_attempts") {
+                Ok(value) => value,
+                Err(()) => return delegate_error(400, "invalid max_attempts"),
+            };
+            match directory.group_open(
+                &parent.handle,
+                group_id,
+                title,
+                budget_seconds,
+                max_attempts,
+            ) {
+                Ok(group) => group_ok(200, &group, &[]),
+                Err((status, error)) => delegate_error(status, &error),
+            }
+        }
+        "group/status" | "group/cancel" | "group/close" => {
+            let Some(group_id) = payload.get("group_id").and_then(serde_json::Value::as_str) else {
+                return delegate_error(400, "group_id required");
+            };
+            let handle = &parent.handle;
+            let result = match verb.as_str() {
+                "group/status" => directory.group_status(handle, group_id),
+                "group/close" => directory.group_close(handle, group_id),
+                _ => directory.group_cancel(handle, group_id).await,
+            };
+            match result {
+                Ok((group, runs)) => group_ok(200, &group, &runs),
+                Err((status, error)) => delegate_error(status, &error),
+            }
+        }
+        "fail-node" => {
+            let Some(group_id) = payload.get("group_id").and_then(serde_json::Value::as_str) else {
+                return delegate_error(400, "group_id required");
+            };
+            let Some(node_key) = payload.get("node_key").and_then(serde_json::Value::as_str) else {
+                return delegate_error(400, "node_key required");
+            };
+            match directory
+                .group_fail_node(&parent.handle, group_id, node_key)
+                .await
+            {
+                Ok((group, runs, cancelled)) => {
+                    let mut body = group_body(&group, &runs);
+                    body["cancelled"] = serde_json::json!(cancelled);
+                    crate::adapters::http::json_value_response(200, body)
+                }
+                Err((status, error)) => delegate_error(status, &error),
+            }
+        }
         _ => crate::adapters::http::json_value_response(
             404,
             serde_json::json!({ "ok": false, "error": "unknown delegate verb" }),
@@ -413,6 +526,9 @@ fn run_json(run: &DelegateRun) -> serde_json::Value {
         "node_key": run.node_key,
         "depends_on": run.depends_on,
         "isolation": run.isolation,
+        "base_commit": run.base_commit,
+        "worktree_path": run.worktree_path,
+        "apply_state": run.apply_state,
         "deadline_unix_ms": run.deadline_unix_ms,
         "report_path": run.report_path,
         "scope": serde_json::from_str::<serde_json::Value>(&run.scope_json).unwrap_or(serde_json::json!([])),
@@ -420,4 +536,55 @@ fn run_json(run: &DelegateRun) -> serde_json::Value {
         "created_unix_ms": run.created_unix_ms,
         "updated_unix_ms": run.updated_unix_ms,
     })
+}
+
+fn group_body(group: &DelegateGroup, runs: &[DelegateRun]) -> serde_json::Value {
+    let count = |state: DelegateRunState| runs.iter().filter(|run| run.state == state).count();
+    let queued = count(DelegateRunState::Queued);
+    let running = count(DelegateRunState::Running);
+    serde_json::json!({
+        "ok": true,
+        "group": group_json(group),
+        "runs": runs.iter().map(run_json).collect::<Vec<_>>(),
+        "counts": {
+            "queued": queued,
+            "running": running,
+            "completed": count(DelegateRunState::Completed),
+            "failed": count(DelegateRunState::Failed),
+            "cancelled": count(DelegateRunState::Cancelled),
+            "active": queued + running,
+        },
+    })
+}
+
+fn group_json(group: &DelegateGroup) -> serde_json::Value {
+    serde_json::json!({
+        "group_id": group.group_id,
+        "task_handle": group.task_handle,
+        "title": group.title,
+        "state": group.state.as_str(),
+        "deadline_unix_ms": group.deadline_unix_ms,
+        "max_attempts": group.max_attempts,
+        "approval": group.approval.as_str(),
+        "created_unix_ms": group.created_unix_ms,
+        "updated_unix_ms": group.updated_unix_ms,
+    })
+}
+
+fn group_ok(status: u16, group: &DelegateGroup, runs: &[DelegateRun]) -> AxumResponse {
+    crate::adapters::http::json_value_response(status, group_body(group, runs))
+}
+
+fn delegate_error(status: u16, error: &str) -> AxumResponse {
+    crate::adapters::http::json_value_response(
+        status,
+        serde_json::json!({ "ok": false, "error": error }),
+    )
+}
+
+fn optional_integer(payload: &serde_json::Value, key: &str) -> Result<Option<i64>, ()> {
+    match payload.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(value) => value.as_i64().map(Some).ok_or(()),
+    }
 }
