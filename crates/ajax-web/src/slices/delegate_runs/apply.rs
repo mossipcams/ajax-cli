@@ -1,4 +1,5 @@
 use super::{status, store_error, unix_ms, ParentTask, TaskSessionDirectory};
+use crate::slices::push::{notify, PushMessage};
 use ajax_core::commands::child_worktree::{self, ApplyOutcome};
 use ajax_core::registry::{DelegateRun, DelegateRunState};
 use std::{
@@ -58,6 +59,8 @@ pub(crate) async fn apply(
             .await
             .map_err(|error| format!("delegate run {run_id} apply task failed: {error}"))?;
     let (apply_state, apply_json) = applied?;
+    let conflict =
+        (apply_state == APPLY_CONFLICT).then(|| apply_conflict_push(run_id, &apply_json));
     let artifacts = artifacts_with_apply(&run, apply_json);
     let recorded = directory
         .storage
@@ -68,6 +71,9 @@ pub(crate) async fn apply(
         return Err(format!(
             "delegate run {run_id} could not record its apply outcome"
         ));
+    }
+    if let Some(conflict) = conflict {
+        notify(conflict);
     }
     existing(directory, parent, run_id)
 }
@@ -89,6 +95,26 @@ fn apply_in_parent(
             APPLY_CONFLICT,
             serde_json::json!({ "conflict_files": files }),
         )),
+    }
+}
+
+fn apply_conflict_push(run_id: &str, apply_json: &serde_json::Value) -> PushMessage {
+    let body = apply_json
+        .get("conflict_files")
+        .and_then(|files| files.as_array())
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(|file| file.as_str())
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    PushMessage {
+        title: "Delegate apply conflict".to_string(),
+        body,
+        tag: format!("apply-conflict:{run_id}"),
     }
 }
 
