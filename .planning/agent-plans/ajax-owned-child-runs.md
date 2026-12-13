@@ -314,3 +314,8 @@ no token → exit 3.
   no unfinished prompt, so a restart never double-submits; (2) the TLS follow-up is moot because the channel is now plain HTTP on loopback (1h).
 - 2026-12-11: router repo is read-only inside Ajax sandboxes → 2a ships as a handoff
   task in `ajax-model-router`, not in this branch.
+- 2026-12-12: security review of 6c74ed2b: an agent-supplied `routing.budget_seconds` bypassed the
+  1..=86400 check, and a huge value overflowed i64 (release has overflow-checks), panicking under
+  `QUEUE` and poisoning it, which stalled every task's queue. Fixed: client `budget_seconds` is
+  stripped, the deadline budget is clamped to 86400 with saturating add, and QUEUE recovers from poison.
+  Regression tests added. Never shipped, so no issue was opened.

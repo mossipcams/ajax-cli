@@ -123,9 +123,9 @@ pub(super) async fn drive(
 }
 
 pub(super) fn start_next(directory: &Arc<TaskSessionDirectory>, parent: &ParentTask) {
-    let Ok(_guard) = QUEUE.lock() else {
-        return;
-    };
+    let _guard = QUEUE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Ok(runs) = directory
         .storage
         .registry_store()
@@ -173,9 +173,13 @@ fn fail(directory: &TaskSessionDirectory, run: &DelegateRun, prompt: &str, error
 }
 
 pub(super) fn running_deadline_unix_ms(routing_json: &str, start_unix_ms: i64) -> Option<i64> {
+    const MAX_BUDGET_SECONDS: u64 = 86_400;
     let value = serde_json::from_str::<serde_json::Value>(routing_json).ok()?;
-    let budget_seconds = value.get("budget_seconds")?.as_u64()?;
-    Some(start_unix_ms + budget_seconds.saturating_mul(1_000) as i64)
+    let budget_seconds = value
+        .get("budget_seconds")?
+        .as_u64()?
+        .min(MAX_BUDGET_SECONDS);
+    Some(start_unix_ms.saturating_add(budget_seconds.saturating_mul(1_000) as i64))
 }
 
 fn prompt_already_delivered(directory: &TaskSessionDirectory, session_handle: &str) -> bool {

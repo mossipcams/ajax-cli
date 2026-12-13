@@ -390,3 +390,40 @@ fn budget_expiry_fails_run_and_starts_queued_child() {
     });
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn spawn_strips_client_budget_seconds_from_routing() {
+    let dir = scratch_dir("delegate-runs-routing-budget");
+    let script = fake_acp_fixture();
+
+    with_test_acp_program(&script, || {
+        let directory = BlockingSessionDirectory::new(dir.clone());
+        let parent = parent("web/swarm", dir.clone());
+        let runtime = directory.runtime_handle();
+        let mut req = request("ping");
+        req.routing = serde_json::json!({ "agent": "cursor", "budget_seconds": u64::MAX });
+        let first = runtime
+            .block_on(super::spawn(directory.inner(), &parent, req))
+            .unwrap();
+        assert_eq!(first.state, DelegateRunState::Running);
+        assert!(first.deadline_unix_ms.is_none());
+        let routing: serde_json::Value = serde_json::from_str(&first.routing_json).unwrap();
+        assert!(routing.get("budget_seconds").is_none());
+        let second = runtime
+            .block_on(super::spawn(directory.inner(), &parent, request("pong")))
+            .unwrap();
+        assert!(second.session_handle.starts_with("web/swarm~"));
+        wait_for(&directory, "web/swarm", &first.run_id);
+        wait_for(&directory, "web/swarm", &second.run_id);
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn running_deadline_clamps_huge_budget_seconds() {
+    let routing_json = r#"{"budget_seconds": 18446744073709551615}"#;
+    assert_eq!(
+        super::running_deadline_unix_ms(routing_json, 1_000),
+        Some(1_000 + 86_400_000)
+    );
+}

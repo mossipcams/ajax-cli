@@ -61,7 +61,7 @@ pub(crate) async fn spawn(
     let session_handle = format!("{}{}{}", parent.handle, CHILD_SEPARATOR, run_id);
     let _guard = QUEUE
         .lock()
-        .map_err(|_| "delegate queue lock poisoned".to_string())?;
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let runs = directory
         .storage
         .registry_store()
@@ -69,6 +69,9 @@ pub(crate) async fn spawn(
         .map_err(store_error)?;
     let now = unix_ms();
     let mut routing = request.routing.clone();
+    if let Some(object) = routing.as_object_mut() {
+        object.remove("budget_seconds");
+    }
     if let Some(budget_seconds) = request.budget_seconds {
         routing["budget_seconds"] = serde_json::json!(budget_seconds);
     }
