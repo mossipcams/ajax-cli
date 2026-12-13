@@ -10,10 +10,11 @@ use serde::{Deserialize, Serialize};
 mod sqlite;
 
 pub use sqlite::{
-    CheckpointIntent, CheckpointResult, CommitReceipt, DelegateAccess, DelegateRun,
-    DelegateRunState, EventRewrite, ExecutionCommit, ExecutionCommitError, NewExecutionTask,
-    NewPrompt, NewRun, OwnerClaim, PromptContentUpdate, RunPrompt, RunRecord, RunUpdate,
-    SqliteRegistryStore, TaskTransition, UnfinishedExecution,
+    CheckpointIntent, CheckpointResult, CommitReceipt, DelegateAccess, DelegateGroup,
+    DelegateGroupState, DelegateRun, DelegateRunState, EventRewrite, ExecutionCommit,
+    ExecutionCommitError, GroupApproval, NewExecutionTask, NewPrompt, NewRun, OwnerClaim,
+    PromptContentUpdate, RunPrompt, RunRecord, RunUpdate, SqliteRegistryStore, TaskTransition,
+    UnfinishedExecution,
 };
 
 pub trait Registry {

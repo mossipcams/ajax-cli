@@ -1,4 +1,5 @@
 use super::super::headless_dispatch::wait_idle;
+use super::fan_in;
 use super::plan;
 use super::verify;
 use super::{
@@ -44,7 +45,9 @@ pub(super) async fn drive(
         .await
     {
         fail(&directory, &run, &prompt, &error);
+        directory.close_session(&run.session_handle).await;
         start_next(&directory, &parent);
+        fan_in::notify_group_done(&directory, &parent.handle, run.group_id.as_deref()).await;
         return;
     }
     if !prompt_already_delivered(&directory, &run.session_handle) {
@@ -58,8 +61,9 @@ pub(super) async fn drive(
             .await
         {
             fail(&directory, &run, &prompt, &error);
-            directory.release(&run.session_handle).await;
+            directory.close_session(&run.session_handle).await;
             start_next(&directory, &parent);
+            fan_in::notify_group_done(&directory, &parent.handle, run.group_id.as_deref()).await;
             return;
         }
     }
@@ -81,8 +85,10 @@ pub(super) async fn drive(
                 Err(_) => {
                     stop_child(&directory, &run).await;
                     fail(&directory, &run, &prompt, "budget exceeded");
-                    directory.release(&run.session_handle).await;
+                    directory.close_session(&run.session_handle).await;
                     start_next(&directory, &parent);
+                    fan_in::notify_group_done(&directory, &parent.handle, run.group_id.as_deref())
+                        .await;
                     return;
                 }
             }
@@ -100,8 +106,9 @@ pub(super) async fn drive(
     if let Err(error) = outcome {
         stop_child(&directory, &run).await;
         fail(&directory, &run, &prompt, &error);
-        directory.release(&run.session_handle).await;
+        directory.close_session(&run.session_handle).await;
         start_next(&directory, &parent);
+        fan_in::notify_group_done(&directory, &parent.handle, run.group_id.as_deref()).await;
         return;
     }
     let page = directory.retained_transcript_page(&run.session_handle, None, Some(400));
@@ -118,7 +125,8 @@ pub(super) async fn drive(
     };
     if state == DelegateRunState::Completed {
         if let Some(command) = verify_command.as_deref() {
-            let result = verify::run(command, &parent.worktree_path, verify::TIMEOUT).await;
+            let result =
+                verify::run(command, &parent.worktree_path, verify::TIMEOUT, run.access).await;
             if let Some(object) = artifacts.as_object_mut() {
                 object.insert("verify_command".to_string(), serde_json::json!(command));
                 object.insert("verify".to_string(), result);
@@ -136,8 +144,9 @@ pub(super) async fn drive(
             None,
         );
     let _ = updated.map_err(store_error);
-    directory.release(&run.session_handle).await;
+    directory.close_session(&run.session_handle).await;
     start_next(&directory, &parent);
+    fan_in::notify_group_done(&directory, &parent.handle, run.group_id.as_deref()).await;
 }
 
 pub(super) fn start_next(directory: &Arc<TaskSessionDirectory>, parent: &ParentTask) {

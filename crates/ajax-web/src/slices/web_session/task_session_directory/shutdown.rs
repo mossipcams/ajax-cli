@@ -16,4 +16,18 @@ impl TaskSessionDirectory {
         )
         .await;
     }
+
+    pub async fn close_session(&self, handle: &str) {
+        let removed = {
+            let mut sessions = self.sessions.lock().unwrap();
+            sessions.remove(handle)
+        };
+        if let Some(entry) = removed {
+            let _ = entry
+                .command_tx
+                .send(TaskSessionCommand::Shutdown { close: true })
+                .await;
+            let _ = entry.join_handle.await;
+        }
+    }
 }

@@ -151,6 +151,10 @@ impl BlockingSessionDirectory {
     pub fn is_marked_idle_release(&self, handle: &str) -> Option<bool> {
         self.inner.is_marked_idle_release(handle)
     }
+
+    pub fn has_live_entry(&self, handle: &str) -> bool {
+        self.inner.has_live_entry(handle)
+    }
 }
 
 pub(crate) fn scratch_dir(label: &str) -> std::path::PathBuf {

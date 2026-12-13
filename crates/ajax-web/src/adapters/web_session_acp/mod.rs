@@ -127,6 +127,8 @@ mod pi_rpc_map_tests;
 #[cfg(test)]
 mod jsonl_process_bound_tests;
 #[cfg(test)]
+mod jsonl_process_container_tests;
+#[cfg(test)]
 mod jsonl_process_group_tests;
 #[cfg(test)]
 mod jsonl_process_tests;

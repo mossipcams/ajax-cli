@@ -1,5 +1,6 @@
 use super::super::test_support::{fake_acp_fixture, scratch_dir, BlockingSessionDirectory};
 use super::super::SessionServerEvent;
+use super::fixtures::delegate_run;
 use crate::adapters::web_session_acp::with_test_acp_program;
 use ajax_core::{
     models::AgentClient,
@@ -81,27 +82,13 @@ fn row_with_access(
 fn running_row(task_handle: &str, session_handle: &str, run_id: &str, prompt: &str) -> DelegateRun {
     let now = unix_ms();
     DelegateRun {
-        run_id: run_id.to_string(),
-        task_handle: task_handle.to_string(),
-        parent_run_id: None,
         session_handle: session_handle.to_string(),
-        harness: "cursor".to_string(),
-        model: "auto".to_string(),
         scope_json: serde_json::to_string(&["crates/ajax-web".to_string()]).unwrap(),
         routing_json: serde_json::json!({ "agent": "cursor" }).to_string(),
-        isolation: "shared".to_string(),
-        access: DelegateAccess::Write,
-        resources: vec![],
-        group_id: None,
-        node_key: None,
-        depends_on: vec![],
-        state: DelegateRunState::Running,
-        report_path: None,
         artifacts_json: serde_json::json!({ "prompt": prompt }).to_string(),
-        deadline_unix_ms: None,
-        budget_seconds: None,
         created_unix_ms: now,
         updated_unix_ms: now,
+        ..delegate_run(task_handle, run_id, DelegateRunState::Running)
     }
 }
 
@@ -135,6 +122,37 @@ fn spawn_completes_and_stores_final_text() {
         assert_eq!(final_run.state, DelegateRunState::Completed);
         let artifacts: serde_json::Value = serde_json::from_str(&final_run.artifacts_json).unwrap();
         assert!(artifacts["message"].as_str().unwrap().contains("pong"));
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn completed_child_run_closes_its_child_session() {
+    let dir = scratch_dir("delegate-runs-close-child");
+    let script = fake_acp_fixture();
+
+    with_test_acp_program(&script, || {
+        let directory = BlockingSessionDirectory::new(dir.clone());
+        let parent = parent("web/swarm", dir.clone());
+        let runtime = directory.runtime_handle();
+        let spawned = runtime
+            .block_on(super::spawn(directory.inner(), &parent, request("ping")))
+            .unwrap();
+        let handle = spawned.session_handle.clone();
+        let final_run = wait_for(&directory, "web/swarm", &spawned.run_id);
+        assert_eq!(final_run.state, DelegateRunState::Completed);
+        let mut closed = !directory.has_live_entry(&handle);
+        for _ in 0..3_000 {
+            if closed {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            closed = !directory.has_live_entry(&handle);
+        }
+        assert!(
+            closed,
+            "child session {handle} must be closed once its run is completed"
+        );
     });
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -28,26 +28,21 @@ use execute::{drive, running_deadline_unix_ms, start_next, stop_child};
 #[path = "delegate_runs/verify.rs"]
 mod verify;
 
+#[path = "delegate_runs/request.rs"]
+mod request;
+pub(crate) use request::{parse_spawn, SpawnRequest};
+
+#[cfg(test)]
+#[path = "delegate_runs/fixtures.rs"]
+pub(crate) mod fixtures;
+
+#[path = "delegate_runs/fan_in.rs"]
+mod fan_in;
+
 #[derive(Clone)]
 pub(crate) struct ParentTask {
     pub handle: String,
     pub worktree_path: PathBuf,
-}
-
-pub(crate) struct SpawnRequest {
-    pub harness: AgentClient,
-    pub model: String,
-    pub prompt: String,
-    pub scope: Vec<String>,
-    pub routing: serde_json::Value,
-    pub report_path: Option<String>,
-    pub access: DelegateAccess,
-    pub budget_seconds: Option<u64>,
-    pub resources: Vec<String>,
-    pub verify: Option<String>,
-    pub group_id: Option<String>,
-    pub node_key: Option<String>,
-    pub depends_on: Vec<String>,
 }
 
 pub(crate) async fn spawn(
@@ -201,40 +196,21 @@ pub(crate) async fn cancel(
     task_handle: &str,
     run_id: &str,
 ) -> Result<Option<DelegateRun>, String> {
-    let current = status(directory, task_handle, run_id)?;
-    match current {
-        None => Ok(None),
-        Some(run) if run.state == DelegateRunState::Queued => {
-            directory
-                .storage
-                .registry_store()
-                .update_delegate_run_state(
-                    run_id,
-                    DelegateRunState::Cancelled,
-                    None,
-                    unix_ms(),
-                    None,
-                )
-                .map_err(store_error)?;
-            status(directory, task_handle, run_id)
-        }
-        Some(run) if run.state == DelegateRunState::Running => {
-            stop_child(directory, &run).await;
-            directory
-                .storage
-                .registry_store()
-                .update_delegate_run_state(
-                    run_id,
-                    DelegateRunState::Cancelled,
-                    None,
-                    unix_ms(),
-                    None,
-                )
-                .map_err(store_error)?;
-            status(directory, task_handle, run_id)
-        }
-        Some(run) => Ok(Some(run)),
+    let run = match status(directory, task_handle, run_id)? {
+        None => return Ok(None),
+        Some(run) if run.state.is_terminal() => return Ok(Some(run)),
+        Some(run) => run,
+    };
+    if run.state == DelegateRunState::Running {
+        stop_child(directory, &run).await;
     }
+    directory
+        .storage
+        .registry_store()
+        .update_delegate_run_state(run_id, DelegateRunState::Cancelled, None, unix_ms(), None)
+        .map_err(store_error)?;
+    fan_in::notify_group_done(directory, task_handle, run.group_id.as_deref()).await;
+    status(directory, task_handle, run_id)
 }
 
 pub(crate) async fn send(
