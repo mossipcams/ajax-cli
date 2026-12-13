@@ -294,11 +294,16 @@ mod tests {
         };
 
         assert!(matches!(
-            crate::adapters::delegate_channel::with_launch_context("repo/task~abc123", &probe),
+            crate::adapters::delegate_channel::with_launch_context(
+                "repo/task~abc123",
+                false,
+                &probe
+            ),
             Ok(None)
         ));
         assert!(
-            crate::adapters::delegate_channel::with_launch_context("repo/task", &probe).is_err()
+            crate::adapters::delegate_channel::with_launch_context("repo/task", false, &probe)
+                .is_err()
         );
     }
 }

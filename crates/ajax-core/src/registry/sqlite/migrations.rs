@@ -81,6 +81,20 @@ fn ensure_delegate_runs_table(connection: &Connection) -> Result<(), RegistrySna
             "#,
         )
         .map_err(database_error)?;
+    ensure_delegate_runs_columns(connection)
+}
+
+fn ensure_delegate_runs_columns(connection: &Connection) -> Result<(), RegistrySnapshotError> {
+    for (column, ddl) in [
+        ("access", "access TEXT NOT NULL DEFAULT 'write'"),
+        ("deadline_unix_ms", "deadline_unix_ms INTEGER"),
+    ] {
+        if !table_has_column(connection, "delegate_runs", column)? {
+            connection
+                .execute_batch(&format!("ALTER TABLE delegate_runs ADD COLUMN {ddl}"))
+                .map_err(database_error)?;
+        }
+    }
     Ok(())
 }
 

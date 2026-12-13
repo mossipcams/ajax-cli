@@ -6,6 +6,15 @@ const OPTIONAL_CALL_TIMEOUT_MS = 15_000;
 const SHUTDOWN_PUMP_TIMEOUT_MS = 5_000;
 const DRAIN_FALLBACK_MS = 2_000;
 const INTERRUPT_DEADLINE_MS = 5_000;
+const READ_ONLY_DISALLOWED_TOOLS = [
+  "Edit",
+  "Write",
+  "MultiEdit",
+  "NotebookEdit",
+  "Bash",
+  "BashOutput",
+  "KillShell",
+];
 
 let pendingWrites = 0;
 let wantExit = false;
@@ -383,6 +392,7 @@ async function handleInit(cmd) {
   if (cmd.resume) options.resume = cmd.resume;
   else options.sessionId = sessionId;
   if (cmd.settingSources) options.settingSources = cmd.settingSources;
+  if (cmd.readOnly) options.disallowedTools = READ_ONLY_DISALLOWED_TOOLS;
   state.input = makeInput();
   state.query = mod.query({ prompt: state.input, options });
   state.sessionId = sessionId;

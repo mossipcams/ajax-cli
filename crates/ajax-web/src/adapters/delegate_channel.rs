@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 pub(crate) const CHILD_SEPARATOR: char = '~';
+const ACCESS_ENV: &str = "AJAX_DELEGATE_ACCESS";
 
 const DELEGATE_PORT_FILE: &str = "web-delegate-port";
 
@@ -117,8 +118,14 @@ fn with_launch_env<T>(env: Vec<(String, String)>, run: impl FnOnce() -> T) -> T 
     result
 }
 
-pub(crate) fn with_launch_context<T>(handle: &str, run: impl FnOnce() -> T) -> T {
-    let launch = || with_launch_env(launch_env(handle), run);
+pub(crate) fn with_launch_context<T>(handle: &str, read_only: bool, run: impl FnOnce() -> T) -> T {
+    let launch = || {
+        let mut env = launch_env(handle);
+        if read_only {
+            env.push((ACCESS_ENV.to_string(), "read-only".to_string()));
+        }
+        with_launch_env(env, run)
+    };
     if is_child_handle(handle) {
         crate::adapters::session_shim::spawn::without_shim(launch)
     } else {
@@ -128,6 +135,12 @@ pub(crate) fn with_launch_context<T>(handle: &str, run: impl FnOnce() -> T) -> T
 
 pub(crate) fn current_launch_env() -> Vec<(String, String)> {
     LAUNCH_ENV.with(|slot| slot.borrow().clone())
+}
+
+pub(crate) fn launch_read_only() -> bool {
+    current_launch_env()
+        .iter()
+        .any(|(key, value)| key == ACCESS_ENV && value == "read-only")
 }
 
 #[cfg(test)]
@@ -194,6 +207,32 @@ mod tests {
         assert!(current_launch_env().is_empty());
         assert_eq!(with_launch_env(env.clone(), current_launch_env), env);
         assert!(current_launch_env().is_empty());
+    }
+
+    #[test]
+    fn launch_read_only_outside_context_is_false() {
+        assert!(!launch_read_only());
+    }
+
+    #[test]
+    fn with_launch_context_read_only_sets_access_env() {
+        with_launch_context("repo/task~abc", true, || {
+            assert!(launch_read_only());
+            assert!(current_launch_env()
+                .iter()
+                .any(|(key, value)| key == ACCESS_ENV && value == "read-only"));
+        });
+        assert!(!launch_read_only());
+    }
+
+    #[test]
+    fn with_launch_context_write_omits_access_env() {
+        with_launch_context("repo/task~abc", false, || {
+            assert!(!launch_read_only());
+            assert!(!current_launch_env()
+                .iter()
+                .any(|(key, _)| key == ACCESS_ENV));
+        });
     }
 
     fn scratch_dir(tag: &str) -> std::path::PathBuf {

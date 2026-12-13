@@ -1,6 +1,6 @@
 use ajax_core::adapters::CommandRunner;
 use ajax_core::models::{AgentClient, LifecycleStatus, Task};
-use ajax_core::registry::{DelegateRun, DelegateRunState, Registry};
+use ajax_core::registry::{DelegateAccess, DelegateRun, DelegateRunState, Registry};
 use axum::{
     body::Bytes,
     extract::{Path, State},
@@ -124,6 +124,36 @@ where
                 .get("report_path")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string);
+            let access = match payload.get("access") {
+                None => DelegateAccess::Write,
+                Some(value) => match value.as_str() {
+                    Some("write") => DelegateAccess::Write,
+                    Some("read-only") => DelegateAccess::ReadOnly,
+                    _ => {
+                        return crate::adapters::http::json_value_response(
+                            400,
+                            serde_json::json!({ "ok": false, "error": "invalid access" }),
+                        );
+                    }
+                },
+            };
+            let budget_seconds = match payload.get("budget_seconds") {
+                None => None,
+                Some(value) => {
+                    let seconds = value
+                        .as_u64()
+                        .or_else(|| value.as_i64().and_then(|raw| u64::try_from(raw).ok()));
+                    match seconds {
+                        Some(seconds) if (1..=86_400).contains(&seconds) => Some(seconds),
+                        _ => {
+                            return crate::adapters::http::json_value_response(
+                                400,
+                                serde_json::json!({ "ok": false, "error": "invalid budget_seconds" }),
+                            );
+                        }
+                    }
+                }
+            };
             let request = crate::slices::web_session::SpawnRequest {
                 harness,
                 model: payload
@@ -135,6 +165,8 @@ where
                 scope,
                 routing,
                 report_path,
+                access,
+                budget_seconds,
             };
             match crate::slices::web_session::spawn_delegate_run(directory, &parent, request).await
             {
@@ -452,7 +484,9 @@ fn run_json(run: &DelegateRun) -> serde_json::Value {
         "harness": run.harness,
         "model": run.model,
         "state": run.state.as_str(),
+        "access": run.access.as_str(),
         "isolation": run.isolation,
+        "deadline_unix_ms": run.deadline_unix_ms,
         "report_path": run.report_path,
         "scope": serde_json::from_str::<serde_json::Value>(&run.scope_json).unwrap_or(serde_json::json!([])),
         "artifacts": serde_json::from_str::<serde_json::Value>(&run.artifacts_json).unwrap_or(serde_json::json!([])),
