@@ -597,7 +597,7 @@ async fn spawn_acp(
     let policy = LaunchPolicy::new(delegate_runs::read_only_child(storage, handle));
     tokio::task::block_in_place(|| {
         crate::adapters::delegate_channel::with_launch_context(handle, policy.env(), || {
-            SessionClient::spawn_with_operator_pin_policy(agent, worktree, model, resume_id, policy)
+            SessionClient::spawn_with_operator_pin(agent, worktree, model, resume_id, policy)
                 .map_err(SessionError::classify_spawn)
         })
     })

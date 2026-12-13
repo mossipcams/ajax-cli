@@ -422,7 +422,7 @@ mod tests {
         dir
     }
 
-    fn git(dir: &Path, args: &[&str]) {
+    fn git(root: &Path, dir: &Path, args: &[&str]) {
         let mut command = Command::new("git");
         command
             .arg("-C")
@@ -441,15 +441,28 @@ mod tests {
                 command.env_remove(name);
             }
         }
+        command.env("GIT_CEILING_DIRECTORIES", ceiling(root));
         let status = command.status().unwrap();
         assert!(status.success(), "git {args:?} failed in {}", dir.display());
+    }
+
+    fn ceiling(root: &Path) -> PathBuf {
+        fs::canonicalize(root)
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf()
     }
 
     fn init_repo(root: &Path) -> PathBuf {
         let repo = root.join("repo");
         fs::create_dir_all(&repo).unwrap();
-        git(&repo, &["init", "-q"]);
-        git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(root, &repo, &["init", "-q"]);
+        git(
+            root,
+            &repo,
+            &["commit", "-q", "--allow-empty", "-m", "init"],
+        );
         fs::canonicalize(repo.join(".git")).unwrap()
     }
 
@@ -477,6 +490,7 @@ mod tests {
         let common = init_repo(&root);
         let worktree = root.join("wt");
         git(
+            &root,
             &root.join("repo"),
             &[
                 "worktree",
@@ -525,6 +539,7 @@ mod tests {
         let other = root.join("other");
         let repo = root.join("repo");
         git(
+            &root,
             &repo,
             &[
                 "worktree",
@@ -535,6 +550,7 @@ mod tests {
             ],
         );
         git(
+            &root,
             &repo,
             &["worktree", "add", "-q", "--detach", other.to_str().unwrap()],
         );
@@ -556,6 +572,7 @@ mod tests {
         let linked = root.join("linked");
         let other = root.join("other");
         git(
+            &root,
             &repo,
             &[
                 "worktree",
@@ -566,6 +583,7 @@ mod tests {
             ],
         );
         git(
+            &root,
             &repo,
             &["worktree", "add", "-q", "--detach", other.to_str().unwrap()],
         );

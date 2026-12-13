@@ -1513,6 +1513,16 @@ fallback, acceptance).
   `CommandRunning`, because it is blocked in `ajax delegate wait`. A child's turn end,
   failure and rate limit are dropped, because the parent's wait returns and the parent
   reports its own state.
+- **Phone surfaces.** Only decision points push to the parent task's phone, through the
+  `ajax-web` `push` slice's `notify` entry point and the existing subscription store (a
+  host with no subscriptions delivers nothing). A group settle sends one
+  `Delegate group done` push whose body is `<k> of <n> done`, plus `, <f> failed` when any
+  node failed, and it rides the same `group:<task>:<group_id>:<run count>` episode as the
+  fan-in follow-up, so a duplicate notify pushes nothing while a group that settles with
+  every node completed still pushes. Recording an apply conflict sends one
+  `Delegate apply conflict` push naming up to three conflicting files. There is no push
+  per node, and a clean apply pushes nothing; a child awaiting approval or input still
+  pushes through the parent attention path above.
 - **Slice boundary.** The `ajax-web` `delegate_runs` slice re-exports its entry points
   from `delegate_runs.rs`, including `activity_target`; its private submodules (`plan`,
   `execute`, `verify`, `request`, `activity`, `fan_in`, `apply`, `groups`, `isolation`, `deadlines`)

@@ -6,7 +6,7 @@ use ajax_core::models::AgentClient;
 
 use crate::adapters::web_session_acp::{
     with_test_acp_program, with_test_claude_sdk_module, with_test_cursor_sdk_module,
-    with_test_pi_program, SessionClient,
+    with_test_pi_program, LaunchPolicy, SessionClient,
 };
 
 use super::acp_drain::{drain_acp_events, PromptTerminal, PromptTerminalOutcome};
@@ -38,9 +38,14 @@ fn with_agent_fixture(agent: AgentClient, body: &dyn Fn()) {
 
 fn run_contract(name: &str, agent: AgentClient) {
     let work_dir = test_support::scratch_dir(&format!("harness-contract-{name}"));
-    let (mut client, _report) =
-        SessionClient::spawn_with_operator_pin(agent, &work_dir, "default", None)
-            .unwrap_or_else(|err| panic!("{name}: spawn_with_operator_pin must succeed: {err}"));
+    let (mut client, _report) = SessionClient::spawn_with_operator_pin(
+        agent,
+        &work_dir,
+        "default",
+        None,
+        LaunchPolicy::default(),
+    )
+    .unwrap_or_else(|err| panic!("{name}: spawn_with_operator_pin must succeed: {err}"));
     assert!(!client.session_id().is_empty(), "{name}: session id set");
     assert!(client.child_pid().is_some(), "{name}: child pid live");
 

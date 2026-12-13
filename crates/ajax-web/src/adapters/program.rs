@@ -469,10 +469,19 @@ mod tests {
         let main = root.join("main");
         let linked = root.join("linked");
         fs::create_dir_all(&main).unwrap();
-        git(&main, &["init", "-q"]);
-        git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(&root, &main, &["init", "-q"]);
+        assert!(
+            main.join(".git").is_dir(),
+            "the scratch repository must own its own git directory"
+        );
+        git(
+            &root,
+            &main,
+            &["commit", "-q", "--allow-empty", "-m", "init"],
+        );
         let linked_text = linked.display().to_string();
         git(
+            &root,
             &main,
             &["worktree", "add", "-q", "-b", "ajax-linked", &linked_text],
         );
@@ -482,7 +491,7 @@ mod tests {
         )
     }
 
-    fn git(dir: &Path, args: &[&str]) {
+    fn git(root: &Path, dir: &Path, args: &[&str]) {
         let mut command = Command::new("git");
         command
             .arg("-C")
@@ -503,10 +512,19 @@ mod tests {
                 command.env_remove(name);
             }
         }
+        command.env("GIT_CEILING_DIRECTORIES", ceiling(root));
         assert!(
             command.status().expect("git runs").success(),
             "git {args:?} failed"
         );
+    }
+
+    fn ceiling(root: &Path) -> PathBuf {
+        fs::canonicalize(root)
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf()
     }
 
     fn output(code: i32) -> Output {

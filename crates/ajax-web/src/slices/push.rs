@@ -22,6 +22,10 @@ use web_push_native::{
 };
 
 mod delivery;
+mod notify;
+#[cfg(test)]
+pub(crate) use notify::record_pushes;
+pub(crate) use notify::{notify, PushMessage};
 
 const VAPID_KEY_FILE: &str = "web-push-vapid.key";
 const SUBSCRIPTIONS_FILE: &str = "web-push-subscriptions.json";
@@ -232,6 +236,7 @@ impl PushHub {
 }
 
 pub(crate) fn spawn_push_flusher(hub: Arc<PushHub>) {
+    notify::install(&hub);
     tokio::spawn(async move {
         loop {
             hub.flush_notify.notified().await;
@@ -424,6 +429,7 @@ fn attention_payload(
     }
     serde_json::to_vec(&push_payload(
         attention_count,
+        "Ajax Cockpit",
         &body,
         navigate,
         &transition.handle,
@@ -434,6 +440,7 @@ fn attention_payload(
 fn test_payload(navigate: &str) -> Vec<u8> {
     serde_json::to_vec(&push_payload(
         1,
+        "Ajax Cockpit",
         "Push notification test",
         navigate,
         "ajax-test",
@@ -441,12 +448,18 @@ fn test_payload(navigate: &str) -> Vec<u8> {
     .expect("test declarative push payload is serializable")
 }
 
-fn push_payload(app_badge: usize, body: &str, navigate: &str, tag: &str) -> serde_json::Value {
+fn push_payload(
+    app_badge: usize,
+    title: &str,
+    body: &str,
+    navigate: &str,
+    tag: &str,
+) -> serde_json::Value {
     json!({
         "web_push": 8030,
         "app_badge": app_badge,
         "notification": {
-            "title": "Ajax Cockpit",
+            "title": title,
             "lang": "en-US",
             "dir": "ltr",
             "body": body,

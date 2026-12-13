@@ -334,3 +334,53 @@ fn run_without_group_produces_no_follow_up() {
     });
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn group_settle_pushes_the_phone_once_and_repeat_notify_is_silent() {
+    let dir = scratch_dir("delegate-fan-in-push");
+    let script = fake_acp_fixture();
+
+    with_test_acp_program(&script, || {
+        with_test_acp_extra_args(&["--codex-modes"], || {
+            let directory = BlockingSessionDirectory::new(dir.clone());
+            seed_task(&directory, &dir, "task-push");
+            for (run_id, node_key, state) in [
+                ("run-push-done", "api", DelegateRunState::Completed),
+                ("run-push-failed", "web", DelegateRunState::Failed),
+                ("run-push-open", "docs", DelegateRunState::Queued),
+            ] {
+                super::super::insert_for_test(
+                    directory.inner(),
+                    &row(run_id, node_key, "phones", state),
+                );
+            }
+            let recorder = crate::slices::push::record_pushes();
+            let runtime = directory.runtime_handle();
+            runtime
+                .block_on(super::super::cancel(
+                    directory.inner(),
+                    PARENT,
+                    "run-push-open",
+                ))
+                .unwrap()
+                .expect("run should still exist");
+
+            let pushes = recorder.matching(":phones:");
+            assert_eq!(pushes.len(), 1, "one phone push per settle: {pushes:?}");
+            assert_eq!(pushes[0].title, "Delegate group done");
+            assert_eq!(pushes[0].body, "1 of 3 done, 1 failed");
+
+            runtime.block_on(super::notify_group_done(
+                directory.inner(),
+                PARENT,
+                Some("phones"),
+            ));
+            assert_eq!(
+                recorder.matching(":phones:").len(),
+                1,
+                "a repeat notify for the same settle must not push again"
+            );
+        });
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}

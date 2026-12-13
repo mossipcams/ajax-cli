@@ -9,8 +9,8 @@ use ajax_core::models::AgentClient;
 use crate::adapters::program::{global_npm_root, resolve_program};
 use crate::adapters::web_session_acp::{
     with_test_claude_sdk_module, with_test_cursor_sdk_module, with_test_pi_program,
-    with_test_restore_timeout, NeutralConfigCategory, NeutralConfigKind, SessionClient,
-    SessionConfigValue, RESTORE_HANDSHAKE_TIMEOUT,
+    with_test_restore_timeout, LaunchPolicy, NeutralConfigCategory, NeutralConfigKind,
+    SessionClient, SessionConfigValue, RESTORE_HANDSHAKE_TIMEOUT,
 };
 
 use super::acp_drain::{drain_acp_events, PromptTerminal, PromptTerminalOutcome};
@@ -198,8 +198,15 @@ impl LiveSession {
         let session_id = self.client.session_id().to_string();
         self.client.shutdown();
         let restore = RESTORE_HANDSHAKE_TIMEOUT.as_millis() as u64;
-        let spawn =
-            || SessionClient::spawn_with_operator_pin(agent, dir, "default", Some(&session_id));
+        let spawn = || {
+            SessionClient::spawn_with_operator_pin(
+                agent,
+                dir,
+                "default",
+                Some(&session_id),
+                LaunchPolicy::default(),
+            )
+        };
         let (client, _) = with_test_restore_timeout(restore, spawn)
             .unwrap_or_else(|err| panic!("{label}: resume failed: {err}"));
         assert_eq!(
@@ -221,8 +228,14 @@ fn check_harness(harness: Harness) {
         .status()
         .expect("run git init");
     assert!(git.success(), "{label}: git init failed");
-    let (client, report) = SessionClient::spawn_with_operator_pin(agent, &dir, "default", None)
-        .unwrap_or_else(|err| panic!("{label}: spawn failed: {err}"));
+    let (client, report) = SessionClient::spawn_with_operator_pin(
+        agent,
+        &dir,
+        "default",
+        None,
+        LaunchPolicy::default(),
+    )
+    .unwrap_or_else(|err| panic!("{label}: spawn failed: {err}"));
     assert!(!client.session_id().is_empty(), "{label}: empty session id");
     let mut session = LiveSession::start(label, client);
 

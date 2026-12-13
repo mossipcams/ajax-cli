@@ -241,6 +241,83 @@ fn conflict_records_the_files_and_leaves_the_parent_untouched() {
 }
 
 #[test]
+fn apply_conflict_pushes_one_phone_alert_listing_the_files() {
+    let _serial = serial();
+    let fixture = Fixture::new("conflict-push");
+    let files = ["one.txt", "two.txt", "three.txt", "four.txt"];
+    for name in files {
+        fs::write(fixture.parent().join(name), ORIGINAL).unwrap();
+    }
+    git(&fixture.parent(), &["add", "--all"]);
+    git(&fixture.parent(), &["commit", "-q", "-m", "extra"]);
+    let (child, base) = fixture.child_worktree("child");
+    for name in files {
+        fs::write(child.join(name), "child\n").unwrap();
+        fs::write(fixture.parent().join(name), "parent\n").unwrap();
+    }
+    let directory = BlockingSessionDirectory::new(fixture.state());
+    insert_for_test(
+        directory.inner(),
+        &fixture.run("run-conflict-push", &child, &base),
+    );
+
+    let recorder = crate::slices::push::record_pushes();
+    let conflicted = directory
+        .runtime_handle()
+        .block_on(apply(
+            directory.inner(),
+            &fixture.parent_task(),
+            "run-conflict-push",
+        ))
+        .expect("a conflict is a recorded outcome, not an error");
+
+    assert_eq!(conflicted.apply_state.as_deref(), Some("conflict"));
+    let pushes = recorder.matching("run-conflict-push");
+    assert_eq!(
+        pushes.len(),
+        1,
+        "one push per recorded conflict: {pushes:?}"
+    );
+    assert_eq!(pushes[0].title, "Delegate apply conflict");
+    let listed = pushes[0].body.split(", ").collect::<Vec<_>>();
+    assert_eq!(
+        listed.len(),
+        3,
+        "the push lists at most 3 files: {listed:?}"
+    );
+    for name in &listed {
+        assert!(files.contains(name), "unexpected file in {listed:?}");
+    }
+}
+
+#[test]
+fn clean_apply_pushes_nothing() {
+    let _serial = serial();
+    let fixture = Fixture::new("clean-push");
+    let (child, base) = fixture.child_worktree("child");
+    fs::write(child.join("tracked.txt"), "alpha\nCHILD\ngamma\n").unwrap();
+    let directory = BlockingSessionDirectory::new(fixture.state());
+    insert_for_test(
+        directory.inner(),
+        &fixture.run("run-clean-push", &child, &base),
+    );
+
+    let recorder = crate::slices::push::record_pushes();
+    let applied = directory
+        .runtime_handle()
+        .block_on(apply(
+            directory.inner(),
+            &fixture.parent_task(),
+            "run-clean-push",
+        ))
+        .expect("a clean diff applies");
+
+    assert_eq!(applied.apply_state.as_deref(), Some("applied"));
+    let pushes = recorder.matching("run-clean-push");
+    assert!(pushes.is_empty(), "a clean apply stays silent: {pushes:?}");
+}
+
+#[test]
 fn child_without_changes_records_applied_without_files() {
     let _serial = serial();
     let fixture = Fixture::new("empty");

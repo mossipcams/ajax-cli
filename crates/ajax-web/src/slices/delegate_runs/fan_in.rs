@@ -1,5 +1,6 @@
 use super::super::ci_agent_delivery;
 use super::TaskSessionDirectory;
+use crate::slices::push::{notify, PushMessage};
 use ajax_core::{
     agent_notification::{AgentNotification, GroupNodeSummary},
     models::{LifecycleStatus, Task},
@@ -54,11 +55,13 @@ pub(super) async fn notify_group_done(
     if !claim(&episode_id) {
         return;
     }
+    let nodes = latest_nodes(&group);
+    let push = group_done_push(&episode_id, &nodes);
     let notification = AgentNotification::GroupDone {
         episode_id,
         task_id: task.id.clone(),
         group_id: group_id.to_string(),
-        nodes: latest_nodes(&group),
+        nodes,
     };
     if let Err(error) = ci_agent_delivery::deliver(directory, &task, &notification).await {
         tracing::warn!(
@@ -69,6 +72,7 @@ pub(super) async fn notify_group_done(
             "failed to deliver group fan-in follow-up",
         );
     }
+    notify(push);
 }
 
 fn claim(episode_id: &str) -> bool {
@@ -80,6 +84,24 @@ fn claim(episode_id: &str) -> bool {
     }
     delivered.push(episode_id.to_string());
     true
+}
+
+fn group_done_push(episode_id: &str, nodes: &[GroupNodeSummary]) -> PushMessage {
+    let total = nodes.len();
+    let completed = nodes
+        .iter()
+        .filter(|node| node.state == "completed")
+        .count();
+    let failed = nodes.iter().filter(|node| node.state == "failed").count();
+    let mut body = format!("{completed} of {total} done");
+    if failed > 0 {
+        body.push_str(&format!(", {failed} failed"));
+    }
+    PushMessage {
+        title: "Delegate group done".to_string(),
+        body,
+        tag: episode_id.to_string(),
+    }
 }
 
 fn parent_task(directory: &Arc<TaskSessionDirectory>, handle: &str) -> Option<Task> {

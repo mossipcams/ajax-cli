@@ -166,8 +166,18 @@ mod tests {
     const FORBIDDEN_RUNTIME_DEPENDENCIES: [&str; 2] = ["ajax-web::runtime", "crate::runtime"];
     const SESSION_MECHANISM_ADAPTERS: [&str; 2] = ["web_session_acp", "web_session_store"];
     const WEB_SESSION_SLICE: &str = "web_session";
-    const DELEGATE_RUNS_INTERNAL_MODULES: [&str; 6] =
-        ["plan", "execute", "verify", "request", "activity", "fan_in"];
+    const DELEGATE_RUNS_INTERNAL_MODULES: [&str; 10] = [
+        "plan",
+        "execute",
+        "verify",
+        "request",
+        "activity",
+        "fan_in",
+        "apply_work",
+        "groups",
+        "isolation",
+        "deadlines",
+    ];
 
     #[test]
     fn session_mechanism_adapters_do_not_depend_on_web_session_slice() {

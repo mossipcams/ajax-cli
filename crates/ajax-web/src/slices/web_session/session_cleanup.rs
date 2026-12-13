@@ -39,6 +39,6 @@ pub fn prune_stale_persisted_sessions(
                 )
             })
             .collect();
-    super::delegate_runs::isolation::cleanup_handle_worktrees(storage, &removed);
+    super::delegate_runs::cleanup_handle_worktrees(storage, &removed);
     removed
 }

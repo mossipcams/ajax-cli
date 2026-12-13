@@ -173,11 +173,17 @@
 .delegated-runs-panel {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
   padding: 12px;
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
   background: var(--paper-tint);
+}
+
+.delegated-runs-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
 }
 
 .delegated-runs-heading {
@@ -191,6 +197,7 @@
   margin: 0;
   font-size: var(--text-body-sm);
   color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .delegated-runs-list {
@@ -198,27 +205,81 @@
   flex-direction: column;
 }
 
+.delegated-run-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.delegated-run-group + .delegated-run-group,
+.delegated-run-group + .delegated-run-others {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--rule);
+}
+
+.delegated-run-group-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.delegated-run-group-title,
+.delegated-run-others-header {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.delegated-run-group-count {
+  flex: none;
+  font-size: var(--text-body-sm);
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.delegated-run-group-nodes,
+.delegated-run-others {
+  display: flex;
+  flex-direction: column;
+}
+
+.delegated-run-others-header {
+  padding-bottom: var(--space-1);
+}
+
 .delegated-run-row {
   display: flex;
   align-items: center;
   gap: 10px;
   min-height: 44px;
-  padding: 8px 0;
+  padding: var(--space-2) 0;
   color: inherit;
   text-decoration: none;
   border-top: 1px solid var(--rule);
 }
 
-.delegated-runs-list > .delegated-run-row:first-child {
-  border-top: none;
+.delegated-run-group-nodes > .delegated-run-row:first-child,
+.delegated-run-others > .delegated-run-row:first-child {
   padding-top: 0;
+  border-top: none;
 }
 
 .delegated-run-main {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
   gap: 2px;
   min-width: 0;
+}
+
+.delegated-run-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
 }
 
 .delegated-run-title {
@@ -227,7 +288,101 @@
   overflow-wrap: anywhere;
 }
 
+.delegated-run-state {
+  flex: none;
+  font-size: var(--text-body-sm);
+  color: var(--tone, var(--ink-muted));
+}
+
 .delegated-run-meta {
   font-size: var(--text-body-sm);
   color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.delegated-run-meta .tone-error {
+  color: var(--tone);
+}
+
+/* Delegate swarm: segmented node bar shared by the strip and the panel. */
+.swarm-bar {
+  display: flex;
+  gap: 2px;
+  width: 100%;
+  height: 4px;
+}
+
+.swarm-bar-segment {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border-radius: 0;
+  background: var(--tone, var(--ink-faint));
+}
+
+.swarm-bar-segment.is-live {
+  animation: session-live-pulse 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .swarm-bar-segment.is-live {
+    animation: none;
+    opacity: 0.7;
+  }
+}
+
+/* Delegate swarm strip: one-row summary under the task header. */
+.swarm-strip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  padding: 4px calc(12px + env(safe-area-inset-right)) 4px calc(12px + env(safe-area-inset-left));
+  border: none;
+  border-bottom: 1px solid var(--rule);
+  border-radius: 0;
+  background: var(--paper);
+  font-family: var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.swarm-strip:hover {
+  background: var(--paper-raised);
+}
+
+.swarm-strip:focus-visible {
+  outline: none;
+  background: var(--paper-raised);
+  border-bottom-color: var(--rule-strong);
+}
+
+.swarm-strip-bar {
+  display: block;
+  flex: 0 0 96px;
+  min-width: 0;
+}
+
+.swarm-strip-view {
+  flex: none;
+  font-size: var(--text-data);
+  color: var(--ink-muted);
+}
+
+.swarm-strip-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--text-data);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.swarm-strip-flag,
+.swarm-strip-more {
+  color: var(--tone, var(--ink-muted));
 }
