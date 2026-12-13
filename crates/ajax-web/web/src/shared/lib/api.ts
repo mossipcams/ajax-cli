@@ -113,16 +113,23 @@ function clearSessionRecoveryGuard(): void {
       sessionStorage.removeItem(SESSION_RECOVERY_GUARD_KEY);
     }
   } catch {
+    return;
   }
+}
+
+function sessionRecoveryGuardBlocks(): boolean {
+  try {
+    if (sessionStorage.getItem(SESSION_RECOVERY_GUARD_KEY)) return true;
+    sessionStorage.setItem(SESSION_RECOVERY_GUARD_KEY, "1");
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 export function attemptSessionExpiryNavigation(): boolean {
   if (sessionExpiryNavigationStarted) return false;
-  try {
-    if (sessionStorage.getItem(SESSION_RECOVERY_GUARD_KEY)) return false;
-    sessionStorage.setItem(SESSION_RECOVERY_GUARD_KEY, "1");
-  } catch {
-  }
+  if (sessionRecoveryGuardBlocks()) return false;
   sessionExpiryNavigationStarted = true;
   try {
     window.location.replace(window.location.href);
@@ -519,14 +526,37 @@ export async function fetchTaskSandbox(handle: string): Promise<TaskSandboxState
   return parseTaskSandbox(value);
 }
 
-export async function fetchTaskRuns(handle: string): Promise<DelegateRunView[]> {
+export interface DelegateRunVerify {
+  exit?: number | null;
+  timed_out?: boolean;
+  tail?: string | null;
+}
+
+export interface DelegateRunArtifacts {
+  prompt?: string;
+  message?: string;
+  error?: string;
+  verify?: DelegateRunVerify | null;
+  apply?: { files?: string[] | null; conflict_files?: string[] | null } | null;
+}
+
+export type TaskRunView = Omit<DelegateRunView, "artifacts"> & {
+  access?: "write" | "read-only" | null;
+  group_id?: string | null;
+  node_key?: string | null;
+  depends_on?: string[] | null;
+  apply_state?: "pending" | "applied" | "conflict" | null;
+  artifacts?: DelegateRunArtifacts | null;
+};
+
+export async function fetchTaskRuns(handle: string): Promise<TaskRunView[]> {
   const value = await getJsonPreferringErrorBody(
     `/api/tasks/${encodeURIComponent(handle)}/runs`,
     GET_REQUEST_TIMEOUT_MS,
   );
   if (typeof value !== "object" || value === null) return [];
   const runs = (value as { runs?: unknown }).runs;
-  return Array.isArray(runs) ? (runs as DelegateRunView[]) : [];
+  return Array.isArray(runs) ? (runs as TaskRunView[]) : [];
 }
 
 export async function setTaskSandbox(handle: string, enabled: boolean): Promise<TaskSandboxState> {

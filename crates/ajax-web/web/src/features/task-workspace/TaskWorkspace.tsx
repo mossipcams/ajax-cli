@@ -8,6 +8,7 @@ import {
 } from "@/features/chat/public";
 import { ActionBar, TaskLoadError, registerDropComposerCleanup, visibleTaskActions } from "@/features/task/public";
 import TaskTerminalView from "./TaskTerminalView";
+import SwarmStrip from "./SwarmStrip";
 import Skeleton from "@/shared/ui/Skeleton";
 import { sessionHash, taskHash } from "@/shared/lib/routes";
 import TaskDetailsSheet from "./TaskDetailsSheet";
@@ -21,6 +22,18 @@ import { resolveTaskWorkspaceHash, shouldRedirectSessionToTerminal } from "./tas
 type TaskWorkspaceMode = "chat" | "terminal";
 
 const SESSION_CONVERGE_MS = 1000;
+
+const DELEGATES_SCROLL_ATTEMPTS = 12;
+
+function scrollDelegatesIntoView(attempts = DELEGATES_SCROLL_ATTEMPTS): void {
+  const target = document.querySelector<HTMLElement>('[data-testid="delegated-runs"]');
+  if (target) {
+    target.scrollIntoView({ block: "start" });
+    return;
+  }
+  if (attempts <= 0) return;
+  requestAnimationFrame(() => scrollDelegatesIntoView(attempts - 1));
+}
 
 interface TaskWorkspaceProps {
   handle: string;
@@ -115,6 +128,11 @@ export default function TaskWorkspace({
     ? { status: taskDetail.status, explanation: taskDetail.status_explanation }
     : null;
 
+  function openDelegates() {
+    setDetailsOpen(true);
+    scrollDelegatesIntoView();
+  }
+
   function handleDismiss() {
     clearComposerPresentationState(handle);
     onDismiss?.();
@@ -204,16 +222,19 @@ export default function TaskWorkspace({
           headActions={headActions}
           taskAttention={taskAttention}
           workspaceHeader={
-            <TaskWorkspaceHeader
-              detail={taskDetail}
-              handle={handle}
-              showStatusPill={false}
-              onBack={handleBack}
-              onOpenDetails={taskDetail ? () => setDetailsOpen(true) : undefined}
-              detailsOpen={detailsOpen}
-              detailsPanelId={detailsPanelId}
-              detailsTestId="session-details"
-            />
+            <>
+              <TaskWorkspaceHeader
+                detail={taskDetail}
+                handle={handle}
+                showStatusPill={false}
+                onBack={handleBack}
+                onOpenDetails={taskDetail ? () => setDetailsOpen(true) : undefined}
+                detailsOpen={detailsOpen}
+                detailsPanelId={detailsPanelId}
+                detailsTestId="session-details"
+              />
+              <SwarmStrip handle={taskDetail?.qualified_handle ?? handle} onOpen={openDelegates} />
+            </>
           }
           onSessionActivity={({ busy, clearSession, restartAgent }) => {
             clearSessionRef.current = clearSession ?? null;
