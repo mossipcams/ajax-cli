@@ -1,12 +1,11 @@
 use ajax_core::adapters::CommandRunner;
 use ajax_core::models::{AgentClient, LifecycleStatus, Task};
-use ajax_core::registry::{DelegateAccess, DelegateRun, DelegateRunState, Registry};
+use ajax_core::registry::{DelegateGroup, DelegateRun, DelegateRunState, Registry};
 use axum::{
     body::Bytes,
     extract::{Path, State},
     response::Response as AxumResponse,
 };
-use std::collections::BTreeSet;
 use std::time::Duration;
 
 use super::state::WebAppState;
@@ -22,12 +21,42 @@ where
             "/api/delegate/{verb}",
             axum::routing::post(axum_delegate::<C, B>),
         )
+        .route(
+            "/api/delegate/group/{verb}",
+            axum::routing::post(axum_delegate_group::<C, B>),
+        )
         .with_state(state)
 }
 
 async fn axum_delegate<C, B>(
     State(state): State<WebAppState<C, B>>,
     Path(verb): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> AxumResponse
+where
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
+{
+    delegate_request(state, verb, headers, body).await
+}
+
+async fn axum_delegate_group<C, B>(
+    State(state): State<WebAppState<C, B>>,
+    Path(verb): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> AxumResponse
+where
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
+{
+    delegate_request(state, format!("group/{verb}"), headers, body).await
+}
+
+async fn delegate_request<C, B>(
+    state: WebAppState<C, B>,
+    verb: String,
     headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> AxumResponse
@@ -83,133 +112,24 @@ where
     let directory = &state.task_session_directory;
     match verb.as_str() {
         "spawn" => {
-            let harness = match payload.get("harness").and_then(serde_json::Value::as_str) {
-                Some(name) => {
-                    let client =
-                        crate::slices::web_session::model_change::agent_client_from_name(name);
-                    if client == AgentClient::Other {
-                        return crate::adapters::http::json_value_response(
-                            400,
-                            serde_json::json!({ "ok": false, "error": "invalid harness" }),
-                        );
-                    }
-                    client
-                }
-                None => {
-                    return crate::adapters::http::json_value_response(
-                        400,
-                        serde_json::json!({ "ok": false, "error": "invalid harness" }),
-                    );
-                }
-            };
-            let Some(prompt) = payload.get("prompt").and_then(serde_json::Value::as_str) else {
-                return crate::adapters::http::json_value_response(
-                    400,
-                    serde_json::json!({ "ok": false, "error": "prompt required" }),
-                );
-            };
-            let scope = match payload.get("scope") {
-                Some(serde_json::Value::Array(items)) => items
-                    .iter()
-                    .filter_map(serde_json::Value::as_str)
-                    .map(str::to_string)
-                    .collect(),
-                _ => Vec::new(),
-            };
-            let routing = payload
-                .get("routing")
-                .filter(|value| value.is_object())
-                .cloned()
-                .unwrap_or_else(|| serde_json::json!({}));
-            let report_path = payload
-                .get("report_path")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string);
-            let access = match payload.get("access") {
-                None => DelegateAccess::Write,
-                Some(value) => match value.as_str() {
-                    Some("write") => DelegateAccess::Write,
-                    Some("read-only") => DelegateAccess::ReadOnly,
-                    _ => {
-                        return crate::adapters::http::json_value_response(
-                            400,
-                            serde_json::json!({ "ok": false, "error": "invalid access" }),
-                        );
-                    }
-                },
-            };
-            let budget_seconds = match payload.get("budget_seconds") {
-                None => None,
-                Some(value) => {
-                    let seconds = value
-                        .as_u64()
-                        .or_else(|| value.as_i64().and_then(|raw| u64::try_from(raw).ok()));
-                    match seconds {
-                        Some(seconds) if (1..=86_400).contains(&seconds) => Some(seconds),
-                        _ => {
-                            return crate::adapters::http::json_value_response(
-                                400,
-                                serde_json::json!({ "ok": false, "error": "invalid budget_seconds" }),
-                            );
-                        }
-                    }
-                }
-            };
-            let resources = match parse_spawn_resources(payload.get("resources")) {
-                Ok(resources) => resources,
-                Err(()) => {
-                    return crate::adapters::http::json_value_response(
-                        400,
-                        serde_json::json!({ "ok": false, "error": "invalid resources" }),
-                    );
-                }
-            };
-            let verify = match payload.get("verify") {
-                None => None,
-                Some(value) => match value.as_str() {
-                    Some(command)
-                        if !command.is_empty()
-                            && command.len() <= 2000
-                            && !command.contains('\0') =>
-                    {
-                        Some(command.to_string())
-                    }
-                    _ => {
-                        return crate::adapters::http::json_value_response(
-                            400,
-                            serde_json::json!({ "ok": false, "error": "invalid verify" }),
-                        );
-                    }
-                },
-            };
-            let group = match parse_spawn_group(&payload) {
-                Ok(group) => group,
+            let request = match crate::slices::web_session::parse_spawn(&payload) {
+                Ok(request) => request,
                 Err(error) => {
                     return crate::adapters::http::json_value_response(
                         400,
-                        serde_json::json!({ "ok": false, "error": error }),
+                        serde_json::json!({ "ok": false, "error": error.message }),
                     );
                 }
             };
-            let request = crate::slices::web_session::SpawnRequest {
-                harness,
-                model: payload
-                    .get("model")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("auto")
-                    .to_string(),
-                prompt: prompt.to_string(),
-                scope,
-                routing,
-                report_path,
-                access,
-                budget_seconds,
-                resources,
-                verify,
-                group_id: group.group_id,
-                node_key: group.node_key,
-                depends_on: group.depends_on,
-            };
+            if let Some(group_id) = request.group_id.as_deref() {
+                if let Err((status, error)) = directory.group_spawn_gate(
+                    &parent.handle,
+                    group_id,
+                    request.node_key.as_deref(),
+                ) {
+                    return delegate_error(status, &error);
+                }
+            }
             match crate::slices::web_session::spawn_delegate_run(directory, &parent, request).await
             {
                 Ok(run) => crate::adapters::http::json_value_response(
@@ -241,6 +161,24 @@ where
                 ),
                 Err(error) => crate::adapters::http::json_value_response(
                     409,
+                    serde_json::json!({ "ok": false, "error": error }),
+                ),
+            }
+        }
+        "apply" => {
+            let Some(run_id) = payload.get("run_id").and_then(serde_json::Value::as_str) else {
+                return crate::adapters::http::json_value_response(
+                    400,
+                    serde_json::json!({ "ok": false, "error": "run_id required" }),
+                );
+            };
+            match crate::slices::web_session::apply_delegate_run(directory, &parent, run_id).await {
+                Ok(run) => crate::adapters::http::json_value_response(
+                    200,
+                    serde_json::json!({ "ok": true, "run": run_json(&run) }),
+                ),
+                Err(error) => crate::adapters::http::json_value_response(
+                    400,
                     serde_json::json!({ "ok": false, "error": error }),
                 ),
             }
@@ -344,6 +282,62 @@ where
                 serde_json::json!({ "ok": false, "error": error }),
             ),
         },
+        "group/open" => {
+            let group_id = payload.get("group_id").and_then(serde_json::Value::as_str);
+            let title = payload.get("title").and_then(serde_json::Value::as_str);
+            let budget_seconds = match optional_integer(&payload, "budget_seconds") {
+                Ok(value) => value,
+                Err(()) => return delegate_error(400, "invalid budget_seconds"),
+            };
+            let max_attempts = match optional_integer(&payload, "max_attempts") {
+                Ok(value) => value,
+                Err(()) => return delegate_error(400, "invalid max_attempts"),
+            };
+            match directory.group_open(
+                &parent.handle,
+                group_id,
+                title,
+                budget_seconds,
+                max_attempts,
+            ) {
+                Ok(group) => group_ok(200, &group, &[]),
+                Err((status, error)) => delegate_error(status, &error),
+            }
+        }
+        "group/status" | "group/cancel" | "group/close" => {
+            let Some(group_id) = payload.get("group_id").and_then(serde_json::Value::as_str) else {
+                return delegate_error(400, "group_id required");
+            };
+            let handle = &parent.handle;
+            let result = match verb.as_str() {
+                "group/status" => directory.group_status(handle, group_id),
+                "group/close" => directory.group_close(handle, group_id),
+                _ => directory.group_cancel(handle, group_id).await,
+            };
+            match result {
+                Ok((group, runs)) => group_ok(200, &group, &runs),
+                Err((status, error)) => delegate_error(status, &error),
+            }
+        }
+        "fail-node" => {
+            let Some(group_id) = payload.get("group_id").and_then(serde_json::Value::as_str) else {
+                return delegate_error(400, "group_id required");
+            };
+            let Some(node_key) = payload.get("node_key").and_then(serde_json::Value::as_str) else {
+                return delegate_error(400, "node_key required");
+            };
+            match directory
+                .group_fail_node(&parent.handle, group_id, node_key)
+                .await
+            {
+                Ok((group, runs, cancelled)) => {
+                    let mut body = group_body(&group, &runs);
+                    body["cancelled"] = serde_json::json!(cancelled);
+                    crate::adapters::http::json_value_response(200, body)
+                }
+                Err((status, error)) => delegate_error(status, &error),
+            }
+        }
         _ => crate::adapters::http::json_value_response(
             404,
             serde_json::json!({ "ok": false, "error": "unknown delegate verb" }),
@@ -518,120 +512,6 @@ where
     }
 }
 
-fn parse_spawn_resources(value: Option<&serde_json::Value>) -> Result<Vec<String>, ()> {
-    let Some(value) = value else {
-        return Ok(Vec::new());
-    };
-    let Some(items) = value.as_array() else {
-        return Err(());
-    };
-    if items.len() > 8 {
-        return Err(());
-    }
-    let mut seen = BTreeSet::new();
-    let mut resources = Vec::new();
-    for item in items {
-        let Some(name) = item.as_str() else {
-            return Err(());
-        };
-        if name.is_empty() || name.len() > 32 {
-            return Err(());
-        }
-        if !name
-            .bytes()
-            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
-        {
-            return Err(());
-        }
-        if seen.insert(name.to_string()) {
-            resources.push(name.to_string());
-        }
-    }
-    Ok(resources)
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct SpawnGroup {
-    group_id: Option<String>,
-    node_key: Option<String>,
-    depends_on: Vec<String>,
-}
-
-fn parse_spawn_group(payload: &serde_json::Value) -> Result<SpawnGroup, &'static str> {
-    let group_id = match parse_spawn_key(payload.get("group")) {
-        Ok(value) => value,
-        Err(()) => return Err("invalid group"),
-    };
-    let node_key = match parse_spawn_key(payload.get("node")) {
-        Ok(value) => value,
-        Err(()) => return Err("invalid node"),
-    };
-    let depends_on = match parse_spawn_after(payload.get("after")) {
-        Ok(value) => value,
-        Err(()) => return Err("invalid after"),
-    };
-    if group_id.is_none() && (node_key.is_some() || !depends_on.is_empty()) {
-        return Err("group required for node or after");
-    }
-    if depends_on
-        .iter()
-        .any(|key| node_key.as_deref() == Some(key.as_str()))
-    {
-        return Err("node cannot depend on itself");
-    }
-    Ok(SpawnGroup {
-        group_id,
-        node_key,
-        depends_on,
-    })
-}
-
-fn parse_spawn_key(value: Option<&serde_json::Value>) -> Result<Option<String>, ()> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    let Some(text) = value.as_str() else {
-        return Err(());
-    };
-    if !valid_spawn_key(text) {
-        return Err(());
-    }
-    Ok(Some(text.to_string()))
-}
-
-fn parse_spawn_after(value: Option<&serde_json::Value>) -> Result<Vec<String>, ()> {
-    let Some(value) = value else {
-        return Ok(Vec::new());
-    };
-    let Some(items) = value.as_array() else {
-        return Err(());
-    };
-    if items.len() > 16 {
-        return Err(());
-    }
-    let mut seen = BTreeSet::new();
-    let mut after = Vec::new();
-    for item in items {
-        let Some(text) = item.as_str() else {
-            return Err(());
-        };
-        if !valid_spawn_key(text) {
-            return Err(());
-        }
-        if seen.insert(text.to_string()) {
-            after.push(text.to_string());
-        }
-    }
-    Ok(after)
-}
-
-fn valid_spawn_key(text: &str) -> bool {
-    (1..=64).contains(&text.len())
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-}
-
 fn run_json(run: &DelegateRun) -> serde_json::Value {
     serde_json::json!({
         "run_id": run.run_id,
@@ -646,6 +526,9 @@ fn run_json(run: &DelegateRun) -> serde_json::Value {
         "node_key": run.node_key,
         "depends_on": run.depends_on,
         "isolation": run.isolation,
+        "base_commit": run.base_commit,
+        "worktree_path": run.worktree_path,
+        "apply_state": run.apply_state,
         "deadline_unix_ms": run.deadline_unix_ms,
         "report_path": run.report_path,
         "scope": serde_json::from_str::<serde_json::Value>(&run.scope_json).unwrap_or(serde_json::json!([])),
@@ -655,57 +538,53 @@ fn run_json(run: &DelegateRun) -> serde_json::Value {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{parse_spawn_group, SpawnGroup};
+fn group_body(group: &DelegateGroup, runs: &[DelegateRun]) -> serde_json::Value {
+    let count = |state: DelegateRunState| runs.iter().filter(|run| run.state == state).count();
+    let queued = count(DelegateRunState::Queued);
+    let running = count(DelegateRunState::Running);
+    serde_json::json!({
+        "ok": true,
+        "group": group_json(group),
+        "runs": runs.iter().map(run_json).collect::<Vec<_>>(),
+        "counts": {
+            "queued": queued,
+            "running": running,
+            "completed": count(DelegateRunState::Completed),
+            "failed": count(DelegateRunState::Failed),
+            "cancelled": count(DelegateRunState::Cancelled),
+            "active": queued + running,
+        },
+    })
+}
 
-    fn parsed(value: serde_json::Value) -> Result<SpawnGroup, &'static str> {
-        parse_spawn_group(&value)
-    }
+fn group_json(group: &DelegateGroup) -> serde_json::Value {
+    serde_json::json!({
+        "group_id": group.group_id,
+        "task_handle": group.task_handle,
+        "title": group.title,
+        "state": group.state.as_str(),
+        "deadline_unix_ms": group.deadline_unix_ms,
+        "max_attempts": group.max_attempts,
+        "approval": group.approval.as_str(),
+        "created_unix_ms": group.created_unix_ms,
+        "updated_unix_ms": group.updated_unix_ms,
+    })
+}
 
-    #[test]
-    fn spawn_group_accepts_textual_node_and_deduped_after() {
-        let payload =
-            serde_json::json!({ "group": "plan-1", "node": "b", "after": ["a", "a", "c"] });
-        let parsed = parsed(payload).unwrap();
-        assert_eq!(parsed.group_id.as_deref(), Some("plan-1"));
-        assert_eq!(parsed.node_key.as_deref(), Some("b"));
-        assert_eq!(parsed.depends_on, vec!["a".to_string(), "c".to_string()]);
-    }
+fn group_ok(status: u16, group: &DelegateGroup, runs: &[DelegateRun]) -> AxumResponse {
+    crate::adapters::http::json_value_response(status, group_body(group, runs))
+}
 
-    #[test]
-    fn spawn_group_requires_group_for_node_and_after() {
-        assert_eq!(
-            parsed(serde_json::json!({ "node": "b" })),
-            Err("group required for node or after")
-        );
-        assert_eq!(
-            parsed(serde_json::json!({ "after": ["a"] })),
-            Err("group required for node or after")
-        );
-    }
+fn delegate_error(status: u16, error: &str) -> AxumResponse {
+    crate::adapters::http::json_value_response(
+        status,
+        serde_json::json!({ "ok": false, "error": error }),
+    )
+}
 
-    #[test]
-    fn spawn_group_rejects_self_dependency() {
-        assert_eq!(
-            parsed(serde_json::json!({ "group": "g", "node": "a", "after": ["a"] })),
-            Err("node cannot depend on itself")
-        );
-    }
-
-    #[test]
-    fn spawn_group_rejects_keys_outside_the_alphabet() {
-        assert_eq!(
-            parsed(serde_json::json!({ "group": "bad group" })),
-            Err("invalid group")
-        );
-        assert_eq!(
-            parsed(serde_json::json!({ "group": "g", "node": "" })),
-            Err("invalid node")
-        );
-        assert_eq!(
-            parsed(serde_json::json!({ "group": "g", "after": ["a b"] })),
-            Err("invalid after")
-        );
+fn optional_integer(payload: &serde_json::Value, key: &str) -> Result<Option<i64>, ()> {
+    match payload.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(value) => value.as_i64().map(Some).ok_or(()),
     }
 }

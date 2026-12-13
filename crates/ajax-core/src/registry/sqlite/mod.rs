@@ -11,6 +11,7 @@ use crate::ghost_task::is_registry_ghost_task;
 
 mod activity;
 mod connection_pool;
+mod delegate_groups;
 mod delegate_runs;
 mod enums;
 mod execution_recovery;
@@ -30,6 +31,7 @@ use save::save_registry;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const BUSY_RETRY_INTERVAL: Duration = Duration::from_millis(1);
 
+pub use delegate_groups::{DelegateGroup, DelegateGroupState, GroupApproval};
 pub use delegate_runs::{DelegateAccess, DelegateRun, DelegateRunState};
 pub use execution_recovery::{OwnerClaim, RunPrompt, RunRecord, UnfinishedExecution};
 pub use execution_store::{

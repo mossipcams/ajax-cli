@@ -28,26 +28,33 @@ use execute::{drive, running_deadline_unix_ms, start_next, stop_child};
 #[path = "delegate_runs/verify.rs"]
 mod verify;
 
+#[path = "delegate_runs/request.rs"]
+mod request;
+pub(crate) use request::{parse_spawn, SpawnRequest};
+
+#[cfg(test)]
+#[path = "delegate_runs/fixtures.rs"]
+pub(crate) mod fixtures;
+
+#[path = "delegate_runs/fan_in.rs"]
+mod fan_in;
+
+#[path = "delegate_runs/apply.rs"]
+mod apply_work;
+pub(crate) use apply_work::apply;
+#[path = "delegate_runs/groups.rs"]
+mod groups;
+#[path = "delegate_runs/isolation.rs"]
+pub(crate) mod isolation;
+pub(crate) use isolation::cleanup_task_worktrees;
+
+#[path = "delegate_runs/deadlines.rs"]
+mod deadlines;
+
 #[derive(Clone)]
 pub(crate) struct ParentTask {
     pub handle: String,
     pub worktree_path: PathBuf,
-}
-
-pub(crate) struct SpawnRequest {
-    pub harness: AgentClient,
-    pub model: String,
-    pub prompt: String,
-    pub scope: Vec<String>,
-    pub routing: serde_json::Value,
-    pub report_path: Option<String>,
-    pub access: DelegateAccess,
-    pub budget_seconds: Option<u64>,
-    pub resources: Vec<String>,
-    pub verify: Option<String>,
-    pub group_id: Option<String>,
-    pub node_key: Option<String>,
-    pub depends_on: Vec<String>,
 }
 
 pub(crate) async fn spawn(
@@ -75,6 +82,14 @@ pub(crate) async fn spawn(
         .registry_store()
         .delegate_runs_for_task(&parent.handle)
         .map_err(store_error)?;
+    if let Some(group_id) = request.group_id.as_deref() {
+        groups::ensure_attempt_allowed(
+            directory,
+            &parent.handle,
+            group_id,
+            request.node_key.as_deref(),
+        )?;
+    }
     let now = unix_ms();
     let mut run = DelegateRun {
         run_id: run_id.clone(),
@@ -85,7 +100,10 @@ pub(crate) async fn spawn(
         model: request.model.clone(),
         scope_json: serde_json::to_string(&request.scope).map_err(|error| error.to_string())?,
         routing_json: request.routing.to_string(),
-        isolation: "shared".to_string(),
+        isolation: request.isolation.to_string(),
+        base_commit: None,
+        worktree_path: None,
+        apply_state: None,
         access: request.access,
         resources: request.resources.clone(),
         group_id: request.group_id.clone(),
@@ -115,6 +133,7 @@ pub(crate) async fn spawn(
         .registry_store()
         .create_delegate_run(&run)
         .map_err(store_error)?;
+    groups::mark_running(directory, run.group_id.as_deref());
     drop(_guard);
     if run.state == DelegateRunState::Running {
         tokio::spawn(drive(Arc::clone(directory), parent.clone(), run.clone()));
@@ -201,40 +220,35 @@ pub(crate) async fn cancel(
     task_handle: &str,
     run_id: &str,
 ) -> Result<Option<DelegateRun>, String> {
-    let current = status(directory, task_handle, run_id)?;
-    match current {
-        None => Ok(None),
-        Some(run) if run.state == DelegateRunState::Queued => {
-            directory
-                .storage
-                .registry_store()
-                .update_delegate_run_state(
-                    run_id,
-                    DelegateRunState::Cancelled,
-                    None,
-                    unix_ms(),
-                    None,
-                )
-                .map_err(store_error)?;
-            status(directory, task_handle, run_id)
-        }
-        Some(run) if run.state == DelegateRunState::Running => {
-            stop_child(directory, &run).await;
-            directory
-                .storage
-                .registry_store()
-                .update_delegate_run_state(
-                    run_id,
-                    DelegateRunState::Cancelled,
-                    None,
-                    unix_ms(),
-                    None,
-                )
-                .map_err(store_error)?;
-            status(directory, task_handle, run_id)
-        }
-        Some(run) => Ok(Some(run)),
+    let run = match status(directory, task_handle, run_id)? {
+        None => return Ok(None),
+        Some(run) if run.state.is_terminal() => return Ok(Some(run)),
+        Some(run) => run,
+    };
+    cancel_run(directory, &run).await?;
+    fan_in::notify_group_done(directory, task_handle, run.group_id.as_deref()).await;
+    status(directory, task_handle, run_id)
+}
+
+async fn cancel_run(
+    directory: &Arc<TaskSessionDirectory>,
+    run: &DelegateRun,
+) -> Result<(), String> {
+    if run.state == DelegateRunState::Running {
+        stop_child(directory, run).await;
     }
+    directory
+        .storage
+        .registry_store()
+        .update_delegate_run_state(
+            &run.run_id,
+            DelegateRunState::Cancelled,
+            None,
+            unix_ms(),
+            None,
+        )
+        .map_err(store_error)?;
+    Ok(())
 }
 
 pub(crate) async fn send(
@@ -277,6 +291,7 @@ pub(crate) fn resume(directory: &Arc<TaskSessionDirectory>, parents: Vec<ParentT
             }
         }
         start_next(directory, &parent);
+        deadlines::arm_for_task(directory, &parent.handle);
     }
 }
 

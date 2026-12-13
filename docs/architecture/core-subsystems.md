@@ -170,7 +170,11 @@ or the conflict still set), the monitor emits `AgentNotification::FollowUp`
 (id `<episode>:follow-up-<streak>`), which wraps the original prompt and asks
 the agent to finish instead of ending its turn on a plan. Chat delivery holds
 a follow-up while the chat turn is busy and retries it on a later tick; first
-prompts still queue behind a busy turn. `prompt_streak` survives new heads on
+prompts still queue behind a busy turn. The monitor also holds a follow-up
+while the task has an open delegate group (any `delegate_runs` row for the task
+with a `group_id` in `queued` or `running`), because the group's own fan-in
+follow-up wakes the parent; the hold lifts and the re-prompt retries once that
+group closes. `prompt_streak` survives new heads on
 the same PR and resets when a probe sees passed checks and `MERGEABLE`, or when
 the PR changes. Once it reaches 4, the monitor stops auto-prompting for that PR
 and the CI-failed or conflict attention is left for the operator. The CI

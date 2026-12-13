@@ -25,13 +25,20 @@ pub fn prune_stale_persisted_sessions(
     storage: &SessionStorage,
     owned: &HashSet<String>,
 ) -> Vec<String> {
-    web_session_store::list_persisted_handles(&storage.registry_store(), &storage.state_dir)
-        .into_iter()
-        .filter(|handle| {
-            !crate::adapters::delegate_channel::owned_with_parent(handle, |h| owned.contains(h))
-        })
-        .filter(|handle| {
-            web_session_store::delete_session(&storage.registry_store(), &storage.state_dir, handle)
-        })
-        .collect()
+    let removed: Vec<String> =
+        web_session_store::list_persisted_handles(&storage.registry_store(), &storage.state_dir)
+            .into_iter()
+            .filter(|handle| {
+                !crate::adapters::delegate_channel::owned_with_parent(handle, |h| owned.contains(h))
+            })
+            .filter(|handle| {
+                web_session_store::delete_session(
+                    &storage.registry_store(),
+                    &storage.state_dir,
+                    handle,
+                )
+            })
+            .collect();
+    super::delegate_runs::isolation::cleanup_handle_worktrees(storage, &removed);
+    removed
 }

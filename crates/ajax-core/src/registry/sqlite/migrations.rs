@@ -11,7 +11,7 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), RegistrySnapshotErr
     }
     if user_version == SQLITE_SCHEMA_VERSION {
         ensure_agent_runs_columns(connection)?;
-        return ensure_delegate_runs_table(connection);
+        return ensure_delegate_tables(connection);
     }
 
     if sqlite_user_version(connection)? == 9 {
@@ -26,7 +26,7 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), RegistrySnapshotErr
     }
     create_current_schema(connection)?;
     ensure_agent_runs_columns(connection)?;
-    ensure_delegate_runs_table(connection)?;
+    ensure_delegate_tables(connection)?;
     connection
         .pragma_update(None, "user_version", SQLITE_SCHEMA_VERSION)
         .map_err(database_error)
@@ -56,7 +56,7 @@ fn ensure_agent_runs_columns(connection: &Connection) -> Result<(), RegistrySnap
     Ok(())
 }
 
-fn ensure_delegate_runs_table(connection: &Connection) -> Result<(), RegistrySnapshotError> {
+fn ensure_delegate_tables(connection: &Connection) -> Result<(), RegistrySnapshotError> {
     connection
         .execute_batch(
             r#"
@@ -78,6 +78,20 @@ fn ensure_delegate_runs_table(connection: &Connection) -> Result<(), RegistrySna
             );
 
             CREATE INDEX IF NOT EXISTS delegate_runs_task ON delegate_runs(task_handle);
+
+            CREATE TABLE IF NOT EXISTS delegate_groups (
+                group_id TEXT PRIMARY KEY NOT NULL,
+                task_handle TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL,
+                deadline_unix_ms INTEGER,
+                max_attempts INTEGER NOT NULL DEFAULT 3,
+                approval TEXT NOT NULL DEFAULT 'none',
+                created_unix_ms INTEGER NOT NULL,
+                updated_unix_ms INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS delegate_groups_task ON delegate_groups(task_handle);
             "#,
         )
         .map_err(database_error)?;
@@ -99,6 +113,9 @@ fn ensure_delegate_runs_columns(connection: &Connection) -> Result<(), RegistryS
             "depends_on_json",
             "depends_on_json TEXT NOT NULL DEFAULT '[]'",
         ),
+        ("base_commit", "base_commit TEXT"),
+        ("worktree_path", "worktree_path TEXT"),
+        ("apply_state", "apply_state TEXT"),
     ] {
         if !table_has_column(connection, "delegate_runs", column)? {
             connection

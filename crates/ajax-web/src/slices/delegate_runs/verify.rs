@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use ajax_core::registry::DelegateAccess;
 use nix::{
     sys::signal::{killpg, Signal},
     unistd::Pid,
@@ -17,12 +18,28 @@ const POLL: Duration = Duration::from_millis(20);
 const CAPTURE_GRACE: Duration = Duration::from_secs(2);
 const TERM_GRACE: Duration = Duration::from_secs(5);
 
-pub(super) async fn run(command: &str, cwd: &Path, limit: Duration) -> serde_json::Value {
+pub(super) async fn run(
+    command: &str,
+    cwd: &Path,
+    limit: Duration,
+    access: DelegateAccess,
+) -> serde_json::Value {
     let command = command.to_string();
     let cwd = cwd.to_path_buf();
-    match tokio::task::spawn_blocking(move || blocking_run(&command, &cwd, limit)).await {
+    let env = sandbox_env(access);
+    match tokio::task::spawn_blocking(move || blocking_run(&command, &cwd, limit, &env)).await {
         Ok((value, _)) => value,
         Err(error) => outcome(None, false, error.to_string()),
+    }
+}
+
+fn sandbox_env(access: DelegateAccess) -> Vec<(String, String)> {
+    match access {
+        DelegateAccess::ReadOnly => vec![(
+            crate::adapters::delegate_channel::ACCESS_ENV.to_string(),
+            access.as_str().to_string(),
+        )],
+        DelegateAccess::Write => Vec::new(),
     }
 }
 
@@ -30,10 +47,15 @@ fn outcome(exit: Option<i32>, timed_out: bool, tail: String) -> serde_json::Valu
     serde_json::json!({ "exit": exit, "timed_out": timed_out, "tail": tail })
 }
 
-fn blocking_run(command: &str, cwd: &Path, limit: Duration) -> (serde_json::Value, Option<i32>) {
+fn blocking_run(
+    command: &str,
+    cwd: &Path,
+    limit: Duration,
+    env: &[(String, String)],
+) -> (serde_json::Value, Option<i32>) {
     let args = vec!["-c".to_string(), command.to_string()];
     let (program, args) =
-        match crate::adapters::program::sandboxed_program(Path::new("/bin/sh"), &args, cwd, &[]) {
+        match crate::adapters::program::sandboxed_program(Path::new("/bin/sh"), &args, cwd, env) {
             Ok(launch) => launch,
             Err(error) => return (outcome(None, false, error.to_string()), None),
         };
@@ -166,7 +188,13 @@ mod tests {
     #[tokio::test]
     async fn records_exit_code_and_combined_output() {
         let dir = scratch("exit");
-        let result = run("echo verified; exit 3", &dir, TIMEOUT).await;
+        let result = run(
+            "echo verified; exit 3",
+            &dir,
+            TIMEOUT,
+            DelegateAccess::Write,
+        )
+        .await;
         assert_eq!(result["exit"], 3);
         assert_eq!(result["timed_out"], false);
         assert!(result["tail"].as_str().unwrap().contains("verified"));
@@ -180,6 +208,7 @@ mod tests {
             "head -c 4100 /dev/zero | tr '\\0' a; printf ENDOUT",
             &dir,
             TIMEOUT,
+            DelegateAccess::Write,
         )
         .await;
         let tail = result["tail"].as_str().unwrap().to_string();
@@ -192,7 +221,7 @@ mod tests {
     fn stops_a_command_that_exceeds_the_limit() {
         let dir = scratch("timeout");
         let started = Instant::now();
-        let (result, pgid) = blocking_run("sleep 5", &dir, Duration::from_millis(200));
+        let (result, pgid) = blocking_run("sleep 5", &dir, Duration::from_millis(200), &[]);
         assert_eq!(result["timed_out"], true);
         assert_eq!(result["exit"], serde_json::Value::Null);
         assert!(started.elapsed() < Duration::from_secs(4));
@@ -207,6 +236,7 @@ mod tests {
             "sleep 30 & sleep 30; wait",
             &dir,
             Duration::from_millis(300),
+            &[],
         );
         assert_eq!(result["timed_out"], true);
         let group = Pid::from_raw(pgid.unwrap());
@@ -215,5 +245,24 @@ mod tests {
             "process group {group} outlived the timeout"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn read_only_verify_launch_env_requests_the_read_only_worktree_mount() {
+        let read_only = sandbox_env(DelegateAccess::ReadOnly);
+        assert_eq!(
+            read_only,
+            vec![(
+                crate::adapters::delegate_channel::ACCESS_ENV.to_string(),
+                "read-only".to_string()
+            )]
+        );
+        assert!(crate::adapters::delegate_channel::launch_env_read_only(
+            &read_only
+        ));
+        assert!(sandbox_env(DelegateAccess::Write).is_empty());
+        assert!(!crate::adapters::delegate_channel::launch_env_read_only(
+            &sandbox_env(DelegateAccess::Write)
+        ));
     }
 }

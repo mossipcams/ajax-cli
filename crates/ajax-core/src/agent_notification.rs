@@ -10,6 +10,15 @@ pub struct CiFailedCheck {
     pub identity: Option<String>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct GroupNodeSummary {
+    pub node_key: Option<String>,
+    pub run_id: String,
+    pub state: String,
+    pub verify_exit: Option<i32>,
+    pub report_path: Option<String>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AgentNotification {
     CiFailed {
@@ -30,6 +39,12 @@ pub enum AgentNotification {
         attempt: u32,
         original: Box<AgentNotification>,
     },
+    GroupDone {
+        episode_id: String,
+        task_id: TaskId,
+        group_id: String,
+        nodes: Vec<GroupNodeSummary>,
+    },
 }
 
 impl AgentNotification {
@@ -37,13 +52,16 @@ impl AgentNotification {
         match self {
             Self::CiFailed { episode_id, .. }
             | Self::MergeConflict { episode_id, .. }
-            | Self::FollowUp { episode_id, .. } => episode_id,
+            | Self::FollowUp { episode_id, .. }
+            | Self::GroupDone { episode_id, .. } => episode_id,
         }
     }
 
     pub fn task_id(&self) -> &TaskId {
         match self {
-            Self::CiFailed { task_id, .. } | Self::MergeConflict { task_id, .. } => task_id,
+            Self::CiFailed { task_id, .. }
+            | Self::MergeConflict { task_id, .. }
+            | Self::GroupDone { task_id, .. } => task_id,
             Self::FollowUp { original, .. } => original.task_id(),
         }
     }
@@ -71,7 +89,7 @@ impl AgentNotification {
                     .collect::<Vec<_>>()
                     .join("\n");
                 format!(
-                    "CI failed for PR #{pr_number} at head {head_sha}.\n\nFailed checks:\n{rows}\n\nYour goal is a green, mergeable pull request. Read the log of every failed check (for GitHub Actions: `gh run view <run-id> --log-failed`). Fix every failure this branch caused. If a failure is flaky, rerun the failed jobs once with `gh run rerun <run-id> --failed`. If a failure comes from outside this branch (for example a dependency advisory or a broken base branch), make the smallest change on this branch that turns it green. Only when no reasonable fix exists, explain the evidence and stop. Run the repository's local verification, commit, and push. Do not end your turn until the fix is pushed or the rerun has started; if you hand work to a delegate, wait for it to finish and push before you stop."
+                    "CI failed for PR #{pr_number} at head {head_sha}.\n\nFailed checks:\n{rows}\n\nYour goal is a green, mergeable pull request. Read the log of every failed check (for GitHub Actions: `gh run view <run-id> --log-failed`). Fix every failure this branch caused. If a failure is flaky, rerun the failed jobs once with `gh run rerun <run-id> --failed`. If a failure comes from outside this branch (for example a dependency advisory or a broken base branch), make the smallest change on this branch that turns it green. Only when no reasonable fix exists, explain the evidence and stop. Run the repository's local verification, commit, and push. Do not end your turn until the fix is pushed or the rerun has started; if you hand work to a delegate group, Ajax sends you one follow-up when the whole group finishes, so you may end your turn while it runs; a lone delegate you must wait for before you stop."
                 )
             }
             Self::MergeConflict {
@@ -79,12 +97,34 @@ impl AgentNotification {
                 head_sha,
                 ..
             } => format!(
-                "PR #{pr_number} at head {head_sha} has merge conflicts with its base branch.\n\nUpdate this branch from its base branch, resolve every conflict, run the repository's local verification, commit the resolution, and push the branch. Do not end your turn until the resolution is pushed; if you hand work to a delegate, wait for it to finish and push before you stop."
+                "PR #{pr_number} at head {head_sha} has merge conflicts with its base branch.\n\nUpdate this branch from its base branch, resolve every conflict, run the repository's local verification, commit the resolution, and push the branch. Do not end your turn until the resolution is pushed; if you hand work to a delegate group, Ajax sends you one follow-up when the whole group finishes, so you may end your turn while it runs; a lone delegate you must wait for before you stop."
             ),
             Self::FollowUp { attempt, original, .. } => format!(
                 "Follow-up {attempt}: Ajax sent you the request below at least 15 minutes ago, and the pull request still has the same problem at the same head. Finish it now. If you already pushed a fix, confirm CI is running on the new head and say so. Do not end your turn with a plan or a promise.\n\n{}",
                 original.prompt()
             ),
+            Self::GroupDone {
+                group_id, nodes, ..
+            } => {
+                let rows = nodes
+                    .iter()
+                    .map(|node| {
+                        let label = node.node_key.as_deref().unwrap_or(node.run_id.as_str());
+                        let mut parts = vec![label.to_string(), node.state.clone()];
+                        if let Some(exit) = node.verify_exit {
+                            parts.push(format!("verify exit {exit}"));
+                        }
+                        if let Some(path) = &node.report_path {
+                            parts.push(format!("report {path}"));
+                        }
+                        format!("- {}", parts.join(" — "))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                format!(
+                    "Delegate group `{group_id}` has finished: no run in it is still queued or running.\n\nNodes:\n{rows}\n\nDecide what to do next: retry failed nodes, apply the results, or Create PR."
+                )
+            }
         }
     }
 }
@@ -142,8 +182,15 @@ pub fn delivery_for_task(task: &crate::models::Task) -> Option<AgentNotification
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentNotification, CiFailedCheck};
+    use super::{AgentNotification, CiFailedCheck, GroupNodeSummary};
     use crate::models::TaskId;
+
+    fn assert_delegate_group_clause(prompt: &str) {
+        assert!(prompt.contains(
+            "if you hand work to a delegate group, Ajax sends you one follow-up when the whole group finishes, so you may end your turn while it runs; a lone delegate you must wait for before you stop."
+        ));
+        assert!(!prompt.contains("if you hand work to a delegate, wait for it to finish"));
+    }
 
     #[test]
     fn merge_conflict_prompt_names_pr_head_and_resolution_steps() {
@@ -165,6 +212,7 @@ mod tests {
         assert!(prompt.contains("local verification"));
         assert!(prompt.contains("commit"));
         assert!(prompt.contains("push"));
+        assert_delegate_group_clause(&prompt);
     }
 
     #[test]
@@ -187,6 +235,7 @@ mod tests {
         assert!(prompt.contains("gh run rerun <run-id> --failed"));
         assert!(prompt.contains("Do not end your turn"));
         assert!(!prompt.contains("instead of changing unrelated code"));
+        assert_delegate_group_clause(&prompt);
     }
 
     #[test]
@@ -208,5 +257,60 @@ mod tests {
         let prompt = follow_up.prompt();
         assert!(prompt.starts_with("Follow-up 2:"));
         assert!(prompt.contains(&original.prompt()));
+    }
+
+    #[test]
+    fn group_done_prompt_lists_every_node_and_the_next_decision() {
+        let notification = AgentNotification::GroupDone {
+            episode_id: "group:task-1:swarm:3".to_string(),
+            task_id: TaskId::new("task-1"),
+            group_id: "swarm".to_string(),
+            nodes: vec![
+                GroupNodeSummary {
+                    node_key: Some("api".to_string()),
+                    run_id: "run-1".to_string(),
+                    state: "completed".to_string(),
+                    verify_exit: Some(0),
+                    report_path: Some("reports/api.md".to_string()),
+                },
+                GroupNodeSummary {
+                    node_key: None,
+                    run_id: "run-2".to_string(),
+                    state: "failed".to_string(),
+                    verify_exit: None,
+                    report_path: None,
+                },
+            ],
+        };
+
+        let prompt = notification.prompt();
+
+        assert_eq!(notification.id(), "group:task-1:swarm:3");
+        assert_eq!(notification.task_id(), &TaskId::new("task-1"));
+        assert!(prompt.contains("group `swarm`"));
+        assert!(prompt.contains("- api — completed — verify exit 0 — report reports/api.md"));
+        assert!(prompt.contains("- run-2 — failed"));
+        assert!(!prompt.contains("run-2 — failed —"));
+        assert!(prompt.ends_with(
+            "Decide what to do next: retry failed nodes, apply the results, or Create PR."
+        ));
+    }
+
+    #[test]
+    fn group_node_summary_round_trips_through_serde() {
+        let node = GroupNodeSummary {
+            node_key: Some("web".to_string()),
+            run_id: "run-7".to_string(),
+            state: "completed".to_string(),
+            verify_exit: Some(1),
+            report_path: None,
+        };
+
+        let encoded = serde_json::to_string(&node).unwrap();
+        let decoded: GroupNodeSummary = serde_json::from_str(&encoded).unwrap();
+
+        assert_eq!(decoded, node);
+        assert!(encoded.contains("\"verify_exit\":1"));
+        assert!(encoded.contains("\"report_path\":null"));
     }
 }

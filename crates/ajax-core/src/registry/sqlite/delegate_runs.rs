@@ -1,4 +1,5 @@
 use rusqlite::{params, Row};
+use std::path::Path;
 
 use super::row_codec::database_error;
 use super::SqliteRegistryStore;
@@ -74,6 +75,9 @@ pub struct DelegateRun {
     pub scope_json: String,
     pub routing_json: String,
     pub isolation: String,
+    pub base_commit: Option<String>,
+    pub worktree_path: Option<String>,
+    pub apply_state: Option<String>,
     pub access: DelegateAccess,
     pub resources: Vec<String>,
     pub group_id: Option<String>,
@@ -115,6 +119,9 @@ fn delegate_run_from_row(row: &Row<'_>) -> Result<DelegateRun, RegistrySnapshotE
         scope_json: row.get("scope_json").map_err(database_error)?,
         routing_json: row.get("routing_json").map_err(database_error)?,
         isolation: row.get("isolation").map_err(database_error)?,
+        base_commit: row.get("base_commit").map_err(database_error)?,
+        worktree_path: row.get("worktree_path").map_err(database_error)?,
+        apply_state: row.get("apply_state").map_err(database_error)?,
         access,
         resources,
         group_id: row.get("group_id").map_err(database_error)?,
@@ -130,9 +137,9 @@ fn delegate_run_from_row(row: &Row<'_>) -> Result<DelegateRun, RegistrySnapshotE
     })
 }
 const DELEGATE_RUN_COLUMNS: &str = "run_id, task_handle, parent_run_id, session_handle, harness, \
-     model, scope_json, routing_json, isolation, access, resources_json, budget_seconds, \
-     group_id, node_key, depends_on_json, state, report_path, artifacts_json, \
-     deadline_unix_ms, created_unix_ms, updated_unix_ms";
+     model, scope_json, routing_json, isolation, base_commit, worktree_path, apply_state, access, \
+     resources_json, budget_seconds, group_id, node_key, depends_on_json, state, report_path, \
+     artifacts_json, deadline_unix_ms, created_unix_ms, updated_unix_ms";
 
 impl SqliteRegistryStore {
     pub fn create_delegate_run(&self, run: &DelegateRun) -> Result<(), RegistrySnapshotError> {
@@ -146,11 +153,12 @@ impl SqliteRegistryStore {
         connection
             .execute(
                 "INSERT INTO delegate_runs (run_id, task_handle, parent_run_id, session_handle, \
-             harness, model, scope_json, routing_json, isolation, access, resources_json, \
-             budget_seconds, group_id, node_key, depends_on_json, state, report_path, \
-             artifacts_json, deadline_unix_ms, created_unix_ms, updated_unix_ms) \
+             harness, model, scope_json, routing_json, isolation, base_commit, worktree_path, \
+             apply_state, access, resources_json, budget_seconds, group_id, node_key, \
+             depends_on_json, state, report_path, artifacts_json, deadline_unix_ms, \
+             created_unix_ms, updated_unix_ms) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-             ?17, ?18, ?19, ?20, ?21)",
+             ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
                 params![
                     run.run_id,
                     run.task_handle,
@@ -161,6 +169,9 @@ impl SqliteRegistryStore {
                     run.scope_json,
                     run.routing_json,
                     run.isolation,
+                    run.base_commit,
+                    run.worktree_path,
+                    run.apply_state,
                     run.access.as_str(),
                     resources_json,
                     run.budget_seconds,
@@ -172,7 +183,7 @@ impl SqliteRegistryStore {
                     run.artifacts_json,
                     run.deadline_unix_ms,
                     run.created_unix_ms,
-                    run.updated_unix_ms
+                    run.updated_unix_ms,
                 ],
             )
             .map_err(database_error)?;
@@ -254,6 +265,47 @@ impl SqliteRegistryStore {
         .map_err(database_error)?;
         Ok(changed > 0)
     }
+
+    pub fn update_delegate_run_apply_state(
+        &self,
+        run_id: &str,
+        apply_state: &str,
+        artifacts_json: &str,
+        updated_unix_ms: i64,
+    ) -> Result<bool, RegistrySnapshotError> {
+        let connection = self.open()?;
+        let changed = connection
+            .execute(
+                "UPDATE delegate_runs SET apply_state = ?1, artifacts_json = ?2, \
+                 updated_unix_ms = ?3 WHERE run_id = ?4 AND state = 'completed'",
+                params![apply_state, artifacts_json, updated_unix_ms, run_id],
+            )
+            .map_err(database_error)?;
+        Ok(changed > 0)
+    }
+
+    pub fn set_delegate_run_worktree(
+        &self,
+        run_id: &str,
+        base_commit: &str,
+        worktree_path: &Path,
+        updated_unix_ms: i64,
+    ) -> Result<bool, RegistrySnapshotError> {
+        let connection = self.open()?;
+        let changed = connection
+            .execute(
+                "UPDATE delegate_runs SET base_commit = ?1, worktree_path = ?2, \
+                 updated_unix_ms = ?3 WHERE run_id = ?4",
+                params![
+                    base_commit,
+                    worktree_path.to_string_lossy(),
+                    updated_unix_ms,
+                    run_id
+                ],
+            )
+            .map_err(database_error)?;
+        Ok(changed > 0)
+    }
 }
 
 #[cfg(test)]
@@ -283,6 +335,9 @@ mod tests {
             scope_json: r#"{"paths":["crates/ajax-core"]}"#.to_string(),
             routing_json: "{}".to_string(),
             isolation: "worktree".to_string(),
+            base_commit: Some("abc123".to_string()),
+            worktree_path: Some("/tmp/child-worktree".to_string()),
+            apply_state: Some("pending".to_string()),
             access: DelegateAccess::ReadOnly,
             resources: vec![],
             group_id: Some("grp-1".to_string()),
@@ -310,6 +365,9 @@ mod tests {
         assert_eq!(loaded.group_id.as_deref(), Some("grp-1"));
         assert_eq!(loaded.node_key.as_deref(), Some("node-a"));
         assert_eq!(loaded.depends_on, ["node-b"]);
+        assert_eq!(loaded.base_commit.as_deref(), Some("abc123"));
+        assert_eq!(loaded.worktree_path.as_deref(), Some("/tmp/child-worktree"));
+        assert_eq!(loaded.apply_state.as_deref(), Some("pending"));
 
         let mut with_none = sample_run("run-2", "task-alpha", 200);
         with_none.parent_run_id = None;
@@ -317,6 +375,9 @@ mod tests {
         with_none.group_id = None;
         with_none.node_key = None;
         with_none.depends_on = Vec::new();
+        with_none.base_commit = None;
+        with_none.worktree_path = None;
+        with_none.apply_state = None;
         store
             .create_delegate_run(&with_none)
             .expect("create optional run");
@@ -328,6 +389,9 @@ mod tests {
         assert_eq!(loaded_none.group_id, None);
         assert_eq!(loaded_none.node_key, None);
         assert!(loaded_none.depends_on.is_empty());
+        assert_eq!(loaded_none.base_commit, None);
+        assert_eq!(loaded_none.worktree_path, None);
+        assert_eq!(loaded_none.apply_state, None);
     }
 
     #[test]
@@ -395,6 +459,73 @@ mod tests {
     }
 
     #[test]
+    fn update_apply_state_records_outcome_on_completed_runs() {
+        let store = store();
+        let mut run = sample_run("run-1", "task-alpha", 100);
+        run.apply_state = None;
+        store.create_delegate_run(&run).expect("create");
+
+        let changed = store
+            .update_delegate_run_apply_state(
+                "run-1",
+                "applied",
+                r#"{"prompt":"ping","apply":{"files":["src/lib.rs"]}}"#,
+                150,
+            )
+            .expect("update");
+        assert!(!changed);
+        let queued = store.delegate_run("run-1").expect("read").expect("present");
+        assert_eq!(queued.apply_state, None);
+
+        store
+            .update_delegate_run_state("run-1", DelegateRunState::Completed, None, 200, None)
+            .expect("complete");
+        let changed = store
+            .update_delegate_run_apply_state(
+                "run-1",
+                "applied",
+                r#"{"prompt":"ping","apply":{"files":["src/lib.rs"]}}"#,
+                250,
+            )
+            .expect("update");
+        assert!(changed);
+        let applied = store.delegate_run("run-1").expect("read").expect("present");
+        assert_eq!(applied.apply_state.as_deref(), Some("applied"));
+        assert_eq!(applied.updated_unix_ms, 250);
+        assert_eq!(
+            applied.artifacts_json,
+            r#"{"prompt":"ping","apply":{"files":["src/lib.rs"]}}"#
+        );
+    }
+
+    #[test]
+    fn set_worktree_records_base_commit_and_path() {
+        let store = store();
+        let mut run = sample_run("run-1", "task-alpha", 100);
+        run.base_commit = None;
+        run.worktree_path = None;
+        store.create_delegate_run(&run).expect("create");
+
+        let changed = store
+            .set_delegate_run_worktree(
+                "run-1",
+                "0d5e1f",
+                std::path::Path::new("/tmp/swarm__delegate-run-1"),
+                175,
+            )
+            .expect("set worktree");
+        assert!(changed);
+
+        let loaded = store.delegate_run("run-1").expect("read").expect("present");
+        assert_eq!(loaded.base_commit.as_deref(), Some("0d5e1f"));
+        assert_eq!(
+            loaded.worktree_path.as_deref(),
+            Some("/tmp/swarm__delegate-run-1")
+        );
+        assert_eq!(loaded.updated_unix_ms, 175);
+    }
+
+    #[test]
     fn legacy_row_without_access_columns_defaults_write_and_no_deadline() {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -448,6 +579,9 @@ mod tests {
         assert_eq!(loaded.group_id, None);
         assert_eq!(loaded.node_key, None);
         assert!(loaded.depends_on.is_empty());
+        assert_eq!(loaded.base_commit, None);
+        assert_eq!(loaded.worktree_path, None);
+        assert_eq!(loaded.apply_state, None);
         drop(store);
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));

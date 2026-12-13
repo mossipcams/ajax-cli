@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::jsonl_process::{JsonlProcess, JsonlRecord, FAIL_READER_SPAWN};
 
-fn pid_alive(pid: u64) -> bool {
+pub(super) fn pid_alive(pid: u64) -> bool {
     Command::new("kill")
         .args(["-0", &pid.to_string()])
         .stdout(Stdio::null())
