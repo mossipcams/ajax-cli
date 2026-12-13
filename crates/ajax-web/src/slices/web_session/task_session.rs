@@ -1,6 +1,9 @@
 use super::acp_slot::AcpSlot;
 use super::agent_slot::AgentSlot;
-use super::background_jobs::{read_background, BackgroundLevel, PROBE_MAX_AGE};
+use super::background_jobs::{
+    hold_with_active_runs, read_background, BackgroundLevel, PROBE_MAX_AGE,
+};
+use super::delegate_runs::has_active_runs;
 use super::execution_ownership::ExecutionOwnership;
 use super::normalize::StreamNormalizer;
 use super::prompt_queue::PromptQueue;
@@ -290,7 +293,10 @@ impl TaskSessionState {
             .and_then(|client| client.child_pid());
         let worktree = self.worktree_path.clone();
         let mut read_level = || {
-            let read = read_background(root, worktree.as_deref(), PROBE_MAX_AGE);
+            let read = hold_with_active_runs(
+                read_background(root, worktree.as_deref(), PROBE_MAX_AGE),
+                has_active_runs(&self.storage, &self.qualified_handle),
+            );
             self.background.record_turn_end(read, Instant::now());
             read
         };

@@ -1,0 +1,387 @@
+use ajax_core::registry::{DelegateAccess, DelegateRun, DelegateRunState};
+use std::collections::BTreeMap;
+
+pub(crate) const PER_PARENT_CAP: usize = 3;
+
+struct Lanes {
+    running: usize,
+    write_running: bool,
+    queued: Vec<(i64, String, DelegateAccess)>,
+}
+
+pub(crate) fn plan_starts(runs: &[DelegateRun]) -> Vec<String> {
+    let mut by_task: BTreeMap<&str, Lanes> = BTreeMap::new();
+    for run in runs {
+        match run.state {
+            DelegateRunState::Running => {
+                let lanes = by_task.entry(run.task_handle.as_str()).or_insert(Lanes {
+                    running: 0,
+                    write_running: false,
+                    queued: Vec::new(),
+                });
+                lanes.running += 1;
+                if run.access == DelegateAccess::Write {
+                    lanes.write_running = true;
+                }
+            }
+            DelegateRunState::Queued => {
+                by_task
+                    .entry(run.task_handle.as_str())
+                    .or_insert(Lanes {
+                        running: 0,
+                        write_running: false,
+                        queued: Vec::new(),
+                    })
+                    .queued
+                    .push((run.created_unix_ms, run.run_id.clone(), run.access));
+            }
+            DelegateRunState::Completed
+            | DelegateRunState::Failed
+            | DelegateRunState::Cancelled => {}
+        }
+    }
+    let mut starts = Vec::new();
+    for (_, mut lanes) in by_task {
+        lanes
+            .queued
+            .sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        for (_, run_id, access) in lanes.queued {
+            if lanes.running >= PER_PARENT_CAP {
+                break;
+            }
+            if access == DelegateAccess::Write {
+                if lanes.write_running {
+                    continue;
+                }
+                lanes.write_running = true;
+            }
+            lanes.running += 1;
+            starts.push(run_id);
+        }
+    }
+    starts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plan_starts;
+    use ajax_core::registry::{DelegateAccess, DelegateRun, DelegateRunState};
+
+    fn run(
+        task_handle: &str,
+        run_id: &str,
+        state: DelegateRunState,
+        created_unix_ms: i64,
+    ) -> DelegateRun {
+        DelegateRun {
+            run_id: run_id.to_string(),
+            task_handle: task_handle.to_string(),
+            parent_run_id: None,
+            session_handle: format!("{task_handle}~{run_id}"),
+            harness: "cursor".to_string(),
+            model: "auto".to_string(),
+            scope_json: serde_json::to_string(&["crates/ajax-web".to_string()]).unwrap(),
+            routing_json: serde_json::json!({ "agent": "cursor" }).to_string(),
+            isolation: "shared".to_string(),
+            access: DelegateAccess::Write,
+            state,
+            report_path: None,
+            artifacts_json: serde_json::json!({ "prompt": "hi" }).to_string(),
+            deadline_unix_ms: None,
+            created_unix_ms,
+            updated_unix_ms: created_unix_ms,
+        }
+    }
+    fn run_with_access(
+        task_handle: &str,
+        run_id: &str,
+        state: DelegateRunState,
+        created_unix_ms: i64,
+        access: DelegateAccess,
+    ) -> DelegateRun {
+        let mut run = run(task_handle, run_id, state, created_unix_ms);
+        run.access = access;
+        run
+    }
+
+    #[test]
+    fn empty_input_starts_nothing() {
+        assert!(plan_starts(&[]).is_empty());
+    }
+
+    #[test]
+    fn one_queued_run_is_started() {
+        let runs = vec![run("web/swarm", "r1", DelegateRunState::Queued, 100)];
+        assert_eq!(plan_starts(&runs), vec!["r1".to_string()]);
+    }
+
+    #[test]
+    fn queued_run_behind_running_is_not_started() {
+        let runs = vec![
+            run("web/swarm", "r1", DelegateRunState::Running, 100),
+            run("web/swarm", "r2", DelegateRunState::Queued, 200),
+        ];
+        assert!(plan_starts(&runs).is_empty());
+    }
+
+    #[test]
+    fn two_tasks_each_start_their_queued_run() {
+        let runs = vec![
+            run("web/swarm", "r1", DelegateRunState::Queued, 100),
+            run("web/other", "r2", DelegateRunState::Queued, 200),
+        ];
+        let mut starts = plan_starts(&runs);
+        starts.sort();
+        assert_eq!(starts, vec!["r1".to_string(), "r2".to_string()]);
+    }
+
+    #[test]
+    fn fifo_picks_the_oldest_queued() {
+        let runs = vec![
+            run("web/swarm", "r-b", DelegateRunState::Queued, 200),
+            run("web/swarm", "r-a", DelegateRunState::Queued, 100),
+        ];
+        assert_eq!(plan_starts(&runs), vec!["r-a".to_string()]);
+    }
+
+    #[test]
+    fn tie_on_created_breaks_by_run_id() {
+        let runs = vec![
+            run("web/swarm", "r2", DelegateRunState::Queued, 100),
+            run("web/swarm", "r1", DelegateRunState::Queued, 100),
+        ];
+        assert_eq!(plan_starts(&runs), vec!["r1".to_string()]);
+    }
+
+    #[test]
+    fn terminal_rows_are_ignored() {
+        let runs = vec![
+            run("web/swarm", "done", DelegateRunState::Completed, 100),
+            run("web/swarm", "failed", DelegateRunState::Failed, 200),
+            run("web/swarm", "cancelled", DelegateRunState::Cancelled, 300),
+            run("web/swarm", "r1", DelegateRunState::Queued, 400),
+        ];
+        assert_eq!(plan_starts(&runs), vec!["r1".to_string()]);
+    }
+    #[test]
+    fn three_queued_read_only_runs_all_start() {
+        let runs = vec![
+            run_with_access(
+                "web/swarm",
+                "r1",
+                DelegateRunState::Queued,
+                100,
+                DelegateAccess::ReadOnly,
+            ),
+            run_with_access(
+                "web/swarm",
+                "r2",
+                DelegateRunState::Queued,
+                200,
+                DelegateAccess::ReadOnly,
+            ),
+            run_with_access(
+                "web/swarm",
+                "r3",
+                DelegateRunState::Queued,
+                300,
+                DelegateAccess::ReadOnly,
+            ),
+        ];
+        let mut starts = plan_starts(&runs);
+        starts.sort();
+        assert_eq!(
+            starts,
+            vec!["r1".to_string(), "r2".to_string(), "r3".to_string()]
+        );
+    }
+
+    #[test]
+    fn four_queued_read_only_runs_start_three() {
+        let runs = vec![
+            run_with_access(
+                "web/swarm",
+                "r1",
+                DelegateRunState::Queued,
+                100,
+                DelegateAccess::ReadOnly,
+            ),
+            run_with_access(
+                "web/swarm",
+                "r2",
+                DelegateRunState::Queued,
+                200,
+                DelegateAccess::ReadOnly,
+            ),
+            run_with_access(
+                "web/swarm",
+                "r3",
+                DelegateRunState::Queued,
+                300,
+                DelegateAccess::ReadOnly,
+            ),
+            run_with_access(
+                "web/swarm",
+                "r4",
+                DelegateRunState::Queued,
+                400,
+                DelegateAccess::ReadOnly,
+            ),
+        ];
+        let mut starts = plan_starts(&runs);
+        starts.sort();
+        assert_eq!(
+            starts,
+            vec!["r1".to_string(), "r2".to_string(), "r3".to_string()]
+        );
+    }
+
+    #[test]
+    fn running_write_with_queued_read_only_starts_read_only() {
+        let runs = vec![
+            run_with_access(
+                "web/swarm",
+                "r1",
+                DelegateRunState::Running,
+                100,
+                DelegateAccess::Write,
+            ),
+            run_with_access(
+                "web/swarm",
+                "r2",
+                DelegateRunState::Queued,
+                200,
+                DelegateAccess::ReadOnly,
+            ),
+        ];
+        assert_eq!(plan_starts(&runs), vec!["r2".to_string()]);
+    }
+
+    #[test]
+    fn running_write_with_queued_write_starts_nothing() {
+        let runs = vec![
+            run_with_access(
+                "web/swarm",
+                "r1",
+                DelegateRunState::Running,
+                100,
+                DelegateAccess::Write,
+            ),
+            run_with_access(
+                "web/swarm",
+                "r2",
+                DelegateRunState::Queued,
+                200,
+                DelegateAccess::Write,
+            ),
+        ];
+        assert!(plan_starts(&runs).is_empty());
+    }
+
+    #[test]
+    fn queued_write_write_read_only_starts_first_write_and_read_only() {
+        let runs = vec![
+            run_with_access(
+                "web/swarm",
+                "w1",
+                DelegateRunState::Queued,
+                100,
+                DelegateAccess::Write,
+            ),
+            run_with_access(
+                "web/swarm",
+                "w2",
+                DelegateRunState::Queued,
+                200,
+                DelegateAccess::Write,
+            ),
+            run_with_access(
+                "web/swarm",
+                "r1",
+                DelegateRunState::Queued,
+                300,
+                DelegateAccess::ReadOnly,
+            ),
+        ];
+        let mut starts = plan_starts(&runs);
+        starts.sort();
+        assert_eq!(starts, vec!["r1".to_string(), "w1".to_string()]);
+    }
+
+    #[test]
+    fn cap_counts_existing_running_runs() {
+        let runs = vec![
+            run_with_access(
+                "web/swarm",
+                "r0",
+                DelegateRunState::Running,
+                50,
+                DelegateAccess::ReadOnly,
+            ),
+            run_with_access(
+                "web/swarm",
+                "r1",
+                DelegateRunState::Running,
+                60,
+                DelegateAccess::ReadOnly,
+            ),
+            run_with_access(
+                "web/swarm",
+                "r2",
+                DelegateRunState::Queued,
+                100,
+                DelegateAccess::ReadOnly,
+            ),
+            run_with_access(
+                "web/swarm",
+                "r3",
+                DelegateRunState::Queued,
+                200,
+                DelegateAccess::ReadOnly,
+            ),
+            run_with_access(
+                "web/swarm",
+                "r4",
+                DelegateRunState::Queued,
+                300,
+                DelegateAccess::ReadOnly,
+            ),
+        ];
+        assert_eq!(plan_starts(&runs), vec!["r2".to_string()]);
+    }
+
+    #[test]
+    fn full_cap_starts_nothing() {
+        let runs = vec![
+            run_with_access(
+                "web/swarm",
+                "r0",
+                DelegateRunState::Running,
+                50,
+                DelegateAccess::ReadOnly,
+            ),
+            run_with_access(
+                "web/swarm",
+                "r1",
+                DelegateRunState::Running,
+                60,
+                DelegateAccess::ReadOnly,
+            ),
+            run_with_access(
+                "web/swarm",
+                "r2",
+                DelegateRunState::Running,
+                70,
+                DelegateAccess::ReadOnly,
+            ),
+            run_with_access(
+                "web/swarm",
+                "r3",
+                DelegateRunState::Queued,
+                100,
+                DelegateAccess::ReadOnly,
+            ),
+        ];
+        assert!(plan_starts(&runs).is_empty());
+    }
+}

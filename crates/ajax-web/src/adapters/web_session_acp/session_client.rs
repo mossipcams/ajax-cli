@@ -751,10 +751,16 @@ fn apply_pin_to_pi(client: &PiRpcClient, pin: &str) -> Option<String> {
     first_error
 }
 
+const PI_READ_ONLY_ARGS: [&str; 3] = ["--tools", "read,grep,find,ls", "--no-mcp"];
+
 pub(super) fn pi_program_and_args(
     worktree: &Path,
 ) -> Result<(PathBuf, Vec<String>), AcpSpawnError> {
-    pi_program_for(sandbox_enabled_for(worktree))
+    let (program, mut args) = pi_program_for(sandbox_enabled_for(worktree))?;
+    if crate::adapters::delegate_channel::launch_read_only() {
+        args.extend(PI_READ_ONLY_ARGS.iter().map(|arg| arg.to_string()));
+    }
+    Ok((program, args))
 }
 
 fn pi_program_for(sandboxed: bool) -> Result<(PathBuf, Vec<String>), AcpSpawnError> {

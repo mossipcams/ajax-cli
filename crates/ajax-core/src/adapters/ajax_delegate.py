@@ -4,6 +4,7 @@
 Usage:
   ajax delegate spawn --harness H [--model M] (--prompt TEXT | --prompt-file PATH)
                       [--scope PATH]... [--routing JSON] [--report PATH]
+                      [--access {read-only,write}] [--budget SECONDS]
                       [--wait] [--timeout SECONDS] [--message-out PATH]
   ajax delegate status RUN
   ajax delegate wait RUN [--timeout SECONDS] [--message-out PATH]
@@ -61,11 +62,16 @@ def read_text(value, file_path):
     return value
 
 def build_spawn(args):
-    return {"harness": args.harness, "model": args.model or "auto",
+    body = {"harness": args.harness, "model": args.model or "auto",
             "prompt": read_text(args.prompt, args.prompt_file),
             "scope": args.scope or [],
             "routing": json.loads(args.routing) if args.routing else {},
             "report_path": args.report}
+    if args.access is not None:
+        body["access"] = args.access
+    if args.budget is not None:
+        body["budget_seconds"] = args.budget
+    return body
 
 def terminal_exit(state):
     return 0 if state == "completed" else 1
@@ -117,6 +123,8 @@ def build_parser():
     spawn.add_argument("--scope", action="append", default=[])
     spawn.add_argument("--routing")
     spawn.add_argument("--report")
+    spawn.add_argument("--access", choices=["read-only", "write"])
+    spawn.add_argument("--budget", type=int)
     spawn.add_argument("--wait", action="store_true")
     spawn.add_argument("--timeout", type=float)
     spawn.add_argument("--message-out")
@@ -166,13 +174,15 @@ def main(argv):
 def self_test():
     args = argparse.Namespace(harness="pi", model=None, prompt="hi",
                               prompt_file=None, scope=["a", "b"],
-                              routing=None, report="/r.json")
+                              routing=None, report="/r.json", access=None,
+                              budget=None)
     body = build_spawn(args)
     assert (body["model"], body["prompt"], body["scope"],
             body["routing"]) == ("auto", "hi", ["a", "b"], {})
     args = argparse.Namespace(harness="codex", model="m1", prompt=None,
                               prompt_file=None, scope=None,
-                              routing='{"k": 1}', report=None)
+                              routing='{"k": 1}', report=None, access=None,
+                              budget=None)
     body = build_spawn(args)
     assert body["model"] == "m1" and body["routing"] == {"k": 1}
     assert body["scope"] == []

@@ -1,3 +1,4 @@
+use super::delegate_runs;
 use super::process_identity::foreign_live_child;
 use super::session_storage::SessionStorage;
 use super::task_session::{agent_client_name, TaskSessionState};
@@ -87,6 +88,7 @@ pub(super) async fn acquire(
             reject_foreign_live_child(state)?;
             let (new_client, report) = spawn_acp(
                 &state.qualified_handle,
+                delegate_runs::read_only_child(&state.storage, &state.qualified_handle),
                 agent,
                 worktree_path,
                 model,
@@ -112,6 +114,7 @@ pub(super) async fn acquire(
     reject_foreign_live_child(state)?;
     let (client, report) = spawn_acp(
         &state.qualified_handle,
+        delegate_runs::read_only_child(&state.storage, &state.qualified_handle),
         agent,
         worktree_path,
         model,
@@ -284,6 +287,7 @@ pub(super) async fn respawn(
     reject_foreign_live_child(state)?;
     let (new_client, report) = spawn_acp(
         &state.qualified_handle,
+        delegate_runs::read_only_child(&state.storage, &state.qualified_handle),
         agent,
         worktree_path,
         model,
@@ -301,11 +305,19 @@ pub(super) async fn reset_harness_context(
     agent: AgentClient,
 ) -> Result<u64, SessionError> {
     reject_foreign_live_child(state)?;
-    let (new_client, report) =
-        match spawn_acp(&state.qualified_handle, agent, worktree_path, model, None).await {
-            Ok(spawned) => spawned,
-            Err(error) => return Err(switch_spawn_failed(state, agent, error)),
-        };
+    let (new_client, report) = match spawn_acp(
+        &state.qualified_handle,
+        delegate_runs::read_only_child(&state.storage, &state.qualified_handle),
+        agent,
+        worktree_path,
+        model,
+        None,
+    )
+    .await
+    {
+        Ok(spawned) => spawned,
+        Err(error) => return Err(switch_spawn_failed(state, agent, error)),
+    };
 
     if let Err(error) = retire_client(state, "harness switch") {
         discard_staged_client(new_client);
@@ -409,8 +421,15 @@ pub(super) async fn clear_session_context(
     retire_client(state, "clear context")?;
 
     reject_foreign_live_child(state)?;
-    let (new_client, report) =
-        spawn_acp(&state.qualified_handle, agent, worktree_path, &model, None).await?;
+    let (new_client, report) = spawn_acp(
+        &state.qualified_handle,
+        delegate_runs::read_only_child(&state.storage, &state.qualified_handle),
+        agent,
+        worktree_path,
+        &model,
+        None,
+    )
+    .await?;
     if let Err(error) = save_new_session(state, &new_client, &report, &model, agent) {
         discard_staged_client(new_client);
         return Err(error);
@@ -570,13 +589,14 @@ fn replace_resume_id(
 
 async fn spawn_acp(
     handle: &str,
+    read_only: bool,
     agent: AgentClient,
     worktree_path: &Path,
     model: &str,
     resume_id: Option<&str>,
 ) -> Result<(SessionClient, SessionSpawnReport), SessionError> {
     tokio::task::block_in_place(|| {
-        crate::adapters::delegate_channel::with_launch_context(handle, || {
+        crate::adapters::delegate_channel::with_launch_context(handle, read_only, || {
             SessionClient::spawn_with_operator_pin(agent, worktree_path, model, resume_id)
                 .map_err(SessionError::classify_spawn)
         })

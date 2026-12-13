@@ -1,10 +1,14 @@
 use super::background_jobs::{
-    probe, read_background, BackgroundLevel, Step, END_DEBOUNCE, IDLE_POLL_EVERY, POLL_EVERY,
-    POLL_MAX_AGE, SCAN_TTL,
+    hold_with_active_runs, probe, read_background, BackgroundLevel, Step, END_DEBOUNCE,
+    IDLE_POLL_EVERY, POLL_EVERY, POLL_MAX_AGE, SCAN_TTL,
 };
+use super::delegate_runs::has_active_runs;
 use super::session_activity::{SessionActivity, SessionActivityReporter};
-use super::SessionServerEvent;
+use super::task_session_directory::TaskSessionDirectory;
+use super::test_support::scratch_dir;
+use super::{SessionServerEvent, SessionStorage};
 use ajax_core::models::{LiveObservation, LiveStatusKind};
+use ajax_core::registry::{DelegateAccess, DelegateRun, DelegateRunState};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
@@ -465,4 +469,69 @@ fn a_missing_agent_pid_reads_as_no_background_work_in_docker_mode_too() {
         }),
         Some(false)
     );
+}
+
+fn run_row(task_handle: &str, run_id: &str, state: DelegateRunState) -> DelegateRun {
+    DelegateRun {
+        run_id: run_id.to_string(),
+        task_handle: task_handle.to_string(),
+        parent_run_id: None,
+        session_handle: format!("{task_handle}~{run_id}"),
+        harness: "cursor".to_string(),
+        model: "auto".to_string(),
+        scope_json: "[]".to_string(),
+        routing_json: "{}".to_string(),
+        isolation: "shared".to_string(),
+        access: DelegateAccess::Write,
+        state,
+        report_path: None,
+        artifacts_json: "{}".to_string(),
+        deadline_unix_ms: None,
+        created_unix_ms: 0,
+        updated_unix_ms: 0,
+    }
+}
+
+#[test]
+fn queued_or_running_delegate_runs_hold_the_parent_background() {
+    let dir = scratch_dir("background-jobs-runs");
+    let directory = TaskSessionDirectory::new(SessionStorage::under(dir.clone()));
+    let parent = "task-one";
+    let store = directory.storage.registry_store();
+
+    assert!(!has_active_runs(&directory.storage, parent));
+    assert_eq!(hold_with_active_runs(Some(false), true), Some(true));
+    assert_eq!(hold_with_active_runs(Some(true), false), Some(true));
+    assert_eq!(hold_with_active_runs(Some(false), false), Some(false));
+    assert_eq!(hold_with_active_runs(None, false), None);
+
+    store
+        .create_delegate_run(&run_row(parent, "run-a", DelegateRunState::Queued))
+        .expect("insert a queued run");
+    assert!(has_active_runs(&directory.storage, parent));
+
+    store
+        .update_delegate_run_state("run-a", DelegateRunState::Completed, None, 0, None)
+        .expect("complete the queued run");
+    assert!(!has_active_runs(&directory.storage, parent));
+
+    store
+        .create_delegate_run(&run_row(parent, "run-b", DelegateRunState::Running))
+        .expect("insert a running run");
+    assert!(has_active_runs(&directory.storage, parent));
+
+    store
+        .update_delegate_run_state("run-b", DelegateRunState::Failed, None, 0, None)
+        .expect("fail the running run");
+    store
+        .create_delegate_run(&run_row(parent, "run-c", DelegateRunState::Cancelled))
+        .expect("insert a cancelled run");
+    assert!(!has_active_runs(&directory.storage, parent));
+
+    store
+        .create_delegate_run(&run_row("task-two", "run-d", DelegateRunState::Queued))
+        .expect("insert another parent's queued run");
+    assert!(!has_active_runs(&directory.storage, parent));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

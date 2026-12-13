@@ -40,6 +40,29 @@ impl DelegateRunState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DelegateAccess {
+    Write,
+    ReadOnly,
+}
+
+impl DelegateAccess {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Write => "write",
+            Self::ReadOnly => "read-only",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "write" => Some(Self::Write),
+            "read-only" => Some(Self::ReadOnly),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DelegateRun {
     pub run_id: String,
@@ -51,9 +74,11 @@ pub struct DelegateRun {
     pub scope_json: String,
     pub routing_json: String,
     pub isolation: String,
+    pub access: DelegateAccess,
     pub state: DelegateRunState,
     pub report_path: Option<String>,
     pub artifacts_json: String,
+    pub deadline_unix_ms: Option<i64>,
     pub created_unix_ms: i64,
     pub updated_unix_ms: i64,
 }
@@ -62,6 +87,10 @@ fn delegate_run_from_row(row: &Row<'_>) -> Result<DelegateRun, RegistrySnapshotE
     let state_text: String = row.get("state").map_err(database_error)?;
     let state = DelegateRunState::parse(&state_text).ok_or_else(|| {
         RegistrySnapshotError::Decode(format!("unknown delegate run state: {state_text}"))
+    })?;
+    let access_text: String = row.get("access").map_err(database_error)?;
+    let access = DelegateAccess::parse(&access_text).ok_or_else(|| {
+        RegistrySnapshotError::Decode(format!("unknown delegate run access: {access_text}"))
     })?;
     Ok(DelegateRun {
         run_id: row.get("run_id").map_err(database_error)?,
@@ -73,17 +102,19 @@ fn delegate_run_from_row(row: &Row<'_>) -> Result<DelegateRun, RegistrySnapshotE
         scope_json: row.get("scope_json").map_err(database_error)?,
         routing_json: row.get("routing_json").map_err(database_error)?,
         isolation: row.get("isolation").map_err(database_error)?,
+        access,
         state,
         report_path: row.get("report_path").map_err(database_error)?,
         artifacts_json: row.get("artifacts_json").map_err(database_error)?,
+        deadline_unix_ms: row.get("deadline_unix_ms").map_err(database_error)?,
         created_unix_ms: row.get("created_unix_ms").map_err(database_error)?,
         updated_unix_ms: row.get("updated_unix_ms").map_err(database_error)?,
     })
 }
 
 const DELEGATE_RUN_COLUMNS: &str = "run_id, task_handle, parent_run_id, session_handle, harness, \
-     model, scope_json, routing_json, isolation, state, report_path, artifacts_json, \
-     created_unix_ms, updated_unix_ms";
+     model, scope_json, routing_json, isolation, access, state, report_path, artifacts_json, \
+     deadline_unix_ms, created_unix_ms, updated_unix_ms";
 
 impl SqliteRegistryStore {
     pub fn create_delegate_run(&self, run: &DelegateRun) -> Result<(), RegistrySnapshotError> {
@@ -91,9 +122,9 @@ impl SqliteRegistryStore {
         connection
             .execute(
                 "INSERT INTO delegate_runs (run_id, task_handle, parent_run_id, session_handle, \
-             harness, model, scope_json, routing_json, isolation, state, report_path, \
-             artifacts_json, created_unix_ms, updated_unix_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+             harness, model, scope_json, routing_json, isolation, access, state, report_path, \
+             artifacts_json, deadline_unix_ms, created_unix_ms, updated_unix_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 params![
                     run.run_id,
                     run.task_handle,
@@ -104,9 +135,11 @@ impl SqliteRegistryStore {
                     run.scope_json,
                     run.routing_json,
                     run.isolation,
+                    run.access.as_str(),
                     run.state.as_str(),
                     run.report_path,
                     run.artifacts_json,
+                    run.deadline_unix_ms,
                     run.created_unix_ms,
                     run.updated_unix_ms
                 ],
@@ -156,15 +189,32 @@ impl SqliteRegistryStore {
         state: DelegateRunState,
         artifacts_json: Option<&str>,
         updated_unix_ms: i64,
+        deadline_unix_ms: Option<i64>,
     ) -> Result<bool, RegistrySnapshotError> {
         let connection = self.open()?;
-        let changed = match artifacts_json {
-            Some(artifacts_json) => connection.execute(
+        let changed = match (artifacts_json, deadline_unix_ms) {
+            (Some(artifacts_json), Some(deadline_unix_ms)) => connection.execute(
+                "UPDATE delegate_runs SET state = ?1, updated_unix_ms = ?2, artifacts_json = ?3, \
+                 deadline_unix_ms = ?4 WHERE run_id = ?5 AND state IN ('queued', 'running')",
+                params![
+                    state.as_str(),
+                    updated_unix_ms,
+                    artifacts_json,
+                    deadline_unix_ms,
+                    run_id
+                ],
+            ),
+            (Some(artifacts_json), None) => connection.execute(
                 "UPDATE delegate_runs SET state = ?1, updated_unix_ms = ?2, artifacts_json = ?3 \
                  WHERE run_id = ?4 AND state IN ('queued', 'running')",
                 params![state.as_str(), updated_unix_ms, artifacts_json, run_id],
             ),
-            None => connection.execute(
+            (None, Some(deadline_unix_ms)) => connection.execute(
+                "UPDATE delegate_runs SET state = ?1, updated_unix_ms = ?2, deadline_unix_ms = ?3 \
+                 WHERE run_id = ?4 AND state IN ('queued', 'running')",
+                params![state.as_str(), updated_unix_ms, deadline_unix_ms, run_id],
+            ),
+            (None, None) => connection.execute(
                 "UPDATE delegate_runs SET state = ?1, updated_unix_ms = ?2 \
                  WHERE run_id = ?3 AND state IN ('queued', 'running')",
                 params![state.as_str(), updated_unix_ms, run_id],
@@ -177,7 +227,8 @@ impl SqliteRegistryStore {
 
 #[cfg(test)]
 mod tests {
-    use super::{DelegateRun, DelegateRunState, SqliteRegistryStore};
+    use super::{DelegateAccess, DelegateRun, DelegateRunState, SqliteRegistryStore};
+    use rusqlite::Connection;
 
     fn store() -> SqliteRegistryStore {
         let nonce = std::time::SystemTime::now()
@@ -201,9 +252,11 @@ mod tests {
             scope_json: r#"{"paths":["crates/ajax-core"]}"#.to_string(),
             routing_json: "{}".to_string(),
             isolation: "worktree".to_string(),
+            access: DelegateAccess::ReadOnly,
             state: DelegateRunState::Queued,
             report_path: Some("/tmp/report.json".to_string()),
             artifacts_json: "{}".to_string(),
+            deadline_unix_ms: None,
             created_unix_ms,
             updated_unix_ms: created_unix_ms,
         }
@@ -262,13 +315,14 @@ mod tests {
             .expect("create");
 
         let changed = store
-            .update_delegate_run_state("run-1", DelegateRunState::Running, None, 150)
+            .update_delegate_run_state("run-1", DelegateRunState::Running, None, 150, Some(9_999))
             .expect("update");
         assert!(changed);
         let running = store.delegate_run("run-1").expect("read").expect("present");
         assert_eq!(running.state, DelegateRunState::Running);
         assert_eq!(running.updated_unix_ms, 150);
         assert_eq!(running.artifacts_json, "{}");
+        assert_eq!(running.deadline_unix_ms, Some(9_999));
 
         let changed = store
             .update_delegate_run_state(
@@ -276,6 +330,7 @@ mod tests {
                 DelegateRunState::Completed,
                 Some(r#"{"files":["src/lib.rs"]}"#),
                 200,
+                None,
             )
             .expect("update");
         assert!(changed);
@@ -285,12 +340,68 @@ mod tests {
         assert_eq!(completed.artifacts_json, r#"{"files":["src/lib.rs"]}"#);
 
         let changed = store
-            .update_delegate_run_state("run-1", DelegateRunState::Failed, None, 300)
+            .update_delegate_run_state("run-1", DelegateRunState::Failed, None, 300, None)
             .expect("update");
         assert!(!changed);
         let still_completed = store.delegate_run("run-1").expect("read").expect("present");
         assert_eq!(still_completed.state, DelegateRunState::Completed);
         assert_eq!(still_completed.updated_unix_ms, 200);
+    }
+
+    #[test]
+    fn legacy_row_without_access_columns_defaults_write_and_no_deadline() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "ajax-delegate-runs-legacy-{}-{nonce}.sqlite",
+            std::process::id()
+        ));
+        {
+            let connection = Connection::open(&path).expect("open");
+            connection
+                .execute_batch(
+                    r#"
+                    CREATE TABLE delegate_runs (
+                        run_id TEXT PRIMARY KEY NOT NULL,
+                        task_handle TEXT NOT NULL,
+                        parent_run_id TEXT,
+                        session_handle TEXT NOT NULL,
+                        harness TEXT NOT NULL,
+                        model TEXT NOT NULL,
+                        scope_json TEXT NOT NULL DEFAULT '[]',
+                        routing_json TEXT NOT NULL DEFAULT '{}',
+                        isolation TEXT NOT NULL DEFAULT 'shared',
+                        state TEXT NOT NULL,
+                        report_path TEXT,
+                        artifacts_json TEXT NOT NULL DEFAULT '{}',
+                        created_unix_ms INTEGER NOT NULL,
+                        updated_unix_ms INTEGER NOT NULL
+                    );
+                    INSERT INTO delegate_runs (
+                        run_id, task_handle, parent_run_id, session_handle, harness, model,
+                        scope_json, routing_json, isolation, state, report_path, artifacts_json,
+                        created_unix_ms, updated_unix_ms
+                    ) VALUES (
+                        'legacy-1', 'task-a', NULL, 'task-a~legacy-1', 'cursor', 'auto',
+                        '[]', '{}', 'shared', 'queued', NULL, '{}', 1, 1
+                    );
+                    "#,
+                )
+                .expect("seed legacy");
+        }
+        let store = SqliteRegistryStore::new(path.clone());
+        let loaded = store
+            .delegate_run("legacy-1")
+            .expect("read")
+            .expect("present");
+        assert_eq!(loaded.access, DelegateAccess::Write);
+        assert_eq!(loaded.deadline_unix_ms, None);
+        drop(store);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
 
     #[test]

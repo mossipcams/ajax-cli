@@ -1,7 +1,7 @@
 use super::{app_with, context_with_task, get, json_of, TestBridge};
 use ajax_core::{
     models::AgentClient,
-    registry::{DelegateRun, DelegateRunState, Registry},
+    registry::{DelegateAccess, DelegateRun, DelegateRunState, Registry},
 };
 use axum::{
     body::Body,
@@ -34,9 +34,11 @@ fn insert_delegate_run(
         scope_json: serde_json::to_string(&["crates/ajax-web".to_string()]).unwrap(),
         routing_json: serde_json::json!({ "agent": "cursor" }).to_string(),
         isolation: "shared".to_string(),
+        access: DelegateAccess::Write,
         state: DelegateRunState::Running,
         report_path: None,
         artifacts_json: serde_json::json!({ "prompt": prompt }).to_string(),
+        deadline_unix_ms: None,
         created_unix_ms: now,
         updated_unix_ms: now,
     };
