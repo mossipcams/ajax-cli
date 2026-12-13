@@ -243,6 +243,7 @@ fn relay_ssh_agent_connection(tcp: TcpStream, socket: &Path) -> io::Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments, reason = "launch inputs")]
 pub fn docker_command(
     host: &DockerHost,
     program: &str,
@@ -251,6 +252,7 @@ pub fn docker_command(
     env: &[(String, String)],
     extra_read_write: &[PathBuf],
     tty: bool,
+    worktree_read_only: bool,
 ) -> Result<(PathBuf, Vec<String>), String> {
     let docker = (host.resolve)()?;
     let image = image_tag();
@@ -287,6 +289,7 @@ pub fn docker_command(
         program,
         args,
         env: &env,
+        worktree_read_only,
     };
     let mut argv = docker_argv(&launch, Path::exists);
     if let Some(cpuset) = agent_cpuset(|docker_args| (host.run)(&docker, docker_args)) {
@@ -614,6 +617,7 @@ mod tests {
             &[],
             &extra,
             true,
+            false,
         )
         .expect("launch wraps");
 
@@ -628,8 +632,8 @@ mod tests {
     fn docker_command_without_home_fails_closed_and_mentions_override() {
         let host = fake_docker_host(None);
 
-        let err =
-            docker_command(&host, "claude", &[], Path::new("/w"), &[], &[], false).unwrap_err();
+        let cwd = Path::new("/w");
+        let err = docker_command(&host, "claude", &[], cwd, &[], &[], false, false).unwrap_err();
 
         assert!(err.contains("HOME"), "{err}");
         assert!(err.contains("AJAX_SANDBOX=off"), "{err}");
@@ -646,10 +650,10 @@ mod tests {
         let image = image_tag();
         let socket = "/var/run/docker.sock:/var/run/docker.sock";
 
-        let (_, mounted) =
-            docker_command(&host, "claude", &[], &with, &[], &[], false).expect("launch wraps");
-        let (_, plain) =
-            docker_command(&host, "claude", &[], &without, &[], &[], false).expect("launch wraps");
+        let (_, mounted) = docker_command(&host, "claude", &[], &with, &[], &[], false, false)
+            .expect("launch wraps");
+        let (_, plain) = docker_command(&host, "claude", &[], &without, &[], &[], false, false)
+            .expect("launch wraps");
 
         let image_at = mounted.iter().position(|arg| *arg == image).unwrap();
         let group_at = mounted.iter().position(|arg| arg == "--group-add").unwrap();
@@ -757,8 +761,8 @@ mod tests {
         let key = task_key(cwd);
         DOCKER_CALLS.with(|calls| calls.borrow_mut().clear());
 
-        docker_command(&host, "claude", &[], cwd, &[], &[], false).expect("first launch");
-        docker_command(&host, "claude", &[], cwd, &[], &[], false).expect("second launch");
+        docker_command(&host, "claude", &[], cwd, &[], &[], false, false).expect("first launch");
+        docker_command(&host, "claude", &[], cwd, &[], &[], false, false).expect("second launch");
 
         let calls = DOCKER_CALLS.with(|calls| calls.borrow().clone());
         let (info, image, volume_inspect) = probe_call_counts(&calls);
@@ -767,7 +771,7 @@ mod tests {
         assert_eq!(volume_inspect, 2, "{calls:?}");
 
         forget_ensured_task_volumes(&key);
-        docker_command(&host, "claude", &[], cwd, &[], &[], false).expect("third launch");
+        docker_command(&host, "claude", &[], cwd, &[], &[], false, false).expect("third launch");
 
         let calls_after = DOCKER_CALLS.with(|calls| calls.borrow().clone());
         let (info_after, image_after, volume_inspect_after) = probe_call_counts(&calls_after);
@@ -788,7 +792,8 @@ mod tests {
         DOCKER_CALLS.with(|calls| calls.borrow_mut().clear());
 
         for cwd in [&first, &second, &first] {
-            docker_command(&host, "claude", &[], cwd, &[], &[], false).expect("launch wraps");
+            docker_command(&host, "claude", &[], cwd, &[], &[], false, false)
+                .expect("launch wraps");
         }
 
         let repairs = DOCKER_CALLS.with(|calls| {
@@ -827,16 +832,8 @@ mod tests {
             ..fake_docker_host(Some(PathBuf::from("/ajax-repair-failed-home")))
         };
 
-        let err = docker_command(
-            &host,
-            "claude",
-            &[],
-            Path::new("/ajax-repair-failed-home/w"),
-            &[],
-            &[],
-            false,
-        )
-        .unwrap_err();
+        let cwd = Path::new("/ajax-repair-failed-home/w");
+        let err = docker_command(&host, "claude", &[], cwd, &[], &[], false, false).unwrap_err();
 
         assert!(err.contains("ajax-agent-home"), "{err}");
         assert!(err.contains("AJAX_SANDBOX=off"), "{err}");

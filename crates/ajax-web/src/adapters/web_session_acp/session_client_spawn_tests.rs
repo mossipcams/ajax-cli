@@ -102,10 +102,15 @@ fn pi_program_and_args_appends_read_only_flags() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi_rpc.js");
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     with_test_pi_program(&fixture, &["--extra"], || {
-        let read_only =
-            crate::adapters::delegate_channel::with_launch_context("repo/task~ro", true, || {
-                super::session_client::pi_program_and_args(dir).expect("read-only pi program args")
-            });
+        let ro_policy = super::launch_policy::LaunchPolicy { read_only: true };
+        let read_only = crate::adapters::delegate_channel::with_launch_context(
+            "repo/task~ro",
+            ro_policy.env(),
+            || {
+                super::session_client::pi_program_and_args_for_policy(dir, ro_policy)
+                    .expect("read-only pi program args")
+            },
+        );
         assert_eq!(
             read_only.1,
             vec![
@@ -116,10 +121,11 @@ fn pi_program_and_args_appends_read_only_flags() {
             ]
         );
 
-        let write =
-            crate::adapters::delegate_channel::with_launch_context("repo/task~ro", false, || {
-                super::session_client::pi_program_and_args(dir).expect("write pi program args")
-            });
+        let write = crate::adapters::delegate_channel::with_launch_context(
+            "repo/task~ro",
+            Vec::new(),
+            || super::session_client::pi_program_and_args(dir).expect("write pi program args"),
+        );
         assert_eq!(write.1, vec!["--extra".to_string()]);
 
         let bare = super::session_client::pi_program_and_args(dir)

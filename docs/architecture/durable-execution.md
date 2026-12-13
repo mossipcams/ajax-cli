@@ -38,7 +38,7 @@ All durable chat state lives in the registry SQLite database, implemented by
 | `execution_checkpoints` | Dispatch checkpoints and recorded results per task/prompt. |
 | `execution_events` | The durable chat event stream (transcript events). |
 | `execution_owner` | The single-host execution lease (see Ownership). |
-| `delegate_runs` | Delegate child runs: parent task, child session handle, harness/model, scope, `access` (`write`/`read-only`), routing JSON (includes optional queued `budget_seconds`), isolation, state, `deadline_unix_ms` (set when the run starts, not at queue time), artifacts (see web-session-behavior.md "Delegate child runs"). Table and columns are ensured on every open, no `user_version` bump. |
+| `delegate_runs` | Delegate child runs: parent task, child session handle, harness/model, scope, `access` (`write`/`read-only`), `resources_json` (resource tags such as `gpu`; capacity 1 per tag per parent task), `group_id`/`node_key` (nullable plan group the parent submitted and this node's key in it), `depends_on_json` (node keys that must be `completed` in the same group before this run starts; `[]` when it has no dependencies), routing JSON (opaque, never read for policy), isolation, state, `budget_seconds` (typed per-run budget; `deadline_unix_ms` is set when the run starts, not at queue time), artifacts (see web-session-behavior.md "Delegate child runs"). Table and columns are ensured on every open, no `user_version` bump. |
 
 Connections are reused within the process. `SqliteRegistryStore` checks out a
 connection from a small process-wide idle pool keyed by database path (at most 4

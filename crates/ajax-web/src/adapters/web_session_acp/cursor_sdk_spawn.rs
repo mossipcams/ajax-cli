@@ -139,19 +139,35 @@ pub(super) fn cursor_login_launch(
     Ok((_program, args))
 }
 
+#[cfg(test)]
 pub(super) fn spawn_cursor_sdk(
     worktree_path: &Path,
     operator_pin: &str,
     resume_session_id: Option<&str>,
 ) -> Result<(CursorSdkClient, SpawnReport<super::NeutralConfigOption>), AcpSpawnError> {
+    spawn_cursor_sdk_policy(
+        worktree_path,
+        operator_pin,
+        resume_session_id,
+        super::launch_policy::LaunchPolicy::default(),
+    )
+}
+
+pub(super) fn spawn_cursor_sdk_policy(
+    worktree_path: &Path,
+    operator_pin: &str,
+    resume_session_id: Option<&str>,
+    policy: super::launch_policy::LaunchPolicy,
+) -> Result<(CursorSdkClient, SpawnReport<super::NeutralConfigOption>), AcpSpawnError> {
     let (program, args) = cursor_launch(worktree_path)?;
-    let client = CursorSdkClient::spawn(
+    let client = CursorSdkClient::spawn_policy(
         &program,
         &args,
         worktree_path,
         None,
         resume_session_id,
         super::client::HANDSHAKE_TIMEOUT,
+        policy,
     )
     .map_err(|text| spawn_error(text, resume_session_id))?;
     let model_apply_error = apply_pin_to_cursor(&client, operator_pin);

@@ -122,6 +122,22 @@ policy in Rust, or MCP as the only interface.
   `task_session_directory.rs` is at the 1000-line cap; the registry path drives push and
   the dashboard.
 
+### Consolidation (2026-12-12, after user review: "architecture is shit")
+- [x] `LaunchPolicy` explicit from `spawn_acp` to every transport; all read-only rules in
+      `adapters/web_session_acp/launch_policy.rs`; thread-local `launch_read_only()` deleted; Claude
+      sidecar takes its tool lists from Rust.
+- [x] Sandbox `:ro` boundary: read-only children mount worktree + git common dir `:ro`, no
+      docker.sock, no extra rw under them (`ajax-core docker_sandbox/mounts.rs`).
+- [x] Typed `budget_seconds` column (routing_json is opaque again).
+- [x] Architecture guard: slice internals private, `plan.rs` pure (`ajax-web architecture.rs`).
+- [ ] Typed `delegate_runs/request.rs` (serde + all validation) and thin route; `fixtures.rs`
+      DelegateRun builder; drop the test-only `spawn_with_operator_pin` wrapper.
+- [ ] #1816: child runs must close their session on finish, and `JsonlProcess` must attach
+      `ContainerReaper` (`docker rm -f`) for sandboxed sidecars.
+- Process: parallel delegates in separate worktrees seeded from a dispatch's pre.json snapshot,
+  then a 3-way merge wave and one full gate. Cursor hit its usage quota mid-wave, so swarm work now
+  runs on pi + opencode-go.
+
 ### Swarm design (phases 4–5, approved 2026-12-12)
 
 **Problem today.** AGENTS.md allows three delegates at once, but `delegate_runs.rs`
@@ -243,14 +259,21 @@ supervisor, or auto-merge to main.
   - [x] 4b-3f Cursor: read-only init forces SDK `plan` mode, and `set_mode` other than plan
         is rejected. Known cosmetic gap: Rust `CursorState.mode` still reports `agent` in
         config options for a read-only child. nextest 16/16.
-- [ ] 4b-5 Router (ajax-model-router): forward `--budget` and widen client `--timeout` for
+- [ ] 4b-5 Router (ajax-model-router), handed off 2026-12-12 as Ajax task "router swarm access budget"
+      (brief `~/.claude/handoffs/router-swarm-access-budget.md`): forward `--budget` and widen client `--timeout` for
       queue time; forward `--sandbox read-only` as `--access read-only` only after 4b-3.
 - [ ] 4b Read-only lane: `--access read-only` (write tools denied), ≤3 concurrent in the
       shared worktree; budget starts at running; router forwards `--sandbox`/`--budget`.
-- [ ] 4c `gpu` resource tag, capacity 1; router tags local models.
+- [x] 4c Resource tags (Ajax side): `delegate_runs.resources_json`, spawn `resources` (<=8 tags of
+      [a-z0-9-]{1,32}), client `--resource`; each tag is a capacity-1 slot per parent in
+      `plan_starts`. Per-parent only (no cross-task kick path yet). Router tagging of local
+      models is pending (4b-5 handoff). Verified: ajax-web 87/87, workspace clippy.
 - [ ] 4d Worktree isolation: stash-create base, child worktree, shim on, sandbox, sweep.
 - [ ] 4e Write-lane caps and scope-overlap serialization for worktree runs.
-- [ ] 4f Host-side verify artifact, read by router acceptance.
+- [x] 4f Host-side verify: spawn `--verify CMD`; after a successful child turn Ajax runs it via
+      `sandboxed_program` in the parent worktree (600 s, process-group TERM then KILL) and stores
+      `artifacts.verify {exit, timed_out, tail}` (`delegate_runs/verify.rs`). Follow-up: run a read-only
+      child's verify under the `:ro` mount (pass `access`).
 - [ ] 4g `apply` with per-parent lock and conflict recording.
 
 ### Phase 5 — swarm
@@ -280,6 +303,8 @@ come later and separately, through the CI-delivery task path.
 - [ ] Measure per-worktree sandbox volume cost before raising the write cap past 1.
 
 ## Verification
+Wave 1 merge (2026-12-12): workspace nextest 3344/3344 (1 skipped); workspace clippy -D warnings,
+fmt, verify:arch and ajax_delegate.py --self-test clean.
 Swarm gate (2026-12-12, after 4b-3): workspace nextest 3309/3309 (1 skipped); workspace clippy
 `--all-targets --all-features -D warnings` clean; `verify:arch` clean; `cargo fmt --check` clean.
 `rust:bylaw` not run (cargo-bylaw not installed).
@@ -319,3 +344,12 @@ no token → exit 3.
   `QUEUE` and poisoning it, which stalled every task's queue. Fixed: client `budget_seconds` is
   stripped, the deadline budget is clamped to 86400 with saturating add, and QUEUE recovers from poison.
   Regression tests added. Never shipped, so no issue was opened.
+- 2026-12-12: security review of 2111c30d (read-only enforcement). Fixed: (1) Codex fails closed, so a
+  read-only child that can't be confirmed in codex-acp `read-only` mode fails to spawn; read-only launch
+  also sets `INITIAL_AGENT_MODE=read-only`; read-only approvals are allow-once only. (2) Claude read-only
+  children run `permissionMode: default` (no skip-permissions) with a `canUseTool` allowlist (Read, Grep,
+  Glob, LS, WebFetch, WebSearch, TodoWrite), plus disallowedTools including Task. (3) ToolKind gating is
+  kept as a second layer behind the harness read-only mode. Residual: allow rules in the user's Claude
+  settings files can still pre-approve tools before canUseTool runs.
+- Flaky test, existing: `claude_sidecar_tests::guard_shutdown_and_u2028_prompt_cases` breaks its
+  receive loop on `TryRecvError::Empty` before `Exited` arrives (line ~505), so it fails under load.

@@ -88,6 +88,17 @@ fn ensure_delegate_runs_columns(connection: &Connection) -> Result<(), RegistryS
     for (column, ddl) in [
         ("access", "access TEXT NOT NULL DEFAULT 'write'"),
         ("deadline_unix_ms", "deadline_unix_ms INTEGER"),
+        ("budget_seconds", "budget_seconds INTEGER"),
+        (
+            "resources_json",
+            "resources_json TEXT NOT NULL DEFAULT '[]'",
+        ),
+        ("group_id", "group_id TEXT"),
+        ("node_key", "node_key TEXT"),
+        (
+            "depends_on_json",
+            "depends_on_json TEXT NOT NULL DEFAULT '[]'",
+        ),
     ] {
         if !table_has_column(connection, "delegate_runs", column)? {
             connection

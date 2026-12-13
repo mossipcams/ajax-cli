@@ -21,7 +21,6 @@ use super::acp_launch::spawn_acp_process;
 use super::apply_model::{operator_pin_satisfied, ApplyModelOutcome};
 use super::jsonl_process::{request_shim_shutdown, wait_for_exit, SHIM_EXIT_GRACE};
 use super::sdk_connection::{self, ClientCommand, ConnectionReady, RunOptions};
-use crate::adapters::delegate_channel;
 use agent_client_protocol::v1::schema::{ContentBlock, SessionConfigOption, SessionNotification};
 
 #[cfg(test)]
@@ -369,7 +368,30 @@ impl AcpStdioClient {
         model: Option<&str>,
         resume_session_id: Option<&str>,
     ) -> Result<(Self, SpawnReport), AcpSpawnError> {
-        Self::spawn_internal(agent, worktree_path, model, model, resume_session_id)
+        Self::spawn_policy(
+            agent,
+            worktree_path,
+            model,
+            resume_session_id,
+            super::launch_policy::LaunchPolicy::default(),
+        )
+    }
+
+    pub(crate) fn spawn_policy(
+        agent: AgentClient,
+        worktree_path: &Path,
+        model: Option<&str>,
+        resume_session_id: Option<&str>,
+        policy: super::launch_policy::LaunchPolicy,
+    ) -> Result<(Self, SpawnReport), AcpSpawnError> {
+        Self::spawn_internal(
+            agent,
+            worktree_path,
+            model,
+            model,
+            resume_session_id,
+            policy,
+        )
     }
 
     pub fn spawn_with_operator_pin(
@@ -377,6 +399,22 @@ impl AcpStdioClient {
         worktree_path: &Path,
         operator_pin: &str,
         resume_session_id: Option<&str>,
+    ) -> Result<(Self, SpawnReport), AcpSpawnError> {
+        Self::spawn_with_operator_pin_policy(
+            agent,
+            worktree_path,
+            operator_pin,
+            resume_session_id,
+            super::launch_policy::LaunchPolicy::default(),
+        )
+    }
+
+    pub(crate) fn spawn_with_operator_pin_policy(
+        agent: AgentClient,
+        worktree_path: &Path,
+        operator_pin: &str,
+        resume_session_id: Option<&str>,
+        policy: super::launch_policy::LaunchPolicy,
     ) -> Result<(Self, SpawnReport), AcpSpawnError> {
         let launch = acp_launch_for_agent(agent);
         let spawn_model = launch
@@ -391,6 +429,7 @@ impl AcpStdioClient {
                 spawn_model.as_deref(),
                 Some(operator_pin),
                 resume,
+                policy,
             )
         };
 
@@ -424,6 +463,7 @@ impl AcpStdioClient {
         spawn_model: Option<&str>,
         apply_pin: Option<&str>,
         resume_session_id: Option<&str>,
+        policy: super::launch_policy::LaunchPolicy,
     ) -> Result<(Self, SpawnReport), AcpSpawnError> {
         let (mut child, shim_control) =
             spawn_acp_process(agent, worktree_path, spawn_model).map_err(AcpSpawnError::Message)?;
@@ -454,7 +494,7 @@ impl AcpStdioClient {
             .map(|_| restore_handshake_timeout());
         let startup_deadline = handshake_deadline + restore_timeout.unwrap_or_default();
         let connection_stderr_tail = Arc::clone(&stderr_tail);
-        let read_only = delegate_channel::launch_read_only();
+        let read_only = policy.read_only;
         let connection = thread::spawn(move || {
             sdk_connection::run(RunOptions {
                 stdin: Box::new(stdin),

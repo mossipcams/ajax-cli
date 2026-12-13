@@ -5,6 +5,8 @@ Usage:
   ajax delegate spawn --harness H [--model M] (--prompt TEXT | --prompt-file PATH)
                       [--scope PATH]... [--routing JSON] [--report PATH]
                       [--access {read-only,write}] [--budget SECONDS]
+                      [--resource NAME]...
+                      [--group G [--node K] [--after K]...]
                       [--wait] [--timeout SECONDS] [--message-out PATH]
   ajax delegate status RUN
   ajax delegate wait RUN [--timeout SECONDS] [--message-out PATH]
@@ -71,6 +73,16 @@ def build_spawn(args):
         body["access"] = args.access
     if args.budget is not None:
         body["budget_seconds"] = args.budget
+    if args.resource:
+        body["resources"] = args.resource
+    if args.verify is not None:
+        body["verify"] = args.verify
+    if args.group is not None:
+        body["group"] = args.group
+    if args.node is not None:
+        body["node"] = args.node
+    if args.after:
+        body["after"] = args.after
     return body
 
 def terminal_exit(state):
@@ -125,6 +137,11 @@ def build_parser():
     spawn.add_argument("--report")
     spawn.add_argument("--access", choices=["read-only", "write"])
     spawn.add_argument("--budget", type=int)
+    spawn.add_argument("--resource", action="append")
+    spawn.add_argument("--verify")
+    spawn.add_argument("--group")
+    spawn.add_argument("--node")
+    spawn.add_argument("--after", action="append")
     spawn.add_argument("--wait", action="store_true")
     spawn.add_argument("--timeout", type=float)
     spawn.add_argument("--message-out")
@@ -175,17 +192,23 @@ def self_test():
     args = argparse.Namespace(harness="pi", model=None, prompt="hi",
                               prompt_file=None, scope=["a", "b"],
                               routing=None, report="/r.json", access=None,
-                              budget=None)
+                              budget=None, resource=None, verify=None,
+                              group=None, node=None, after=None)
     body = build_spawn(args)
     assert (body["model"], body["prompt"], body["scope"],
             body["routing"]) == ("auto", "hi", ["a", "b"], {})
     args = argparse.Namespace(harness="codex", model="m1", prompt=None,
                               prompt_file=None, scope=None,
                               routing='{"k": 1}', report=None, access=None,
-                              budget=None)
+                              budget=None, resource=None, verify="make test",
+                              group=None, node=None, after=None)
     body = build_spawn(args)
     assert body["model"] == "m1" and body["routing"] == {"k": 1}
     assert body["scope"] == []
+    assert body["verify"] == "make test"
+    args.group, args.node, args.after = "g1", "b", ["a"]
+    body = build_spawn(args)
+    assert (body["group"], body["node"], body["after"]) == ("g1", "b", ["a"])
     assert terminal_exit("completed") == 0
     assert terminal_exit("failed") == 1 and terminal_exit("cancelled") == 1
     saved_call = globals()["call"]

@@ -1,3 +1,4 @@
+mod mounts;
 mod volumes;
 
 pub use volumes::{
@@ -182,6 +183,7 @@ pub struct DockerLaunch<'a> {
     pub program: &'a str,
     pub args: &'a [String],
     pub env: &'a [(String, String)],
+    pub worktree_read_only: bool,
 }
 
 pub fn docker_argv(launch: &DockerLaunch<'_>, exists: impl Fn(&Path) -> bool) -> Vec<String> {
@@ -215,11 +217,12 @@ pub fn docker_argv(launch: &DockerLaunch<'_>, exists: impl Fn(&Path) -> bool) ->
     argv.extend(pair("-v", "ajax-rustup:/opt/rustup"));
     argv.extend(pair("-v", "ajax-cargo-registry:/opt/cargo/registry"));
     argv.extend(pair("-v", "ajax-cargo-git:/opt/cargo/git"));
-    argv.extend(pair("-v", same_path(launch.cwd)));
+    let mount = |path: &Path| mounts::bind_mount(path, launch.worktree_read_only);
+    argv.extend(pair("-v", mount(launch.cwd)));
     if let Some(common) = launch.git_common_dir {
-        argv.extend(pair("-v", same_path(common)));
+        argv.extend(pair("-v", mount(common)));
     }
-    for path in launch.extra_read_write {
+    for path in mounts::extra_read_write(launch) {
         argv.extend(pair("-v", same_path(path)));
     }
     let [target, node_modules] = task_volumes(&key);
@@ -245,7 +248,7 @@ pub fn docker_argv(launch: &DockerLaunch<'_>, exists: impl Fn(&Path) -> bool) ->
             argv.extend(pair("-v", format!("{0}:{0}{mode}", text(&path))));
         }
     }
-    if launch.cwd.join(".devcontainer").is_dir() {
+    if !launch.worktree_read_only && launch.cwd.join(".devcontainer").is_dir() {
         argv.extend(strings(&["--group-add", "0"]));
         argv.extend(pair("-v", "/var/run/docker.sock:/var/run/docker.sock"));
     }
@@ -410,6 +413,7 @@ mod tests {
             program: "claude",
             args,
             env: &[],
+            worktree_read_only: false,
         }
     }
 

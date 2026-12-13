@@ -75,10 +75,15 @@ pub struct DelegateRun {
     pub routing_json: String,
     pub isolation: String,
     pub access: DelegateAccess,
+    pub resources: Vec<String>,
+    pub group_id: Option<String>,
+    pub node_key: Option<String>,
+    pub depends_on: Vec<String>,
     pub state: DelegateRunState,
     pub report_path: Option<String>,
     pub artifacts_json: String,
     pub deadline_unix_ms: Option<i64>,
+    pub budget_seconds: Option<u32>,
     pub created_unix_ms: i64,
     pub updated_unix_ms: i64,
 }
@@ -92,6 +97,14 @@ fn delegate_run_from_row(row: &Row<'_>) -> Result<DelegateRun, RegistrySnapshotE
     let access = DelegateAccess::parse(&access_text).ok_or_else(|| {
         RegistrySnapshotError::Decode(format!("unknown delegate run access: {access_text}"))
     })?;
+    let resources_json: String = row.get("resources_json").map_err(database_error)?;
+    let resources = serde_json::from_str(&resources_json).map_err(|error| {
+        RegistrySnapshotError::Decode(format!("invalid delegate run resources_json: {error}"))
+    })?;
+    let depends_on_json: String = row.get("depends_on_json").map_err(database_error)?;
+    let depends_on = serde_json::from_str(&depends_on_json).map_err(|error| {
+        RegistrySnapshotError::Decode(format!("invalid delegate run depends_on_json: {error}"))
+    })?;
     Ok(DelegateRun {
         run_id: row.get("run_id").map_err(database_error)?,
         task_handle: row.get("task_handle").map_err(database_error)?,
@@ -103,28 +116,41 @@ fn delegate_run_from_row(row: &Row<'_>) -> Result<DelegateRun, RegistrySnapshotE
         routing_json: row.get("routing_json").map_err(database_error)?,
         isolation: row.get("isolation").map_err(database_error)?,
         access,
+        resources,
+        group_id: row.get("group_id").map_err(database_error)?,
+        node_key: row.get("node_key").map_err(database_error)?,
+        depends_on,
         state,
         report_path: row.get("report_path").map_err(database_error)?,
         artifacts_json: row.get("artifacts_json").map_err(database_error)?,
         deadline_unix_ms: row.get("deadline_unix_ms").map_err(database_error)?,
+        budget_seconds: row.get("budget_seconds").map_err(database_error)?,
         created_unix_ms: row.get("created_unix_ms").map_err(database_error)?,
         updated_unix_ms: row.get("updated_unix_ms").map_err(database_error)?,
     })
 }
-
 const DELEGATE_RUN_COLUMNS: &str = "run_id, task_handle, parent_run_id, session_handle, harness, \
-     model, scope_json, routing_json, isolation, access, state, report_path, artifacts_json, \
+     model, scope_json, routing_json, isolation, access, resources_json, budget_seconds, \
+     group_id, node_key, depends_on_json, state, report_path, artifacts_json, \
      deadline_unix_ms, created_unix_ms, updated_unix_ms";
 
 impl SqliteRegistryStore {
     pub fn create_delegate_run(&self, run: &DelegateRun) -> Result<(), RegistrySnapshotError> {
         let connection = self.open()?;
+        let resources_json = serde_json::to_string(&run.resources).map_err(|error| {
+            RegistrySnapshotError::Decode(format!("invalid delegate run resources: {error}"))
+        })?;
+        let depends_on_json = serde_json::to_string(&run.depends_on).map_err(|error| {
+            RegistrySnapshotError::Decode(format!("invalid delegate run depends_on: {error}"))
+        })?;
         connection
             .execute(
                 "INSERT INTO delegate_runs (run_id, task_handle, parent_run_id, session_handle, \
-             harness, model, scope_json, routing_json, isolation, access, state, report_path, \
+             harness, model, scope_json, routing_json, isolation, access, resources_json, \
+             budget_seconds, group_id, node_key, depends_on_json, state, report_path, \
              artifacts_json, deadline_unix_ms, created_unix_ms, updated_unix_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
+             ?17, ?18, ?19, ?20, ?21)",
                 params![
                     run.run_id,
                     run.task_handle,
@@ -136,6 +162,11 @@ impl SqliteRegistryStore {
                     run.routing_json,
                     run.isolation,
                     run.access.as_str(),
+                    resources_json,
+                    run.budget_seconds,
+                    run.group_id,
+                    run.node_key,
+                    depends_on_json,
                     run.state.as_str(),
                     run.report_path,
                     run.artifacts_json,
@@ -253,10 +284,15 @@ mod tests {
             routing_json: "{}".to_string(),
             isolation: "worktree".to_string(),
             access: DelegateAccess::ReadOnly,
+            resources: vec![],
+            group_id: Some("grp-1".to_string()),
+            node_key: Some("node-a".to_string()),
+            depends_on: vec!["node-b".to_string()],
             state: DelegateRunState::Queued,
             report_path: Some("/tmp/report.json".to_string()),
             artifacts_json: "{}".to_string(),
             deadline_unix_ms: None,
+            budget_seconds: Some(600),
             created_unix_ms,
             updated_unix_ms: created_unix_ms,
         }
@@ -270,10 +306,17 @@ mod tests {
 
         let loaded = store.delegate_run("run-1").expect("read").expect("present");
         assert_eq!(loaded, run);
+        assert_eq!(loaded.budget_seconds, Some(600));
+        assert_eq!(loaded.group_id.as_deref(), Some("grp-1"));
+        assert_eq!(loaded.node_key.as_deref(), Some("node-a"));
+        assert_eq!(loaded.depends_on, ["node-b"]);
 
         let mut with_none = sample_run("run-2", "task-alpha", 200);
         with_none.parent_run_id = None;
         with_none.report_path = None;
+        with_none.group_id = None;
+        with_none.node_key = None;
+        with_none.depends_on = Vec::new();
         store
             .create_delegate_run(&with_none)
             .expect("create optional run");
@@ -282,6 +325,9 @@ mod tests {
         assert_eq!(loaded_none, with_none);
         assert_eq!(loaded_none.parent_run_id, None);
         assert_eq!(loaded_none.report_path, None);
+        assert_eq!(loaded_none.group_id, None);
+        assert_eq!(loaded_none.node_key, None);
+        assert!(loaded_none.depends_on.is_empty());
     }
 
     #[test]
@@ -398,6 +444,10 @@ mod tests {
             .expect("present");
         assert_eq!(loaded.access, DelegateAccess::Write);
         assert_eq!(loaded.deadline_unix_ms, None);
+        assert_eq!(loaded.budget_seconds, None);
+        assert_eq!(loaded.group_id, None);
+        assert_eq!(loaded.node_key, None);
+        assert!(loaded.depends_on.is_empty());
         drop(store);
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));

@@ -1,15 +1,24 @@
 use ajax_core::registry::{DelegateAccess, DelegateRun, DelegateRunState};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const PER_PARENT_CAP: usize = 3;
 
 struct Lanes {
     running: usize,
     write_running: bool,
-    queued: Vec<(i64, String, DelegateAccess)>,
+    occupied_resources: BTreeSet<String>,
+    queued: Vec<(i64, String, DelegateAccess, Vec<String>)>,
 }
 
 pub(crate) fn plan_starts(runs: &[DelegateRun]) -> Vec<String> {
+    let completed: BTreeSet<(&str, Option<&str>, &str)> = runs
+        .iter()
+        .filter(|run| run.state == DelegateRunState::Completed)
+        .filter_map(|run| {
+            let node_key = run.node_key.as_deref()?;
+            Some((run.task_handle.as_str(), run.group_id.as_deref(), node_key))
+        })
+        .collect();
     let mut by_task: BTreeMap<&str, Lanes> = BTreeMap::new();
     for run in runs {
         match run.state {
@@ -17,23 +26,36 @@ pub(crate) fn plan_starts(runs: &[DelegateRun]) -> Vec<String> {
                 let lanes = by_task.entry(run.task_handle.as_str()).or_insert(Lanes {
                     running: 0,
                     write_running: false,
+                    occupied_resources: BTreeSet::new(),
                     queued: Vec::new(),
                 });
                 lanes.running += 1;
                 if run.access == DelegateAccess::Write {
                     lanes.write_running = true;
                 }
+                for tag in &run.resources {
+                    lanes.occupied_resources.insert(tag.clone());
+                }
             }
             DelegateRunState::Queued => {
+                if !dependencies_met(run, &completed) {
+                    continue;
+                }
                 by_task
                     .entry(run.task_handle.as_str())
                     .or_insert(Lanes {
                         running: 0,
                         write_running: false,
+                        occupied_resources: BTreeSet::new(),
                         queued: Vec::new(),
                     })
                     .queued
-                    .push((run.created_unix_ms, run.run_id.clone(), run.access));
+                    .push((
+                        run.created_unix_ms,
+                        run.run_id.clone(),
+                        run.access,
+                        run.resources.clone(),
+                    ));
             }
             DelegateRunState::Completed
             | DelegateRunState::Failed
@@ -45,7 +67,7 @@ pub(crate) fn plan_starts(runs: &[DelegateRun]) -> Vec<String> {
         lanes
             .queued
             .sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        for (_, run_id, access) in lanes.queued {
+        for (_, run_id, access, resources) in lanes.queued {
             if lanes.running >= PER_PARENT_CAP {
                 break;
             }
@@ -55,11 +77,30 @@ pub(crate) fn plan_starts(runs: &[DelegateRun]) -> Vec<String> {
                 }
                 lanes.write_running = true;
             }
+            if resources
+                .iter()
+                .any(|tag| lanes.occupied_resources.contains(tag))
+            {
+                continue;
+            }
+            for tag in &resources {
+                lanes.occupied_resources.insert(tag.clone());
+            }
             lanes.running += 1;
             starts.push(run_id);
         }
     }
     starts
+}
+
+fn dependencies_met(run: &DelegateRun, completed: &BTreeSet<(&str, Option<&str>, &str)>) -> bool {
+    run.depends_on.iter().all(|node_key| {
+        completed.contains(&(
+            run.task_handle.as_str(),
+            run.group_id.as_deref(),
+            node_key.as_str(),
+        ))
+    })
 }
 
 #[cfg(test)]
@@ -84,10 +125,15 @@ mod tests {
             routing_json: serde_json::json!({ "agent": "cursor" }).to_string(),
             isolation: "shared".to_string(),
             access: DelegateAccess::Write,
+            resources: Vec::new(),
+            group_id: None,
+            node_key: None,
+            depends_on: Vec::new(),
             state,
             report_path: None,
             artifacts_json: serde_json::json!({ "prompt": "hi" }).to_string(),
             deadline_unix_ms: None,
+            budget_seconds: None,
             created_unix_ms,
             updated_unix_ms: created_unix_ms,
         }
@@ -101,6 +147,41 @@ mod tests {
     ) -> DelegateRun {
         let mut run = run(task_handle, run_id, state, created_unix_ms);
         run.access = access;
+        run
+    }
+
+    fn node_run(
+        task_handle: &str,
+        run_id: &str,
+        group_id: &str,
+        node_key: &str,
+        depends_on: &[&str],
+        state: DelegateRunState,
+        created_unix_ms: i64,
+    ) -> DelegateRun {
+        let mut run = run_with_access(
+            task_handle,
+            run_id,
+            state,
+            created_unix_ms,
+            DelegateAccess::ReadOnly,
+        );
+        run.group_id = Some(group_id.to_string());
+        run.node_key = Some(node_key.to_string());
+        run.depends_on = depends_on.iter().map(|key| key.to_string()).collect();
+        run
+    }
+
+    fn run_with_resources(
+        task_handle: &str,
+        run_id: &str,
+        state: DelegateRunState,
+        created_unix_ms: i64,
+        access: DelegateAccess,
+        resources: Vec<String>,
+    ) -> DelegateRun {
+        let mut run = run_with_access(task_handle, run_id, state, created_unix_ms, access);
+        run.resources = resources;
         run
     }
 
@@ -380,6 +461,240 @@ mod tests {
                 DelegateRunState::Queued,
                 100,
                 DelegateAccess::ReadOnly,
+            ),
+        ];
+        assert!(plan_starts(&runs).is_empty());
+    }
+
+    #[test]
+    fn two_queued_gpu_read_only_runs_start_only_the_oldest() {
+        let runs = vec![
+            run_with_resources(
+                "web/swarm",
+                "r-old",
+                DelegateRunState::Queued,
+                100,
+                DelegateAccess::ReadOnly,
+                vec!["gpu".to_string()],
+            ),
+            run_with_resources(
+                "web/swarm",
+                "r-new",
+                DelegateRunState::Queued,
+                200,
+                DelegateAccess::ReadOnly,
+                vec!["gpu".to_string()],
+            ),
+        ];
+        assert_eq!(plan_starts(&runs), vec!["r-old".to_string()]);
+    }
+
+    #[test]
+    fn running_gpu_blocks_queued_gpu() {
+        let runs = vec![
+            run_with_resources(
+                "web/swarm",
+                "r1",
+                DelegateRunState::Running,
+                100,
+                DelegateAccess::ReadOnly,
+                vec!["gpu".to_string()],
+            ),
+            run_with_resources(
+                "web/swarm",
+                "r2",
+                DelegateRunState::Queued,
+                200,
+                DelegateAccess::ReadOnly,
+                vec!["gpu".to_string()],
+            ),
+        ];
+        assert!(plan_starts(&runs).is_empty());
+    }
+
+    #[test]
+    fn running_gpu_does_not_block_queued_untagged_read_only() {
+        let runs = vec![
+            run_with_resources(
+                "web/swarm",
+                "r1",
+                DelegateRunState::Running,
+                100,
+                DelegateAccess::ReadOnly,
+                vec!["gpu".to_string()],
+            ),
+            run_with_access(
+                "web/swarm",
+                "r2",
+                DelegateRunState::Queued,
+                200,
+                DelegateAccess::ReadOnly,
+            ),
+        ];
+        assert_eq!(plan_starts(&runs), vec!["r2".to_string()]);
+    }
+
+    #[test]
+    fn different_resource_tags_do_not_block_each_other() {
+        let runs = vec![
+            run_with_resources(
+                "web/swarm",
+                "r1",
+                DelegateRunState::Running,
+                100,
+                DelegateAccess::ReadOnly,
+                vec!["gpu".to_string()],
+            ),
+            run_with_resources(
+                "web/swarm",
+                "r2",
+                DelegateRunState::Queued,
+                200,
+                DelegateAccess::ReadOnly,
+                vec!["local-model".to_string()],
+            ),
+        ];
+        assert_eq!(plan_starts(&runs), vec!["r2".to_string()]);
+    }
+
+    #[test]
+    fn queued_run_starts_when_dependency_completed() {
+        let runs = vec![
+            node_run(
+                "web/swarm",
+                "r-a",
+                "plan",
+                "a",
+                &[],
+                DelegateRunState::Completed,
+                100,
+            ),
+            node_run(
+                "web/swarm",
+                "r-b",
+                "plan",
+                "b",
+                &["a"],
+                DelegateRunState::Queued,
+                200,
+            ),
+        ];
+        assert_eq!(plan_starts(&runs), vec!["r-b".to_string()]);
+    }
+
+    #[test]
+    fn queued_run_waits_for_running_dependency_and_skips_to_next() {
+        let runs = vec![
+            node_run(
+                "web/swarm",
+                "r-a",
+                "plan",
+                "a",
+                &[],
+                DelegateRunState::Running,
+                100,
+            ),
+            node_run(
+                "web/swarm",
+                "r-b",
+                "plan",
+                "b",
+                &["a"],
+                DelegateRunState::Queued,
+                200,
+            ),
+            node_run(
+                "web/swarm",
+                "r-c",
+                "plan",
+                "c",
+                &[],
+                DelegateRunState::Queued,
+                300,
+            ),
+        ];
+        assert_eq!(plan_starts(&runs), vec!["r-c".to_string()]);
+    }
+
+    #[test]
+    fn failed_dependency_never_unblocks_queued_run() {
+        let runs = vec![
+            node_run(
+                "web/swarm",
+                "r-a",
+                "plan",
+                "a",
+                &[],
+                DelegateRunState::Failed,
+                100,
+            ),
+            node_run(
+                "web/swarm",
+                "r-b",
+                "plan",
+                "b",
+                &["a"],
+                DelegateRunState::Queued,
+                200,
+            ),
+        ];
+        assert!(plan_starts(&runs).is_empty());
+    }
+
+    #[test]
+    fn completed_retry_attempt_satisfies_dependency() {
+        let runs = vec![
+            node_run(
+                "web/swarm",
+                "r-a-1",
+                "plan",
+                "a",
+                &[],
+                DelegateRunState::Failed,
+                100,
+            ),
+            node_run(
+                "web/swarm",
+                "r-a-2",
+                "plan",
+                "a",
+                &[],
+                DelegateRunState::Completed,
+                200,
+            ),
+            node_run(
+                "web/swarm",
+                "r-b",
+                "plan",
+                "b",
+                &["a"],
+                DelegateRunState::Queued,
+                300,
+            ),
+        ];
+        assert_eq!(plan_starts(&runs), vec!["r-b".to_string()]);
+    }
+
+    #[test]
+    fn same_node_key_in_another_group_does_not_satisfy_dependency() {
+        let runs = vec![
+            node_run(
+                "web/swarm",
+                "r-a",
+                "other",
+                "a",
+                &[],
+                DelegateRunState::Completed,
+                100,
+            ),
+            node_run(
+                "web/swarm",
+                "r-b",
+                "plan",
+                "b",
+                &["a"],
+                DelegateRunState::Queued,
+                200,
             ),
         ];
         assert!(plan_starts(&runs).is_empty());

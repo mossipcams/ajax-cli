@@ -43,7 +43,17 @@ pub(crate) mod scan {
     }
 
     fn production_module_sources(module: &str) -> Vec<PathBuf> {
-        module_sources(module)
+        production_sources(module_sources(module))
+    }
+
+    pub(crate) fn crate_production_sources() -> Vec<PathBuf> {
+        let mut sources = Vec::new();
+        collect_rust_files(Path::new("src"), &mut sources);
+        production_sources(sources)
+    }
+
+    fn production_sources(sources: Vec<PathBuf>) -> Vec<PathBuf> {
+        sources
             .into_iter()
             .filter(|path| !is_skipped_production_source(path))
             .collect()
@@ -113,8 +123,8 @@ pub(crate) mod scan {
 #[cfg(test)]
 mod tests {
     use super::scan::{
-        assert_module_does_not_depend_on, forbidden_tokens, module_sources,
-        source_mentions_dependency,
+        assert_module_does_not_depend_on, crate_production_sources, forbidden_tokens,
+        module_sources, source_mentions_dependency,
     };
     use std::path::{Path, PathBuf};
 
@@ -156,6 +166,8 @@ mod tests {
     const FORBIDDEN_RUNTIME_DEPENDENCIES: [&str; 2] = ["ajax-web::runtime", "crate::runtime"];
     const SESSION_MECHANISM_ADAPTERS: [&str; 2] = ["web_session_acp", "web_session_store"];
     const WEB_SESSION_SLICE: &str = "web_session";
+    const DELEGATE_RUNS_INTERNAL_MODULES: [&str; 5] =
+        ["plan", "execute", "verify", "request", "activity"];
 
     #[test]
     fn session_mechanism_adapters_do_not_depend_on_web_session_slice() {
@@ -271,6 +283,55 @@ mod tests {
     }
 
     #[test]
+    fn delegate_runs_internals_are_private_to_the_slice() {
+        let forbidden = delegate_runs_internal_paths();
+        let violations = crate_production_sources()
+            .into_iter()
+            .filter(|path| !is_delegate_runs_source(path))
+            .filter_map(|path| {
+                let source = std::fs::read_to_string(&path).unwrap();
+                source_mentions_dependency(&source, &forbidden).then_some(path)
+            })
+            .collect::<Vec<_>>();
+
+        assert!(
+            violations.is_empty(),
+            "architecture violations in delegate_runs internals: {violations:#?}"
+        );
+    }
+
+    #[test]
+    fn delegate_runs_plan_is_pure() {
+        let source = std::fs::read_to_string("src/slices/delegate_runs/plan.rs").unwrap();
+        let forbidden = forbidden_tokens(&[
+            "tokio",
+            "std::sync",
+            "std::fs",
+            "std::process",
+            "SystemTime",
+            "Instant",
+            "registry_store",
+            "TaskSessionDirectory",
+        ]);
+
+        assert!(
+            !source_mentions_dependency(&source, &forbidden),
+            "delegate_runs plan must decide over registry rows only: no runtime, clock, filesystem, process, or session directory types"
+        );
+    }
+
+    #[test]
+    fn architecture_rule_rejects_delegate_runs_internal_import() {
+        assert!(
+            source_mentions_dependency(
+                concat!("use crate::slices::delegate_runs::", "execute::drive;"),
+                &delegate_runs_internal_paths(),
+            ),
+            "delegate_runs internals must stay private to the slice"
+        );
+    }
+
+    #[test]
     fn architecture_rule_rejects_cross_slice_dependency() {
         assert!(
             source_mentions_dependency(
@@ -330,6 +391,18 @@ mod tests {
         FORBIDDEN_RUNTIME_DEPENDENCIES
             .iter()
             .map(|dependency| (*dependency).to_string())
+            .collect()
+    }
+
+    fn is_delegate_runs_source(path: &Path) -> bool {
+        path == Path::new("src/slices/delegate_runs.rs")
+            || path.starts_with("src/slices/delegate_runs")
+    }
+
+    fn delegate_runs_internal_paths() -> Vec<String> {
+        DELEGATE_RUNS_INTERNAL_MODULES
+            .iter()
+            .map(|module| format!("delegate_runs::{module}::"))
             .collect()
     }
 

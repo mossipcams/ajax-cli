@@ -1,5 +1,6 @@
 use super::super::headless_dispatch::wait_idle;
 use super::plan;
+use super::verify;
 use super::{
     store_error, unix_ms, ParentTask, SessionEventEnvelope, SessionServerEvent,
     TaskSessionDirectory, QUEUE,
@@ -23,6 +24,16 @@ pub(super) async fn drive(
                 .map(str::to_string)
         })
         .unwrap_or_default();
+    let verify_command = run
+        .artifacts_json
+        .parse::<serde_json::Value>()
+        .ok()
+        .and_then(|value| {
+            value
+                .get("verify_command")
+                .and_then(|command| command.as_str())
+                .map(str::to_string)
+        });
     if let Err(error) = directory
         .acquire(
             &run.session_handle,
@@ -95,28 +106,35 @@ pub(super) async fn drive(
     }
     let page = directory.retained_transcript_page(&run.session_handle, None, Some(400));
     let (text, last_error) = last_turn_text(&page.events);
-    let updated = match (text.is_empty(), &last_error) {
-        (false, _) | (true, None) => directory
-            .storage
-            .registry_store()
-            .update_delegate_run_state(
-                &run.run_id,
-                DelegateRunState::Completed,
-                Some(&serde_json::json!({ "prompt": prompt, "message": text }).to_string()),
-                unix_ms(),
-                None,
-            ),
-        (true, Some(message)) => directory
-            .storage
-            .registry_store()
-            .update_delegate_run_state(
-                &run.run_id,
-                DelegateRunState::Failed,
-                Some(&serde_json::json!({ "prompt": prompt, "error": message }).to_string()),
-                unix_ms(),
-                None,
-            ),
+    let (state, mut artifacts) = match (text.is_empty(), &last_error) {
+        (false, _) | (true, None) => (
+            DelegateRunState::Completed,
+            serde_json::json!({ "prompt": prompt, "message": text }),
+        ),
+        (true, Some(message)) => (
+            DelegateRunState::Failed,
+            serde_json::json!({ "prompt": prompt, "error": message }),
+        ),
     };
+    if state == DelegateRunState::Completed {
+        if let Some(command) = verify_command.as_deref() {
+            let result = verify::run(command, &parent.worktree_path, verify::TIMEOUT).await;
+            if let Some(object) = artifacts.as_object_mut() {
+                object.insert("verify_command".to_string(), serde_json::json!(command));
+                object.insert("verify".to_string(), result);
+            }
+        }
+    }
+    let updated = directory
+        .storage
+        .registry_store()
+        .update_delegate_run_state(
+            &run.run_id,
+            state,
+            Some(&artifacts.to_string()),
+            unix_ms(),
+            None,
+        );
     let _ = updated.map_err(store_error);
     directory.release(&run.session_handle).await;
     start_next(&directory, &parent);
@@ -138,7 +156,7 @@ pub(super) fn start_next(directory: &Arc<TaskSessionDirectory>, parent: &ParentT
             continue;
         };
         let start_ms = unix_ms();
-        let deadline_unix_ms = running_deadline_unix_ms(&next.routing_json, start_ms);
+        let deadline_unix_ms = running_deadline_unix_ms(next.budget_seconds, start_ms);
         if directory
             .storage
             .registry_store()
@@ -172,13 +190,12 @@ fn fail(directory: &TaskSessionDirectory, run: &DelegateRun, prompt: &str, error
         );
 }
 
-pub(super) fn running_deadline_unix_ms(routing_json: &str, start_unix_ms: i64) -> Option<i64> {
-    const MAX_BUDGET_SECONDS: u64 = 86_400;
-    let value = serde_json::from_str::<serde_json::Value>(routing_json).ok()?;
-    let budget_seconds = value
-        .get("budget_seconds")?
-        .as_u64()?
-        .min(MAX_BUDGET_SECONDS);
+pub(super) fn running_deadline_unix_ms(
+    budget_seconds: Option<u32>,
+    start_unix_ms: i64,
+) -> Option<i64> {
+    const MAX_BUDGET_SECONDS: u32 = 86_400;
+    let budget_seconds = u64::from(budget_seconds?.min(MAX_BUDGET_SECONDS));
     Some(start_unix_ms.saturating_add(budget_seconds.saturating_mul(1_000) as i64))
 }
 

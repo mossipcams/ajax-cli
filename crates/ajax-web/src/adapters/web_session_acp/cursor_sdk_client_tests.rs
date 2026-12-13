@@ -22,6 +22,7 @@ fn try_spawn_with_sdk(
     sdk_module: &Path,
     model: Option<&str>,
     resume: Option<&str>,
+    policy: super::launch_policy::LaunchPolicy,
 ) -> Result<CursorSdkClient, String> {
     let args = vec![
         manifest()
@@ -31,7 +32,15 @@ fn try_spawn_with_sdk(
         "--sdk-module".to_string(),
         sdk_module.to_string_lossy().into_owned(),
     ];
-    CursorSdkClient::spawn(Path::new("node"), &args, cwd, model, resume, TIMEOUT)
+    CursorSdkClient::spawn_policy(
+        Path::new("node"),
+        &args,
+        cwd,
+        model,
+        resume,
+        TIMEOUT,
+        policy,
+    )
 }
 
 fn spawn_with_sdk(
@@ -40,19 +49,33 @@ fn spawn_with_sdk(
     model: Option<&str>,
     resume: Option<&str>,
 ) -> CursorSdkClient {
-    try_spawn_with_sdk(cwd, sdk_module, model, resume).expect("spawn session")
+    try_spawn_with_sdk(
+        cwd,
+        sdk_module,
+        model,
+        resume,
+        super::launch_policy::LaunchPolicy::default(),
+    )
+    .expect("spawn session")
 }
 
 fn try_spawn_in(
     cwd: &Path,
     model: Option<&str>,
     resume: Option<&str>,
+    policy: super::launch_policy::LaunchPolicy,
 ) -> Result<CursorSdkClient, String> {
-    try_spawn_with_sdk(cwd, &manifest().join(FIXTURE), model, resume)
+    try_spawn_with_sdk(cwd, &manifest().join(FIXTURE), model, resume, policy)
 }
 
 fn spawn_in(cwd: &Path, model: Option<&str>, resume: Option<&str>) -> CursorSdkClient {
-    try_spawn_in(cwd, model, resume).expect("spawn session")
+    try_spawn_in(
+        cwd,
+        model,
+        resume,
+        super::launch_policy::LaunchPolicy::default(),
+    )
+    .expect("spawn session")
 }
 
 fn drain_turn(client: &CursorSdkClient) -> Vec<NativeEvent> {
@@ -223,7 +246,12 @@ fn commands_resume_and_launch_args() {
     );
     client.core().shutdown();
 
-    match try_spawn_in(&scratch("resume-missing"), None, Some("agent-missing")) {
+    match try_spawn_in(
+        &scratch("resume-missing"),
+        None,
+        Some("agent-missing"),
+        super::launch_policy::LaunchPolicy::default(),
+    ) {
         Ok(_) => panic!("resume of missing agent must fail"),
         Err(err) => assert!(err.contains("not found"), "error text: {err}"),
     }
@@ -308,10 +336,12 @@ fn config_model_mode_and_catalog() {
 
 #[test]
 fn read_only_init_forces_plan_mode() {
-    let client =
-        crate::adapters::delegate_channel::with_launch_context("repo/task~ro", true, || {
-            spawn_in(&scratch("read-only"), None, None)
-        });
+    let policy = super::launch_policy::LaunchPolicy { read_only: true };
+    let client = crate::adapters::delegate_channel::with_launch_context(
+        "repo/task~ro",
+        policy.env(),
+        || try_spawn_in(&scratch("read-only"), None, None, policy).expect("read-only spawn"),
+    );
     client.core().begin_prompt("hi").expect("begin prompt");
     let joined = format!("{:?}", drain_turn(&client));
     assert!(joined.contains("mode=plan"), "events: {joined}");
