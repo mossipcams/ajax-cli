@@ -5,6 +5,7 @@ use super::{
 use ajax_core::registry::{DelegateGroup, DelegateGroupState, GroupApproval};
 use std::sync::Arc;
 
+pub(super) const GROUP_NOT_FOUND: &str = "group not found";
 pub(super) const GROUP_CLOSED: &str = "group closed";
 pub(super) const MAX_ATTEMPTS_REACHED: &str = "max attempts reached";
 const DEFAULT_MAX_ATTEMPTS: u32 = 3;
@@ -40,8 +41,9 @@ fn group_for_task(
         .delegate_group(group_id)
         .map_err(store_failure)?;
     match group {
-        Some(group) if group.task_handle == task_handle => Ok(group),
-        _ => Err(failure(404, "group not found")),
+        Some(group) if group.task_handle != task_handle => Err(failure(404, GROUP_NOT_FOUND)),
+        Some(group) => Ok(group),
+        None => Err(failure(404, GROUP_NOT_FOUND)),
     }
 }
 
@@ -108,9 +110,7 @@ fn open_for_spawn(
     let store = directory.storage.registry_store();
     let existing = store.delegate_group(group_id).map_err(store_error)?;
     match existing {
-        Some(group) if group.task_handle != task_handle => {
-            Err("group belongs to another task".to_string())
-        }
+        Some(group) if group.task_handle != task_handle => Err(GROUP_NOT_FOUND.to_string()),
         Some(group)
             if matches!(
                 group.state,
@@ -189,7 +189,7 @@ impl TaskSessionDirectory {
             .map_err(store_failure)?
         {
             if existing.task_handle != task_handle {
-                return Err(failure(404, "group not found"));
+                return Err(failure(404, GROUP_NOT_FOUND));
             }
             deadlines::arm(self, &existing);
             return Ok(existing);
@@ -228,6 +228,8 @@ impl TaskSessionDirectory {
         ensure_attempt_allowed(self, task_handle, group_id, node_key).map_err(|error| {
             if error == GROUP_CLOSED || error == MAX_ATTEMPTS_REACHED {
                 failure(400, &error)
+            } else if error == GROUP_NOT_FOUND {
+                failure(404, &error)
             } else {
                 failure(409, &error)
             }

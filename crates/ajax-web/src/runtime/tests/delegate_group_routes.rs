@@ -288,6 +288,43 @@ async fn delegate_group_verbs_are_scoped_to_the_token_task() {
 }
 
 #[tokio::test]
+async fn delegate_spawn_into_another_tasks_group_is_not_found() {
+    let (state, _cookie, _app) = app_with(
+        context_with_two_tasks(),
+        TestBridge::default(),
+        "delegate-spawn-group-scope",
+    );
+    let handles: Vec<String> = state
+        .shared()
+        .context
+        .registry
+        .list_tasks()
+        .into_iter()
+        .map(|task| task.qualified_handle())
+        .collect();
+    let owner_token = delegate_token(&handles[0]);
+    let other_token = delegate_token(&handles[1]);
+    let response = post_delegate(
+        &state,
+        &owner_token,
+        "group/open",
+        serde_json::json!({ "group_id": "g1" }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = post_delegate(
+        &state,
+        &other_token,
+        "spawn",
+        serde_json::json!({ "harness": "cursor", "prompt": "ping", "group": "g1" }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = json_of(response).await;
+    assert_eq!(body["error"], "group not found");
+}
+
+#[tokio::test]
 async fn delegate_fail_node_cancels_transitive_dependents() {
     let (state, _cookie, _app) = app_with(
         context_with_task(),

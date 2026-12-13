@@ -6,6 +6,7 @@ use agent_client_protocol::v1::schema::{ContentBlock, ImageContent, TextContent}
 use super::agent_event::{AgentEvent, NativeEvent};
 use super::client::AcpSpawnError;
 use super::session_client::{transport_for, with_test_pi_program, SessionClient};
+use super::LaunchPolicy;
 use ajax_core::adapters::HarnessTransport;
 use ajax_core::models::AgentClient;
 
@@ -19,6 +20,7 @@ fn spawn(
         Path::new(env!("CARGO_MANIFEST_DIR")),
         "default",
         resume,
+        LaunchPolicy::default(),
     )
 }
 

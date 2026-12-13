@@ -35,7 +35,9 @@ pub(super) async fn drive(
                 .and_then(|command| command.as_str())
                 .map(str::to_string)
         });
-    let child_worktree = match super::isolation::prepare(&directory, &parent.worktree_path, &run) {
+    let child_worktree = match super::isolation::prepare(&directory, &parent.worktree_path, &run)
+        .await
+    {
         Ok(path) => path,
         Err(error) => {
             fail(&directory, &run, &prompt, &error);

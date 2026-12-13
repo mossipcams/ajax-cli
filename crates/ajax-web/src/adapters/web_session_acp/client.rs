@@ -394,22 +394,7 @@ impl AcpStdioClient {
         )
     }
 
-    pub fn spawn_with_operator_pin(
-        agent: AgentClient,
-        worktree_path: &Path,
-        operator_pin: &str,
-        resume_session_id: Option<&str>,
-    ) -> Result<(Self, SpawnReport), AcpSpawnError> {
-        Self::spawn_with_operator_pin_policy(
-            agent,
-            worktree_path,
-            operator_pin,
-            resume_session_id,
-            super::launch_policy::LaunchPolicy::default(),
-        )
-    }
-
-    pub(crate) fn spawn_with_operator_pin_policy(
+    pub(crate) fn spawn_with_operator_pin(
         agent: AgentClient,
         worktree_path: &Path,
         operator_pin: &str,

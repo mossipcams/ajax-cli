@@ -99,9 +99,7 @@ policy in Rust, or MCP as the only interface.
       --prompt-file <prompt> --message-out <raw_log>.message --scope … --timeout …`.
       Then use its existing `extract_report_text` → `report.yaml`. Keep the git guard,
       the stage contract and the acpx fallback outside Ajax.
-- [ ] 2b After 2a merges: replace the `background_jobs` process-tree hold with "task has
-      a queued/running delegate run", and delete the process-tree probe if nothing else
-      needs it.
+- [x] 2b done (see Phase 4 prerequisite).
 
 ### Phase 3 — phone (Ajax side done 2026-12-12)
 - [x] 2c restart resume: `running` rows re-driven after the startup claim; never double-submits.
@@ -130,10 +128,10 @@ policy in Rust, or MCP as the only interface.
       docker.sock, no extra rw under them (`ajax-core docker_sandbox/mounts.rs`).
 - [x] Typed `budget_seconds` column (routing_json is opaque again).
 - [x] Architecture guard: slice internals private, `plan.rs` pure (`ajax-web architecture.rs`).
-- [ ] Typed `delegate_runs/request.rs` (serde + all validation) and thin route; `fixtures.rs`
-      DelegateRun builder; drop the test-only `spawn_with_operator_pin` wrapper.
-- [ ] #1816: child runs must close their session on finish, and `JsonlProcess` must attach
-      `ContainerReaper` (`docker rm -f`) for sandboxed sidecars.
+- [x] Typed `delegate_runs/request.rs` (serde, deny_unknown_fields) + thin route; `fixtures.rs`
+      DelegateRun builder (771f795c). Wrapper rename in wave-4 cleanup.
+- [x] #1816 fixed (c53e9dad): drive closes child sessions; JsonlProcess reaps sandboxed
+      sidecar containers via ContainerReaper.
 - Process: parallel delegates in separate worktrees seeded from a dispatch's pre.json snapshot,
   then a 3-way merge wave and one full gate. Cursor hit its usage quota mid-wave, so swarm work now
   runs on pi + opencode-go.
@@ -262,38 +260,38 @@ supervisor, or auto-merge to main.
 - [ ] 4b-5 Router (ajax-model-router), handed off 2026-12-12 as Ajax task "router swarm access budget"
       (brief `~/.claude/handoffs/router-swarm-access-budget.md`): forward `--budget` and widen client `--timeout` for
       queue time; forward `--sandbox read-only` as `--access read-only` only after 4b-3.
-- [ ] 4b Read-only lane: `--access read-only` (write tools denied), ≤3 concurrent in the
-      shared worktree; budget starts at running; router forwards `--sandbox`/`--budget`.
+- [x] 4b Read-only lane done (4b-1..4b-4 + 4b-3 per-harness + sandbox `:ro`).
 - [x] 4c Resource tags (Ajax side): `delegate_runs.resources_json`, spawn `resources` (<=8 tags of
       [a-z0-9-]{1,32}), client `--resource`; each tag is a capacity-1 slot per parent in
       `plan_starts`. Per-parent only (no cross-task kick path yet). Router tagging of local
       models is pending (4b-5 handoff). Verified: ajax-web 87/87, workspace clippy.
-- [ ] 4d Worktree isolation: stash-create base, child worktree, shim on, sandbox, sweep.
-- [ ] 4e Write-lane caps and scope-overlap serialization for worktree runs.
+- [x] 4d Worktree isolation (e5f07a6a): `--isolation worktree`, hardened child_worktree
+      substrate (453e2506), child session in the child path, cleanup on task cleanup. Shim for
+      worktree children not re-enabled yet.
+- [x] 4e Worktree writers run in parallel unless scopes overlap (prefix; empty = all).
 - [x] 4f Host-side verify: spawn `--verify CMD`; after a successful child turn Ajax runs it via
       `sandboxed_program` in the parent worktree (600 s, process-group TERM then KILL) and stores
       `artifacts.verify {exit, timed_out, tail}` (`delegate_runs/verify.rs`). Follow-up: run a read-only
       child's verify under the `:ro` mount (pass `access`).
-- [ ] 4g `apply` with per-parent lock and conflict recording.
+- [x] 4g `ajax delegate apply` (ef70ba53): per-parent lock, 3-way apply left unstaged, or
+      apply_state conflict + files with the parent unchanged.
 
 ### Phase 5 — swarm
-- [ ] 5a Groups, node keys, `--after`, `fail-node` with cascade cancel.
-- [ ] 5b `GroupDone` fan-in; CI monitor holds FollowUp while a group is open; prompt wording.
-- [ ] 5c Group deadlines and max attempts.
-- [ ] 5d Phone: grouped runs panel, group push, optional plan-approval card.
+- [x] 5a Groups: node keys + `--after` (3ede9777), delegate_groups + plan_cancels (5e30372c),
+      group open/status/cancel/close + fail-node cascade (f88843bf).
+- [x] 5b GroupDone fan-in (once per settle, incl. retries and cancel) + CI FollowUp hold +
+      prompt wording (5e30372c).
+- [x] 5c Group deadlines (one timer per group, re-armed on restart) + max attempts (10a980ed).
+- [~] 5d Grouped runs panel shipped (453e2506); group push and plan-approval card not built;
+      393x659 screenshot check pending.
 
 4a+4b alone deliver the three parallel reviews and investigations AGENTS.md asks for. The
 first write use is CI-fix fan-out, after 4g. Triggers (schedule, GitHub, Slack, Discord)
 come later and separately, through the CI-delivery task path.
 
 ### Open decisions (phases 4–5)
-- [x] Read-only depth: **decided 2026-12-12: per-harness deny** (no read-only mount).
-      Discovery 2026-12-12: only Codex (ACP) sends `session/request_permission`
-      (answered in `web_session_acp/sdk_connection.rs:244-257`). Claude runs
-      `bypassPermissions` + allow-all `canUseTool` (`claude_sdk_sidecar.mjs:374-377`).
-      Cursor (SDK) and Pi (RPC) have no permission channel. "Deny write tools" therefore
-      needs a per-harness implementation for each of the four harnesses; a read-only mount
-      would be uniform but applies only to sandboxed launches.
+- [x] Read-only depth: decided per-harness deny, later strengthened with a sandbox `:ro` mount
+      of worktree + git common dir (5d522921) after the consolidation review.
 - [ ] `gpu` tag: router from the model, or agent per task?
 - [ ] After worktrees: keep shared one-at-a-time writers, or default writers to worktree?
 - [ ] Untracked files: copy into the child worktree, or require the parent to commit first?
@@ -303,6 +301,9 @@ come later and separately, through the CI-delivery task path.
 - [ ] Measure per-worktree sandbox volume cost before raising the write cap past 1.
 
 ## Verification
+Wave 2 (c53e9dad..453e2506): workspace nextest 3378/3378; clippy, fmt, verify:arch, web:check,
+web tests 96/96 clean. Wave 3 (e5f07a6a..10a980ed): workspace nextest 3427/3427; clippy, fmt,
+verify:arch, ajax_delegate.py --self-test clean.
 Wave 1 merge (2026-12-12): workspace nextest 3344/3344 (1 skipped); workspace clippy -D warnings,
 fmt, verify:arch and ajax_delegate.py --self-test clean.
 Swarm gate (2026-12-12, after 4b-3): workspace nextest 3309/3309 (1 skipped); workspace clippy

@@ -1,7 +1,9 @@
 use std::path::Path;
 
 use super::session_client::{with_test_pi_program, SessionClient};
-use super::{NeutralConfigKind, NeutralConfigOption, SessionConfigValue, SessionSpawnReport};
+use super::{
+    LaunchPolicy, NeutralConfigKind, NeutralConfigOption, SessionConfigValue, SessionSpawnReport,
+};
 use ajax_core::models::AgentClient;
 
 fn m() -> &'static Path {
@@ -9,7 +11,7 @@ fn m() -> &'static Path {
 }
 
 fn spawn(pin: &str) -> (SessionClient, SessionSpawnReport) {
-    SessionClient::spawn_with_operator_pin(AgentClient::Pi, m(), pin, None)
+    SessionClient::spawn_with_operator_pin(AgentClient::Pi, m(), pin, None, LaunchPolicy::default())
         .expect("fake pi rpc spawn must succeed")
 }
 
