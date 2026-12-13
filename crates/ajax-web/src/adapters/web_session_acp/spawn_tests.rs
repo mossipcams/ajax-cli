@@ -1,5 +1,5 @@
 use super::client::{AcpClientEvent, AcpStdioClient};
-use super::{with_test_acp_extra_args, with_test_acp_program};
+use super::{with_test_acp_extra_args, with_test_acp_program, LaunchPolicy};
 use ajax_core::models::AgentClient;
 use std::{
     fs,
@@ -41,6 +41,7 @@ fn cursor_parameterized_picker_applies_grok_high_without_fast_issue_979() {
                 dir,
                 "cursor-grok-4.6-high",
                 None,
+                LaunchPolicy::default(),
             )
             .expect("spawn");
             assert!(
@@ -103,6 +104,7 @@ fn spawn_with_operator_pin_recovery_waits_for_prior_child_shutdown_issue_989() {
                 dir,
                 "composer-2.5-fast",
                 None,
+                LaunchPolicy::default(),
             )
             .expect("recovery spawn must not fail session/new with incoming_transport_closed");
             assert!(

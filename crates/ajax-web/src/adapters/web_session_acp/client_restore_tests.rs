@@ -2,7 +2,9 @@ use super::client::{
     AcpSpawnError, AcpStdioClient, RestoreFailure, RestoreMethod, SpawnReport,
     RESTORE_UNAVAILABLE_MARKER,
 };
-use super::{with_test_acp_extra_args, with_test_acp_program, with_test_handshake_timeout};
+use super::{
+    with_test_acp_extra_args, with_test_acp_program, with_test_handshake_timeout, LaunchPolicy,
+};
 use ajax_core::models::AgentClient;
 use std::{
     fs,
@@ -151,6 +153,7 @@ fn restored_session_survives_unproven_pin_issue_1151() {
                 dir,
                 "composer-2.5",
                 Some(&resume_id),
+                LaunchPolicy::default(),
             )
             .expect("restored spawn must keep the session");
             assert!(

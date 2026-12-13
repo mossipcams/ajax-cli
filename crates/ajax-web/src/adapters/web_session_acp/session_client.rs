@@ -251,22 +251,7 @@ impl SessionClient {
         }
     }
 
-    pub fn spawn_with_operator_pin(
-        agent: AgentClient,
-        worktree_path: &Path,
-        operator_pin: &str,
-        resume_session_id: Option<&str>,
-    ) -> Result<(SessionClient, SessionSpawnReport), AcpSpawnError> {
-        Self::spawn_with_operator_pin_policy(
-            agent,
-            worktree_path,
-            operator_pin,
-            resume_session_id,
-            LaunchPolicy::default(),
-        )
-    }
-
-    pub(crate) fn spawn_with_operator_pin_policy(
+    pub(crate) fn spawn_with_operator_pin(
         agent: AgentClient,
         worktree_path: &Path,
         operator_pin: &str,
@@ -296,7 +281,7 @@ impl SessionClient {
                 SessionClient::spawn_pi_rpc(worktree_path, operator_pin, resume_session_id, policy)
             }
             ajax_core::adapters::HarnessTransport::Acp => {
-                AcpStdioClient::spawn_with_operator_pin_policy(
+                AcpStdioClient::spawn_with_operator_pin(
                     agent,
                     worktree_path,
                     operator_pin,

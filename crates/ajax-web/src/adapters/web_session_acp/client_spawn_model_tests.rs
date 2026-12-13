@@ -1,5 +1,5 @@
 use super::client::{acp_args_for_program, AcpClientEvent, AcpStdioClient};
-use super::{with_test_acp_extra_args, with_test_acp_program};
+use super::{with_test_acp_extra_args, with_test_acp_program, LaunchPolicy};
 use ajax_core::adapters::cursor_catalog_to_acp_spawn_token;
 use ajax_core::models::AgentClient;
 use std::{
@@ -246,6 +246,7 @@ fn cursor_grok_high_resume_recovery_keeps_session_issue_979() {
                         dir,
                         CATALOG_GROK_HIGH,
                         Some(&resume_id),
+                        LaunchPolicy::default(),
                     )
                     .expect("spawn");
                     assert!(
@@ -293,6 +294,7 @@ fn cursor_grok_high_refused_in_band_recovery_satisfies_pin_issue_979() {
                 dir,
                 CATALOG_GROK_HIGH,
                 None,
+                LaunchPolicy::default(),
             )
             .expect("spawn");
             assert_grok_high_pin_report(&report, true, "composer-2.5", label);
@@ -315,6 +317,7 @@ fn cursor_unadvertised_grok_refuses_pin_issue_997() {
                 dir,
                 CATALOG_GROK_HIGH,
                 None,
+                LaunchPolicy::default(),
             )
             .expect("spawn");
             assert!(

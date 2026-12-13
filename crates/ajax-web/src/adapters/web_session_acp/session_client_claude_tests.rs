@@ -9,7 +9,7 @@ use super::agent_event::{AgentEvent, NativeEvent};
 use super::claude_sdk_spawn::with_test_claude_sdk_module;
 use super::client::{AcpSpawnError, RestoreFailure};
 use super::session_client::SessionClient;
-use super::SessionConfigValue;
+use super::{LaunchPolicy, SessionConfigValue};
 
 const T: Duration = Duration::from_secs(10);
 
@@ -26,6 +26,7 @@ fn spawn() -> (SessionClient, super::SessionSpawnReport) {
         Path::new(env!("CARGO_MANIFEST_DIR")),
         "default",
         None,
+        LaunchPolicy::default(),
     )
     .expect("spawn")
 }
@@ -56,6 +57,7 @@ fn spawn_resume_prompt_and_image_variants() {
             Path::new(env!("CARGO_MANIFEST_DIR")),
             "default",
             Some("missing-1"),
+            LaunchPolicy::default(),
         ) {
             Err(AcpSpawnError::Restore(RestoreFailure::Rejected { session_id, .. })) => {
                 assert_eq!(session_id, "missing-1");

@@ -46,7 +46,7 @@ pub(crate) use apply_work::apply;
 mod groups;
 #[path = "delegate_runs/isolation.rs"]
 pub(crate) mod isolation;
-pub(crate) use isolation::cleanup_task_worktrees;
+pub(crate) use isolation::{cleanup_handle_worktrees, cleanup_task_worktrees};
 
 #[path = "delegate_runs/deadlines.rs"]
 mod deadlines;

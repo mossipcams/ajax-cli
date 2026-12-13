@@ -21,7 +21,7 @@ fn is_worktree(run: &DelegateRun) -> bool {
     run.isolation == WORKTREE
 }
 
-pub(crate) fn prepare(
+pub(crate) async fn prepare(
     directory: &TaskSessionDirectory,
     parent_worktree: &Path,
     run: &DelegateRun,
@@ -35,15 +35,30 @@ pub(crate) fn prepare(
             return Ok(path);
         }
     }
-    let child_path = child_path(parent_worktree, &run.run_id)?;
-    let branch = format!("{BRANCH_PREFIX}{}", run.run_id);
+    let storage = directory.storage.clone();
+    let parent_worktree = parent_worktree.to_path_buf();
+    let run_id = run.run_id.clone();
+    tokio::task::spawn_blocking(move || create_child_worktree(&storage, &parent_worktree, &run_id))
+        .await
+        .map_err(|error| format!("delegate child worktree task failed: {error}"))?
+}
+
+fn create_child_worktree(
+    storage: &SessionStorage,
+    parent_worktree: &Path,
+    run_id: &str,
+) -> Result<PathBuf, String> {
+    let child_path = child_path(parent_worktree, run_id)?;
+    let branch = format!("{BRANCH_PREFIX}{run_id}");
     let base = child_worktree::base_commit(parent_worktree).map_err(|error| error.to_string())?;
     child_worktree::create(parent_worktree, &child_path, &branch, base.as_str())
         .map_err(|error| error.to_string())?;
-    let recorded = directory
-        .storage
-        .registry_store()
-        .set_delegate_run_worktree(&run.run_id, base.as_str(), &child_path, unix_ms());
+    let recorded = storage.registry_store().set_delegate_run_worktree(
+        run_id,
+        base.as_str(),
+        &child_path,
+        unix_ms(),
+    );
     if let Err(error) = recorded {
         if let Err(removal) = child_worktree::remove(&child_path) {
             tracing::warn!(
