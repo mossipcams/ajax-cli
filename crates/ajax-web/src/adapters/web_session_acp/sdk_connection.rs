@@ -564,7 +564,7 @@ pub(super) fn preferred_permission_config(
     (select.current_value.0.as_ref() != *value).then_some((option.id.0.to_string(), *value))
 }
 
-pub(super) fn preferred_read_only_permission_config(
+fn preferred_read_only_permission_config(
     config_options: Option<&[SessionConfigOption]>,
 ) -> Option<(String, &'static str)> {
     let option = mode_option(config_options?)?;
