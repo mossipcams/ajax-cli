@@ -3,7 +3,7 @@ import { fetchTaskRuns, type TaskRunView } from "@/shared/lib/api";
 
 const POLL_MS = 5000;
 
-export interface TaskRunsState {
+interface TaskRunsState {
   runs: TaskRunView[] | null;
   errored: boolean;
 }

@@ -1,9 +1,9 @@
 import type { DelegateRunArtifacts, DelegateRunVerify, TaskRunView } from "@/shared/lib/api";
 import { sessionHash } from "@/shared/lib/routes";
 
-export const SWARM_FINISH_WINDOW_MS = 10 * 60 * 1000;
+const SWARM_FINISH_WINDOW_MS = 10 * 60 * 1000;
 
-export type SwarmStateLabel =
+type SwarmStateLabel =
   | "Running"
   | "Waiting"
   | "Queued"
@@ -33,14 +33,14 @@ export interface SwarmGroupView {
   updatedUnixMs: number;
 }
 
-export interface SwarmSummary {
+interface SwarmSummary {
   running: number;
   waiting: number;
   failed: number;
   done: number;
 }
 
-export interface SwarmView {
+interface SwarmView {
   groups: SwarmGroupView[];
   others: SwarmNodeView[];
   summary: SwarmSummary;
@@ -263,11 +263,11 @@ export function swarmSummaryLine(summary: SwarmSummary): string {
   return parts.length > 0 ? parts.join(" · ") : "No active delegates";
 }
 
-export function allSwarmNodes(view: SwarmView): SwarmNodeView[] {
+function allSwarmNodes(view: SwarmView): SwarmNodeView[] {
   return [...view.groups.flatMap((group) => group.nodes), ...view.others];
 }
 
-export function isPendingNode(node: SwarmNodeView): boolean {
+function isPendingNode(node: SwarmNodeView): boolean {
   return node.stateLabel === "Running" || node.stateLabel === "Queued" || node.stateLabel === "Waiting";
 }
 

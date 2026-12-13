@@ -5,7 +5,7 @@ use super::{
 use ajax_core::registry::{DelegateGroup, DelegateGroupState, GroupApproval};
 use std::sync::Arc;
 
-pub(super) const GROUP_NOT_FOUND: &str = "group not found";
+const GROUP_NOT_FOUND: &str = "group not found";
 const GROUP_CLOSED: &str = "group closed";
 const MAX_ATTEMPTS_REACHED: &str = "max attempts reached";
 const DEFAULT_MAX_ATTEMPTS: u32 = 3;
