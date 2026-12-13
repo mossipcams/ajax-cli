@@ -17,7 +17,7 @@ pub(crate) fn parse(requested: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn is_worktree(run: &DelegateRun) -> bool {
+fn is_worktree(run: &DelegateRun) -> bool {
     run.isolation == WORKTREE
 }
 

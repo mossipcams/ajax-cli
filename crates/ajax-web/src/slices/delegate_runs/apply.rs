@@ -23,7 +23,7 @@ type ApplyProbe = Arc<dyn Fn() + Send + Sync>;
 static APPLY_PROBE: Mutex<Option<ApplyProbe>> = Mutex::new(None);
 
 #[cfg(test)]
-pub(super) fn set_apply_probe(probe: Option<ApplyProbe>) {
+fn set_apply_probe(probe: Option<ApplyProbe>) {
     let mut guard = APPLY_PROBE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

@@ -12,7 +12,7 @@ pub(super) use super::model_change;
 use super::{SessionActivity, SessionEventEnvelope, SessionServerEvent, TaskSessionDirectory};
 use crate::adapters::delegate_channel::CHILD_SEPARATOR;
 
-pub(super) static QUEUE: Mutex<()> = Mutex::new(());
+static QUEUE: Mutex<()> = Mutex::new(());
 
 #[path = "delegate_runs/plan.rs"]
 mod plan;
@@ -230,7 +230,7 @@ pub(crate) async fn cancel(
     status(directory, task_handle, run_id)
 }
 
-pub(super) async fn cancel_run(
+async fn cancel_run(
     directory: &Arc<TaskSessionDirectory>,
     run: &DelegateRun,
 ) -> Result<(), String> {
@@ -313,13 +313,13 @@ fn new_run_id() -> Result<String, String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-pub(super) fn unix_ms() -> i64 {
+fn unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
-pub(super) fn store_error(error: impl std::fmt::Display) -> String {
+fn store_error(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
