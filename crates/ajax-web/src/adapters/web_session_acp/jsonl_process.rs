@@ -7,6 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ajax_core::adapters::sandbox::ContainerReaper;
 use serde_json::Value;
 
 use crate::adapters::session_shim::shim_spawn;
@@ -39,30 +40,37 @@ pub struct JsonlProcess {
     pid: u32,
     next_id: u64,
     shimmed: bool,
+    reaper: Option<ContainerReaper>,
 }
 
 impl JsonlProcess {
     pub fn spawn(program: &Path, args: &[String], cwd: &Path) -> io::Result<Self> {
         let (program, args) = crate::adapters::program::sandboxed_program(program, args, cwd, &[])?;
+        let reaper = ContainerReaper::for_launch(&program, &args);
         let command = piped_command(&program, &args, cwd);
         if let Some(shim) = shim_spawn(&command)? {
-            return Self::from_shim(shim.child, shim.stream);
+            return Self::from_shim(shim.child, shim.stream, reaper);
         }
-        Self::spawn_command(command)
+        Self::spawn_command(command, reaper)
     }
 
-    fn from_shim(child: Child, stream: UnixStream) -> io::Result<Self> {
+    fn from_shim(
+        child: Child,
+        stream: UnixStream,
+        reaper: Option<ContainerReaper>,
+    ) -> io::Result<Self> {
         let writer = stream.try_clone()?;
-        let mut process = Self::from_parts(child, Box::new(writer), Box::new(stream), None)?;
+        let mut process =
+            Self::from_parts_with_reaper(child, Box::new(writer), Box::new(stream), None, reaper)?;
         process.shimmed = true;
         Ok(process)
     }
 
     pub fn spawn_unsandboxed(program: &Path, args: &[String], cwd: &Path) -> io::Result<Self> {
-        Self::spawn_command(piped_command(program, args, cwd))
+        Self::spawn_command(piped_command(program, args, cwd), None)
     }
 
-    fn spawn_command(mut command: Command) -> io::Result<Self> {
+    fn spawn_command(mut command: Command, reaper: Option<ContainerReaper>) -> io::Result<Self> {
         super::process_group::own_group(&mut command);
         let mut child = command.spawn()?;
 
@@ -70,22 +78,34 @@ impl JsonlProcess {
         let stdout = child.stdout.take().expect("stdout was piped");
         let stderr = child.stderr.take().expect("stderr was piped");
 
-        Self::from_parts(
+        Self::from_parts_with_reaper(
             child,
             Box::new(stdin),
             Box::new(stdout),
             Some(Box::new(stderr)),
+            reaper,
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn from_parts(
         child: Child,
         stdin: Box<dyn Write + Send>,
         stdout: Box<dyn Read + Send>,
         stderr: Option<Box<dyn Read + Send>>,
     ) -> io::Result<Self> {
+        Self::from_parts_with_reaper(child, stdin, stdout, stderr, None)
+    }
+
+    fn from_parts_with_reaper(
+        child: Child,
+        stdin: Box<dyn Write + Send>,
+        stdout: Box<dyn Read + Send>,
+        stderr: Option<Box<dyn Read + Send>>,
+        reaper: Option<ContainerReaper>,
+    ) -> io::Result<Self> {
         let pid = child.id();
-        Self::start(Some(child), pid, stdin, stdout, stderr)
+        Self::start(Some(child), pid, stdin, stdout, stderr, reaper)
     }
 
     pub(crate) fn attach(
@@ -93,7 +113,7 @@ impl JsonlProcess {
         writer: Box<dyn Write + Send>,
         shim_pid: u32,
     ) -> io::Result<Self> {
-        Self::start(None, shim_pid, writer, reader, None)
+        Self::start(None, shim_pid, writer, reader, None, None)
     }
 
     fn start(
@@ -102,6 +122,7 @@ impl JsonlProcess {
         stdin: Box<dyn Write + Send>,
         stdout: Box<dyn Read + Send>,
         stderr: Option<Box<dyn Read + Send>>,
+        reaper: Option<ContainerReaper>,
     ) -> io::Result<Self> {
         let (sender, records) = mpsc::channel::<JsonlRecord>();
         let stderr_tail: Arc<Mutex<Vec<u8>>> = Arc::default();
@@ -121,6 +142,7 @@ impl JsonlProcess {
             pid,
             next_id: 0,
             shimmed: false,
+            reaper,
         })
     }
 
@@ -235,6 +257,7 @@ impl Drop for JsonlProcess {
             let _ = child.kill();
         }
         let _ = child.wait();
+        self.reaper.take();
     }
 }
 
@@ -434,7 +457,7 @@ mod tests {
             drop(harness_stdin);
         });
 
-        let process = JsonlProcess::from_shim(harness, client).expect("shimmed process");
+        let process = JsonlProcess::from_shim(harness, client, None).expect("shimmed process");
         drop(process);
 
         assert!(
