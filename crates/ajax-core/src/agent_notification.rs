@@ -43,6 +43,7 @@ pub enum AgentNotification {
         episode_id: String,
         task_id: TaskId,
         group_id: String,
+        title: Option<String>,
         nodes: Vec<GroupNodeSummary>,
     },
 }
@@ -104,7 +105,10 @@ impl AgentNotification {
                 original.prompt()
             ),
             Self::GroupDone {
-                group_id, nodes, ..
+                group_id,
+                title,
+                nodes,
+                ..
             } => {
                 let rows = nodes
                     .iter()
@@ -121,8 +125,16 @@ impl AgentNotification {
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
+                let lead = match title.as_deref().filter(|title| !title.is_empty()) {
+                    Some(title) => format!(
+                        "Delegate group \"{title}\" (`{group_id}`) has finished: no run in it is still queued or running."
+                    ),
+                    None => format!(
+                        "Delegate group `{group_id}` has finished: no run in it is still queued or running."
+                    ),
+                };
                 format!(
-                    "Delegate group `{group_id}` has finished: no run in it is still queued or running.\n\nNodes:\n{rows}\n\nDecide what to do next: retry failed nodes, apply the results, or Create PR."
+                    "{lead}\n\nNodes:\n{rows}\n\nDecide what to do next: retry failed nodes, apply the results, or Create PR."
                 )
             }
         }
@@ -265,6 +277,7 @@ mod tests {
             episode_id: "group:task-1:swarm:3".to_string(),
             task_id: TaskId::new("task-1"),
             group_id: "swarm".to_string(),
+            title: None,
             nodes: vec![
                 GroupNodeSummary {
                     node_key: Some("api".to_string()),
@@ -293,6 +306,29 @@ mod tests {
         assert!(!prompt.contains("run-2 — failed —"));
         assert!(prompt.ends_with(
             "Decide what to do next: retry failed nodes, apply the results, or Create PR."
+        ));
+    }
+
+    #[test]
+    fn group_done_prompt_names_title_and_id_when_title_is_present() {
+        let notification = AgentNotification::GroupDone {
+            episode_id: "group:task-1:review:2".to_string(),
+            task_id: TaskId::new("task-1"),
+            group_id: "review".to_string(),
+            title: Some("Review swarm".to_string()),
+            nodes: vec![GroupNodeSummary {
+                node_key: Some("api".to_string()),
+                run_id: "run-1".to_string(),
+                state: "completed".to_string(),
+                verify_exit: None,
+                report_path: None,
+            }],
+        };
+
+        let prompt = notification.prompt();
+
+        assert!(prompt.starts_with(
+            "Delegate group \"Review swarm\" (`review`) has finished: no run in it is still queued or running."
         ));
     }
 

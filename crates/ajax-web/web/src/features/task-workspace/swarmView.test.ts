@@ -46,7 +46,7 @@ describe("buildSwarmView", () => {
     expect(api?.stateLabel).toBe("Done");
     expect(api?.detail).toContain("Attempt 2");
     expect(view.groups[0]).toMatchObject({ done: 1, total: 2, failed: 1, running: 0, waiting: 0 });
-    expect(view.summary).toEqual({ running: 0, waiting: 0, failed: 1, done: 1 });
+    expect(view.summary).toEqual({ running: 0, waiting: 0, failed: 1, cancelled: 0, done: 1 });
   });
 
   it("marks a queued node waiting only while a dependency lacks a completed attempt", () => {
@@ -238,6 +238,26 @@ describe("buildSwarmView", () => {
     expect(view.others[1].href).toBe(sessionHash("web/app~b"));
   });
 
+  it("titles groups from a run's group_title and falls back to the group id", () => {
+    const view = buildSwarmView(
+      [
+        run({ run_id: "a1", group_id: "plan-1", node_key: "api", group_title: "Fix login" }),
+        run({ run_id: "a2", group_id: "plan-1", node_key: "web", group_title: "Fix login" }),
+        run({ run_id: "b1", group_id: "plan-2", node_key: "api", group_title: "  " }),
+        run({ run_id: "c1", group_id: "plan-3", node_key: "api", group_title: null }),
+      ],
+      NOW,
+    );
+
+    const titles = new Map(view.groups.map((group) => [group.id, group.title]));
+    expect(titles.get("plan-1")).toBe("Fix login");
+    expect(titles.get("plan-2")).toBe("plan-2");
+    expect(titles.get("plan-3")).toBe("plan-3");
+    expect(swarmStripLabel(view.groups.find((group) => group.id === "plan-1") ?? null, view.summary)).toContain(
+      "Fix login: 2 of 2 done",
+    );
+  });
+
   it("sorts groups by most recent activity and standalone runs newest first", () => {
     const view = buildSwarmView(
       [
@@ -256,13 +276,31 @@ describe("buildSwarmView", () => {
 
 describe("swarm summary text", () => {
   it("joins non-zero parts and falls back to the settled line", () => {
-    expect(swarmSummaryLine({ running: 2, waiting: 1, failed: 1, done: 3 })).toBe(
+    expect(swarmSummaryLine({ running: 2, waiting: 1, failed: 1, cancelled: 0, done: 3 })).toBe(
       "2 running · 1 waiting · 1 failed · 3 done",
     );
-    expect(swarmSummaryLine({ running: 0, waiting: 1, failed: 0, done: 0 })).toBe("1 waiting");
-    expect(swarmSummaryLine({ running: 0, waiting: 0, failed: 0, done: 0 })).toBe(
+    expect(swarmSummaryLine({ running: 0, waiting: 1, failed: 0, cancelled: 0, done: 0 })).toBe(
+      "1 waiting",
+    );
+    expect(swarmSummaryLine({ running: 0, waiting: 0, failed: 0, cancelled: 0, done: 0 })).toBe(
       "No active delegates",
     );
+  });
+
+  it("counts cancelled runs between failures and done", () => {
+    const view = buildSwarmView(
+      [
+        run({ run_id: "f1", group_id: "plan-1", node_key: "failed", state: "failed" }),
+        run({ run_id: "c1", group_id: "plan-1", node_key: "cancel-a", state: "cancelled" }),
+        run({ run_id: "c2", group_id: "plan-1", node_key: "cancel-b", state: "cancelled" }),
+        run({ run_id: "d1", group_id: "plan-1", node_key: "done-a", state: "completed" }),
+        run({ run_id: "d2", group_id: "plan-1", node_key: "done-b", state: "completed" }),
+      ],
+      NOW,
+    );
+
+    expect(view.summary).toEqual({ running: 0, waiting: 0, failed: 1, cancelled: 2, done: 2 });
+    expect(swarmSummaryLine(view.summary)).toBe("1 failed · 2 cancelled · 2 done");
   });
 });
 
@@ -279,6 +317,32 @@ describe("swarm strip view", () => {
   it("prefers the group with running or waiting nodes", () => {
     expect(swarmStripGroup(active)?.id).toBe("plan-1");
     expect(activeGroupCount(active)).toBe(2);
+  });
+
+  it("shows the most recently updated failed group when no group is active", () => {
+    const settled = buildSwarmView(
+      [
+        run({ run_id: "old", group_id: "plan-old", node_key: "fix", state: "failed", updated_unix_ms: NOW - 90_000 }),
+        run({ run_id: "newer", group_id: "plan-new", node_key: "fix", state: "completed", updated_unix_ms: NOW - 10_000 }),
+        run({ run_id: "older", group_id: "plan-failed-old", node_key: "fix", state: "failed", updated_unix_ms: NOW - 120_000 }),
+      ],
+      NOW,
+    );
+
+    expect(swarmStripGroup(settled)?.id).toBe("plan-old");
+    expect(swarmStripLabel(swarmStripGroup(settled), settled.summary)).toContain("0 of 1 done");
+  });
+
+  it("falls back to the most recently updated group when none failed", () => {
+    const settled = buildSwarmView(
+      [
+        run({ run_id: "old", group_id: "plan-old", node_key: "a", state: "completed", updated_unix_ms: NOW - 90_000 }),
+        run({ run_id: "new", group_id: "plan-new", node_key: "a", state: "completed", updated_unix_ms: NOW - 10_000 }),
+      ],
+      NOW,
+    );
+
+    expect(swarmStripGroup(settled)?.id).toBe("plan-new");
   });
 
   it("stays visible while a run is pending and for ten minutes after a group settles", () => {

@@ -6,6 +6,7 @@ use axum::{
     extract::{Path, State},
     response::Response as AxumResponse,
 };
+use std::collections::HashMap;
 use std::time::Duration;
 
 use super::state::WebAppState;
@@ -501,15 +502,40 @@ where
         &state.task_session_directory,
         &task_handle,
     ) {
-        Ok(runs) => crate::adapters::http::json_value_response(
-            200,
-            serde_json::json!({ "ok": true, "runs": runs.iter().map(run_json).collect::<Vec<_>>() }),
-        ),
+        Ok(runs) => {
+            let titles = state.task_session_directory.group_titles(&task_handle);
+            crate::adapters::http::json_value_response(
+                200,
+                serde_json::json!({
+                    "ok": true,
+                    "runs": runs
+                        .iter()
+                        .map(|run| run_json_with_group_title(run, &titles))
+                        .collect::<Vec<_>>(),
+                }),
+            )
+        }
         Err(error) => crate::adapters::http::json_value_response(
             409,
             serde_json::json!({ "ok": false, "error": error }),
         ),
     }
+}
+
+fn run_json_with_group_title(
+    run: &DelegateRun,
+    titles: &HashMap<String, String>,
+) -> serde_json::Value {
+    let title = run
+        .group_id
+        .as_deref()
+        .and_then(|group_id| titles.get(group_id))
+        .cloned();
+    let mut value = run_json(run);
+    if let serde_json::Value::Object(ref mut map) = value {
+        map.insert("group_title".to_string(), serde_json::json!(title));
+    }
+    value
 }
 
 fn run_json(run: &DelegateRun) -> serde_json::Value {
