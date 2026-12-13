@@ -49,6 +49,28 @@ fn store(
     crate::slices::web_session::SessionStorage::under((*state.state_dir).clone()).registry_store()
 }
 
+fn insert_grouped_run(
+    state: &super::super::WebAppState<super::OkRunner, TestBridge>,
+    task_handle: &str,
+    run_id: &str,
+    group_id: &str,
+    node_key: &str,
+) {
+    let now = unix_ms();
+    let row = DelegateRun {
+        group_id: Some(group_id.to_string()),
+        node_key: Some(node_key.to_string()),
+        created_unix_ms: now,
+        updated_unix_ms: now,
+        ..crate::slices::web_session::delegate_run_fixtures::delegate_run(
+            task_handle,
+            run_id,
+            DelegateRunState::Running,
+        )
+    };
+    store(state).create_delegate_run(&row).unwrap();
+}
+
 fn delegate_row(
     task_handle: &str,
     session_handle: &str,
@@ -216,6 +238,49 @@ async fn get_task_runs_lists_delegate_children() {
     let body = json_of(response).await;
     assert_eq!(body["ok"], true);
     assert_eq!(body["runs"][0]["run_id"], "ab12cd34");
+}
+
+#[tokio::test]
+async fn get_task_runs_reports_group_titles() {
+    let (state, cookie, app) = app_with(
+        context_with_task(),
+        TestBridge::default(),
+        "delegate-task-runs-group-title",
+    );
+    let task_handle = state.shared().context.registry.list_tasks()[0].qualified_handle();
+    state
+        .task_session_directory
+        .group_open(
+            &task_handle,
+            Some("review"),
+            Some("Review swarm"),
+            None,
+            None,
+        )
+        .expect("open group");
+    insert_grouped_run(&state, &task_handle, "aa11bb22", "review", "api");
+    insert_delegate_run(
+        &state,
+        &task_handle,
+        &format!("{task_handle}~cc33dd44"),
+        "cc33dd44",
+        "Solo run",
+    );
+    let path = format!("/api/tasks/{}/runs", task_handle.replace('/', "%2F"));
+    let response = get(&app, &cookie, &path).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_of(response).await;
+    let runs = body["runs"].as_array().expect("runs array");
+    let grouped = runs
+        .iter()
+        .find(|run| run["run_id"] == "aa11bb22")
+        .expect("grouped run");
+    let ungrouped = runs
+        .iter()
+        .find(|run| run["run_id"] == "cc33dd44")
+        .expect("ungrouped run");
+    assert_eq!(grouped["group_title"], "Review swarm");
+    assert_eq!(ungrouped["group_title"], serde_json::Value::Null);
 }
 
 #[tokio::test]

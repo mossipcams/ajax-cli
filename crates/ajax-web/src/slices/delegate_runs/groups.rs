@@ -3,7 +3,7 @@ use super::{
     TaskSessionDirectory,
 };
 use ajax_core::registry::{DelegateGroup, DelegateGroupState, GroupApproval};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 const GROUP_NOT_FOUND: &str = "group not found";
 const GROUP_CLOSED: &str = "group closed";
@@ -217,6 +217,20 @@ impl TaskSessionDirectory {
         let group = group_for_task(self, task_handle, group_id)?;
         let runs = group_runs(self, task_handle, group_id)?;
         Ok((group, runs))
+    }
+
+    pub(crate) fn group_titles(&self, task_handle: &str) -> HashMap<String, String> {
+        self.storage
+            .registry_store()
+            .delegate_groups_for_task(task_handle)
+            .map(|groups| {
+                groups
+                    .into_iter()
+                    .filter(|group| !group.title.trim().is_empty())
+                    .map(|group| (group.group_id, group.title))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub(crate) fn group_spawn_gate(

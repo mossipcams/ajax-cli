@@ -4,6 +4,7 @@ use super::super::super::test_support::{
 use super::super::super::SessionServerEvent;
 use crate::adapters::web_session_acp::{with_test_acp_extra_args, with_test_acp_program};
 use ajax_core::{
+    agent_notification::AgentNotification,
     models::{AgentClient, Task, TaskId},
     registry::{DelegateAccess, DelegateRun, DelegateRunState, InMemoryRegistry, Registry},
 };
@@ -300,6 +301,82 @@ fn cancelling_the_last_open_node_delivers_one_follow_up() {
             assert_eq!(delivered.len(), 1, "{delivered:?}");
             let prompt = &delivered[0];
             assert!(prompt.contains("group `cancel-group`"), "{prompt}");
+            assert!(prompt.contains("api — completed"), "{prompt}");
+            assert!(prompt.contains("web — cancelled"), "{prompt}");
+        });
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn fan_in_prompt_names_the_group_title_and_id() {
+    let dir = scratch_dir("delegate-fan-in-title");
+    let script = fake_acp_fixture();
+
+    with_test_acp_program(&script, || {
+        with_test_acp_extra_args(&["--codex-modes"], || {
+            let directory = BlockingSessionDirectory::new(dir.clone());
+            seed_task(&directory, &dir, "task-title");
+            directory
+                .inner()
+                .group_open(PARENT, Some("review"), Some("Review swarm"), None, None)
+                .expect("open group");
+            super::super::insert_for_test(
+                directory.inner(),
+                &row(
+                    "run-title-done",
+                    "api",
+                    "review",
+                    DelegateRunState::Completed,
+                ),
+            );
+            super::super::insert_for_test(
+                directory.inner(),
+                &row("run-title-open", "web", "review", DelegateRunState::Queued),
+            );
+
+            directory
+                .runtime_handle()
+                .block_on(super::super::cancel(
+                    directory.inner(),
+                    PARENT,
+                    "run-title-open",
+                ))
+                .unwrap()
+                .expect("run should still exist");
+
+            pump_until(&directory, PARENT, Duration::from_secs(15), |events| {
+                follow_ups(events).len() == 1
+            });
+            let delivered = parent_follow_ups(directory.inner());
+            assert_eq!(delivered.len(), 1, "{delivered:?}");
+            let prompt = &delivered[0];
+            assert!(prompt.starts_with(
+                "Delegate group \"Review swarm\" (`review`) has finished: no run in it is still queued or running."
+            ), "{prompt}");
+            let task = Task::new(
+                TaskId::new("task-title"),
+                "web",
+                "swarm",
+                "Swarm",
+                "ajax/swarm",
+                "main",
+                &dir,
+                "web-swarm",
+                "task",
+                AgentClient::Cursor,
+            );
+            let notification = super::group_done_notification(
+                &task,
+                "review",
+                Some(&"Review swarm".to_string()),
+                "group:episode".to_string(),
+                vec![],
+            );
+            let AgentNotification::GroupDone { group_id, .. } = notification else {
+                panic!("expected group done notification");
+            };
+            assert_eq!(group_id, "review");
             assert!(prompt.contains("api — completed"), "{prompt}");
             assert!(prompt.contains("web — cancelled"), "{prompt}");
         });
