@@ -1,0 +1,332 @@
+use super::super::super::test_support::{
+    fake_acp_fixture, pump_until, scratch_dir, BlockingSessionDirectory,
+};
+use super::super::super::SessionServerEvent;
+use crate::adapters::web_session_acp::{with_test_acp_extra_args, with_test_acp_program};
+use ajax_core::{
+    models::{AgentClient, Task, TaskId},
+    registry::{DelegateAccess, DelegateRun, DelegateRunState, InMemoryRegistry, Registry},
+};
+use std::{path::Path, sync::Arc, time::Duration};
+
+const PARENT: &str = "web/swarm";
+
+fn parent(worktree_path: std::path::PathBuf) -> super::super::ParentTask {
+    super::super::ParentTask {
+        handle: PARENT.to_string(),
+        worktree_path,
+    }
+}
+
+fn group_request(prompt: &str, group: &str, node_key: &str) -> super::super::SpawnRequest {
+    super::super::SpawnRequest {
+        harness: AgentClient::Cursor,
+        model: "auto".to_string(),
+        prompt: prompt.to_string(),
+        scope: vec!["crates/ajax-web".to_string()],
+        routing: serde_json::json!({ "agent": "cursor" }),
+        report_path: Some(format!("reports/{node_key}.md")),
+        access: DelegateAccess::ReadOnly,
+        budget_seconds: None,
+        resources: vec![],
+        verify: None,
+        group_id: Some(group.to_string()),
+        node_key: Some(node_key.to_string()),
+        depends_on: vec![],
+    }
+}
+
+fn ungrouped_request(prompt: &str) -> super::super::SpawnRequest {
+    let mut request = group_request(prompt, "solo", "solo");
+    request.group_id = None;
+    request.node_key = None;
+    request.report_path = None;
+    request.access = DelegateAccess::Write;
+    request
+}
+
+fn seed_task(directory: &BlockingSessionDirectory, dir: &Path, task_id: &str) {
+    let task = Task::new(
+        TaskId::new(task_id),
+        "web",
+        "swarm",
+        "Swarm",
+        "ajax/swarm",
+        "main",
+        dir,
+        "web-swarm",
+        "task",
+        AgentClient::Cursor,
+    );
+    let store = directory.inner().storage.registry_store();
+    let mut registry = InMemoryRegistry::default();
+    registry.create_task(task).unwrap();
+    let revision = store.current_revision().unwrap();
+    store.save_if_revision(&registry, revision).unwrap();
+}
+
+fn row(run_id: &str, node_key: &str, group: &str, state: DelegateRunState) -> DelegateRun {
+    let now = super::super::unix_ms();
+    DelegateRun {
+        run_id: run_id.to_string(),
+        task_handle: PARENT.to_string(),
+        parent_run_id: None,
+        session_handle: format!("{PARENT}~{run_id}"),
+        harness: "cursor".to_string(),
+        model: "auto".to_string(),
+        scope_json: serde_json::to_string(&["crates/ajax-web".to_string()]).unwrap(),
+        routing_json: serde_json::json!({ "agent": "cursor" }).to_string(),
+        isolation: "shared".to_string(),
+        access: DelegateAccess::ReadOnly,
+        resources: vec![],
+        group_id: Some(group.to_string()),
+        node_key: Some(node_key.to_string()),
+        depends_on: vec![],
+        state,
+        report_path: Some(format!("reports/{node_key}.md")),
+        artifacts_json: serde_json::json!({ "prompt": "ping" }).to_string(),
+        deadline_unix_ms: None,
+        budget_seconds: None,
+        created_unix_ms: now,
+        updated_unix_ms: now,
+    }
+}
+
+fn wait_for(directory: &BlockingSessionDirectory, run_id: &str) -> DelegateRun {
+    directory
+        .runtime_handle()
+        .block_on(super::super::wait(
+            directory.inner(),
+            PARENT,
+            run_id,
+            Duration::from_secs(30),
+        ))
+        .unwrap()
+        .expect("run should reach a terminal state")
+}
+
+fn follow_ups(events: &[SessionServerEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            SessionServerEvent::Message { role, text, .. }
+                if role == "user" && text.contains("has finished: no run in it is still") =>
+            {
+                Some(text.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn parent_follow_ups(directory: &Arc<super::super::TaskSessionDirectory>) -> Vec<String> {
+    let page = directory.retained_transcript_page(PARENT, None, Some(400));
+    let events = page
+        .events
+        .into_iter()
+        .map(|envelope| envelope.payload)
+        .collect::<Vec<_>>();
+    follow_ups(&events)
+}
+
+#[test]
+fn group_fan_in_delivers_one_follow_up_after_the_last_node() {
+    let dir = scratch_dir("delegate-fan-in");
+    let script = fake_acp_fixture();
+
+    with_test_acp_program(&script, || {
+        with_test_acp_extra_args(&["--codex-modes"], || {
+            let directory = BlockingSessionDirectory::new(dir.clone());
+            let parent = parent(dir.clone());
+            seed_task(&directory, &dir, "task-swarm");
+            let runtime = directory.runtime_handle();
+            let api = runtime
+                .block_on(super::super::spawn(
+                    directory.inner(),
+                    &parent,
+                    group_request("ping", "swarm", "api"),
+                ))
+                .unwrap();
+            let web = runtime
+                .block_on(super::super::spawn(
+                    directory.inner(),
+                    &parent,
+                    group_request("pong", "swarm", "web"),
+                ))
+                .unwrap();
+            assert_eq!(api.state, DelegateRunState::Running);
+            assert_eq!(web.state, DelegateRunState::Running);
+            assert_eq!(
+                wait_for(&directory, &api.run_id).state,
+                DelegateRunState::Completed
+            );
+            assert_eq!(
+                wait_for(&directory, &web.run_id).state,
+                DelegateRunState::Completed
+            );
+
+            pump_until(&directory, PARENT, Duration::from_secs(15), |events| {
+                follow_ups(events).len() == 1
+            });
+            runtime.block_on(super::notify_group_done(
+                directory.inner(),
+                PARENT,
+                Some("swarm"),
+            ));
+
+            let delivered = parent_follow_ups(directory.inner());
+            assert_eq!(delivered.len(), 1, "{delivered:?}");
+            let prompt = &delivered[0];
+            assert!(prompt.contains("group `swarm`"), "{prompt}");
+            assert!(prompt.contains("api — completed"), "{prompt}");
+            assert!(prompt.contains("web — completed"), "{prompt}");
+            assert!(prompt.contains("report reports/api.md"), "{prompt}");
+            assert!(
+                prompt.ends_with(
+                    "Decide what to do next: retry failed nodes, apply the results, or Create PR."
+                ),
+                "{prompt}"
+            );
+        });
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn retry_after_a_settle_delivers_a_second_follow_up() {
+    let dir = scratch_dir("delegate-fan-in-retry");
+    let script = fake_acp_fixture();
+
+    with_test_acp_program(&script, || {
+        with_test_acp_extra_args(&["--codex-modes"], || {
+            let directory = BlockingSessionDirectory::new(dir.clone());
+            let parent = parent(dir.clone());
+            seed_task(&directory, &dir, "task-retry");
+            let runtime = directory.runtime_handle();
+            for (prompt, node_key) in [("ping", "api"), ("pong", "web")] {
+                runtime
+                    .block_on(super::super::spawn(
+                        directory.inner(),
+                        &parent,
+                        group_request(prompt, "retry", node_key),
+                    ))
+                    .unwrap();
+            }
+            pump_until(&directory, PARENT, Duration::from_secs(15), |events| {
+                follow_ups(events).len() == 1
+            });
+            runtime.block_on(super::notify_group_done(
+                directory.inner(),
+                PARENT,
+                Some("retry"),
+            ));
+            assert_eq!(parent_follow_ups(directory.inner()).len(), 1);
+
+            let retried = runtime
+                .block_on(super::super::spawn(
+                    directory.inner(),
+                    &parent,
+                    group_request("ping again", "retry", "api"),
+                ))
+                .unwrap();
+            assert_eq!(
+                wait_for(&directory, &retried.run_id).state,
+                DelegateRunState::Completed
+            );
+            pump_until(&directory, PARENT, Duration::from_secs(15), |events| {
+                follow_ups(events).len() == 2
+            });
+            runtime.block_on(super::notify_group_done(
+                directory.inner(),
+                PARENT,
+                Some("retry"),
+            ));
+
+            let delivered = parent_follow_ups(directory.inner());
+            assert_eq!(delivered.len(), 2, "{delivered:?}");
+            let retry_prompt = &delivered[1];
+            assert!(retry_prompt.contains("api — completed"), "{retry_prompt}");
+            assert_eq!(
+                retry_prompt
+                    .lines()
+                    .filter(|line| line.starts_with("- "))
+                    .count(),
+                2,
+                "{retry_prompt}"
+            );
+        });
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cancelling_the_last_open_node_delivers_one_follow_up() {
+    let dir = scratch_dir("delegate-fan-in-cancel");
+    let script = fake_acp_fixture();
+
+    with_test_acp_program(&script, || {
+        with_test_acp_extra_args(&["--codex-modes"], || {
+            let directory = BlockingSessionDirectory::new(dir.clone());
+            seed_task(&directory, &dir, "task-cancel");
+            super::super::insert_for_test(
+                directory.inner(),
+                &row(
+                    "run-done",
+                    "api",
+                    "cancel-group",
+                    DelegateRunState::Completed,
+                ),
+            );
+            super::super::insert_for_test(
+                directory.inner(),
+                &row("run-open", "web", "cancel-group", DelegateRunState::Queued),
+            );
+
+            let cancelled = directory
+                .runtime_handle()
+                .block_on(super::super::cancel(directory.inner(), PARENT, "run-open"))
+                .unwrap()
+                .expect("run should still exist");
+            assert_eq!(cancelled.state, DelegateRunState::Cancelled);
+
+            pump_until(&directory, PARENT, Duration::from_secs(15), |events| {
+                follow_ups(events).len() == 1
+            });
+            let delivered = parent_follow_ups(directory.inner());
+            assert_eq!(delivered.len(), 1, "{delivered:?}");
+            let prompt = &delivered[0];
+            assert!(prompt.contains("group `cancel-group`"), "{prompt}");
+            assert!(prompt.contains("api — completed"), "{prompt}");
+            assert!(prompt.contains("web — cancelled"), "{prompt}");
+        });
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn run_without_group_produces_no_follow_up() {
+    let dir = scratch_dir("delegate-fan-in-ungrouped");
+    let script = fake_acp_fixture();
+
+    with_test_acp_program(&script, || {
+        let directory = BlockingSessionDirectory::new(dir.clone());
+        let parent = parent(dir.clone());
+        seed_task(&directory, &dir, "task-ungrouped");
+        let runtime = directory.runtime_handle();
+        let spawned = runtime
+            .block_on(super::super::spawn(
+                directory.inner(),
+                &parent,
+                ungrouped_request("ping"),
+            ))
+            .unwrap();
+        assert_eq!(
+            wait_for(&directory, &spawned.run_id).state,
+            DelegateRunState::Completed
+        );
+        runtime.block_on(super::notify_group_done(directory.inner(), PARENT, None));
+
+        assert!(parent_follow_ups(directory.inner()).is_empty());
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -13,6 +13,10 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+mod delegate_groups;
+
+use self::delegate_groups::OpenDelegateGroups;
+
 const ACTIVE_CHECK_INTERVAL_SECS: u64 = 10;
 const DISCOVERY_INTERVAL_SECS: u64 = 300;
 const FOLLOW_UP_AFTER_SECS: u64 = 900;
@@ -48,6 +52,7 @@ pub(crate) struct CiMonitorState {
     pub merge_conflict: bool,
     pub prompted_at: Option<u64>,
     pub prompt_streak: u32,
+    pub delegate_group_open: bool,
 }
 
 pub(crate) fn load_state(task: &Task) -> CiMonitorState {
@@ -96,6 +101,7 @@ pub(super) fn refresh_ci_monitor<R: Registry>(
 ) {
     let github = GithubChecksAdapter::new("gh");
     let mut statuses = RepoStatuses::new();
+    let delegate_groups = OpenDelegateGroups::load(&context.runtime_paths.state_db);
     for snapshot in task_snapshots {
         let Some(mut task) = context
             .registry
@@ -105,7 +111,14 @@ pub(super) fn refresh_ci_monitor<R: Registry>(
             continue;
         };
         let previous = task.clone();
-        refresh_task(&mut task, runner, &github, now, &mut statuses);
+        refresh_task(
+            &mut task,
+            runner,
+            &github,
+            now,
+            &mut statuses,
+            &delegate_groups,
+        );
         if task != previous {
             if let Some(stored) = context.registry.get_task_mut(&snapshot.id) {
                 *stored = task;
@@ -121,12 +134,15 @@ fn refresh_task(
     github: &GithubChecksAdapter,
     now: u64,
     statuses: &mut RepoStatuses,
+    delegate_groups: &OpenDelegateGroups,
 ) {
     if super::github_checks::github_probe_is_retired(task) {
         retire(task);
         return;
     }
     let mut state = load_state(task);
+    state.delegate_group_open = delegate_groups.open_for(&task.qualified_handle());
+    store_state(task, &state);
     let open_pr = discover_open_pr(task, runner, github, now, &mut state);
     reconcile_lifecycle_from_prs(task);
     let Some(pr) = open_pr else {
@@ -496,6 +512,9 @@ fn pending_notification_at(task: &Task, now: u64) -> Option<AgentNotification> {
     if notified != Some(notification.id()) {
         return Some(notification);
     }
+    if state.delegate_group_open {
+        return None;
+    }
     let due = state
         .prompted_at
         .is_some_and(|at| now.saturating_sub(at) >= FOLLOW_UP_AFTER_SECS);
@@ -539,5 +558,7 @@ fn current_problem(task: &Task, state: &CiMonitorState) -> Option<AgentNotificat
     })
 }
 
+#[cfg(test)]
+mod delegate_group_tests;
 #[cfg(test)]
 mod tests;

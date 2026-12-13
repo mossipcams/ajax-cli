@@ -21,10 +21,10 @@ use crate::{
 use rstest::rstest;
 
 const SUCCESS_CHECKS: &str = r#"[{"__typename":"CheckRun","name":"CI","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://github.test/actions/runs/1"}]"#;
-const FAILURE_CHECKS: &str = r#"[{"__typename":"CheckRun","name":"CI","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.test/actions/runs/1"}]"#;
+pub(super) const FAILURE_CHECKS: &str = r#"[{"__typename":"CheckRun","name":"CI","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.test/actions/runs/1"}]"#;
 const IN_PROGRESS_CHECKS: &str = r#"[{"__typename":"CheckRun","name":"CI","status":"IN_PROGRESS","conclusion":"","detailsUrl":"https://github.test/actions/runs/1"}]"#;
 
-struct CiRunner {
+pub(super) struct CiRunner {
     head: String,
     checks: String,
     mergeable: String,
@@ -101,7 +101,7 @@ fn batch_row(number: u64, head_ref: &str, head: &str, mergeable: &str, checks: &
     )
 }
 
-fn ci_runner(head: &str, checks: &str) -> CiRunner {
+pub(super) fn ci_runner(head: &str, checks: &str) -> CiRunner {
     CiRunner {
         head: head.to_string(),
         checks: checks.to_string(),
@@ -164,7 +164,7 @@ fn reduce_on_head(task: &mut Task, head: &str, report: CiChecksReport, now: u64)
     reduce_report(task, &open_pr(42, head), report, now)
 }
 
-fn fail_run_1(task: &mut Task) -> bool {
+pub(super) fn fail_run_1(task: &mut Task) -> bool {
     reduce_on_head(task, "aaa", failed_report(&["run-1"], false), 100)
 }
 
@@ -181,7 +181,7 @@ fn deliver(task: &mut Task, status: AgentNotificationDeliveryStatus) {
     record_delivery(task, delivery);
 }
 
-fn accept(task: &mut Task) {
+pub(super) fn accept(task: &mut Task) {
     deliver(task, AgentNotificationDeliveryStatus::Accepted);
 }
 
@@ -189,7 +189,7 @@ fn snapshots<R: Registry>(registry: &R) -> Vec<Task> {
     registry.list_tasks().into_iter().cloned().collect()
 }
 
-fn task0<R: Registry>(registry: &R) -> Task {
+pub(super) fn task0<R: Registry>(registry: &R) -> Task {
     registry.list_tasks()[0].clone()
 }
 
@@ -197,17 +197,21 @@ fn task_by_id<R: Registry>(registry: &R, id: &str) -> Task {
     registry.get_task(&TaskId::new(id)).cloned().expect("task")
 }
 
-fn set_task(ctx: &mut CommandContext<InMemoryRegistry>) -> &mut Task {
+pub(super) fn set_task(ctx: &mut CommandContext<InMemoryRegistry>) -> &mut Task {
     ctx.registry.get_task_mut(&TaskId::new("task-1")).unwrap()
 }
 
-fn active_ctx() -> CommandContext<InMemoryRegistry> {
+pub(super) fn active_ctx() -> CommandContext<InMemoryRegistry> {
     let mut ctx = context_with_active_task();
     set_task(&mut ctx).metadata.remove(CI_MONITOR_STATE_KEY);
     ctx
 }
 
-fn refresh_ci(ctx: &mut CommandContext<InMemoryRegistry>, runner: &mut CiRunner, now: u64) -> bool {
+pub(super) fn refresh_ci(
+    ctx: &mut CommandContext<InMemoryRegistry>,
+    runner: &mut CiRunner,
+    now: u64,
+) -> bool {
     let mut changed = false;
     refresh_ci_monitor(ctx, runner, now, &snapshots(&ctx.registry), &mut changed);
     changed

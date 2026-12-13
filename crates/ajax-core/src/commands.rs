@@ -1,4 +1,5 @@
 mod check;
+pub mod child_worktree;
 mod context;
 mod diff;
 mod doctor;

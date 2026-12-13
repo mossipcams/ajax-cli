@@ -1436,6 +1436,14 @@ fallback, acceptance).
 - **Restart.** On startup, right after the ownership claim, Ajax re-drives every `running`
   row and starts queued ones. `drive` submits the prompt only when the child session has no
   user message and no unfinished prompt, so a restart never sends a child's work order twice.
+- **Fan-in.** A group finishes when its last run reaches a terminal state. `drive` and
+  `cancel` then read every run of that `task_handle` + `group_id`, keep the latest attempt
+  per `node_key`, and hand one `AgentNotification::GroupDone` to the same delivery path CI
+  follow-ups use, so the parent chat gets one message listing each node's state, verify
+  exit and report path and telling it to retry failed nodes, apply, or Create PR. Delivery
+  is claimed once per `group:<task>:<group_id>:<run count>`, so a duplicate notify for the
+  same settle is dropped while a retry that adds runs settles as a new episode, and runs
+  without a `group_id` never notify.
 - **Opening a child.** A child opens in the normal chat route (`#/session/<task>~<run_id>`).
   `GET /api/tasks/<child>` returns the parent's detail rewritten for the child: title from
   the work order, the child's harness, no actions, `parent_handle` and `run`. The session
@@ -1453,13 +1461,14 @@ fallback, acceptance).
   reports its own state.
 - **Slice boundary.** The `ajax-web` `delegate_runs` slice re-exports its entry points
   from `delegate_runs.rs`, including `activity_target`; its private submodules (`plan`,
-  `execute`, `verify`, `request`, `activity`) are internal. No other production source in
-  the crate names `delegate_runs::<submodule>::`, and `architecture.rs` enforces that rule
-  over every production source. `delegate_runs/plan.rs` is a pure decision over registry
+  `execute`, `verify`, `request`, `activity`, `fan_in`) are internal. No other production
+  source in the crate names `delegate_runs::<submodule>::`, and `architecture.rs` enforces
+  that rule over every production source. `delegate_runs/plan.rs` is a pure decision over
   rows: no runtime handle, clock, filesystem, process, registry store, or session
   directory type may appear in it, which keeps queue and lane planning testable without
   a running host.
-- **Not yet.** Child worktrees and parallel children, in-place harness swap for fallback, and completion follow-ups pushed into the parent chat are later phases (`.planning/agent-plans/ajax-owned-child-runs.md`).
+- **Not yet.** Child worktrees and parallel children, and in-place harness swap for
+  fallback, are later phases (`.planning/agent-plans/ajax-owned-child-runs.md`).
 
 ## Task actions from Ajax chat
 
