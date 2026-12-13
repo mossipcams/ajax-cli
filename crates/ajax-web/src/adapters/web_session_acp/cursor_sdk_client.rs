@@ -209,6 +209,26 @@ impl CursorSdkClient {
         resume: Option<&str>,
         init_timeout: Duration,
     ) -> Result<CursorSdkClient, String> {
+        Self::spawn_policy(
+            program,
+            program_args,
+            cwd,
+            model,
+            resume,
+            init_timeout,
+            super::launch_policy::LaunchPolicy::default(),
+        )
+    }
+
+    pub(crate) fn spawn_policy(
+        program: &Path,
+        program_args: &[String],
+        cwd: &Path,
+        model: Option<&str>,
+        resume: Option<&str>,
+        init_timeout: Duration,
+        policy: super::launch_policy::LaunchPolicy,
+    ) -> Result<CursorSdkClient, String> {
         let selection = model
             .and_then(parse_model_selection)
             .unwrap_or_else(|| ModelSelection {
@@ -221,8 +241,8 @@ impl CursorSdkClient {
             "cwd": cwd.to_string_lossy(),
             "model": selection_json(&selection),
         });
-        if crate::adapters::delegate_channel::launch_read_only() {
-            fields["mode"] = json!("plan");
+        if policy.read_only {
+            fields["mode"] = json!(super::launch_policy::CURSOR_READ_ONLY_MODE);
             fields["readOnly"] = json!(true);
         }
         if let Some(resume) = resume {

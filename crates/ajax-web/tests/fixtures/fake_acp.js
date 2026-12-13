@@ -41,6 +41,7 @@ const cursorLiveModels = process.argv.includes('--cursor-live-models');
 const cursorParameterizedModels = process.argv.includes('--cursor-parameterized-models');
 const cursorMode = process.argv.includes('--cursor-mode');
 const codexModes = process.argv.includes('--codex-modes');
+const refuseSetConfig = process.argv.includes('--refuse-set-config');
 const ignoreSpawnModelOnce = process.argv.includes('--ignore-spawn-model-once');
 const refuseInBandOnce = process.argv.includes('--refuse-in-band-once');
 const exclusiveSessionNew = process.argv.includes('--exclusive-session-new');
@@ -513,6 +514,19 @@ function handleRequest(msg) {
         : typeof rawValue === 'boolean'
           ? String(rawValue)
           : rawValue ?? '';
+    if (
+      refuseSetConfig &&
+      method === 'session/set_config_option' &&
+      configId === 'mode' &&
+      selectValue === 'read-only'
+    ) {
+      send({
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32000, message: 'config refused' },
+      });
+      return;
+    }
     const refuseInBand =
       selectValue &&
       configId === 'model' &&

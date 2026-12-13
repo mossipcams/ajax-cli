@@ -20,6 +20,11 @@ fn request(prompt: &str) -> super::SpawnRequest {
         report_path: None,
         access: DelegateAccess::Write,
         budget_seconds: None,
+        resources: vec![],
+        verify: None,
+        group_id: None,
+        node_key: None,
+        depends_on: vec![],
     }
 }
 
@@ -32,6 +37,19 @@ fn request_with_budget(prompt: &str, budget_seconds: u64) -> super::SpawnRequest
 fn read_only_request(prompt: &str) -> super::SpawnRequest {
     let mut req = request(prompt);
     req.access = DelegateAccess::ReadOnly;
+    req
+}
+
+fn request_in_group(
+    prompt: &str,
+    group_id: &str,
+    node_key: &str,
+    depends_on: &[&str],
+) -> super::SpawnRequest {
+    let mut req = read_only_request(prompt);
+    req.group_id = Some(group_id.to_string());
+    req.node_key = Some(node_key.to_string());
+    req.depends_on = depends_on.iter().map(|key| key.to_string()).collect();
     req
 }
 
@@ -73,10 +91,15 @@ fn running_row(task_handle: &str, session_handle: &str, run_id: &str, prompt: &s
         routing_json: serde_json::json!({ "agent": "cursor" }).to_string(),
         isolation: "shared".to_string(),
         access: DelegateAccess::Write,
+        resources: vec![],
+        group_id: None,
+        node_key: None,
+        depends_on: vec![],
         state: DelegateRunState::Running,
         report_path: None,
         artifacts_json: serde_json::json!({ "prompt": prompt }).to_string(),
         deadline_unix_ms: None,
+        budget_seconds: None,
         created_unix_ms: now,
         updated_unix_ms: now,
     }
@@ -117,6 +140,42 @@ fn spawn_completes_and_stores_final_text() {
 }
 
 #[test]
+fn verify_result_is_stored_and_run_still_completes() {
+    let dir = scratch_dir("delegate-runs-verify");
+    let script = fake_acp_fixture();
+
+    with_test_acp_program(&script, || {
+        let directory = BlockingSessionDirectory::new(dir.clone());
+        let parent = parent("web/swarm", dir.clone());
+        let runtime = directory.runtime_handle();
+        let mut req = request("ping");
+        req.verify = Some("echo verified; exit 3".to_string());
+        let verified = runtime
+            .block_on(super::spawn(directory.inner(), &parent, req))
+            .unwrap();
+        let final_run = wait_for(&directory, "web/swarm", &verified.run_id);
+        assert_eq!(final_run.state, DelegateRunState::Completed);
+        let artifacts: serde_json::Value = serde_json::from_str(&final_run.artifacts_json).unwrap();
+        assert_eq!(artifacts["verify"]["exit"], 3);
+        assert_eq!(artifacts["verify"]["timed_out"], false);
+        assert!(artifacts["verify"]["tail"]
+            .as_str()
+            .unwrap()
+            .contains("verified"));
+        assert!(artifacts["message"].as_str().unwrap().contains("pong"));
+        let plain = runtime
+            .block_on(super::spawn(directory.inner(), &parent, request("pong")))
+            .unwrap();
+        let plain_run = wait_for(&directory, "web/swarm", &plain.run_id);
+        assert_eq!(plain_run.state, DelegateRunState::Completed);
+        let plain_artifacts: serde_json::Value =
+            serde_json::from_str(&plain_run.artifacts_json).unwrap();
+        assert!(plain_artifacts.get("verify").is_none());
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn budget_deadline_is_null_while_queued_and_set_when_running() {
     let dir = scratch_dir("delegate-runs-budget-deadline");
     let script = fake_acp_fixture();
@@ -141,11 +200,17 @@ fn budget_deadline_is_null_while_queued_and_set_when_running() {
             .unwrap();
         assert_eq!(first.state, DelegateRunState::Running);
         assert_eq!(second.state, DelegateRunState::Queued);
+        assert_eq!(first.budget_seconds, Some(120));
         assert!(first.deadline_unix_ms.is_some());
         let queued = super::status(directory.inner(), "web/swarm", &second.run_id)
             .unwrap()
             .expect("queued run");
+        assert_eq!(queued.budget_seconds, Some(90));
         assert!(queued.deadline_unix_ms.is_none());
+        wait_for(&directory, "web/swarm", &first.run_id);
+        let started = wait_for(&directory, "web/swarm", &second.run_id);
+        assert_eq!(started.budget_seconds, Some(90));
+        assert!(started.deadline_unix_ms.is_some());
         wait_for(&directory, "web/swarm", &first.run_id);
         let started = wait_for(&directory, "web/swarm", &second.run_id);
         assert!(started.deadline_unix_ms.is_some());
@@ -181,7 +246,7 @@ fn queued_children_run_one_at_a_time() {
 #[test]
 fn two_read_only_children_run_at_once() {
     let dir = scratch_dir("delegate-runs-parallel-read-only");
-    let script = fake_acp_fixture();
+    let script = acp_fixture_with_args(&fake_acp_fixture(), &dir, &["--codex-modes"]);
 
     with_test_acp_program(&script, || {
         let directory = BlockingSessionDirectory::new(dir.clone());
@@ -207,6 +272,66 @@ fn two_read_only_children_run_at_once() {
             let final_run = wait_for(&directory, "web/swarm", &run.run_id);
             assert_eq!(final_run.state, DelegateRunState::Completed);
         }
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn dependent_node_starts_after_dependency_completes() {
+    let dir = scratch_dir("delegate-runs-dependency-start");
+    let script = acp_fixture_with_args(&fake_acp_fixture(), &dir, &["--codex-modes"]);
+
+    with_test_acp_program(&script, || {
+        let directory = BlockingSessionDirectory::new(dir.clone());
+        let parent = parent("web/swarm", dir.clone());
+        let runtime = directory.runtime_handle();
+        let dependent = runtime
+            .block_on(super::spawn(
+                directory.inner(),
+                &parent,
+                request_in_group("pong", "plan", "b", &["a"]),
+            ))
+            .unwrap();
+        assert_eq!(dependent.state, DelegateRunState::Queued);
+        let first = runtime
+            .block_on(super::spawn(
+                directory.inner(),
+                &parent,
+                request_in_group("ping", "plan", "a", &[]),
+            ))
+            .unwrap();
+        assert_eq!(first.state, DelegateRunState::Running);
+        let completed_first = wait_for(&directory, "web/swarm", &first.run_id);
+        assert_eq!(completed_first.state, DelegateRunState::Completed);
+        let completed_dependent = wait_for(&directory, "web/swarm", &dependent.run_id);
+        assert_eq!(completed_dependent.state, DelegateRunState::Completed);
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn read_only_child_fails_closed_without_read_only_mode() {
+    let dir = scratch_dir("delegate-runs-read-only-fail-closed");
+    let script = fake_acp_fixture();
+
+    with_test_acp_program(&script, || {
+        let directory = BlockingSessionDirectory::new(dir.clone());
+        let parent = parent("web/swarm", dir.clone());
+        let runtime = directory.runtime_handle();
+        let spawned = runtime
+            .block_on(super::spawn(
+                directory.inner(),
+                &parent,
+                read_only_request("ping"),
+            ))
+            .unwrap();
+        let failed = wait_for(&directory, "web/swarm", &spawned.run_id);
+        assert_eq!(failed.state, DelegateRunState::Failed);
+        let artifacts: serde_json::Value = serde_json::from_str(&failed.artifacts_json).unwrap();
+        assert!(artifacts["error"]
+            .as_str()
+            .unwrap()
+            .contains("read-only mode unavailable"));
     });
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -335,17 +460,29 @@ fn spawn_rejects_child_separator_in_parent_handle() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-fn hanging_acp_fixture(script: &std::path::Path, dir: &std::path::Path) -> std::path::PathBuf {
-    let wrapper = dir.join("hanging_acp.js");
+fn acp_fixture_with_args(
+    script: &std::path::Path,
+    dir: &std::path::Path,
+    args: &[&str],
+) -> std::path::PathBuf {
+    let wrapper = dir.join(format!("acp_fixture_{}.js", args.join("_")));
+    let mut pushes = String::new();
+    for arg in args {
+        pushes.push_str(&format!("process.argv.push('{}');\n", arg));
+    }
     std::fs::write(
         &wrapper,
         format!(
-            "process.argv.push('--hold-prompt');\nrequire({});\n",
+            "{pushes}require({});\n",
             serde_json::to_string(&script.to_string_lossy()).unwrap()
         ),
     )
     .unwrap();
     wrapper
+}
+
+fn hanging_acp_fixture(script: &std::path::Path, dir: &std::path::Path) -> std::path::PathBuf {
+    acp_fixture_with_args(script, dir, &["--hold-prompt"])
 }
 
 #[test]
@@ -392,7 +529,7 @@ fn budget_expiry_fails_run_and_starts_queued_child() {
 }
 
 #[test]
-fn spawn_strips_client_budget_seconds_from_routing() {
+fn client_routing_budget_seconds_is_opaque_and_sets_no_deadline() {
     let dir = scratch_dir("delegate-runs-routing-budget");
     let script = fake_acp_fixture();
 
@@ -407,8 +544,9 @@ fn spawn_strips_client_budget_seconds_from_routing() {
             .unwrap();
         assert_eq!(first.state, DelegateRunState::Running);
         assert!(first.deadline_unix_ms.is_none());
+        assert_eq!(first.budget_seconds, None);
         let routing: serde_json::Value = serde_json::from_str(&first.routing_json).unwrap();
-        assert!(routing.get("budget_seconds").is_none());
+        assert_eq!(routing["budget_seconds"], serde_json::json!(u64::MAX));
         let second = runtime
             .block_on(super::spawn(directory.inner(), &parent, request("pong")))
             .unwrap();
@@ -421,9 +559,13 @@ fn spawn_strips_client_budget_seconds_from_routing() {
 
 #[test]
 fn running_deadline_clamps_huge_budget_seconds() {
-    let routing_json = r#"{"budget_seconds": 18446744073709551615}"#;
     assert_eq!(
-        super::running_deadline_unix_ms(routing_json, 1_000),
+        super::running_deadline_unix_ms(Some(u32::MAX), 1_000),
         Some(1_000 + 86_400_000)
     );
+    assert_eq!(
+        super::running_deadline_unix_ms(Some(60), 1_000),
+        Some(1_000 + 60_000)
+    );
+    assert_eq!(super::running_deadline_unix_ms(None, 1_000), None);
 }

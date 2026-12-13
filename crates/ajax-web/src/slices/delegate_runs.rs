@@ -25,6 +25,9 @@ pub(crate) use activity::activity_target;
 mod execute;
 use execute::{drive, running_deadline_unix_ms, start_next, stop_child};
 
+#[path = "delegate_runs/verify.rs"]
+mod verify;
+
 #[derive(Clone)]
 pub(crate) struct ParentTask {
     pub handle: String,
@@ -40,6 +43,11 @@ pub(crate) struct SpawnRequest {
     pub report_path: Option<String>,
     pub access: DelegateAccess,
     pub budget_seconds: Option<u64>,
+    pub resources: Vec<String>,
+    pub verify: Option<String>,
+    pub group_id: Option<String>,
+    pub node_key: Option<String>,
+    pub depends_on: Vec<String>,
 }
 
 pub(crate) async fn spawn(
@@ -68,14 +76,6 @@ pub(crate) async fn spawn(
         .delegate_runs_for_task(&parent.handle)
         .map_err(store_error)?;
     let now = unix_ms();
-    let mut routing = request.routing.clone();
-    if let Some(object) = routing.as_object_mut() {
-        object.remove("budget_seconds");
-    }
-    if let Some(budget_seconds) = request.budget_seconds {
-        routing["budget_seconds"] = serde_json::json!(budget_seconds);
-    }
-    let routing_json = routing.to_string();
     let mut run = DelegateRun {
         run_id: run_id.clone(),
         task_handle: parent.handle.clone(),
@@ -84,13 +84,20 @@ pub(crate) async fn spawn(
         harness: harness.to_string(),
         model: request.model.clone(),
         scope_json: serde_json::to_string(&request.scope).map_err(|error| error.to_string())?,
-        routing_json,
+        routing_json: request.routing.to_string(),
         isolation: "shared".to_string(),
         access: request.access,
+        resources: request.resources.clone(),
+        group_id: request.group_id.clone(),
+        node_key: request.node_key.clone(),
+        depends_on: request.depends_on.clone(),
         state: DelegateRunState::Queued,
         report_path: request.report_path.clone(),
-        artifacts_json: serde_json::json!({ "prompt": request.prompt }).to_string(),
+        artifacts_json: artifacts_json(&request.prompt, request.verify.as_deref()),
         deadline_unix_ms: None,
+        budget_seconds: request
+            .budget_seconds
+            .map(|seconds| u32::try_from(seconds).unwrap_or(u32::MAX)),
         created_unix_ms: now,
         updated_unix_ms: now,
     };
@@ -101,7 +108,7 @@ pub(crate) async fn spawn(
         .any(|id| id == &run.run_id)
     {
         run.state = DelegateRunState::Running;
-        run.deadline_unix_ms = running_deadline_unix_ms(&run.routing_json, now);
+        run.deadline_unix_ms = running_deadline_unix_ms(run.budget_seconds, now);
     }
     directory
         .storage
@@ -126,6 +133,14 @@ pub(crate) fn status(
         .delegate_run(run_id)
         .map_err(store_error)?;
     Ok(run.filter(|run| run.task_handle == task_handle))
+}
+
+fn artifacts_json(prompt: &str, verify: Option<&str>) -> String {
+    let mut artifacts = serde_json::json!({ "prompt": prompt });
+    if let Some(command) = verify {
+        artifacts["verify_command"] = serde_json::json!(command);
+    }
+    artifacts.to_string()
 }
 
 pub(crate) fn read_only_child(storage: &super::SessionStorage, handle: &str) -> bool {

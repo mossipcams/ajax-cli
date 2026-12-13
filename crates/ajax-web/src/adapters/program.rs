@@ -277,6 +277,7 @@ fn sandbox_launch(
     }
     let mut merged = env.to_vec();
     merged.extend(crate::adapters::delegate_channel::current_launch_env());
+    let worktree_read_only = crate::adapters::delegate_channel::launch_env_read_only(&merged);
     let launch = docker_command(
         host,
         &program.display().to_string(),
@@ -285,6 +286,7 @@ fn sandbox_launch(
         &merged,
         &[],
         false,
+        worktree_read_only,
     );
     if launch.is_err() {
         #[cfg(not(test))]

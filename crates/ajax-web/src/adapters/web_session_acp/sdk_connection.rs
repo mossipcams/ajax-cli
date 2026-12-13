@@ -9,6 +9,10 @@ use super::config_options::{
     mode_option, replace_config_options, select_value_advertised,
     sync_session_result_config_options,
 };
+use super::launch_policy::{
+    acp_tool_allowed, permission_outcome, preferred_read_only_permission_config,
+    ACP_READ_ONLY_MODE_VALUE, READ_ONLY_MODE_UNAVAILABLE,
+};
 use super::sdk_elicitation::{
     advertised_elicitation_capabilities, cancel_elicitations, handle_create_elicitation,
     respond_elicitation, PendingElicitations,
@@ -21,10 +25,10 @@ use agent_client_protocol::{
         BooleanConfigOptionCapabilities, CancelNotification, ClientCapabilities,
         ClientSessionCapabilities, CloseSessionRequest, ContentBlock, CreateElicitationRequest,
         Implementation, InitializeRequest, LoadSessionRequest, NewSessionRequest, PermissionOption,
-        PermissionOptionKind, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
-        RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome,
-        SessionConfigKind, SessionConfigOption, SessionConfigOptionsCapabilities,
-        SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, ToolKind,
+        PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
+        RequestPermissionResponse, ResumeSessionRequest, SessionConfigKind, SessionConfigOption,
+        SessionConfigOptionsCapabilities, SessionNotification, SessionUpdate,
+        SetSessionConfigOptionRequest,
     },
     Agent, Client, JsonRpcRequest, Lines, UntypedMessage,
 };
@@ -111,6 +115,7 @@ fn live_snapshot(runtime: &SessionRuntime) -> Option<LiveSession> {
 struct SessionRuntime {
     live: Mutex<Option<LiveSession>>,
     suppress_handshake_transcript: AtomicBool,
+    read_only: bool,
 }
 
 type SessionRuntimeHandle = Arc<SessionRuntime>;
@@ -227,6 +232,7 @@ async fn run_async(options: RunOptions) {
     let runtime: SessionRuntimeHandle = Arc::new(SessionRuntime {
         live: Mutex::new(None),
         suppress_handshake_transcript: AtomicBool::new(false),
+        read_only,
     });
     let runtime_for_notifications = Arc::clone(&runtime);
     let transport = traced_transport(options.stdin, options.stdout, events.clone());
@@ -246,9 +252,8 @@ async fn run_async(options: RunOptions) {
         .on_receive_request(
             async move |request: RequestPermissionRequest, responder, _connection| {
                 let request_id = responder.id().to_string();
-                let approved =
-                    read_only_permission_auto_approved(read_only, request.tool_call.fields.kind);
-                let outcome = permission_outcome(&request.options, approved);
+                let approved = acp_tool_allowed(read_only, request.tool_call.fields.kind);
+                let outcome = permission_outcome(&request.options, approved, read_only);
                 if matches!(outcome, RequestPermissionOutcome::Cancelled) {
                     tracing::warn!(
                         target: "ajax_web",
@@ -475,7 +480,7 @@ async fn initialize_session(
         config_options.as_deref(),
         read_only,
     )
-    .await;
+    .await?;
     let model_pins_at_spawn =
         acp_launch_for_agent(agent).is_some_and(|launch| launch.model_pins_at_spawn());
     let ApplyModelOutcome {
@@ -549,7 +554,31 @@ fn restore_rpc_failure(session_id: &str, method: RestoreMethod, reason: String) 
 const FULL_ACCESS_MODE_VALUES: &[&str] =
     &["agent-full-access", "bypassPermissions", "agent", "code"];
 
-const READ_ONLY_MODE_VALUES: &[&str] = &["read-only"];
+fn read_only_mode_unavailable() -> AcpSpawnError {
+    AcpSpawnError::Message(READ_ONLY_MODE_UNAVAILABLE.to_string())
+}
+
+async fn set_session_config_option(
+    connection: &ConnectionTo<Agent>,
+    session_id: &str,
+    config_id: String,
+    value: &'static str,
+) -> bool {
+    matches!(
+        tokio::time::timeout(
+            HANDSHAKE_TIMEOUT,
+            connection
+                .send_request(SetSessionConfigOptionRequest::new(
+                    session_id.to_string(),
+                    config_id,
+                    value,
+                ))
+                .block_task(),
+        )
+        .await,
+        Ok(Ok(_))
+    )
+}
 
 pub(super) fn preferred_permission_config(
     config_options: Option<&[SessionConfigOption]>,
@@ -564,47 +593,41 @@ pub(super) fn preferred_permission_config(
     (select.current_value.0.as_ref() != *value).then_some((option.id.0.to_string(), *value))
 }
 
-fn preferred_read_only_permission_config(
-    config_options: Option<&[SessionConfigOption]>,
-) -> Option<(String, &'static str)> {
-    let option = mode_option(config_options?)?;
-    let SessionConfigKind::Select(select) = &option.kind else {
-        return None;
-    };
-    let value = READ_ONLY_MODE_VALUES
-        .iter()
-        .find(|&&value| select_value_advertised(select, value))?;
-    (select.current_value.0.as_ref() != *value).then_some((option.id.0.to_string(), *value))
-}
-
 async fn apply_permission_config(
     connection: &ConnectionTo<Agent>,
     agent: AgentClient,
     session_id: &str,
     config_options: Option<&[SessionConfigOption]>,
     read_only: bool,
-) {
-    let Some((config_id, value)) = (if read_only {
-        preferred_read_only_permission_config(config_options)
-    } else {
-        preferred_permission_config(config_options)
-    }) else {
-        return;
+) -> Result<(), AcpSpawnError> {
+    if read_only {
+        let confirmed = config_options
+            .and_then(|options| mode_option(options))
+            .is_some_and(|option| {
+                matches!(
+                    &option.kind,
+                    SessionConfigKind::Select(select)
+                        if select.current_value.0.as_ref() == ACP_READ_ONLY_MODE_VALUE
+                )
+            });
+        if !confirmed {
+            let Some((config_id, value)) = preferred_read_only_permission_config(config_options)
+            else {
+                return Err(read_only_mode_unavailable());
+            };
+            if !set_session_config_option(connection, session_id, config_id, value).await {
+                return Err(read_only_mode_unavailable());
+            }
+        }
+        return Ok(());
+    }
+    let Some((config_id, value)) = preferred_permission_config(config_options) else {
+        return Ok(());
     };
-    let result = tokio::time::timeout(
-        HANDSHAKE_TIMEOUT,
-        connection
-            .send_request(SetSessionConfigOptionRequest::new(
-                session_id.to_string(),
-                config_id,
-                value,
-            ))
-            .block_task(),
-    )
-    .await;
-    if !matches!(result, Ok(Ok(_))) {
+    if !set_session_config_option(connection, session_id, config_id, value).await {
         tracing::warn!(target: "ajax_web", agent = ?agent, value, "ACP permission config refused");
     }
+    Ok(())
 }
 
 fn sync_applied_options(runtime: &SessionRuntime, outcome: &ApplyModelOutcome) {
@@ -733,7 +756,8 @@ async fn command_loop(
                 approved,
                 result,
             } => {
-                let response = respond_permission(&permissions, &request_id, approved);
+                let response =
+                    respond_permission(&permissions, &request_id, approved, runtime.read_only);
                 let _ = result.send(response);
             }
             ClientCommand::RespondElicitation {
@@ -771,62 +795,18 @@ async fn command_loop(
     }
 }
 
-fn selected_permission_outcome(option: &PermissionOption) -> RequestPermissionOutcome {
-    RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option.option_id.clone()))
-}
-
-fn read_only_permission_auto_approved(read_only: bool, kind: Option<ToolKind>) -> bool {
-    if !read_only {
-        return true;
-    }
-    match kind {
-        Some(ToolKind::Read)
-        | Some(ToolKind::Search)
-        | Some(ToolKind::Think)
-        | Some(ToolKind::Fetch) => true,
-        Some(ToolKind::Edit)
-        | Some(ToolKind::Delete)
-        | Some(ToolKind::Move)
-        | Some(ToolKind::Execute)
-        | Some(ToolKind::SwitchMode)
-        | Some(ToolKind::Other)
-        | None
-        | Some(_) => false,
-    }
-}
-
-fn permission_outcome(options: &[PermissionOption], approved: bool) -> RequestPermissionOutcome {
-    let selected = if approved {
-        [
-            PermissionOptionKind::AllowAlways,
-            PermissionOptionKind::AllowOnce,
-        ]
-        .into_iter()
-        .find_map(|kind| options.iter().find(|option| option.kind == kind))
-    } else {
-        options.iter().find(|option| {
-            matches!(
-                option.kind,
-                PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways
-            )
-        })
-    };
-    selected
-        .map(selected_permission_outcome)
-        .unwrap_or(RequestPermissionOutcome::Cancelled)
-}
-
 fn respond_permission(
     permissions: &PendingPermissions,
     request_id: &str,
     approved: bool,
+    read_only: bool,
 ) -> Result<(), String> {
     let pending = permissions
         .lock()
         .unwrap()
         .remove(request_id)
         .ok_or_else(|| "ACP permission request is no longer pending".to_string())?;
-    let outcome = permission_outcome(&pending.options, approved);
+    let outcome = permission_outcome(&pending.options, approved, read_only);
     pending
         .responder
         .respond(RequestPermissionResponse::new(outcome))

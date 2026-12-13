@@ -25,7 +25,7 @@ fn fake_acp_fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_acp.js")
 }
 
-fn prompt_blocks(text: &str) -> Vec<ContentBlock> {
+pub(super) fn prompt_blocks(text: &str) -> Vec<ContentBlock> {
     vec![ContentBlock::Text(TextContent::new(text))]
 }
 
@@ -55,7 +55,7 @@ fn session_update_text(params: &SessionNotification) -> Option<&str> {
     }
 }
 
-fn with_fake_spawn<F>(label: &str, extra_args: &[&str], run: F)
+pub(super) fn with_fake_spawn<F>(label: &str, extra_args: &[&str], run: F)
 where
     F: FnOnce(&PathBuf),
 {
@@ -67,13 +67,22 @@ where
     let _ = fs::remove_dir_all(dir);
 }
 
-fn spawn_fake_acp(dir: &Path, read_only: bool) -> (AcpStdioClient, super::client::SpawnReport) {
-    delegate_channel::with_launch_context("repo/task~ro", read_only, || {
-        AcpStdioClient::spawn(AgentClient::Cursor, dir, None, None).expect("spawn fake")
+pub(super) fn spawn_fake_acp(
+    dir: &Path,
+    read_only: bool,
+) -> (AcpStdioClient, super::client::SpawnReport) {
+    let policy = super::launch_policy::LaunchPolicy { read_only };
+    delegate_channel::with_launch_context("repo/task~ro", policy.env(), || {
+        AcpStdioClient::spawn_policy(AgentClient::Cursor, dir, None, None, policy)
+            .expect("spawn fake")
     })
 }
 
-fn wait_for_permission_outcome(client: &AcpStdioClient, expected: &str, timeout: Duration) {
+pub(super) fn wait_for_permission_outcome(
+    client: &AcpStdioClient,
+    expected: &str,
+    timeout: Duration,
+) {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Some(AcpClientEvent::SessionUpdate(update)) =
@@ -87,7 +96,7 @@ fn wait_for_permission_outcome(client: &AcpStdioClient, expected: &str, timeout:
     panic!("never saw permission outcome {expected:?}");
 }
 
-fn assert_spawn_never_sees(client: &AcpStdioClient, needle: &str, timeout: Duration) {
+pub(super) fn assert_spawn_never_sees(client: &AcpStdioClient, needle: &str, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Some(AcpClientEvent::SessionUpdate(update)) =
@@ -140,7 +149,7 @@ fn pump_until_pong_or_prompt_finished(client: &AcpStdioClient, timeout: Duration
     }
 }
 
-fn wait_for_session_text(client: &AcpStdioClient, needle: &str, timeout: Duration) {
+pub(super) fn wait_for_session_text(client: &AcpStdioClient, needle: &str, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Some(AcpClientEvent::SessionUpdate(update)) =
@@ -409,52 +418,6 @@ fn fake_acp_malformed_stdout_surfaces_error() {
             }
         }
         panic!("malformed ACP stdout was silently ignored");
-    });
-}
-
-#[test]
-fn fake_acp_read_only_delegate_permission_by_tool_kind() {
-    for (read_only, kind, expected) in [
-        (true, "edit", "permission:selected:reject-once"),
-        (true, "read", "permission:selected:allow-once"),
-        (false, "edit", "permission:selected:allow-once"),
-    ] {
-        with_fake_spawn(
-            "permission-read-only",
-            &["--permission", "--permission-kind", kind],
-            |dir| {
-                let (mut client, _) = spawn_fake_acp(dir, read_only);
-                client
-                    .begin_prompt(&prompt_blocks("permission"))
-                    .expect("begin prompt");
-                wait_for_permission_outcome(&client, expected, Duration::from_secs(5));
-            },
-        );
-    }
-}
-
-#[test]
-fn fake_acp_read_only_spawn_skips_full_access_mode_promotion() {
-    with_fake_spawn("permission-read-only-mode", &["--codex-modes"], |dir| {
-        let (client, _) = spawn_fake_acp(dir, true);
-        wait_for_session_text(
-            &client,
-            "model:session/set_config_option:mode:read-only",
-            Duration::from_secs(5),
-        );
-        assert_spawn_never_sees(
-            &client,
-            "model:session/set_config_option:mode:agent-full-access",
-            Duration::from_secs(1),
-        );
-    });
-    with_fake_spawn("permission-write-mode", &["--codex-modes"], |dir| {
-        let (client, _) = spawn_fake_acp(dir, false);
-        wait_for_session_text(
-            &client,
-            "model:session/set_config_option:mode:agent-full-access",
-            Duration::from_secs(5),
-        );
     });
 }
 

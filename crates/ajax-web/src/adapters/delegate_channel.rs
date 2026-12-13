@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 pub(crate) const CHILD_SEPARATOR: char = '~';
-const ACCESS_ENV: &str = "AJAX_DELEGATE_ACCESS";
+pub(crate) const ACCESS_ENV: &str = "AJAX_DELEGATE_ACCESS";
 
 const DELEGATE_PORT_FILE: &str = "web-delegate-port";
 
@@ -118,12 +118,14 @@ fn with_launch_env<T>(env: Vec<(String, String)>, run: impl FnOnce() -> T) -> T 
     result
 }
 
-pub(crate) fn with_launch_context<T>(handle: &str, read_only: bool, run: impl FnOnce() -> T) -> T {
+pub(crate) fn with_launch_context<T>(
+    handle: &str,
+    extra_env: Vec<(String, String)>,
+    run: impl FnOnce() -> T,
+) -> T {
     let launch = || {
         let mut env = launch_env(handle);
-        if read_only {
-            env.push((ACCESS_ENV.to_string(), "read-only".to_string()));
-        }
+        env.extend(extra_env);
         with_launch_env(env, run)
     };
     if is_child_handle(handle) {
@@ -137,12 +139,10 @@ pub(crate) fn current_launch_env() -> Vec<(String, String)> {
     LAUNCH_ENV.with(|slot| slot.borrow().clone())
 }
 
-pub(crate) fn launch_read_only() -> bool {
-    current_launch_env()
-        .iter()
+pub(crate) fn launch_env_read_only(env: &[(String, String)]) -> bool {
+    env.iter()
         .any(|(key, value)| key == ACCESS_ENV && value == "read-only")
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,25 +210,39 @@ mod tests {
     }
 
     #[test]
-    fn launch_read_only_outside_context_is_false() {
-        assert!(!launch_read_only());
+    fn launch_env_read_only_matches_access_env() {
+        assert!(!launch_env_read_only(&[]));
+        assert!(launch_env_read_only(&[(
+            ACCESS_ENV.to_string(),
+            "read-only".to_string()
+        )]));
+        assert!(!launch_env_read_only(&[(
+            ACCESS_ENV.to_string(),
+            "write".to_string()
+        )]));
     }
 
     #[test]
     fn with_launch_context_read_only_sets_access_env() {
-        with_launch_context("repo/task~abc", true, || {
-            assert!(launch_read_only());
-            assert!(current_launch_env()
-                .iter()
-                .any(|(key, value)| key == ACCESS_ENV && value == "read-only"));
-        });
-        assert!(!launch_read_only());
+        use crate::adapters::web_session_acp::LaunchPolicy;
+
+        with_launch_context(
+            "repo/task~abc",
+            LaunchPolicy { read_only: true }.env(),
+            || {
+                assert!(current_launch_env()
+                    .iter()
+                    .any(|(key, value)| key == ACCESS_ENV && value == "read-only"));
+                assert!(current_launch_env()
+                    .iter()
+                    .any(|(key, value)| { key == "INITIAL_AGENT_MODE" && value == "read-only" }));
+            },
+        );
     }
 
     #[test]
     fn with_launch_context_write_omits_access_env() {
-        with_launch_context("repo/task~abc", false, || {
-            assert!(!launch_read_only());
+        with_launch_context("repo/task~abc", Vec::new(), || {
             assert!(!current_launch_env()
                 .iter()
                 .any(|(key, _)| key == ACCESS_ENV));

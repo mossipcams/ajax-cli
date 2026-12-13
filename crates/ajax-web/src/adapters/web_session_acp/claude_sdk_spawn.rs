@@ -73,19 +73,35 @@ pub(super) fn sdk_module_from_npm_root(root: &Path) -> Option<PathBuf> {
     }
     None
 }
+#[cfg(test)]
 pub(super) fn spawn_claude_sdk(
     worktree_path: &Path,
     operator_pin: &str,
     resume_session_id: Option<&str>,
 ) -> Result<(ClaudeSdkClient, SpawnReport<super::NeutralConfigOption>), AcpSpawnError> {
+    spawn_claude_sdk_policy(
+        worktree_path,
+        operator_pin,
+        resume_session_id,
+        super::launch_policy::LaunchPolicy::default(),
+    )
+}
+
+pub(super) fn spawn_claude_sdk_policy(
+    worktree_path: &Path,
+    operator_pin: &str,
+    resume_session_id: Option<&str>,
+    policy: super::launch_policy::LaunchPolicy,
+) -> Result<(ClaudeSdkClient, SpawnReport<super::NeutralConfigOption>), AcpSpawnError> {
     let (program, args) = claude_launch(worktree_path)?;
-    let client = ClaudeSdkClient::spawn(
+    let client = ClaudeSdkClient::spawn_policy(
         &program,
         &args,
         worktree_path,
         None,
         resume_session_id,
         super::client::HANDSHAKE_TIMEOUT,
+        policy,
     )
     .map_err(|text| {
         if let Some(id) = resume_session_id {

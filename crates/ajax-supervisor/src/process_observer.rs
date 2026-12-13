@@ -232,8 +232,9 @@ fn agent_command(
         })?,
     };
     let (program, args, reaper) = if sandbox.enabled {
-        let (docker, argv) = docker_command(&sandbox.host, program, args, &cwd, &[], &[], false)
-            .map_err(SupervisorError::Process)?;
+        let (docker, argv) =
+            docker_command(&sandbox.host, program, args, &cwd, &[], &[], false, false)
+                .map_err(SupervisorError::Process)?;
         (
             docker.display().to_string(),
             argv.clone(),
