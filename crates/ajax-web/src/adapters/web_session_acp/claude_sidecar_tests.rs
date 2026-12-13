@@ -731,6 +731,20 @@ fn ask_user_question_hook_forwards_elicitation_1358() {
 }
 
 #[test]
+fn claude_init_forwards_effort_issue_1813() {
+    use sidecar_harness::query_options;
+
+    let mut sidecar = Sidecar::spawn();
+    sidecar.init_fields(json!({ "cwd": env!("CARGO_MANIFEST_DIR"), "effort": "high" }));
+    let options = query_options(&mut sidecar);
+    assert_eq!(
+        options.get("effort"),
+        Some(&json!("high")),
+        "init must forward effort to the SDK query options (issue #1813)"
+    );
+}
+
+#[test]
 fn claude_init_options_and_task_tools_issues_1333_1357() {
     use sidecar_harness::query_options;
 

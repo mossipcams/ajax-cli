@@ -21,6 +21,24 @@ const USAGE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
+pub const DEFAULT_EFFORT: &str = "high";
+
+pub(crate) fn adopted_selection(stored_pin: &str) -> (String, String) {
+    let selection = ajax_core::adapters::parse_model_selection(stored_pin);
+    let model = selection
+        .as_ref()
+        .map(|selection| selection.model.clone())
+        .filter(|model| !super::is_unspecified_model(Some(model)))
+        .unwrap_or_else(|| "default".to_string());
+    let effort = selection
+        .iter()
+        .flat_map(|selection| selection.options.iter())
+        .find(|(key, value)| key == "effort" && EFFORT_LEVELS.contains(&value.as_str()))
+        .map(|(_, value)| value.clone())
+        .unwrap_or_else(|| DEFAULT_EFFORT.to_string());
+    (model, effort)
+}
+
 pub fn sidecar_launch_args(sdk_module: Option<&str>) -> Vec<String> {
     super::rpc_handshake::sidecar_launch_args(SIDECAR_SOURCE, sdk_module)
 }
@@ -58,7 +76,7 @@ impl ClaudeSdkClient {
     ) -> Result<ClaudeSdkClient, String> {
         let mut process = JsonlProcess::spawn(program, program_args, cwd)
             .map_err(|e| format!("failed to spawn claude sdk sidecar: {e}"))?;
-        let mut fields = json!({ "cwd": cwd.to_string_lossy() });
+        let mut fields = json!({ "cwd": cwd.to_string_lossy(), "effort": DEFAULT_EFFORT });
         for (key, value) in [("model", model), ("resume", resume)] {
             if let Some(value) = value {
                 fields[key] = json!(value);
@@ -102,7 +120,7 @@ impl ClaudeSdkClient {
                 .map(|model| (model.id.clone(), model.name.clone()))
                 .collect(),
             current_model: model.unwrap_or("default").to_string(),
-            current_effort: "medium".to_string(),
+            current_effort: DEFAULT_EFFORT.to_string(),
         };
         let commands: Vec<NativeCommand> = handshake
             .commands
@@ -120,7 +138,8 @@ impl ClaudeSdkClient {
         })
     }
 
-    pub(crate) fn adopt(process: JsonlProcess, session_id: String) -> Self {
+    pub(crate) fn adopt(process: JsonlProcess, session_id: String, stored_pin: &str) -> Self {
+        let (current_model, current_effort) = adopted_selection(stored_pin);
         let session = RpcSession::adopt(map_sdk_message, process, session_id);
         let core =
             RpcClientCore::adopt(session, ADOPTED_PROMPT_REQUEST_ID, Some(claude_usage_hook));
@@ -128,8 +147,8 @@ impl ClaudeSdkClient {
             core,
             state: Box::new(Mutex::new(ClaudeState {
                 models: Vec::new(),
-                current_model: "default".to_string(),
-                current_effort: "medium".to_string(),
+                current_model,
+                current_effort,
             })),
         }
     }

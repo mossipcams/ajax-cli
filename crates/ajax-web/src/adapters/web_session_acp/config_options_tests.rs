@@ -667,3 +667,40 @@ fn exploded_thinking_high_persist_id_matches_thinking_pin_issue_1013() {
     );
     assert!(pin_satisfied(Some(&persist), thinking_pin(), true));
 }
+
+#[test]
+fn persist_keeps_claude_default_model_effort_issue_1815() {
+    let options = vec![
+        model_select("default", &[("default", "Default"), ("haiku", "Haiku")]),
+        SessionConfigOption::select(
+            "effort",
+            "Effort",
+            "xhigh",
+            vec![opt("high", "high"), opt("xhigh", "xhigh")],
+        )
+        .category(SessionConfigOptionCategory::ThoughtLevel),
+    ];
+    assert_eq!(
+        applied_model_id_for_persist(&options).as_deref(),
+        Ok("default|effort=xhigh"),
+        "issue #1815: effort on the Claude default model must survive restart"
+    );
+}
+
+#[test]
+fn claude_default_effort_pin_is_satisfied_issue_1815() {
+    let options = vec![
+        model_select("default", &[("default", "Default"), ("haiku", "Haiku")]),
+        SessionConfigOption::select(
+            "effort",
+            "Effort",
+            "xhigh",
+            vec![opt("high", "high"), opt("xhigh", "xhigh")],
+        )
+        .category(SessionConfigOptionCategory::ThoughtLevel),
+    ];
+    assert!(
+        pin_satisfied(Some(&options), "default|effort=xhigh", false),
+        "issue #1815: the persisted Claude pin must match the options it came from"
+    );
+}

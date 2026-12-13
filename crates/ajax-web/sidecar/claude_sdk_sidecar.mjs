@@ -379,6 +379,7 @@ async function handleInit(cmd) {
     hooks: { PreToolUse: [{ matcher: "AskUserQuestion", hooks: [askUserQuestionHook] }] },
   };
   if (cmd.model) options.model = cmd.model;
+  if (cmd.effort) options.effort = cmd.effort;
   if (cmd.resume) options.resume = cmd.resume;
   else options.sessionId = sessionId;
   if (cmd.settingSources) options.settingSources = cmd.settingSources;

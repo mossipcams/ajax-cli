@@ -88,8 +88,15 @@ fn adopt(state: &mut TaskSessionState, adoptable: &Adoptable) -> Result<(), Sess
 
     let stream = attach_stream(&state.storage.state_dir, handle, adoptable.shim_offset)?;
     let answered = session_shim::answered_requests(&state.storage.state_dir, handle);
-    let client = SessionClient::adopt(state.agent, stream, shim_pid, session_id, answered)
-        .map_err(SessionError::protocol)?;
+    let client = SessionClient::adopt(
+        state.agent,
+        stream,
+        shim_pid,
+        session_id,
+        answered,
+        &stored.model,
+    )
+    .map_err(SessionError::protocol)?;
 
     let after_cursor = web_session_store::try_events_after::<SessionServerEvent>(
         &store,

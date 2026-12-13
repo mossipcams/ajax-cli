@@ -221,7 +221,7 @@ pub fn option_triggers_model_persist(options: &[SessionConfigOption], config_id:
 pub fn applied_model_id_for_persist(options: &[SessionConfigOption]) -> Result<String, String> {
     let model_id = read_model_applied(Some(options))
         .ok_or_else(|| "confirmed config options omitted the model value".to_string())?;
-    if is_unspecified_model(Some(&model_id)) {
+    if is_unspecified_model(Some(&model_id)) && model_id.trim() != "default" {
         return Ok("auto".to_string());
     }
     let selection = model_selection_from_advertised_options(options)

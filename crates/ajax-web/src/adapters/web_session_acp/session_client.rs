@@ -200,6 +200,7 @@ impl SessionClient {
         shim_pid: u32,
         session_id: String,
         answered: HashSet<String>,
+        stored_model: &str,
     ) -> Result<SessionClient, String> {
         let reader = stream
             .try_clone()
@@ -218,7 +219,7 @@ impl SessionClient {
             ajax_core::adapters::HarnessTransport::ClaudeSdk => {
                 let process = attach_shim(reader, stream, shim_pid)?;
                 Ok(SessionClient::claude(
-                    ClaudeSdkClient::adopt(process, session_id),
+                    ClaudeSdkClient::adopt(process, session_id, stored_model),
                     true,
                 ))
             }
@@ -670,6 +671,7 @@ pub(crate) fn assert_adopted_turn_finishes(
         4242,
         "adopted-session".to_string(),
         HashSet::new(),
+        "",
     )
     .expect("adopt live shim");
     assert!(session.is_adopted());
