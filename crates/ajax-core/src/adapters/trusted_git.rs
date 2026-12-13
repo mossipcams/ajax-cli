@@ -60,6 +60,20 @@ pub fn record(store: &Path, trusted: &TrustedGit) -> io::Result<()> {
     Ok(())
 }
 
+fn nested_git_between(target: &Path, trusted_root: &Path) -> bool {
+    let mut current = Some(target);
+    while let Some(path) = current {
+        if path == trusted_root {
+            break;
+        }
+        if path.join(".git").exists() {
+            return true;
+        }
+        current = path.parent();
+    }
+    false
+}
+
 pub fn lookup(store: &Path, target: &Path) -> Option<TrustedGit> {
     let target = fs::canonicalize(target).ok()?;
     target.ancestors().find_map(|dir| {
@@ -70,7 +84,13 @@ pub fn lookup(store: &Path, target: &Path) -> Option<TrustedGit> {
             git_dir: PathBuf::from(lines.next()?),
             common_dir: PathBuf::from(lines.next()?),
         };
-        (trusted.work_tree == dir).then_some(trusted)
+        if trusted.work_tree != dir {
+            return None;
+        }
+        if nested_git_between(&target, &trusted.work_tree) {
+            return None;
+        }
+        Some(trusted)
     })
 }
 
@@ -198,6 +218,31 @@ mod tests {
             }
         }
         command
+    }
+
+    #[test]
+    fn lookup_ignores_trusted_ancestor_when_nested_git_intervenes() {
+        let root = scratch("nested-repo");
+        let (worktree, trusted) = linked_worktree(&root);
+        let store = root.join("store");
+        record(&store, &trusted).unwrap();
+
+        let nested = worktree.join("nested").join("repo");
+        fs::create_dir_all(&nested).unwrap();
+        git(&nested, &["init", "-q"]);
+        fs::write(nested.join("README.md"), "nested\n").unwrap();
+        git(&nested, &["add", "README.md"]);
+        git(&nested, &["commit", "-q", "-m", "nested"]);
+
+        let inside = nested.join("src");
+        fs::create_dir_all(&inside).unwrap();
+        let plain_sub = worktree.join("plain-sub");
+        fs::create_dir_all(&plain_sub).unwrap();
+
+        assert_eq!(lookup(&store, &worktree), Some(trusted.clone()));
+        assert_eq!(lookup(&store, &plain_sub), Some(trusted));
+        assert_eq!(lookup(&store, &nested), None);
+        assert_eq!(lookup(&store, &inside), None);
     }
 
     #[test]
