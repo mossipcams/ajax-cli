@@ -29,62 +29,23 @@ function run(overrides: Partial<TaskRunView> = {}): TaskRunView {
 }
 
 describe("buildSwarmView", () => {
-  it("keeps the latest attempt per node and counts attempts", () => {
+  it("lists every run in a group with run_id keys", () => {
     const view = buildSwarmView(
       [
-        run({ run_id: "a1", group_id: "plan-1", node_key: "api", state: "failed", created_unix_ms: NOW - 50_000 }),
-        run({ run_id: "a2", group_id: "plan-1", node_key: "api", state: "completed", created_unix_ms: NOW - 40_000 }),
-        run({ run_id: "b1", group_id: "plan-1", node_key: "web", state: "failed", created_unix_ms: NOW - 45_000 }),
+        run({ run_id: "a1", group_id: "plan-1", state: "failed", created_unix_ms: NOW - 50_000 }),
+        run({ run_id: "a2", group_id: "plan-1", state: "completed", created_unix_ms: NOW - 40_000 }),
+        run({ run_id: "b1", group_id: "plan-1", state: "failed", created_unix_ms: NOW - 45_000 }),
       ],
       NOW,
     );
 
     expect(view.groups).toHaveLength(1);
     const nodes = view.groups[0].nodes;
-    expect(nodes.map((node) => node.key).sort()).toEqual(["api", "web"]);
-    const api = nodes.find((node) => node.key === "api");
-    expect(api?.stateLabel).toBe("Done");
-    expect(api?.detail).toContain("Attempt 2");
-    expect(view.groups[0]).toMatchObject({ done: 1, total: 2, failed: 1, running: 0, waiting: 0 });
-    expect(view.summary).toEqual({ running: 0, waiting: 0, failed: 1, cancelled: 0, done: 1 });
-  });
-
-  it("marks a queued node waiting only while a dependency lacks a completed attempt", () => {
-    const view = buildSwarmView(
-      [
-        run({ run_id: "a1", group_id: "plan-1", node_key: "docs", state: "queued", depends_on: ["tests"] }),
-        run({
-          run_id: "b1",
-          group_id: "plan-1",
-          node_key: "tests",
-          state: "queued",
-          depends_on: ["probe"],
-        }),
-        run({ run_id: "c1", group_id: "plan-1", node_key: "probe", state: "completed" }),
-      ],
-      NOW,
-    );
-
-    const nodes = new Map(view.groups[0].nodes.map((node) => [node.key, node]));
-    expect(nodes.get("tests")?.stateLabel).toBe("Queued");
-    expect(nodes.get("docs")?.stateLabel).toBe("Waiting");
-    expect(nodes.get("docs")?.detail).toContain("After tests");
-    expect(nodes.get("tests")?.detail.some((part) => part.startsWith("After"))).toBe(false);
-    expect(view.summary.waiting).toBe(1);
-  });
-
-  it("treats a dependency with only a failed latest attempt as unmet", () => {
-    const view = buildSwarmView(
-      [
-        run({ run_id: "a1", group_id: "plan-1", node_key: "docs", state: "queued", depends_on: ["tests"] }),
-        run({ run_id: "b1", group_id: "plan-1", node_key: "tests", state: "failed" }),
-      ],
-      NOW,
-    );
-
-    const docs = view.groups[0].nodes.find((node) => node.key === "docs");
-    expect(docs?.stateLabel).toBe("Waiting");
-    expect(view.summary.waiting).toBe(1);
+    expect(nodes.map((node) => node.key).sort()).toEqual(["a1", "a2", "b1"]);
+    const latest = nodes.find((node) => node.key === "a2");
+    expect(latest?.stateLabel).toBe("Done");
+    expect(view.groups[0]).toMatchObject({ done: 1, total: 3, failed: 2, running: 0, queued: 0 });
+    expect(view.summary).toEqual({ running: 0, queued: 0, failed: 2, cancelled: 0, done: 1 });
   });
 
   it("counts apply conflicts as failures", () => {
@@ -93,7 +54,6 @@ describe("buildSwarmView", () => {
         run({
           run_id: "a1",
           group_id: "plan-1",
-          node_key: "api",
           state: "completed",
           apply_state: "conflict",
           artifacts: { prompt: "x", apply: { conflict_files: ["a.ts", "b.ts"] } },
@@ -101,7 +61,6 @@ describe("buildSwarmView", () => {
         run({
           run_id: "b1",
           group_id: "plan-1",
-          node_key: "web",
           state: "completed",
           apply_state: "applied",
           artifacts: { prompt: "y", apply: { files: ["c.ts", "d.ts", "e.ts"] } },
@@ -111,44 +70,35 @@ describe("buildSwarmView", () => {
     );
 
     const nodes = new Map(view.groups[0].nodes.map((node) => [node.key, node]));
-    expect(nodes.get("api")?.stateLabel).toBe("Conflict");
-    expect(nodes.get("api")?.tone).toBe("error");
-    expect(nodes.get("api")?.detail).toContain("Conflict in 2 files");
-    expect(nodes.get("web")?.stateLabel).toBe("Done");
-    expect(nodes.get("web")?.detail).toContain("Applied 3 files");
+    expect(nodes.get("a1")?.stateLabel).toBe("Conflict");
+    expect(nodes.get("a1")?.tone).toBe("error");
+    expect(nodes.get("a1")?.detail).toContain("Conflict in 2 files");
+    expect(nodes.get("b1")?.stateLabel).toBe("Done");
+    expect(nodes.get("b1")?.detail).toContain("Applied 3 files");
     expect(view.groups[0].failed).toBe(1);
     expect(view.groups[0].done).toBe(1);
   });
 
-  it("orders nodes failed, running, waiting, queued, done, cancelled with created-time ties", () => {
+  it("orders nodes failed, running, queued, done, cancelled with created-time ties", () => {
     const view = buildSwarmView(
       [
-        run({ run_id: "d1", group_id: "plan-1", node_key: "done", state: "completed", created_unix_ms: NOW - 70_000 }),
-        run({ run_id: "q1", group_id: "plan-1", node_key: "queued", state: "queued", created_unix_ms: NOW - 60_000 }),
-        run({
-          run_id: "w1",
-          group_id: "plan-1",
-          node_key: "waiting",
-          state: "queued",
-          depends_on: ["pending"],
-          created_unix_ms: NOW - 55_000,
-        }),
-        run({ run_id: "c1", group_id: "plan-1", node_key: "cancelled", state: "cancelled", created_unix_ms: NOW - 50_000 }),
-        run({ run_id: "r1", group_id: "plan-1", node_key: "running", state: "running", created_unix_ms: NOW - 45_000 }),
-        run({ run_id: "f2", group_id: "plan-1", node_key: "failed-b", state: "failed", created_unix_ms: NOW - 40_000 }),
-        run({ run_id: "f1", group_id: "plan-1", node_key: "failed-a", state: "failed", created_unix_ms: NOW - 42_000 }),
+        run({ run_id: "d1", group_id: "plan-1", state: "completed", created_unix_ms: NOW - 70_000 }),
+        run({ run_id: "q1", group_id: "plan-1", state: "queued", created_unix_ms: NOW - 60_000 }),
+        run({ run_id: "c1", group_id: "plan-1", state: "cancelled", created_unix_ms: NOW - 50_000 }),
+        run({ run_id: "r1", group_id: "plan-1", state: "running", created_unix_ms: NOW - 45_000 }),
+        run({ run_id: "f2", group_id: "plan-1", state: "failed", created_unix_ms: NOW - 40_000 }),
+        run({ run_id: "f1", group_id: "plan-1", state: "failed", created_unix_ms: NOW - 42_000 }),
       ],
       NOW,
     );
 
     expect(view.groups[0].nodes.map((node) => node.key)).toEqual([
-      "failed-a",
-      "failed-b",
-      "running",
-      "waiting",
-      "queued",
-      "done",
-      "cancelled",
+      "f1",
+      "f2",
+      "r1",
+      "q1",
+      "d1",
+      "c1",
     ]);
   });
 
@@ -158,81 +108,47 @@ describe("buildSwarmView", () => {
         run({
           run_id: "a1",
           group_id: "plan-1",
-          node_key: "api",
           harness: "codex",
           model: "openai/gpt-5",
           state: "running",
           access: "read-only",
           updated_unix_ms: NOW - 4 * 60_000,
-          artifacts: {
-            prompt: "x",
-            verify: { exit: 101, timed_out: false, tail: "" },
-          },
+          artifacts: { prompt: "x" },
         }),
       ],
       NOW,
     );
 
-    expect(view.groups[0].nodes[0].detail).toEqual([
-      "codex gpt-5",
-      "Read-only",
-      "4m",
-      "Verify failed (101)",
-    ]);
-    expect(failureDetailIndex(view.groups[0].nodes[0].detail)).toBe(3);
+    expect(view.groups[0].nodes[0].detail).toEqual(["codex gpt-5", "Read-only", "4m"]);
+    expect(failureDetailIndex(view.groups[0].nodes[0].detail)).toBe(-1);
   });
+
   it("hides placeholder model aliases like current in the detail line", () => {
     const view = buildSwarmView(
       [
-        run({ run_id: "a1", group_id: "plan-1", node_key: "api", harness: "pi", model: "anthropic/current", state: "running" }),
-        run({ run_id: "b1", group_id: "plan-1", node_key: "web", harness: "codex", model: "gpt-5", state: "running" }),
+        run({ run_id: "a1", group_id: "plan-1", harness: "pi", model: "anthropic/current", state: "running" }),
+        run({ run_id: "b1", group_id: "plan-1", harness: "codex", model: "gpt-5", state: "running" }),
       ],
       NOW,
     );
 
     const details = new Map(view.groups[0].nodes.map((node) => [node.key, node.detail[0]]));
-    expect(details.get("api")).toBe("pi");
-    expect(details.get("web")).toBe("codex gpt-5");
+    expect(details.get("a1")).toBe("pi");
+    expect(details.get("b1")).toBe("codex gpt-5");
   });
 
-  it("says Verify passed and Verify timed out", () => {
-    const view = buildSwarmView(
-      [
-        run({
-          run_id: "a1",
-          group_id: "plan-1",
-          node_key: "ok",
-          state: "completed",
-          artifacts: { prompt: "x", verify: { exit: 0, timed_out: false } },
-        }),
-        run({
-          run_id: "b1",
-          group_id: "plan-1",
-          node_key: "slow",
-          state: "completed",
-          artifacts: { prompt: "x", verify: { exit: null, timed_out: true } },
-        }),
-      ],
-      NOW,
-    );
-
-    const details = view.groups[0].nodes.map((node) => node.detail.join(" · "));
-    expect(details).toContain("cursor · Verify passed");
-    expect(details).toContain("cursor · Verify timed out");
-  });
-
-  it("labels nodes by node_key or the first prompt line and links the session", () => {
+  it("labels nodes from the first prompt line and links the session", () => {
     const long = `${"x".repeat(80)}\nsecond line`;
     const view = buildSwarmView(
       [
-        run({ run_id: "a1", node_key: "api", session_handle: "web/app~a" }),
+        run({ run_id: "a1", session_handle: "web/app~a", artifacts: { prompt: "Short api work" } }),
         run({ run_id: "a2", session_handle: "web/app~b", artifacts: { prompt: long } }),
       ],
       NOW,
     );
 
     expect(view.groups).toHaveLength(0);
-    expect(view.others[0].label).toBe("api");
+    expect(view.others[0].label).toBe("Short api work");
     expect(view.others[0].href).toBe(sessionHash("web/app~a"));
     expect(view.others[1].label).toHaveLength(60);
     expect(view.others[1].href).toBe(sessionHash("web/app~b"));
@@ -241,10 +157,10 @@ describe("buildSwarmView", () => {
   it("titles groups from a run's group_title and falls back to the group id", () => {
     const view = buildSwarmView(
       [
-        run({ run_id: "a1", group_id: "plan-1", node_key: "api", group_title: "Fix login" }),
-        run({ run_id: "a2", group_id: "plan-1", node_key: "web", group_title: "Fix login" }),
-        run({ run_id: "b1", group_id: "plan-2", node_key: "api", group_title: "  " }),
-        run({ run_id: "c1", group_id: "plan-3", node_key: "api", group_title: null }),
+        run({ run_id: "a1", group_id: "plan-1", group_title: "Fix login" }),
+        run({ run_id: "a2", group_id: "plan-1", group_title: "Fix login" }),
+        run({ run_id: "b1", group_id: "plan-2", group_title: "  " }),
+        run({ run_id: "c1", group_id: "plan-3", group_title: null }),
       ],
       NOW,
     );
@@ -261,8 +177,8 @@ describe("buildSwarmView", () => {
   it("sorts groups by most recent activity and standalone runs newest first", () => {
     const view = buildSwarmView(
       [
-        run({ run_id: "old", group_id: "plan-old", node_key: "a", updated_unix_ms: NOW - 90_000 }),
-        run({ run_id: "new", group_id: "plan-new", node_key: "a", updated_unix_ms: NOW - 10_000 }),
+        run({ run_id: "old", group_id: "plan-old", updated_unix_ms: NOW - 90_000 }),
+        run({ run_id: "new", group_id: "plan-new", updated_unix_ms: NOW - 10_000 }),
         run({ run_id: "s1", created_unix_ms: NOW - 5_000 }),
         run({ run_id: "s2", created_unix_ms: NOW - 1_000 }),
       ],
@@ -272,17 +188,34 @@ describe("buildSwarmView", () => {
     expect(view.groups.map((group) => group.id)).toEqual(["plan-new", "plan-old"]);
     expect(view.others.map((node) => node.key)).toEqual(["s2", "s1"]);
   });
+
+  it("highlights conflict detail for failure styling", () => {
+    const view = buildSwarmView(
+      [
+        run({
+          run_id: "a1",
+          group_id: "plan-1",
+          state: "completed",
+          apply_state: "conflict",
+          artifacts: { prompt: "x", apply: { conflict_files: ["a.ts"] } },
+        }),
+      ],
+      NOW,
+    );
+
+    expect(failureDetailIndex(view.groups[0].nodes[0].detail)).toBe(1);
+  });
 });
 
 describe("swarm summary text", () => {
   it("joins non-zero parts and falls back to the settled line", () => {
-    expect(swarmSummaryLine({ running: 2, waiting: 1, failed: 1, cancelled: 0, done: 3 })).toBe(
-      "2 running · 1 waiting · 1 failed · 3 done",
+    expect(swarmSummaryLine({ running: 2, queued: 1, failed: 1, cancelled: 0, done: 3 })).toBe(
+      "2 running · 1 queued · 1 failed · 3 done",
     );
-    expect(swarmSummaryLine({ running: 0, waiting: 1, failed: 0, cancelled: 0, done: 0 })).toBe(
-      "1 waiting",
+    expect(swarmSummaryLine({ running: 0, queued: 1, failed: 0, cancelled: 0, done: 0 })).toBe(
+      "1 queued",
     );
-    expect(swarmSummaryLine({ running: 0, waiting: 0, failed: 0, cancelled: 0, done: 0 })).toBe(
+    expect(swarmSummaryLine({ running: 0, queued: 0, failed: 0, cancelled: 0, done: 0 })).toBe(
       "No active delegates",
     );
   });
@@ -290,16 +223,16 @@ describe("swarm summary text", () => {
   it("counts cancelled runs between failures and done", () => {
     const view = buildSwarmView(
       [
-        run({ run_id: "f1", group_id: "plan-1", node_key: "failed", state: "failed" }),
-        run({ run_id: "c1", group_id: "plan-1", node_key: "cancel-a", state: "cancelled" }),
-        run({ run_id: "c2", group_id: "plan-1", node_key: "cancel-b", state: "cancelled" }),
-        run({ run_id: "d1", group_id: "plan-1", node_key: "done-a", state: "completed" }),
-        run({ run_id: "d2", group_id: "plan-1", node_key: "done-b", state: "completed" }),
+        run({ run_id: "f1", group_id: "plan-1", state: "failed" }),
+        run({ run_id: "c1", group_id: "plan-1", state: "cancelled" }),
+        run({ run_id: "c2", group_id: "plan-1", state: "cancelled" }),
+        run({ run_id: "d1", group_id: "plan-1", state: "completed" }),
+        run({ run_id: "d2", group_id: "plan-1", state: "completed" }),
       ],
       NOW,
     );
 
-    expect(view.summary).toEqual({ running: 0, waiting: 0, failed: 1, cancelled: 2, done: 2 });
+    expect(view.summary).toEqual({ running: 0, queued: 0, failed: 1, cancelled: 2, done: 2 });
     expect(swarmSummaryLine(view.summary)).toBe("1 failed · 2 cancelled · 2 done");
   });
 });
@@ -307,14 +240,14 @@ describe("swarm summary text", () => {
 describe("swarm strip view", () => {
   const active = buildSwarmView(
     [
-      run({ run_id: "a1", group_id: "plan-1", node_key: "api", state: "running" }),
-      run({ run_id: "a2", group_id: "plan-1", node_key: "web", state: "completed" }),
-      run({ run_id: "b1", group_id: "plan-2", node_key: "api", state: "queued" }),
+      run({ run_id: "a1", group_id: "plan-1", state: "running" }),
+      run({ run_id: "a2", group_id: "plan-1", state: "completed" }),
+      run({ run_id: "b1", group_id: "plan-2", state: "queued" }),
     ],
     NOW,
   );
 
-  it("prefers the group with running or waiting nodes", () => {
+  it("prefers the group with running or queued nodes", () => {
     expect(swarmStripGroup(active)?.id).toBe("plan-1");
     expect(activeGroupCount(active)).toBe(2);
   });
@@ -322,9 +255,9 @@ describe("swarm strip view", () => {
   it("shows the most recently updated failed group when no group is active", () => {
     const settled = buildSwarmView(
       [
-        run({ run_id: "old", group_id: "plan-old", node_key: "fix", state: "failed", updated_unix_ms: NOW - 90_000 }),
-        run({ run_id: "newer", group_id: "plan-new", node_key: "fix", state: "completed", updated_unix_ms: NOW - 10_000 }),
-        run({ run_id: "older", group_id: "plan-failed-old", node_key: "fix", state: "failed", updated_unix_ms: NOW - 120_000 }),
+        run({ run_id: "old", group_id: "plan-old", state: "failed", updated_unix_ms: NOW - 90_000 }),
+        run({ run_id: "newer", group_id: "plan-new", state: "completed", updated_unix_ms: NOW - 10_000 }),
+        run({ run_id: "older", group_id: "plan-failed-old", state: "failed", updated_unix_ms: NOW - 120_000 }),
       ],
       NOW,
     );
@@ -336,8 +269,8 @@ describe("swarm strip view", () => {
   it("falls back to the most recently updated group when none failed", () => {
     const settled = buildSwarmView(
       [
-        run({ run_id: "old", group_id: "plan-old", node_key: "a", state: "completed", updated_unix_ms: NOW - 90_000 }),
-        run({ run_id: "new", group_id: "plan-new", node_key: "a", state: "completed", updated_unix_ms: NOW - 10_000 }),
+        run({ run_id: "old", group_id: "plan-old", state: "completed", updated_unix_ms: NOW - 90_000 }),
+        run({ run_id: "new", group_id: "plan-new", state: "completed", updated_unix_ms: NOW - 10_000 }),
       ],
       NOW,
     );
@@ -347,7 +280,7 @@ describe("swarm strip view", () => {
 
   it("stays visible while a run is pending and for ten minutes after a group settles", () => {
     const settled = buildSwarmView(
-      [run({ run_id: "a1", group_id: "plan-1", node_key: "api", state: "completed", updated_unix_ms: NOW - 60_000 })],
+      [run({ run_id: "a1", group_id: "plan-1", state: "completed", updated_unix_ms: NOW - 60_000 })],
       NOW,
     );
 
@@ -359,6 +292,6 @@ describe("swarm strip view", () => {
   it("labels the strip with the shown group and its counts", () => {
     const group = swarmStripGroup(active);
     expect(swarmStripLabel(group, active.summary)).toContain("plan-1: 1 of 2 done");
-    expect(swarmStripLabel(null, active.summary)).toBe("Delegates: 1 running · 1 done");
+    expect(swarmStripLabel(null, active.summary)).toBe("Delegates: 1 running · 1 queued · 1 done");
   });
 });

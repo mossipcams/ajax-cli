@@ -47,7 +47,7 @@ export default function SwarmStrip({ handle, onOpen }: { handle: string; onOpen:
   const failed = group ? group.failed : view.summary.failed;
   const headline = group
     ? `${group.title} · ${group.done} of ${group.total} done`
-    : `Delegates · ${idleHeadline(view.summary.running, view.summary.waiting)}`;
+    : `Delegates · ${idleHeadline(view.summary.running, view.summary.queued)}`;
 
   return (
     <button
@@ -72,8 +72,8 @@ export default function SwarmStrip({ handle, onOpen }: { handle: string; onOpen:
   );
 }
 
-function idleHeadline(running: number, waiting: number): string {
+function idleHeadline(running: number, queued: number): string {
   if (running > 0) return `${running} running`;
-  if (waiting > 0) return `${waiting} waiting`;
+  if (queued > 0) return `${queued} queued`;
   return "finishing";
 }

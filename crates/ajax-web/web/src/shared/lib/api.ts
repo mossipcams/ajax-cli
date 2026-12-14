@@ -450,17 +450,10 @@ export async function fetchTaskSandbox(handle: string): Promise<TaskSandboxState
   return parseTaskSandbox(value);
 }
 
-export interface DelegateRunVerify {
-  exit?: number | null;
-  timed_out?: boolean;
-  tail?: string | null;
-}
-
 export interface DelegateRunArtifacts {
   prompt?: string;
   message?: string;
   error?: string;
-  verify?: DelegateRunVerify | null;
   apply?: { files?: string[] | null; conflict_files?: string[] | null } | null;
 }
 
@@ -468,8 +461,6 @@ export type TaskRunView = Omit<DelegateRunView, "artifacts"> & {
   access?: "write" | "read-only" | null;
   group_id?: string | null;
   group_title?: string | null;
-  node_key?: string | null;
-  depends_on?: string[] | null;
   apply_state?: "pending" | "applied" | "conflict" | null;
   artifacts?: DelegateRunArtifacts | null;
 };

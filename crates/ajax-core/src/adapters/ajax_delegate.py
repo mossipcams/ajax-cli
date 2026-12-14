@@ -5,20 +5,17 @@ Usage:
   ajax delegate spawn --harness H [--model M] (--prompt TEXT | --prompt-file PATH)
                       [--scope PATH]... [--routing JSON] [--report PATH]
                       [--access {read-only,write}] [--isolation {shared,worktree}]
-                      [--budget SECONDS]
-                      [--resource NAME]...
-                      [--group G [--node K] [--after K]...]
+                      [--budget SECONDS] [--group G]
                       [--wait] [--timeout SECONDS] [--message-out PATH]
   ajax delegate status RUN
   ajax delegate wait RUN [--timeout SECONDS] [--message-out PATH]
   ajax delegate cancel RUN
   ajax delegate apply RUN
   ajax delegate list
-  ajax delegate group open [--title T] [--id G] [--budget S] [--max-attempts N]
+  ajax delegate group open [--title T] [--id G]
   ajax delegate group status G
   ajax delegate group cancel G
   ajax delegate group close G
-  ajax delegate fail-node G K
 
 Environment: AJAX_DELEGATE_URL, AJAX_DELEGATE_TOKEN.
 Exit codes: 0 completed (apply: applied), 1 failed/cancelled, conflict or HTTP
@@ -84,16 +81,8 @@ def build_spawn(args):
         body["isolation"] = args.isolation
     if args.budget is not None:
         body["budget_seconds"] = args.budget
-    if args.resource:
-        body["resources"] = args.resource
-    if args.verify is not None:
-        body["verify"] = args.verify
     if args.group is not None:
         body["group"] = args.group
-    if args.node is not None:
-        body["node"] = args.node
-    if args.after:
-        body["after"] = args.after
     return body
 
 def terminal_exit(state):
@@ -151,11 +140,7 @@ def build_parser():
     spawn.add_argument("--access", choices=["read-only", "write"])
     spawn.add_argument("--isolation", choices=["shared", "worktree"])
     spawn.add_argument("--budget", type=int)
-    spawn.add_argument("--resource", action="append")
-    spawn.add_argument("--verify")
     spawn.add_argument("--group")
-    spawn.add_argument("--node")
-    spawn.add_argument("--after", action="append")
     spawn.add_argument("--wait", action="store_true")
     spawn.add_argument("--timeout", type=float)
     spawn.add_argument("--message-out")
@@ -176,13 +161,8 @@ def build_parser():
     gopen = group_actions.add_parser("open")
     gopen.add_argument("--title")
     gopen.add_argument("--id")
-    gopen.add_argument("--budget", type=int)
-    gopen.add_argument("--max-attempts", type=int, dest="max_attempts")
     for action in ("status", "cancel", "close"):
         group_actions.add_parser(action).add_argument("group")
-    fail = sub.add_parser("fail-node")
-    fail.add_argument("group")
-    fail.add_argument("node")
     return parser
 
 def main(argv):
@@ -222,17 +202,9 @@ def main(argv):
                 body["title"] = args.title
             if args.id is not None:
                 body["group_id"] = args.id
-            if args.budget is not None:
-                body["budget_seconds"] = args.budget
-            if args.max_attempts is not None:
-                body["max_attempts"] = args.max_attempts
         else:
             body["group_id"] = args.group
         print(json.dumps(call(url, token, "group/" + args.action, body)))
-        return 0
-    if args.verb == "fail-node":
-        body = {"group_id": args.group, "node_key": args.node}
-        print(json.dumps(call(url, token, "fail-node", body)))
         return 0
     emit("runs", call(url, token, "list", {}))
     return 0
@@ -241,27 +213,24 @@ def self_test():
     args = argparse.Namespace(harness="pi", model=None, prompt="hi",
                               prompt_file=None, scope=["a", "b"],
                               routing=None, report="/r.json", access=None,
-                              budget=None, resource=None, verify=None,
-                              group=None, node=None, after=None, isolation=None)
+                              budget=None, group=None, isolation=None)
     body = build_spawn(args)
     assert (body["model"], body["prompt"], body["scope"],
             body["routing"]) == ("auto", "hi", ["a", "b"], {})
     args = argparse.Namespace(harness="codex", model="m1", prompt=None,
                               prompt_file=None, scope=None,
                               routing='{"k": 1}', report=None, access=None,
-                              budget=None, resource=None, verify="make test",
-                              group=None, node=None, after=None, isolation=None)
+                              budget=None, group=None, isolation=None)
     body = build_spawn(args)
     assert body["model"] == "m1" and body["routing"] == {"k": 1}
     assert body["scope"] == []
-    assert body["verify"] == "make test"
     assert "isolation" not in body
     args.isolation = "worktree"
     assert build_spawn(args)["isolation"] == "worktree"
     args.isolation = None
-    args.group, args.node, args.after = "g1", "b", ["a"]
+    args.group = "g1"
     body = build_spawn(args)
-    assert (body["group"], body["node"], body["after"]) == ("g1", "b", ["a"])
+    assert body["group"] == "g1"
     assert terminal_exit("completed") == 0
     assert terminal_exit("failed") == 1 and terminal_exit("cancelled") == 1
     assert apply_exit({"apply_state": "applied"}) == 0
@@ -276,7 +245,7 @@ def self_test():
         calls.append((verb, body))
         if verb == "spawn":
             return {"run": {"run_id": "ab12", "state": "running"}}
-        if verb.startswith("group/") or verb == "fail-node":
+        if verb.startswith("group/"):
             return {"ok": True, "group": {"group_id": "g1", "state": "open"},
                     "runs": [], "counts": {"active": 0}}
         return {"run": {"run_id": "ab12", "state": "completed",
@@ -320,24 +289,20 @@ def self_test():
     try:
         with contextlib.redirect_stdout(printed):
             assert main(["delegate", "group", "open", "--title", "T",
-                         "--id", "g1", "--budget", "60",
-                         "--max-attempts", "2"]) == 0
+                         "--id", "g1"]) == 0
             assert main(["delegate", "group", "status", "g1"]) == 0
             assert main(["delegate", "group", "cancel", "g1"]) == 0
             assert main(["delegate", "group", "close", "g1"]) == 0
-            assert main(["delegate", "fail-node", "g1", "a"]) == 0
     finally:
         globals()["call"] = saved_call
         os.environ["AJAX_DELEGATE_URL"] = saved_env[0] or ""
         os.environ["AJAX_DELEGATE_TOKEN"] = saved_env[1] or ""
-    assert calls == [("group/open", {"title": "T", "group_id": "g1",
-                                   "budget_seconds": 60, "max_attempts": 2}),
+    assert calls == [("group/open", {"title": "T", "group_id": "g1"}),
                      ("group/status", {"group_id": "g1"}),
                      ("group/cancel", {"group_id": "g1"}),
-                     ("group/close", {"group_id": "g1"}),
-                     ("fail-node", {"group_id": "g1", "node_key": "a"})]
+                     ("group/close", {"group_id": "g1"})]
     assert json.loads(printed.getvalue().splitlines()[0])["group"]["group_id"] == "g1"
-    assert len(printed.getvalue().splitlines()) == 5
+    assert len(printed.getvalue().splitlines()) == 4
     os.environ["AJAX_DELEGATE_URL"] = "http://127.0.0.1:9"
     os.environ["AJAX_DELEGATE_TOKEN"] = "t"
     try:

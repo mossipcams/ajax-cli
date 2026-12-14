@@ -54,12 +54,10 @@ fn insert_grouped_run(
     task_handle: &str,
     run_id: &str,
     group_id: &str,
-    node_key: &str,
 ) {
     let now = unix_ms();
     let row = DelegateRun {
         group_id: Some(group_id.to_string()),
-        node_key: Some(node_key.to_string()),
         created_unix_ms: now,
         updated_unix_ms: now,
         ..crate::slices::web_session::delegate_run_fixtures::delegate_run(
@@ -250,15 +248,9 @@ async fn get_task_runs_reports_group_titles() {
     let task_handle = state.shared().context.registry.list_tasks()[0].qualified_handle();
     state
         .task_session_directory
-        .group_open(
-            &task_handle,
-            Some("review"),
-            Some("Review swarm"),
-            None,
-            None,
-        )
+        .group_open(&task_handle, Some("review"), Some("Review swarm"))
         .expect("open group");
-    insert_grouped_run(&state, &task_handle, "aa11bb22", "review", "api");
+    insert_grouped_run(&state, &task_handle, "aa11bb22", "review");
     insert_delegate_run(
         &state,
         &task_handle,
@@ -349,12 +341,12 @@ fn child_attach_plan_uses_parent_worktree_and_delegate_agent() {
 }
 
 #[tokio::test]
-async fn delegate_spawn_with_invalid_verify_is_bad_request() {
+async fn delegate_spawn_rejects_unknown_spawn_fields() {
     crate::adapters::delegate_channel::configure("https://127.0.0.1:1".to_string(), b"test-secret");
     let (state, _cookie, _app) = app_with(
         context_with_task(),
         TestBridge::default(),
-        "delegate-invalid-verify",
+        "delegate-invalid-spawn-field",
     );
     let task_handle = state.shared().context.registry.list_tasks()[0].qualified_handle();
     let token = crate::adapters::delegate_channel::mint(b"test-secret", &task_handle).unwrap();

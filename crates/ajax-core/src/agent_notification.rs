@@ -12,10 +12,8 @@ pub struct CiFailedCheck {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct GroupNodeSummary {
-    pub node_key: Option<String>,
     pub run_id: String,
     pub state: String,
-    pub verify_exit: Option<i32>,
     pub report_path: Option<String>,
 }
 
@@ -113,11 +111,7 @@ impl AgentNotification {
                 let rows = nodes
                     .iter()
                     .map(|node| {
-                        let label = node.node_key.as_deref().unwrap_or(node.run_id.as_str());
-                        let mut parts = vec![label.to_string(), node.state.clone()];
-                        if let Some(exit) = node.verify_exit {
-                            parts.push(format!("verify exit {exit}"));
-                        }
+                        let mut parts = vec![node.run_id.clone(), node.state.clone()];
                         if let Some(path) = &node.report_path {
                             parts.push(format!("report {path}"));
                         }
@@ -280,17 +274,13 @@ mod tests {
             title: None,
             nodes: vec![
                 GroupNodeSummary {
-                    node_key: Some("api".to_string()),
                     run_id: "run-1".to_string(),
                     state: "completed".to_string(),
-                    verify_exit: Some(0),
                     report_path: Some("reports/api.md".to_string()),
                 },
                 GroupNodeSummary {
-                    node_key: None,
                     run_id: "run-2".to_string(),
                     state: "failed".to_string(),
-                    verify_exit: None,
                     report_path: None,
                 },
             ],
@@ -301,7 +291,7 @@ mod tests {
         assert_eq!(notification.id(), "group:task-1:swarm:3");
         assert_eq!(notification.task_id(), &TaskId::new("task-1"));
         assert!(prompt.contains("group `swarm`"));
-        assert!(prompt.contains("- api — completed — verify exit 0 — report reports/api.md"));
+        assert!(prompt.contains("- run-1 — completed — report reports/api.md"));
         assert!(prompt.contains("- run-2 — failed"));
         assert!(!prompt.contains("run-2 — failed —"));
         assert!(prompt.ends_with(
@@ -317,10 +307,8 @@ mod tests {
             group_id: "review".to_string(),
             title: Some("Review swarm".to_string()),
             nodes: vec![GroupNodeSummary {
-                node_key: Some("api".to_string()),
                 run_id: "run-1".to_string(),
                 state: "completed".to_string(),
-                verify_exit: None,
                 report_path: None,
             }],
         };
@@ -335,10 +323,8 @@ mod tests {
     #[test]
     fn group_node_summary_round_trips_through_serde() {
         let node = GroupNodeSummary {
-            node_key: Some("web".to_string()),
             run_id: "run-7".to_string(),
             state: "completed".to_string(),
-            verify_exit: Some(1),
             report_path: None,
         };
 
@@ -346,7 +332,7 @@ mod tests {
         let decoded: GroupNodeSummary = serde_json::from_str(&encoded).unwrap();
 
         assert_eq!(decoded, node);
-        assert!(encoded.contains("\"verify_exit\":1"));
+        assert!(encoded.contains("\"run_id\":\"run-7\""));
         assert!(encoded.contains("\"report_path\":null"));
     }
 }

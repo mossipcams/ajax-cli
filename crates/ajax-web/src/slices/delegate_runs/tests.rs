@@ -22,11 +22,7 @@ fn request(prompt: &str) -> super::SpawnRequest {
         access: DelegateAccess::Write,
         isolation: super::isolation::SHARED,
         budget_seconds: None,
-        resources: vec![],
-        verify: None,
         group_id: None,
-        node_key: None,
-        depends_on: vec![],
     }
 }
 
@@ -39,19 +35,6 @@ fn request_with_budget(prompt: &str, budget_seconds: u64) -> super::SpawnRequest
 fn read_only_request(prompt: &str) -> super::SpawnRequest {
     let mut req = request(prompt);
     req.access = DelegateAccess::ReadOnly;
-    req
-}
-
-fn request_in_group(
-    prompt: &str,
-    group_id: &str,
-    node_key: &str,
-    depends_on: &[&str],
-) -> super::SpawnRequest {
-    let mut req = read_only_request(prompt);
-    req.group_id = Some(group_id.to_string());
-    req.node_key = Some(node_key.to_string());
-    req.depends_on = depends_on.iter().map(|key| key.to_string()).collect();
     req
 }
 
@@ -159,42 +142,6 @@ fn completed_child_run_closes_its_child_session() {
 }
 
 #[test]
-fn verify_result_is_stored_and_run_still_completes() {
-    let dir = scratch_dir("delegate-runs-verify");
-    let script = fake_acp_fixture();
-
-    with_test_acp_program(&script, || {
-        let directory = BlockingSessionDirectory::new(dir.clone());
-        let parent = parent("web/swarm", dir.clone());
-        let runtime = directory.runtime_handle();
-        let mut req = request("ping");
-        req.verify = Some("echo verified; exit 3".to_string());
-        let verified = runtime
-            .block_on(super::spawn(directory.inner(), &parent, req))
-            .unwrap();
-        let final_run = wait_for(&directory, "web/swarm", &verified.run_id);
-        assert_eq!(final_run.state, DelegateRunState::Completed);
-        let artifacts: serde_json::Value = serde_json::from_str(&final_run.artifacts_json).unwrap();
-        assert_eq!(artifacts["verify"]["exit"], 3);
-        assert_eq!(artifacts["verify"]["timed_out"], false);
-        assert!(artifacts["verify"]["tail"]
-            .as_str()
-            .unwrap()
-            .contains("verified"));
-        assert!(artifacts["message"].as_str().unwrap().contains("pong"));
-        let plain = runtime
-            .block_on(super::spawn(directory.inner(), &parent, request("pong")))
-            .unwrap();
-        let plain_run = wait_for(&directory, "web/swarm", &plain.run_id);
-        assert_eq!(plain_run.state, DelegateRunState::Completed);
-        let plain_artifacts: serde_json::Value =
-            serde_json::from_str(&plain_run.artifacts_json).unwrap();
-        assert!(plain_artifacts.get("verify").is_none());
-    });
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
 fn budget_deadline_is_null_while_queued_and_set_when_running() {
     let dir = scratch_dir("delegate-runs-budget-deadline");
     let script = fake_acp_fixture();
@@ -291,39 +238,6 @@ fn two_read_only_children_run_at_once() {
             let final_run = wait_for(&directory, "web/swarm", &run.run_id);
             assert_eq!(final_run.state, DelegateRunState::Completed);
         }
-    });
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn dependent_node_starts_after_dependency_completes() {
-    let dir = scratch_dir("delegate-runs-dependency-start");
-    let script = acp_fixture_with_args(&fake_acp_fixture(), &dir, &["--codex-modes"]);
-
-    with_test_acp_program(&script, || {
-        let directory = BlockingSessionDirectory::new(dir.clone());
-        let parent = parent("web/swarm", dir.clone());
-        let runtime = directory.runtime_handle();
-        let dependent = runtime
-            .block_on(super::spawn(
-                directory.inner(),
-                &parent,
-                request_in_group("pong", "plan", "b", &["a"]),
-            ))
-            .unwrap();
-        assert_eq!(dependent.state, DelegateRunState::Queued);
-        let first = runtime
-            .block_on(super::spawn(
-                directory.inner(),
-                &parent,
-                request_in_group("ping", "plan", "a", &[]),
-            ))
-            .unwrap();
-        assert_eq!(first.state, DelegateRunState::Running);
-        let completed_first = wait_for(&directory, "web/swarm", &first.run_id);
-        assert_eq!(completed_first.state, DelegateRunState::Completed);
-        let completed_dependent = wait_for(&directory, "web/swarm", &dependent.run_id);
-        assert_eq!(completed_dependent.state, DelegateRunState::Completed);
     });
     let _ = std::fs::remove_dir_all(dir);
 }

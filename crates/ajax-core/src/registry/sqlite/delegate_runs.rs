@@ -79,10 +79,7 @@ pub struct DelegateRun {
     pub worktree_path: Option<String>,
     pub apply_state: Option<String>,
     pub access: DelegateAccess,
-    pub resources: Vec<String>,
     pub group_id: Option<String>,
-    pub node_key: Option<String>,
-    pub depends_on: Vec<String>,
     pub state: DelegateRunState,
     pub report_path: Option<String>,
     pub artifacts_json: String,
@@ -101,14 +98,6 @@ fn delegate_run_from_row(row: &Row<'_>) -> Result<DelegateRun, RegistrySnapshotE
     let access = DelegateAccess::parse(&access_text).ok_or_else(|| {
         RegistrySnapshotError::Decode(format!("unknown delegate run access: {access_text}"))
     })?;
-    let resources_json: String = row.get("resources_json").map_err(database_error)?;
-    let resources = serde_json::from_str(&resources_json).map_err(|error| {
-        RegistrySnapshotError::Decode(format!("invalid delegate run resources_json: {error}"))
-    })?;
-    let depends_on_json: String = row.get("depends_on_json").map_err(database_error)?;
-    let depends_on = serde_json::from_str(&depends_on_json).map_err(|error| {
-        RegistrySnapshotError::Decode(format!("invalid delegate run depends_on_json: {error}"))
-    })?;
     Ok(DelegateRun {
         run_id: row.get("run_id").map_err(database_error)?,
         task_handle: row.get("task_handle").map_err(database_error)?,
@@ -123,10 +112,7 @@ fn delegate_run_from_row(row: &Row<'_>) -> Result<DelegateRun, RegistrySnapshotE
         worktree_path: row.get("worktree_path").map_err(database_error)?,
         apply_state: row.get("apply_state").map_err(database_error)?,
         access,
-        resources,
         group_id: row.get("group_id").map_err(database_error)?,
-        node_key: row.get("node_key").map_err(database_error)?,
-        depends_on,
         state,
         report_path: row.get("report_path").map_err(database_error)?,
         artifacts_json: row.get("artifacts_json").map_err(database_error)?,
@@ -138,27 +124,20 @@ fn delegate_run_from_row(row: &Row<'_>) -> Result<DelegateRun, RegistrySnapshotE
 }
 const DELEGATE_RUN_COLUMNS: &str = "run_id, task_handle, parent_run_id, session_handle, harness, \
      model, scope_json, routing_json, isolation, base_commit, worktree_path, apply_state, access, \
-     resources_json, budget_seconds, group_id, node_key, depends_on_json, state, report_path, \
-     artifacts_json, deadline_unix_ms, created_unix_ms, updated_unix_ms";
+     budget_seconds, group_id, state, report_path, artifacts_json, deadline_unix_ms, \
+     created_unix_ms, updated_unix_ms";
 
 impl SqliteRegistryStore {
     pub fn create_delegate_run(&self, run: &DelegateRun) -> Result<(), RegistrySnapshotError> {
         let connection = self.open()?;
-        let resources_json = serde_json::to_string(&run.resources).map_err(|error| {
-            RegistrySnapshotError::Decode(format!("invalid delegate run resources: {error}"))
-        })?;
-        let depends_on_json = serde_json::to_string(&run.depends_on).map_err(|error| {
-            RegistrySnapshotError::Decode(format!("invalid delegate run depends_on: {error}"))
-        })?;
         connection
             .execute(
                 "INSERT INTO delegate_runs (run_id, task_handle, parent_run_id, session_handle, \
              harness, model, scope_json, routing_json, isolation, base_commit, worktree_path, \
-             apply_state, access, resources_json, budget_seconds, group_id, node_key, \
-             depends_on_json, state, report_path, artifacts_json, deadline_unix_ms, \
-             created_unix_ms, updated_unix_ms) \
+             apply_state, access, budget_seconds, group_id, state, report_path, artifacts_json, \
+             deadline_unix_ms, created_unix_ms, updated_unix_ms) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-             ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+             ?17, ?18, ?19, ?20, ?21)",
                 params![
                     run.run_id,
                     run.task_handle,
@@ -173,11 +152,8 @@ impl SqliteRegistryStore {
                     run.worktree_path,
                     run.apply_state,
                     run.access.as_str(),
-                    resources_json,
                     run.budget_seconds,
                     run.group_id,
-                    run.node_key,
-                    depends_on_json,
                     run.state.as_str(),
                     run.report_path,
                     run.artifacts_json,
@@ -361,10 +337,7 @@ mod tests {
             worktree_path: Some("/tmp/child-worktree".to_string()),
             apply_state: Some("pending".to_string()),
             access: DelegateAccess::ReadOnly,
-            resources: vec![],
             group_id: Some("grp-1".to_string()),
-            node_key: Some("node-a".to_string()),
-            depends_on: vec!["node-b".to_string()],
             state: DelegateRunState::Queued,
             report_path: Some("/tmp/report.json".to_string()),
             artifacts_json: "{}".to_string(),
@@ -385,8 +358,6 @@ mod tests {
         assert_eq!(loaded, run);
         assert_eq!(loaded.budget_seconds, Some(600));
         assert_eq!(loaded.group_id.as_deref(), Some("grp-1"));
-        assert_eq!(loaded.node_key.as_deref(), Some("node-a"));
-        assert_eq!(loaded.depends_on, ["node-b"]);
         assert_eq!(loaded.base_commit.as_deref(), Some("abc123"));
         assert_eq!(loaded.worktree_path.as_deref(), Some("/tmp/child-worktree"));
         assert_eq!(loaded.apply_state.as_deref(), Some("pending"));
@@ -395,8 +366,6 @@ mod tests {
         with_none.parent_run_id = None;
         with_none.report_path = None;
         with_none.group_id = None;
-        with_none.node_key = None;
-        with_none.depends_on = Vec::new();
         with_none.base_commit = None;
         with_none.worktree_path = None;
         with_none.apply_state = None;
@@ -409,8 +378,6 @@ mod tests {
         assert_eq!(loaded_none.parent_run_id, None);
         assert_eq!(loaded_none.report_path, None);
         assert_eq!(loaded_none.group_id, None);
-        assert_eq!(loaded_none.node_key, None);
-        assert!(loaded_none.depends_on.is_empty());
         assert_eq!(loaded_none.base_commit, None);
         assert_eq!(loaded_none.worktree_path, None);
         assert_eq!(loaded_none.apply_state, None);
@@ -599,11 +566,99 @@ mod tests {
         assert_eq!(loaded.deadline_unix_ms, None);
         assert_eq!(loaded.budget_seconds, None);
         assert_eq!(loaded.group_id, None);
-        assert_eq!(loaded.node_key, None);
-        assert!(loaded.depends_on.is_empty());
         assert_eq!(loaded.base_commit, None);
         assert_eq!(loaded.worktree_path, None);
         assert_eq!(loaded.apply_state, None);
+        drop(store);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn legacy_schema_with_removed_columns_accepts_store_inserts() {
+        use super::super::delegate_groups::{DelegateGroup, DelegateGroupState};
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "ajax-delegate-legacy-full-{}-{nanos}.sqlite",
+            std::process::id()
+        ));
+        {
+            let connection = Connection::open(&path).expect("open");
+            connection
+                .execute_batch(
+                    r#"
+                    CREATE TABLE delegate_runs (
+                        run_id TEXT PRIMARY KEY NOT NULL,
+                        task_handle TEXT NOT NULL,
+                        parent_run_id TEXT,
+                        session_handle TEXT NOT NULL,
+                        harness TEXT NOT NULL,
+                        model TEXT NOT NULL,
+                        scope_json TEXT NOT NULL DEFAULT '[]',
+                        routing_json TEXT NOT NULL DEFAULT '{}',
+                        isolation TEXT NOT NULL DEFAULT 'shared',
+                        state TEXT NOT NULL,
+                        report_path TEXT,
+                        artifacts_json TEXT NOT NULL DEFAULT '{}',
+                        created_unix_ms INTEGER NOT NULL,
+                        updated_unix_ms INTEGER NOT NULL,
+                        access TEXT NOT NULL DEFAULT 'write',
+                        deadline_unix_ms INTEGER,
+                        budget_seconds INTEGER,
+                        resources_json TEXT NOT NULL DEFAULT '[]',
+                        group_id TEXT,
+                        node_key TEXT,
+                        depends_on_json TEXT NOT NULL DEFAULT '[]',
+                        base_commit TEXT,
+                        worktree_path TEXT,
+                        apply_state TEXT
+                    );
+                    CREATE TABLE delegate_groups (
+                        group_id TEXT PRIMARY KEY NOT NULL,
+                        task_handle TEXT NOT NULL,
+                        title TEXT NOT NULL DEFAULT '',
+                        state TEXT NOT NULL,
+                        deadline_unix_ms INTEGER,
+                        max_attempts INTEGER NOT NULL DEFAULT 3,
+                        approval TEXT NOT NULL DEFAULT 'none',
+                        created_unix_ms INTEGER NOT NULL,
+                        updated_unix_ms INTEGER NOT NULL
+                    );
+                    "#,
+                )
+                .expect("seed legacy schema");
+        }
+        let store = SqliteRegistryStore::new(path.clone());
+        let run = sample_run("legacy-run", "task-a", 50);
+        store.create_delegate_run(&run).expect("create run");
+        let group = DelegateGroup {
+            group_id: "legacy-grp".to_string(),
+            task_handle: "task-a".to_string(),
+            title: "legacy".to_string(),
+            state: DelegateGroupState::Open,
+            created_unix_ms: 50,
+            updated_unix_ms: 50,
+        };
+        store.create_delegate_group(&group).expect("create group");
+        assert_eq!(
+            store
+                .delegate_run("legacy-run")
+                .expect("read")
+                .expect("run"),
+            run
+        );
+        assert_eq!(
+            store
+                .delegate_group("legacy-grp")
+                .expect("read")
+                .expect("group"),
+            group
+        );
         drop(store);
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));

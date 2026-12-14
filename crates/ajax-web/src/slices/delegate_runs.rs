@@ -25,9 +25,6 @@ pub(crate) use activity::activity_target;
 mod execute;
 use execute::{drive, running_deadline_unix_ms, start_next, stop_child};
 
-#[path = "delegate_runs/verify.rs"]
-mod verify;
-
 #[path = "delegate_runs/request.rs"]
 mod request;
 pub(crate) use request::{parse_spawn, SpawnRequest};
@@ -47,9 +44,6 @@ mod groups;
 #[path = "delegate_runs/isolation.rs"]
 pub(crate) mod isolation;
 pub(crate) use isolation::{cleanup_handle_worktrees, cleanup_task_worktrees};
-
-#[path = "delegate_runs/deadlines.rs"]
-mod deadlines;
 
 #[path = "delegate_runs/cockpit.rs"]
 pub(crate) mod cockpit;
@@ -87,12 +81,7 @@ pub(crate) async fn spawn(
         .delegate_runs_for_task(&parent.handle)
         .map_err(store_error)?;
     if let Some(group_id) = request.group_id.as_deref() {
-        groups::ensure_attempt_allowed(
-            directory,
-            &parent.handle,
-            group_id,
-            request.node_key.as_deref(),
-        )?;
+        groups::open_for_spawn(directory, &parent.handle, group_id)?;
     }
     let now = unix_ms();
     let mut run = DelegateRun {
@@ -109,13 +98,10 @@ pub(crate) async fn spawn(
         worktree_path: None,
         apply_state: None,
         access: request.access,
-        resources: request.resources.clone(),
         group_id: request.group_id.clone(),
-        node_key: request.node_key.clone(),
-        depends_on: request.depends_on.clone(),
         state: DelegateRunState::Queued,
         report_path: request.report_path.clone(),
-        artifacts_json: artifacts_json(&request.prompt, request.verify.as_deref()),
+        artifacts_json: artifacts_json(&request.prompt),
         deadline_unix_ms: None,
         budget_seconds: request
             .budget_seconds
@@ -158,12 +144,8 @@ pub(crate) fn status(
     Ok(run.filter(|run| run.task_handle == task_handle))
 }
 
-fn artifacts_json(prompt: &str, verify: Option<&str>) -> String {
-    let mut artifacts = serde_json::json!({ "prompt": prompt });
-    if let Some(command) = verify {
-        artifacts["verify_command"] = serde_json::json!(command);
-    }
-    artifacts.to_string()
+fn artifacts_json(prompt: &str) -> String {
+    serde_json::json!({ "prompt": prompt }).to_string()
 }
 
 pub(crate) fn read_only_child(storage: &super::SessionStorage, handle: &str) -> bool {
@@ -295,7 +277,6 @@ pub(crate) fn resume(directory: &Arc<TaskSessionDirectory>, parents: Vec<ParentT
             }
         }
         start_next(directory, &parent);
-        deadlines::arm_for_task(directory, &parent.handle);
     }
 }
 

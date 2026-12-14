@@ -24,28 +24,9 @@ fn cockpit_now_unix_ms() -> i64 {
 }
 
 fn cockpit_delegates_from_runs(runs: &[DelegateRun], now_unix_ms: i64) -> Vec<CockpitDelegate> {
-    let visible = runs
+    let mut entries = runs
         .iter()
         .filter(|run| run_visible(run, now_unix_ms))
-        .collect::<Vec<_>>();
-    let mut selected: Vec<&DelegateRun> = Vec::new();
-    for run in visible {
-        if let (Some(group_id), Some(node_key)) = (run.group_id.as_deref(), run.node_key.as_deref())
-        {
-            if let Some(existing) = selected.iter_mut().find(|kept| {
-                kept.group_id.as_deref() == Some(group_id)
-                    && kept.node_key.as_deref() == Some(node_key)
-            }) {
-                if attempt_order(run) > attempt_order(existing) {
-                    *existing = run;
-                }
-                continue;
-            }
-        }
-        selected.push(run);
-    }
-    let mut entries = selected
-        .into_iter()
         .map(cockpit_delegate)
         .collect::<Vec<_>>();
     entries.sort_by(compare_delegates);
@@ -57,10 +38,6 @@ fn run_visible(run: &DelegateRun, now_unix_ms: i64) -> bool {
         run.state,
         DelegateRunState::Queued | DelegateRunState::Running
     ) || now_unix_ms.saturating_sub(run.updated_unix_ms) <= FINISH_WINDOW_MS
-}
-
-fn attempt_order(run: &DelegateRun) -> (i64, &str) {
-    (run.updated_unix_ms, run.run_id.as_str())
 }
 
 fn cockpit_delegate(run: &DelegateRun) -> CockpitDelegate {
@@ -75,14 +52,6 @@ fn cockpit_delegate(run: &DelegateRun) -> CockpitDelegate {
 }
 
 fn delegate_label(run: &DelegateRun) -> String {
-    if let Some(node_key) = run
-        .node_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-    {
-        return node_key.to_string();
-    }
     let prompt = serde_json::from_str::<serde_json::Value>(&run.artifacts_json)
         .ok()
         .and_then(|value| {

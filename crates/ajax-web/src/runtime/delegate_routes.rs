@@ -123,11 +123,7 @@ where
                 }
             };
             if let Some(group_id) = request.group_id.as_deref() {
-                if let Err((status, error)) = directory.group_spawn_gate(
-                    &parent.handle,
-                    group_id,
-                    request.node_key.as_deref(),
-                ) {
+                if let Err((status, error)) = directory.group_spawn_gate(&parent.handle, group_id) {
                     return delegate_error(status, &error);
                 }
             }
@@ -286,21 +282,7 @@ where
         "group/open" => {
             let group_id = payload.get("group_id").and_then(serde_json::Value::as_str);
             let title = payload.get("title").and_then(serde_json::Value::as_str);
-            let budget_seconds = match optional_integer(&payload, "budget_seconds") {
-                Ok(value) => value,
-                Err(()) => return delegate_error(400, "invalid budget_seconds"),
-            };
-            let max_attempts = match optional_integer(&payload, "max_attempts") {
-                Ok(value) => value,
-                Err(()) => return delegate_error(400, "invalid max_attempts"),
-            };
-            match directory.group_open(
-                &parent.handle,
-                group_id,
-                title,
-                budget_seconds,
-                max_attempts,
-            ) {
+            match directory.group_open(&parent.handle, group_id, title) {
                 Ok(group) => group_ok(200, &group, &[]),
                 Err((status, error)) => delegate_error(status, &error),
             }
@@ -317,25 +299,6 @@ where
             };
             match result {
                 Ok((group, runs)) => group_ok(200, &group, &runs),
-                Err((status, error)) => delegate_error(status, &error),
-            }
-        }
-        "fail-node" => {
-            let Some(group_id) = payload.get("group_id").and_then(serde_json::Value::as_str) else {
-                return delegate_error(400, "group_id required");
-            };
-            let Some(node_key) = payload.get("node_key").and_then(serde_json::Value::as_str) else {
-                return delegate_error(400, "node_key required");
-            };
-            match directory
-                .group_fail_node(&parent.handle, group_id, node_key)
-                .await
-            {
-                Ok((group, runs, cancelled)) => {
-                    let mut body = group_body(&group, &runs);
-                    body["cancelled"] = serde_json::json!(cancelled);
-                    crate::adapters::http::json_value_response(200, body)
-                }
                 Err((status, error)) => delegate_error(status, &error),
             }
         }
@@ -547,10 +510,7 @@ fn run_json(run: &DelegateRun) -> serde_json::Value {
         "model": run.model,
         "state": run.state.as_str(),
         "access": run.access.as_str(),
-        "resources": run.resources,
         "group_id": run.group_id,
-        "node_key": run.node_key,
-        "depends_on": run.depends_on,
         "isolation": run.isolation,
         "base_commit": run.base_commit,
         "worktree_path": run.worktree_path,
@@ -589,9 +549,6 @@ fn group_json(group: &DelegateGroup) -> serde_json::Value {
         "task_handle": group.task_handle,
         "title": group.title,
         "state": group.state.as_str(),
-        "deadline_unix_ms": group.deadline_unix_ms,
-        "max_attempts": group.max_attempts,
-        "approval": group.approval.as_str(),
         "created_unix_ms": group.created_unix_ms,
         "updated_unix_ms": group.updated_unix_ms,
     })
@@ -606,11 +563,4 @@ fn delegate_error(status: u16, error: &str) -> AxumResponse {
         status,
         serde_json::json!({ "ok": false, "error": error }),
     )
-}
-
-fn optional_integer(payload: &serde_json::Value, key: &str) -> Result<Option<i64>, ()> {
-    match payload.get(key) {
-        None | Some(serde_json::Value::Null) => Ok(None),
-        Some(value) => value.as_i64().map(Some).ok_or(()),
-    }
 }
