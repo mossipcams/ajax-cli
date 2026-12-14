@@ -634,6 +634,7 @@ fn state_with_bridge_and_task(bridge: TestBridge) -> WebAppState<OkRunner, TestB
     )
 }
 
+mod cockpit_delegates;
 mod delegate_group_routes;
 mod delegate_routes;
 mod heartbeat_loop;

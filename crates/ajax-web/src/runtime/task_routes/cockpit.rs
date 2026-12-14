@@ -113,9 +113,14 @@ where
 
 /// The current shared projection, served without running or applying a refresh.
 fn current_projection_response<C, B>(state: &WebAppState<C, B>) -> AxumResponse {
-    let guard = state.shared();
-    let overlaid = state.task_session_directory.live_overlay(&guard.context);
-    cockpit_response(overlaid.as_ref().unwrap_or(&guard.context))
+    let context = {
+        let guard = state.shared();
+        match state.task_session_directory.live_overlay(&guard.context) {
+            Some(overlaid) => overlaid,
+            None => guard.context.clone(),
+        }
+    };
+    cockpit_response(&state.state_dir, &context)
         .map_or_else(web_error_response, Response::into_axum_response)
 }
 
@@ -171,7 +176,7 @@ where
         Ok(false) => Ok(()),
         Err(error) => Err(error),
     }
-    .and_then(|()| cockpit_response(&context))
+    .and_then(|()| cockpit_response(&state.state_dir, &context))
     .and_then(|raw| served_response(state, &context, &raw).map(|served| (raw, served)));
     let (response, served) = match served {
         Ok(served) => served,
@@ -202,13 +207,14 @@ where
 }
 
 fn cockpit_response(
+    state_dir: &std::path::Path,
     context: &ajax_core::commands::CommandContext<InMemoryRegistry>,
 ) -> Result<Response, WebError> {
-    json_response(
-        200,
-        serde_json::to_value(cockpit::browser_cockpit_view(context))
-            .map_err(|error| WebError::JsonSerialization(error.to_string()))?,
-    )
+    let mut value = serde_json::to_value(cockpit::browser_cockpit_view(context))
+        .map_err(|error| WebError::JsonSerialization(error.to_string()))?;
+    let storage = crate::slices::web_session::SessionStorage::under(state_dir.to_path_buf());
+    crate::slices::web_session::attach_delegates_to_cockpit(&storage, &mut value);
+    json_response(200, value)
 }
 
 fn served_response<C, B>(
@@ -217,7 +223,7 @@ fn served_response<C, B>(
     raw: &Response,
 ) -> Result<Response, WebError> {
     match state.task_session_directory.live_overlay(context) {
-        Some(overlaid) => cockpit_response(&overlaid),
+        Some(overlaid) => cockpit_response(&state.state_dir, &overlaid),
         None => Ok(raw.clone()),
     }
 }
@@ -263,25 +269,30 @@ where
             "delivered agent notifications are recorded in memory but not on disk; they may be redelivered after restart"
         );
     }
-    let mut guard = state.shared();
-    let swapped = guard.revision == base_revision;
+    let (cockpit_context, swapped, revision_after) = {
+        let mut guard = state.shared();
+        let swapped = guard.revision == base_revision;
+        if swapped {
+            guard.context = context;
+            guard.runner = runner;
+            guard.bridge = bridge;
+            guard.revision = guard.revision.saturating_add(1);
+            guard.cockpit_cache = None;
+        }
+        (guard.context.clone(), swapped, guard.revision)
+    };
+    let response = cockpit_response(&state.state_dir, &cockpit_context);
     if swapped {
-        guard.context = context;
-        guard.runner = runner;
-        guard.bridge = bridge;
-        guard.revision = guard.revision.saturating_add(1);
-        guard.cockpit_cache = None;
+        let mut guard = state.shared();
+        if guard.revision == revision_after {
+            guard.cockpit_cache = response.as_ref().ok().map(|raw| CockpitCacheEntry {
+                response: raw.clone(),
+                cached_at: Instant::now(),
+                revision: revision_after,
+            });
+        }
     }
-    let response = cockpit_response(&guard.context);
-    if swapped {
-        guard.cockpit_cache = response.as_ref().ok().map(|raw| CockpitCacheEntry {
-            response: raw.clone(),
-            cached_at: Instant::now(),
-            revision: guard.revision,
-        });
-    }
-    let response = response.and_then(|raw| served_response(state, &guard.context, &raw));
-    drop(guard);
+    let response = response.and_then(|raw| served_response(state, &cockpit_context, &raw));
     drop(lane);
     Some(response.map_or_else(web_error_response, Response::into_axum_response))
 }
