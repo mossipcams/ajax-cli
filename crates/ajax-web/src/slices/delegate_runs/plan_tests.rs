@@ -14,7 +14,7 @@ fn run(
         ..delegate_run(task_handle, run_id, state)
     }
 }
-pub(super) fn run_with_access(
+fn run_with_access(
     task_handle: &str,
     run_id: &str,
     state: DelegateRunState,
@@ -25,19 +25,6 @@ pub(super) fn run_with_access(
     run.access = access;
     run
 }
-fn run_with_resources(
-    task_handle: &str,
-    run_id: &str,
-    state: DelegateRunState,
-    created_unix_ms: i64,
-    access: DelegateAccess,
-    resources: Vec<String>,
-) -> DelegateRun {
-    let mut run = run_with_access(task_handle, run_id, state, created_unix_ms, access);
-    run.resources = resources;
-    run
-}
-
 #[test]
 fn empty_input_starts_nothing() {
     assert!(plan_starts(&[]).is_empty());
@@ -367,95 +354,4 @@ fn full_cap_starts_nothing() {
         ),
     ];
     assert!(plan_starts(&runs).is_empty());
-}
-
-#[test]
-fn two_queued_gpu_read_only_runs_start_only_the_oldest() {
-    let runs = vec![
-        run_with_resources(
-            "web/swarm",
-            "r-old",
-            DelegateRunState::Queued,
-            100,
-            DelegateAccess::ReadOnly,
-            vec!["gpu".to_string()],
-        ),
-        run_with_resources(
-            "web/swarm",
-            "r-new",
-            DelegateRunState::Queued,
-            200,
-            DelegateAccess::ReadOnly,
-            vec!["gpu".to_string()],
-        ),
-    ];
-    assert_eq!(plan_starts(&runs), vec!["r-old".to_string()]);
-}
-
-#[test]
-fn running_gpu_blocks_queued_gpu() {
-    let runs = vec![
-        run_with_resources(
-            "web/swarm",
-            "r1",
-            DelegateRunState::Running,
-            100,
-            DelegateAccess::ReadOnly,
-            vec!["gpu".to_string()],
-        ),
-        run_with_resources(
-            "web/swarm",
-            "r2",
-            DelegateRunState::Queued,
-            200,
-            DelegateAccess::ReadOnly,
-            vec!["gpu".to_string()],
-        ),
-    ];
-    assert!(plan_starts(&runs).is_empty());
-}
-
-#[test]
-fn running_gpu_does_not_block_queued_untagged_read_only() {
-    let runs = vec![
-        run_with_resources(
-            "web/swarm",
-            "r1",
-            DelegateRunState::Running,
-            100,
-            DelegateAccess::ReadOnly,
-            vec!["gpu".to_string()],
-        ),
-        run_with_access(
-            "web/swarm",
-            "r2",
-            DelegateRunState::Queued,
-            200,
-            DelegateAccess::ReadOnly,
-        ),
-    ];
-    assert_eq!(plan_starts(&runs), vec!["r2".to_string()]);
-}
-
-#[test]
-fn different_resource_tags_do_not_block_each_other() {
-    let runs = vec![
-        run_with_resources(
-            "web/swarm",
-            "r1",
-            DelegateRunState::Running,
-            100,
-            DelegateAccess::ReadOnly,
-            vec!["gpu".to_string()],
-        ),
-        run_with_resources(
-            "web/swarm",
-            "r2",
-            DelegateRunState::Queued,
-            200,
-            DelegateAccess::ReadOnly,
-            vec!["local-model".to_string()],
-        ),
-    ];
-    assert_eq!(plan_starts(&runs), vec!["r2".to_string()]);
 }

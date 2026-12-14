@@ -35,10 +35,10 @@ pub(super) async fn notify_group_done(
             return;
         }
     };
-    let group = runs
+    let group: Vec<&DelegateRun> = runs
         .iter()
         .filter(|run| run.group_id.as_deref() == Some(group_id))
-        .collect::<Vec<_>>();
+        .collect();
     if group.is_empty() || group.iter().any(|run| !run.state.is_terminal()) {
         return;
     }
@@ -55,7 +55,7 @@ pub(super) async fn notify_group_done(
     if !claim(&episode_id) {
         return;
     }
-    let nodes = latest_nodes(&group);
+    let nodes = group_summaries(&group);
     let push = group_done_push(&episode_id, &nodes);
     let notification = group_done_notification(
         &task,
@@ -133,52 +133,18 @@ fn parent_task(directory: &Arc<TaskSessionDirectory>, handle: &str) -> Option<Ta
         .cloned()
 }
 
-fn latest_nodes(group: &[&DelegateRun]) -> Vec<GroupNodeSummary> {
-    let mut latest: Vec<&DelegateRun> = Vec::new();
-    for run in group {
-        match run.node_key.as_deref() {
-            Some(node_key) => {
-                match latest
-                    .iter_mut()
-                    .find(|kept| kept.node_key.as_deref() == Some(node_key))
-                {
-                    Some(kept) => {
-                        if attempt_order(run) > attempt_order(kept) {
-                            *kept = run;
-                        }
-                    }
-                    None => latest.push(run),
-                }
-            }
-            None => latest.push(run),
-        }
-    }
-    latest.sort_by(|left, right| {
-        left.node_key
-            .cmp(&right.node_key)
-            .then_with(|| left.run_id.cmp(&right.run_id))
-    });
-    latest.into_iter().map(summary).collect()
-}
-
-fn attempt_order(run: &DelegateRun) -> (i64, &str) {
-    (run.updated_unix_ms, run.run_id.as_str())
+fn group_summaries(group: &[&DelegateRun]) -> Vec<GroupNodeSummary> {
+    let mut runs: Vec<&DelegateRun> = group.to_vec();
+    runs.sort_by(|left, right| left.run_id.cmp(&right.run_id));
+    runs.into_iter().map(summary).collect()
 }
 
 fn summary(run: &DelegateRun) -> GroupNodeSummary {
     GroupNodeSummary {
-        node_key: run.node_key.clone(),
         run_id: run.run_id.clone(),
         state: run.state.as_str().to_string(),
-        verify_exit: verify_exit(&run.artifacts_json),
         report_path: run.report_path.clone(),
     }
-}
-
-fn verify_exit(artifacts_json: &str) -> Option<i32> {
-    let artifacts = serde_json::from_str::<serde_json::Value>(artifacts_json).ok()?;
-    let exit = artifacts.get("verify")?.get("exit")?.as_i64()?;
-    i32::try_from(exit).ok()
 }
 
 #[cfg(test)]

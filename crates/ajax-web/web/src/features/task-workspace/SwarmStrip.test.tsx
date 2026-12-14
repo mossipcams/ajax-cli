@@ -37,7 +37,6 @@ describe("SwarmStrip", () => {
     vi.spyOn(api, "fetchTaskRuns").mockResolvedValue([
       run({
         group_id: "plan-old",
-        node_key: "api",
         state: "completed",
         updated_unix_ms: Date.now() - 11 * 60_000,
       }),
@@ -49,9 +48,9 @@ describe("SwarmStrip", () => {
 
   it("summarises the relevant group with its done count and failures", async () => {
     vi.spyOn(api, "fetchTaskRuns").mockResolvedValue([
-      run({ run_id: "a1", group_id: "plan-1", node_key: "api", state: "running" }),
-      run({ run_id: "a2", group_id: "plan-1", node_key: "web", state: "failed" }),
-      run({ run_id: "b1", group_id: "plan-2", node_key: "docs", state: "queued" }),
+      run({ run_id: "a1", group_id: "plan-1", state: "running" }),
+      run({ run_id: "a2", group_id: "plan-1", state: "failed" }),
+      run({ run_id: "b1", group_id: "plan-2", state: "queued" }),
     ]);
     render(<SwarmStrip handle="web/strip-group" onOpen={vi.fn()} />);
 
@@ -79,7 +78,7 @@ describe("SwarmStrip", () => {
 
   it("calls the open handler when tapped", async () => {
     vi.spyOn(api, "fetchTaskRuns").mockResolvedValue([
-      run({ group_id: "plan-9", node_key: "api", state: "running" }),
+      run({ group_id: "plan-9", state: "running" }),
     ]);
     const onOpen = vi.fn();
     render(<SwarmStrip handle="web/strip-tap" onOpen={onOpen} />);

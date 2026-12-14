@@ -26,7 +26,6 @@ fn row(
     state: DelegateRunState,
     updated_unix_ms: i64,
     group_id: Option<&str>,
-    node_key: Option<&str>,
     prompt: &str,
 ) -> DelegateRun {
     DelegateRun {
@@ -34,7 +33,6 @@ fn row(
         updated_unix_ms,
         created_unix_ms: updated_unix_ms.saturating_sub(1),
         group_id: group_id.map(str::to_string),
-        node_key: node_key.map(str::to_string),
         artifacts_json: serde_json::json!({ "prompt": prompt }).to_string(),
         scope_json: serde_json::to_string(&["crates/ajax-web".to_string()]).unwrap(),
         ..crate::slices::web_session::delegate_run_fixtures::delegate_run(TASK, run_id, state)
@@ -64,7 +62,6 @@ async fn cockpit_payload_includes_active_delegate_child() {
             "run-live",
             DelegateRunState::Running,
             now,
-            None,
             None,
             "active child",
         ),
@@ -99,7 +96,6 @@ async fn cockpit_payload_hides_finished_delegate_outside_ten_minute_window() {
             DelegateRunState::Completed,
             now - 60_000,
             None,
-            None,
             "recent",
         ),
     );
@@ -109,7 +105,6 @@ async fn cockpit_payload_hides_finished_delegate_outside_ten_minute_window() {
             "stale",
             DelegateRunState::Completed,
             now - WINDOW_MS - 1,
-            None,
             None,
             "stale",
         ),
@@ -125,12 +120,12 @@ async fn cockpit_payload_hides_finished_delegate_outside_ten_minute_window() {
 }
 
 #[tokio::test]
-async fn cockpit_payload_keeps_latest_group_node_attempt_only() {
+async fn cockpit_payload_lists_every_group_run() {
     let now = unix_ms();
     let (state, cookie, app) = app_with(
         context_with_task(),
         TestBridge::default(),
-        "cockpit-delegate-dedupe",
+        "cockpit-delegate-group-rows",
     );
     insert_run(
         &state,
@@ -139,7 +134,6 @@ async fn cockpit_payload_keeps_latest_group_node_attempt_only() {
             DelegateRunState::Failed,
             now - 120_000,
             Some("plan"),
-            Some("api"),
             "first try",
         ),
     );
@@ -150,15 +144,16 @@ async fn cockpit_payload_keeps_latest_group_node_attempt_only() {
             DelegateRunState::Running,
             now,
             Some("plan"),
-            Some("api"),
             "second try",
         ),
     );
     let body = json_of(get(&app, &cookie, "/api/cockpit").await).await;
     let delegates = card_delegates(&body).as_array().expect("delegates array");
-    assert_eq!(delegates.len(), 1);
+    assert_eq!(delegates.len(), 2);
     assert_eq!(delegates[0]["run_id"], "attempt-2");
-    assert_eq!(delegates[0]["label"], "api");
+    assert_eq!(delegates[0]["label"], "second try");
+    assert_eq!(delegates[1]["run_id"], "attempt-1");
+    assert_eq!(delegates[1]["label"], "first try");
 }
 
 #[tokio::test]
@@ -175,7 +170,6 @@ async fn cockpit_payload_includes_ungrouped_delegate_child() {
             "solo",
             DelegateRunState::Queued,
             now,
-            None,
             None,
             "  \n  polish UI\n",
         ),

@@ -33,31 +33,31 @@ describe("DelegatedRuns", () => {
       run({
         run_id: "run-a",
         session_handle: "web/fix-login~run-a",
-        node_key: "api",
         group_id: "plan-1",
         state: "completed",
+        artifacts: { prompt: "Polish the api" },
         created_unix_ms: 100,
       }),
       run({
         run_id: "run-b-1",
-        node_key: "web",
         group_id: "plan-1",
         state: "failed",
+        artifacts: { prompt: "Build the web UI" },
         created_unix_ms: 200,
       }),
       run({
         run_id: "run-b-2",
         session_handle: "web/fix-login~run-b-2",
-        node_key: "web",
         group_id: "plan-1",
         state: "completed",
+        artifacts: { prompt: "Retry the web UI" },
         created_unix_ms: 300,
       }),
       run({
         run_id: "run-c",
-        node_key: "docs",
         group_id: "plan-1",
         state: "running",
+        artifacts: { prompt: "Write docs" },
         created_unix_ms: 400,
       }),
       run({
@@ -73,19 +73,21 @@ describe("DelegatedRuns", () => {
     const group = await screen.findByTestId("delegated-run-group");
     expect(group).toHaveAttribute("data-group-id", "plan-1");
     expect(screen.getByTestId("delegated-run-group-header")).toHaveTextContent("plan-1");
-    expect(screen.getByTestId("delegated-run-group-header")).toHaveTextContent("2 of 3");
+    expect(screen.getByTestId("delegated-run-group-header")).toHaveTextContent("2 of 4");
 
     const rows = within(group).getAllByTestId("delegated-run-row");
-    expect(rows).toHaveLength(3);
-    expect(rows[0]).toHaveAttribute("href", sessionHash("web/fix-login~run-1"));
-    expect(within(rows[0]).getByText("docs")).toBeInTheDocument();
-    expect(within(rows[0]).getByText("Running")).toBeInTheDocument();
-    expect(within(rows[1]).getByText("api")).toBeInTheDocument();
-    expect(within(rows[1]).getByText("Done")).toBeInTheDocument();
-    expect(within(rows[2]).getByText("web")).toBeInTheDocument();
-    expect(rows[2]).toHaveAttribute("href", sessionHash("web/fix-login~run-b-2"));
+    expect(rows).toHaveLength(4);
+    expect(within(rows[0]).getByText("Build the web UI")).toBeInTheDocument();
+    expect(within(rows[0]).getByText("Failed")).toBeInTheDocument();
+    expect(within(rows[1]).getByText("Write docs")).toBeInTheDocument();
+    expect(within(rows[1]).getByText("Running")).toBeInTheDocument();
+    expect(rows[1]).toHaveAttribute("href", sessionHash("web/fix-login~run-1"));
+    expect(within(rows[2]).getByText("Polish the api")).toBeInTheDocument();
+    expect(within(rows[2]).getByText("Done")).toBeInTheDocument();
+    expect(within(rows[3]).getByText("Retry the web UI")).toBeInTheDocument();
+    expect(rows[3]).toHaveAttribute("href", sessionHash("web/fix-login~run-b-2"));
 
-    expect(screen.getAllByTestId("delegated-run-row")).toHaveLength(4);
+    expect(screen.getAllByTestId("delegated-run-row")).toHaveLength(5);
     expect(screen.getByText("Solo delegation")).toBeInTheDocument();
     expect(screen.getByTestId("delegated-run-others")).toHaveTextContent("Other delegates");
   });
@@ -121,24 +123,22 @@ describe("DelegatedRuns", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
-  it("states read-only and verify outcome in the detail line instead of pills", async () => {
+  it("states read-only in the detail line", async () => {
     vi.spyOn(api, "fetchTaskRuns").mockResolvedValue([
       run({
         run_id: "run-read",
-        node_key: "survey",
         group_id: "plan-2",
         state: "completed",
         access: "read-only",
-        artifacts: { prompt: "Survey", verify: { exit: 0, timed_out: false, tail: "ok" } },
+        artifacts: { prompt: "Survey" },
         created_unix_ms: 100,
       }),
       run({
         run_id: "run-write",
-        node_key: "fix",
         group_id: "plan-2",
         state: "failed",
         access: "write",
-        artifacts: { prompt: "Fix", verify: { exit: 2, timed_out: false, tail: "boom" } },
+        artifacts: { prompt: "Fix" },
         created_unix_ms: 200,
       }),
     ]);
@@ -150,69 +150,27 @@ describe("DelegatedRuns", () => {
 
     expect(within(rows[0]).getByText("Failed")).toHaveClass("tone-error");
     expect(within(rows[0]).getByTestId("delegated-run-detail")).toHaveTextContent(
-      "cursor composer-2.5 · Verify failed (2)",
+      "cursor composer-2.5",
     );
     expect(within(rows[1]).getByText("Done")).not.toHaveClass("tone-error");
     expect(within(rows[1]).getByTestId("delegated-run-detail")).toHaveTextContent(
-      "cursor composer-2.5 · Read-only · Verify passed",
+      "cursor composer-2.5 · Read-only",
     );
-    expect(screen.queryByTestId("delegated-run-verify")).toBeNull();
-    expect(screen.queryByTestId("delegated-run-read-only")).toBeNull();
-  });
-
-  it("names the dependencies a waiting node still waits on", async () => {
-    vi.spyOn(api, "fetchTaskRuns").mockResolvedValue([
-      run({ run_id: "run-a", node_key: "a", group_id: "plan-3", state: "running", created_unix_ms: 100 }),
-      run({ run_id: "run-e", node_key: "e", group_id: "plan-3", state: "completed", created_unix_ms: 150 }),
-      run({
-        run_id: "run-b",
-        node_key: "b",
-        group_id: "plan-3",
-        state: "queued",
-        depends_on: ["a", "c"],
-        created_unix_ms: 200,
-      }),
-      run({
-        run_id: "run-f",
-        node_key: "f",
-        group_id: "plan-3",
-        state: "queued",
-        depends_on: ["e"],
-        created_unix_ms: 400,
-      }),
-    ]);
-
-    render(<DelegatedRuns handle="web/fix-login" />);
-
-    const group = await screen.findByTestId("delegated-run-group");
-    const rows = within(group).getAllByTestId("delegated-run-row");
-
-    expect(within(rows[1]).getByText("Waiting")).toBeInTheDocument();
-    expect(within(rows[1]).getByTestId("delegated-run-detail")).toHaveTextContent("After a, c");
-    expect(within(rows[2]).getByText("Queued")).toBeInTheDocument();
-    expect(within(rows[2]).getByTestId("delegated-run-detail")).not.toHaveTextContent("After");
   });
 
   it("heads the panel with one live summary line", async () => {
     vi.spyOn(api, "fetchTaskRuns").mockResolvedValue([
-      run({ run_id: "run-1", group_id: "plan-4", node_key: "a", state: "running", created_unix_ms: 100 }),
-      run({ run_id: "run-2", group_id: "plan-4", node_key: "b", state: "completed", created_unix_ms: 200 }),
-      run({ run_id: "run-3", group_id: "plan-4", node_key: "c", state: "failed", created_unix_ms: 300 }),
-      run({
-        run_id: "run-4",
-        group_id: "plan-4",
-        node_key: "d",
-        state: "queued",
-        depends_on: ["a"],
-        created_unix_ms: 400,
-      }),
+      run({ run_id: "run-1", group_id: "plan-4", state: "running", created_unix_ms: 100 }),
+      run({ run_id: "run-2", group_id: "plan-4", state: "completed", created_unix_ms: 200 }),
+      run({ run_id: "run-3", group_id: "plan-4", state: "failed", created_unix_ms: 300 }),
+      run({ run_id: "run-4", group_id: "plan-4", state: "queued", created_unix_ms: 400 }),
     ]);
 
     render(<DelegatedRuns handle="web/fix-login" />);
 
     expect(await screen.findByText("Delegates")).toBeInTheDocument();
     expect(screen.getByTestId("delegated-runs-summary")).toHaveTextContent(
-      "1 running · 1 waiting · 1 failed · 1 done",
+      "1 running · 1 queued · 1 failed · 1 done",
     );
   });
 });

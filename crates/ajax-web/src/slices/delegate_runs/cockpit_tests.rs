@@ -10,14 +10,12 @@ fn run_with(
     state: DelegateRunState,
     updated_unix_ms: i64,
     group_id: Option<&str>,
-    node_key: Option<&str>,
     prompt: &str,
 ) -> DelegateRun {
     DelegateRun {
         updated_unix_ms,
         created_unix_ms: updated_unix_ms.saturating_sub(1),
         group_id: group_id.map(str::to_string),
-        node_key: node_key.map(str::to_string),
         artifacts_json: serde_json::json!({ "prompt": prompt }).to_string(),
         ..delegate_run("web/fix-login", run_id, state)
     }
@@ -31,7 +29,6 @@ fn cockpit_delegates_include_active_and_recent_terminal_only() {
             DelegateRunState::Running,
             NOW,
             None,
-            None,
             "active work",
         ),
         run_with(
@@ -39,14 +36,12 @@ fn cockpit_delegates_include_active_and_recent_terminal_only() {
             DelegateRunState::Completed,
             NOW - 60_000,
             None,
-            None,
             "recent done",
         ),
         run_with(
             "stale",
             DelegateRunState::Completed,
             NOW - FINISH_WINDOW_MS - 1,
-            None,
             None,
             "old done",
         ),
@@ -62,29 +57,23 @@ fn cockpit_delegates_include_active_and_recent_terminal_only() {
 }
 
 #[test]
-fn cockpit_delegates_keep_latest_group_node_attempt() {
+fn cockpit_delegates_list_every_group_run() {
     let runs = vec![
         run_with(
             "old",
             DelegateRunState::Failed,
             NOW - 120_000,
             Some("plan"),
-            Some("api"),
             "first",
         ),
-        run_with(
-            "new",
-            DelegateRunState::Running,
-            NOW,
-            Some("plan"),
-            Some("api"),
-            "retry",
-        ),
+        run_with("new", DelegateRunState::Running, NOW, Some("plan"), "retry"),
     ];
     let delegates = cockpit_delegates_from_runs(&runs, NOW);
-    assert_eq!(delegates.len(), 1);
+    assert_eq!(delegates.len(), 2);
     assert_eq!(delegates[0].run_id, "new");
-    assert_eq!(delegates[0].label, "api");
+    assert_eq!(delegates[0].label, "retry");
+    assert_eq!(delegates[1].run_id, "old");
+    assert_eq!(delegates[1].label, "first");
 }
 
 #[test]
@@ -95,7 +84,6 @@ fn cockpit_delegates_sort_active_before_terminal_by_updated() {
             DelegateRunState::Completed,
             NOW - 10_000,
             None,
-            None,
             "done",
         ),
         run_with(
@@ -103,10 +91,9 @@ fn cockpit_delegates_sort_active_before_terminal_by_updated() {
             DelegateRunState::Queued,
             NOW - 5_000,
             None,
-            None,
             "wait",
         ),
-        run_with("live", DelegateRunState::Running, NOW, None, None, "live"),
+        run_with("live", DelegateRunState::Running, NOW, None, "live"),
     ];
     let delegates = cockpit_delegates_from_runs(&runs, NOW);
     assert_eq!(
@@ -124,7 +111,6 @@ fn cockpit_delegates_label_ungrouped_from_prompt_line() {
         "solo",
         DelegateRunState::Queued,
         NOW,
-        None,
         None,
         "  \n  polish dashboard\nmore",
     )];

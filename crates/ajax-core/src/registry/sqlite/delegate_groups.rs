@@ -33,41 +33,12 @@ impl DelegateGroupState {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GroupApproval {
-    None,
-    Pending,
-    Approved,
-}
-
-impl GroupApproval {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Pending => "pending",
-            Self::Approved => "approved",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "none" => Some(Self::None),
-            "pending" => Some(Self::Pending),
-            "approved" => Some(Self::Approved),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DelegateGroup {
     pub group_id: String,
     pub task_handle: String,
     pub title: String,
     pub state: DelegateGroupState,
-    pub deadline_unix_ms: Option<i64>,
-    pub max_attempts: u32,
-    pub approval: GroupApproval,
     pub created_unix_ms: i64,
     pub updated_unix_ms: i64,
 }
@@ -77,25 +48,18 @@ fn delegate_group_from_row(row: &Row<'_>) -> Result<DelegateGroup, RegistrySnaps
     let state = DelegateGroupState::parse(&state_text).ok_or_else(|| {
         RegistrySnapshotError::Decode(format!("unknown delegate group state: {state_text}"))
     })?;
-    let approval_text: String = row.get("approval").map_err(database_error)?;
-    let approval = GroupApproval::parse(&approval_text).ok_or_else(|| {
-        RegistrySnapshotError::Decode(format!("unknown delegate group approval: {approval_text}"))
-    })?;
     Ok(DelegateGroup {
         group_id: row.get("group_id").map_err(database_error)?,
         task_handle: row.get("task_handle").map_err(database_error)?,
         title: row.get("title").map_err(database_error)?,
         state,
-        deadline_unix_ms: row.get("deadline_unix_ms").map_err(database_error)?,
-        max_attempts: row.get("max_attempts").map_err(database_error)?,
-        approval,
         created_unix_ms: row.get("created_unix_ms").map_err(database_error)?,
         updated_unix_ms: row.get("updated_unix_ms").map_err(database_error)?,
     })
 }
 
-const DELEGATE_GROUP_COLUMNS: &str = "group_id, task_handle, title, state, deadline_unix_ms, \
-     max_attempts, approval, created_unix_ms, updated_unix_ms";
+const DELEGATE_GROUP_COLUMNS: &str =
+    "group_id, task_handle, title, state, created_unix_ms, updated_unix_ms";
 
 impl SqliteRegistryStore {
     pub fn create_delegate_group(
@@ -106,16 +70,13 @@ impl SqliteRegistryStore {
         connection
             .execute(
                 "INSERT INTO delegate_groups (group_id, task_handle, title, state, \
-                 deadline_unix_ms, max_attempts, approval, created_unix_ms, updated_unix_ms) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 created_unix_ms, updated_unix_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     group.group_id,
                     group.task_handle,
                     group.title,
                     group.state.as_str(),
-                    group.deadline_unix_ms,
-                    group.max_attempts,
-                    group.approval.as_str(),
                     group.created_unix_ms,
                     group.updated_unix_ms
                 ],
@@ -182,7 +143,7 @@ impl SqliteRegistryStore {
 
 #[cfg(test)]
 mod tests {
-    use super::{DelegateGroup, DelegateGroupState, GroupApproval, SqliteRegistryStore};
+    use super::{DelegateGroup, DelegateGroupState, SqliteRegistryStore};
 
     fn store() -> SqliteRegistryStore {
         let nonce = std::time::SystemTime::now()
@@ -201,9 +162,6 @@ mod tests {
             task_handle: task_handle.to_string(),
             title: "review sweep".to_string(),
             state: DelegateGroupState::Open,
-            deadline_unix_ms: Some(1_700_000_000_000),
-            max_attempts: 3,
-            approval: GroupApproval::Pending,
             created_unix_ms,
             updated_unix_ms: created_unix_ms,
         }
@@ -221,24 +179,7 @@ mod tests {
             .expect("present");
         assert_eq!(loaded, group);
         assert_eq!(loaded.title, "review sweep");
-        assert_eq!(loaded.deadline_unix_ms, Some(1_700_000_000_000));
-        assert_eq!(loaded.max_attempts, 3);
-        assert_eq!(loaded.approval, GroupApproval::Pending);
         assert_eq!(loaded.state, DelegateGroupState::Open);
-
-        let mut defaults = sample_group("grp-2", "task-alpha", 200);
-        defaults.deadline_unix_ms = None;
-        defaults.approval = GroupApproval::None;
-        defaults.max_attempts = 1;
-        store.create_delegate_group(&defaults).expect("create");
-
-        let loaded_defaults = store
-            .delegate_group("grp-2")
-            .expect("read")
-            .expect("present");
-        assert_eq!(loaded_defaults, defaults);
-        assert_eq!(loaded_defaults.deadline_unix_ms, None);
-        assert_eq!(loaded_defaults.approval, GroupApproval::None);
 
         assert!(store.delegate_group("nope").expect("read").is_none());
     }

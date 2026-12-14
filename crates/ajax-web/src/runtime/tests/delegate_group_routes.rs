@@ -12,15 +12,11 @@ fn insert_group_run(
     task_handle: &str,
     run_id: &str,
     group_id: &str,
-    node_key: &str,
-    depends_on: &[&str],
     run_state: DelegateRunState,
 ) {
     let now = unix_ms();
     let row = DelegateRun {
         group_id: Some(group_id.to_string()),
-        node_key: Some(node_key.to_string()),
-        depends_on: depends_on.iter().map(|key| (*key).to_string()).collect(),
         created_unix_ms: now,
         updated_unix_ms: now,
         ..crate::slices::web_session::delegate_run_fixtures::delegate_run(
@@ -80,15 +76,7 @@ async fn delegate_group_open_and_status_report_group_and_runs() {
     assert_eq!(body["group"]["group_id"], "g1");
     assert_eq!(body["group"]["title"], "swarm plan");
     assert_eq!(body["group"]["state"], "open");
-    insert_group_run(
-        &state,
-        &task_handle,
-        "r1",
-        "g1",
-        "a",
-        &[],
-        DelegateRunState::Queued,
-    );
+    insert_group_run(&state, &task_handle, "r1", "g1", DelegateRunState::Queued);
     let response = post_delegate(
         &state,
         &token,
@@ -99,7 +87,6 @@ async fn delegate_group_open_and_status_report_group_and_runs() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = json_of(response).await;
     assert_eq!(body["runs"][0]["run_id"], "r1");
-    assert_eq!(body["runs"][0]["node_key"], "a");
     assert_eq!(body["counts"]["queued"], 1);
     assert_eq!(body["counts"]["active"], 1);
 }
@@ -137,22 +124,12 @@ async fn delegate_group_cancel_cancels_active_runs() {
         serde_json::json!({ "group_id": "g1" }),
     )
     .await;
-    insert_group_run(
-        &state,
-        &task_handle,
-        "r1",
-        "g1",
-        "a",
-        &[],
-        DelegateRunState::Queued,
-    );
+    insert_group_run(&state, &task_handle, "r1", "g1", DelegateRunState::Queued);
     insert_group_run(
         &state,
         &task_handle,
         "r2",
         "g1",
-        "b",
-        &[],
         DelegateRunState::Completed,
     );
     let response = post_delegate(
@@ -186,15 +163,7 @@ async fn delegate_group_close_refuses_active_runs_then_marks_done() {
         serde_json::json!({ "group_id": "g1" }),
     )
     .await;
-    insert_group_run(
-        &state,
-        &task_handle,
-        "r1",
-        "g1",
-        "a",
-        &[],
-        DelegateRunState::Running,
-    );
+    insert_group_run(&state, &task_handle, "r1", "g1", DelegateRunState::Running);
     let response = post_delegate(
         &state,
         &token,
@@ -248,15 +217,7 @@ async fn delegate_group_verbs_are_scoped_to_the_token_task() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    insert_group_run(
-        &state,
-        &owner,
-        "r1",
-        "g1",
-        "a",
-        &[],
-        DelegateRunState::Queued,
-    );
+    insert_group_run(&state, &owner, "r1", "g1", DelegateRunState::Queued);
     for verb in ["group/status", "group/cancel", "group/close"] {
         let response = post_delegate(
             &state,
@@ -267,14 +228,6 @@ async fn delegate_group_verbs_are_scoped_to_the_token_task() {
         .await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{verb}");
     }
-    let response = post_delegate(
-        &state,
-        &other_token,
-        "fail-node",
-        serde_json::json!({ "group_id": "g1", "node_key": "a" }),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let response = post_delegate(
         &state,
         &owner_token,
@@ -325,60 +278,6 @@ async fn delegate_spawn_into_another_tasks_group_is_not_found() {
 }
 
 #[tokio::test]
-async fn delegate_fail_node_cancels_transitive_dependents() {
-    let (state, _cookie, _app) = app_with(
-        context_with_task(),
-        TestBridge::default(),
-        "delegate-fail-node",
-    );
-    let task_handle = state.shared().context.registry.list_tasks()[0].qualified_handle();
-    let token = delegate_token(&task_handle);
-    post_delegate(
-        &state,
-        &token,
-        "group/open",
-        serde_json::json!({ "group_id": "g1" }),
-    )
-    .await;
-    for (run_id, node_key, depends_on) in [
-        ("r-a", "a", &[][..]),
-        ("r-b", "b", &["a"][..]),
-        ("r-c", "c", &["b"][..]),
-        ("r-d", "d", &[][..]),
-    ] {
-        insert_group_run(
-            &state,
-            &task_handle,
-            run_id,
-            "g1",
-            node_key,
-            depends_on,
-            DelegateRunState::Queued,
-        );
-    }
-    let response = post_delegate(
-        &state,
-        &token,
-        "fail-node",
-        serde_json::json!({ "group_id": "g1", "node_key": "a" }),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = json_of(response).await;
-    assert_eq!(body["cancelled"], serde_json::json!(["r-a", "r-b", "r-c"]));
-    let states: Vec<&str> = body["runs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|run| run["state"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        states,
-        vec!["cancelled", "cancelled", "cancelled", "queued"]
-    );
-}
-
-#[tokio::test]
 async fn delegate_spawn_into_cancelled_group_is_bad_request() {
     let (state, _cookie, _app) = app_with(
         context_with_task(),
@@ -411,97 +310,4 @@ async fn delegate_spawn_into_cancelled_group_is_bad_request() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = json_of(response).await;
     assert_eq!(body["error"], "group closed");
-}
-
-#[tokio::test]
-async fn delegate_group_open_accepts_budget_and_max_attempts() {
-    let (state, _cookie, _app) = app_with(
-        context_with_task(),
-        TestBridge::default(),
-        "delegate-group-open-limits",
-    );
-    let task_handle = state.shared().context.registry.list_tasks()[0].qualified_handle();
-    let token = delegate_token(&task_handle);
-    let before = unix_ms();
-    let response = post_delegate(
-        &state,
-        &token,
-        "group/open",
-        serde_json::json!({ "group_id": "g1", "budget_seconds": 60, "max_attempts": 2 }),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = json_of(response).await;
-    assert_eq!(body["group"]["max_attempts"], 2);
-    let deadline = body["group"]["deadline_unix_ms"]
-        .as_i64()
-        .expect("deadline is stored");
-    assert!(
-        (before + 60_000..=unix_ms() + 60_000).contains(&deadline),
-        "{deadline}"
-    );
-}
-
-#[tokio::test]
-async fn delegate_group_open_rejects_invalid_limits() {
-    let (state, _cookie, _app) = app_with(
-        context_with_task(),
-        TestBridge::default(),
-        "delegate-group-open-invalid-limits",
-    );
-    let task_handle = state.shared().context.registry.list_tasks()[0].qualified_handle();
-    let token = delegate_token(&task_handle);
-    for payload in [
-        serde_json::json!({ "group_id": "g1", "budget_seconds": 0 }),
-        serde_json::json!({ "group_id": "g1", "budget_seconds": 86_401 }),
-        serde_json::json!({ "group_id": "g1", "budget_seconds": "sixty" }),
-        serde_json::json!({ "group_id": "g1", "max_attempts": 0 }),
-        serde_json::json!({ "group_id": "g1", "max_attempts": 11 }),
-        serde_json::json!({ "group_id": "g1", "max_attempts": true }),
-    ] {
-        let response = post_delegate(&state, &token, "group/open", payload.clone()).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{payload}");
-    }
-    let response = post_delegate(
-        &state,
-        &token,
-        "group/status",
-        serde_json::json!({ "group_id": "g1" }),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn delegate_spawn_over_max_attempts_is_bad_request() {
-    let (state, _cookie, _app) = app_with(
-        context_with_task(),
-        TestBridge::default(),
-        "delegate-spawn-max-attempts",
-    );
-    let task_handle = state.shared().context.registry.list_tasks()[0].qualified_handle();
-    let token = delegate_token(&task_handle);
-    post_delegate(
-        &state,
-        &token,
-        "group/open",
-        serde_json::json!({ "group_id": "g1", "max_attempts": 2 }),
-    )
-    .await;
-    for (run_id, run_state) in [
-        ("r1", DelegateRunState::Failed),
-        ("r2", DelegateRunState::Completed),
-    ] {
-        insert_group_run(&state, &task_handle, run_id, "g1", "a", &[], run_state);
-    }
-    let response = post_delegate(
-        &state,
-        &token,
-        "spawn",
-        serde_json::json!({ "harness": "cursor", "prompt": "ping", "group": "g1", "node": "a" }),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = json_of(response).await;
-    assert_eq!(body["error"], "max attempts reached");
 }

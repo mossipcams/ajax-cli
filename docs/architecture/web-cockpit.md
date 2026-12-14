@@ -1598,11 +1598,9 @@ that parent task's delegate child runs that are queued or running, or reached a
 terminal state within the last ten minutes. Entries are ordered with running and
 queued rows first, then by most recent `updated_unix_ms`. Each entry includes
 `run_id`, `session_handle` (the child `#/session/<handle>` target),
-`label` (`node_key` when set, otherwise the first non-empty trimmed line of the
-spawn prompt), `group_id` (or null), `state`
-(`queued`|`running`|`completed`|`failed`|`cancelled`), and `updated_unix_ms`. For
-a retried delegate group node, only the latest attempt per `(group_id, node_key)`
-is included. Delegate children never appear as top-level cockpit cards; a delegate
+`label` (the first non-empty trimmed line of the spawn prompt), `group_id` (or
+null), `state` (`queued`|`running`|`completed`|`failed`|`cancelled`), and
+`updated_unix_ms`. Delegate children never appear as top-level cockpit cards; a delegate
 store read failure for a task yields an empty `delegates` array without failing
 `GET /api/cockpit`.
 

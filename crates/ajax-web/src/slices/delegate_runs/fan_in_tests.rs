@@ -19,32 +19,34 @@ fn parent(worktree_path: std::path::PathBuf) -> super::super::ParentTask {
     }
 }
 
-fn group_request(prompt: &str, group: &str, node_key: &str) -> super::super::SpawnRequest {
+fn group_request(prompt: &str, group: &str, report_slug: &str) -> super::super::SpawnRequest {
     super::super::SpawnRequest {
         harness: AgentClient::Cursor,
         model: "auto".to_string(),
         prompt: prompt.to_string(),
         scope: vec!["crates/ajax-web".to_string()],
         routing: serde_json::json!({ "agent": "cursor" }),
-        report_path: Some(format!("reports/{node_key}.md")),
+        report_path: Some(format!("reports/{report_slug}.md")),
         access: DelegateAccess::ReadOnly,
         isolation: super::super::isolation::SHARED,
         budget_seconds: None,
-        resources: vec![],
-        verify: None,
         group_id: Some(group.to_string()),
-        node_key: Some(node_key.to_string()),
-        depends_on: vec![],
     }
 }
 
 fn ungrouped_request(prompt: &str) -> super::super::SpawnRequest {
-    let mut request = group_request(prompt, "solo", "solo");
-    request.group_id = None;
-    request.node_key = None;
-    request.report_path = None;
-    request.access = DelegateAccess::Write;
-    request
+    super::super::SpawnRequest {
+        harness: AgentClient::Cursor,
+        model: "auto".to_string(),
+        prompt: prompt.to_string(),
+        scope: vec!["crates/ajax-web".to_string()],
+        routing: serde_json::json!({ "agent": "cursor" }),
+        report_path: None,
+        access: DelegateAccess::Write,
+        isolation: super::super::isolation::SHARED,
+        budget_seconds: None,
+        group_id: None,
+    }
 }
 
 fn seed_task(directory: &BlockingSessionDirectory, dir: &Path, task_id: &str) {
@@ -67,7 +69,7 @@ fn seed_task(directory: &BlockingSessionDirectory, dir: &Path, task_id: &str) {
     store.save_if_revision(&registry, revision).unwrap();
 }
 
-fn row(run_id: &str, node_key: &str, group: &str, state: DelegateRunState) -> DelegateRun {
+fn row(run_id: &str, report_slug: &str, group: &str, state: DelegateRunState) -> DelegateRun {
     let now = super::super::unix_ms();
     DelegateRun {
         run_id: run_id.to_string(),
@@ -83,12 +85,9 @@ fn row(run_id: &str, node_key: &str, group: &str, state: DelegateRunState) -> De
         worktree_path: None,
         apply_state: None,
         access: DelegateAccess::ReadOnly,
-        resources: vec![],
         group_id: Some(group.to_string()),
-        node_key: Some(node_key.to_string()),
-        depends_on: vec![],
         state,
-        report_path: Some(format!("reports/{node_key}.md")),
+        report_path: Some(format!("reports/{report_slug}.md")),
         artifacts_json: serde_json::json!({ "prompt": "ping" }).to_string(),
         deadline_unix_ms: None,
         budget_seconds: None,
@@ -183,8 +182,14 @@ fn group_fan_in_delivers_one_follow_up_after_the_last_node() {
             assert_eq!(delivered.len(), 1, "{delivered:?}");
             let prompt = &delivered[0];
             assert!(prompt.contains("group `swarm`"), "{prompt}");
-            assert!(prompt.contains("api — completed"), "{prompt}");
-            assert!(prompt.contains("web — completed"), "{prompt}");
+            assert!(
+                prompt.contains(&format!("{} — completed", api.run_id)),
+                "{prompt}"
+            );
+            assert!(
+                prompt.contains(&format!("{} — completed", web.run_id)),
+                "{prompt}"
+            );
             assert!(prompt.contains("report reports/api.md"), "{prompt}");
             assert!(
                 prompt.ends_with(
@@ -208,12 +213,12 @@ fn retry_after_a_settle_delivers_a_second_follow_up() {
             let parent = parent(dir.clone());
             seed_task(&directory, &dir, "task-retry");
             let runtime = directory.runtime_handle();
-            for (prompt, node_key) in [("ping", "api"), ("pong", "web")] {
+            for (prompt, report_slug) in [("ping", "api"), ("pong", "web")] {
                 runtime
                     .block_on(super::super::spawn(
                         directory.inner(),
                         &parent,
-                        group_request(prompt, "retry", node_key),
+                        group_request(prompt, "retry", report_slug),
                     ))
                     .unwrap();
             }
@@ -250,13 +255,16 @@ fn retry_after_a_settle_delivers_a_second_follow_up() {
             let delivered = parent_follow_ups(directory.inner());
             assert_eq!(delivered.len(), 2, "{delivered:?}");
             let retry_prompt = &delivered[1];
-            assert!(retry_prompt.contains("api — completed"), "{retry_prompt}");
+            assert!(
+                retry_prompt.contains(&format!("{} — completed", retried.run_id)),
+                "{retry_prompt}"
+            );
             assert_eq!(
                 retry_prompt
                     .lines()
                     .filter(|line| line.starts_with("- "))
                     .count(),
-                2,
+                3,
                 "{retry_prompt}"
             );
         });
@@ -301,8 +309,8 @@ fn cancelling_the_last_open_node_delivers_one_follow_up() {
             assert_eq!(delivered.len(), 1, "{delivered:?}");
             let prompt = &delivered[0];
             assert!(prompt.contains("group `cancel-group`"), "{prompt}");
-            assert!(prompt.contains("api — completed"), "{prompt}");
-            assert!(prompt.contains("web — cancelled"), "{prompt}");
+            assert!(prompt.contains("run-done — completed"), "{prompt}");
+            assert!(prompt.contains("run-open — cancelled"), "{prompt}");
         });
     });
     let _ = std::fs::remove_dir_all(dir);
@@ -319,7 +327,7 @@ fn fan_in_prompt_names_the_group_title_and_id() {
             seed_task(&directory, &dir, "task-title");
             directory
                 .inner()
-                .group_open(PARENT, Some("review"), Some("Review swarm"), None, None)
+                .group_open(PARENT, Some("review"), Some("Review swarm"))
                 .expect("open group");
             super::super::insert_for_test(
                 directory.inner(),
@@ -377,8 +385,8 @@ fn fan_in_prompt_names_the_group_title_and_id() {
                 panic!("expected group done notification");
             };
             assert_eq!(group_id, "review");
-            assert!(prompt.contains("api — completed"), "{prompt}");
-            assert!(prompt.contains("web — cancelled"), "{prompt}");
+            assert!(prompt.contains("run-title-done — completed"), "{prompt}");
+            assert!(prompt.contains("run-title-open — cancelled"), "{prompt}");
         });
     });
     let _ = std::fs::remove_dir_all(dir);
@@ -421,14 +429,14 @@ fn group_settle_pushes_the_phone_once_and_repeat_notify_is_silent() {
         with_test_acp_extra_args(&["--codex-modes"], || {
             let directory = BlockingSessionDirectory::new(dir.clone());
             seed_task(&directory, &dir, "task-push");
-            for (run_id, node_key, state) in [
+            for (run_id, report_slug, state) in [
                 ("run-push-done", "api", DelegateRunState::Completed),
                 ("run-push-failed", "web", DelegateRunState::Failed),
                 ("run-push-open", "docs", DelegateRunState::Queued),
             ] {
                 super::super::insert_for_test(
                     directory.inner(),
-                    &row(run_id, node_key, "phones", state),
+                    &row(run_id, report_slug, "phones", state),
                 );
             }
             let recorder = crate::slices::push::record_pushes();

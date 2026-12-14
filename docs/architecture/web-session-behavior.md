@@ -1361,27 +1361,20 @@ dividers for cancellations, reconnects, harness switches and context resets.
 ## Delegate child runs
 
 A task's chat agent can delegate bounded work to a **child run**. Ajax runs the
-child; the model router only decides policy (harness, model, scope, verify,
-fallback, acceptance).
+child; the model router only decides policy (harness, model, scope, fallback,
+acceptance).
 
 - **Record.** `delegate_runs` (registry DB) holds one row per child: `run_id`, parent
   `task_handle`, `session_handle`, harness, model, scope, routing JSON (opaque to
   the server), `access` (`write` or `read-only`), `budget_seconds` (typed per-run
-  budget column), `resources_json` (JSON array of resource tags; each tag is
-  capacity 1 per parent task), `group_id` and `node_key` (the parent's plan group and
-  this node's key in it, both nullable), `depends_on_json` (node keys that must be
-  `completed` in the same group and task before this run may start; `[]` when it has no
-  dependencies), isolation (`shared|worktree`; default `shared`), `base_commit` and
+  budget column), nullable `group_id` (the group the parent submitted the run
+  into), isolation (`shared|worktree`; default `shared`), `base_commit` and
   `worktree_path` (the child worktree's base commit and path, nullable until a run starts in
   isolation), `apply_state` (`pending|applied|conflict`, nullable until apply runs), state
   `queued|running|completed|failed|cancelled`, `deadline_unix_ms` (written when the run
   starts, derived from the `budget_seconds` column), and artifacts (`prompt`, then
   `message` or `error`, plus `apply` once the parent applied the child). Only
-  `queued`/`running` rows change state. `depends_on_json`
-  keeps existing group membership: the completed row must share the same `task_handle`
-  and the same `group_id`, so a matching node key in another group does not satisfy it,
-  while a retry attempt (a second run with the same `node_key` that reaches `completed`)
-  does.
+  `queued`/`running` rows change state.
 - **A child is a chat session.** Its session handle is `<task handle>~<run_id>`. The
   `ajax-web` `delegate_runs` slice acquires it through `TaskSessionDirectory` in the
   child's worktree (the parent's for a shared run), submits the prompt, waits for the turn
@@ -1390,16 +1383,14 @@ fallback, acceptance).
   any chat. Activity reports for child handles are no-ops, because no registry task has
   that handle. Cleanup and startup pruning count a child handle as owned when its parent is.
 - **Scheduling.** `delegate_runs::plan_starts` decides which `queued` rows start. At most
-  three children run at once per parent task, at most one shared `write` child, and at most
-  one per resource tag; a candidate that breaks a rule is skipped so later candidates can
-  start (FIFO with skip). A `worktree` write child does not take the shared write lane:
-  two worktree writers of the same parent serialize only when their scopes overlap (one
-  scope path is a prefix of, or equal to, the other; an empty scope overlaps everything).
-  A queued row with non-empty `depends_on` starts only when every
-  listed key already has a `completed` run in the same parent task and group; otherwise it
-  stays `queued`. "Blocked on dependencies" is therefore derived (`queued` with unmet
-  dependencies), not a state. Every run end re-plans, so a completed node starts the
-  dependents waiting on it.
+  three children run at once per parent task. A shared `write` child is the single shared
+  writer, one at a time; a `worktree` write child does not take the shared write lane and
+  runs concurrently with other children unless their scopes overlap (one scope path is a
+  prefix of, or equal to, the other; an empty scope overlaps everything), so two worktree
+  writers of the same parent serialize only when their scopes overlap. `read-only` children
+  run concurrently. Queued rows start FIFO (created time, then run id), and a candidate that
+  breaks a rule is skipped so later candidates can start, letting readers pass a blocked
+  writer. Every run end re-plans.
 - **Worktree isolation.** A `worktree` run starts isolated: before acquiring the child
   session, `drive` reads the parent worktree's tracked-only base commit, creates
   `<parent worktree dir>__delegate-<run_id>` beside it on branch `ajax/delegate-<run_id>`,
@@ -1408,11 +1399,6 @@ fallback, acceptance).
   parent's tree is untouched until the router applies the child's patch, so child
   worktrees outlive the run. Cleaning up the parent task's sessions also removes each
   recorded child worktree (best effort, logged).
-- **Verify.** A spawn may carry `verify` (CLI `--verify CMD`); after the child's turn goes
-  idle Ajax runs `/bin/sh -c CMD` in the child's worktree (the parent worktree for a
-  shared run) through the task sandbox (600 s cap, stdout and stderr combined) and stores
-  `artifacts.verify = { exit, timed_out, tail }` (last 4000 bytes) for the router to judge
-  while the run still completes.
 - **Channel.** The delegate API is served by a dedicated listener bound to
   127.0.0.1 only (not the web port, so the Cloudflare tunnel and LAN never see
   it), plain HTTP, on a port persisted as `web-delegate-port` in the web state
@@ -1430,8 +1416,7 @@ fallback, acceptance).
 - **Routes.** The web port does not route `/api/delegate/*` and the browser
   middleware has no delegate exception; the dedicated listener serves
   `POST /api/delegate/{spawn,status,wait,send,cancel,list,apply}` and
-  `POST /api/delegate/group/{open,status,cancel,close}` plus
-  `POST /api/delegate/fail-node`, requiring
+  `POST /api/delegate/group/{open,status,cancel,close}`, requiring
   `Authorization: Bearer <token>`. The browser cookie and Cloudflare checks don't
   apply, and a failed token check is a 401. The server acts only on runs and
   groups of the token's task, so another task's token sees 404 for the group. It
@@ -1440,50 +1425,37 @@ fallback, acceptance).
 - **Client.** `ajax delegate <verb>` is the stdlib Python script
   `ajax-core/src/adapters/ajax_delegate.py`. It's installed as `/usr/local/bin/ajax` in
   the agent image (the image tag hashes it), and the host binary's hidden `delegate`
-  subcommand runs the same script with `python3`. `spawn` accepts optional
+  subcommand runs the same script with `python3`. `spawn` requires `--harness
+  {claude,codex,cursor,pi}` and `--prompt` or `--prompt-file`, and accepts optional
+  `--model`, repeatable `--scope`, `--routing` (JSON), `--report`,
   `--access {read-only,write}` (default write on the server when omitted),
   `--budget SECONDS` (1–86400, stored in the `budget_seconds` column and converted
-  to `deadline_unix_ms` at start), repeatable `--resource NAME` (sent as `resources`
-  on spawn; omitted means no tags), `--isolation {shared,worktree}` (anything else is
-  HTTP 400 `invalid isolation`), and `--verify CMD`. Plan membership is `--group G
-  --node K --after K` (`--after` repeatable): group and node are 1–64 characters of
-  `[A-Za-z0-9._-]`, `after` holds at most 16 such keys and is deduped, `node`/`after`
-  without `group` is rejected and a node may not list itself, all as HTTP 400. `apply RUN`
-  prints the run JSON. Exit codes: 0 completed (apply: applied), 1 failed/cancelled,
+  to `deadline_unix_ms` at start), `--isolation {shared,worktree}` (anything else is
+  HTTP 400 `invalid isolation`), and `--group G` (1–64 characters of `[A-Za-z0-9._-]`,
+  HTTP 400 otherwise). `apply RUN` prints the run JSON. Exit codes: 0 completed (apply: applied), 1 failed/cancelled,
   conflict or HTTP error,
   3 not inside Ajax or channel unreachable before a run exists (callers fall back); while
   waiting, an unreachable channel is retried until --timeout. 124 timeout.
-- **Group verbs.** `group open [--title T] [--id G] [--budget S] [--max-attempts N]`
-  creates an `open` `delegate_groups` row (id generated when `--id` is absent) and
-  returns it; `--budget S` (1–86400, HTTP 400 otherwise) stores
-  `deadline_unix_ms = open time + S`, and `--max-attempts N` (1–10, default 3,
-  HTTP 400 otherwise) stores the group's per-node attempt cap;
-  `group status G` returns the group, its runs and derived counts;
-  `group cancel G` cancels every `queued`/`running` run of the group through the
-  ordinary cancel path and sets the group `cancelled`; `group close G` sets
-  `done` and is a 400 while any run is still queued or running. `fail-node G K`
-  is the router giving up on a node: it cancels that node's own queued/running
-  runs, then cancels the queued runs that transitively depend on it
-  (`plan::plan_cancels`), then runs the fan-in check once. A spawn whose `group`
-  has no row creates it `open`, so existing plans keep working; a spawn into a
-  `cancelled` or `done` group is a 400 `group closed`. A group moves `open` to
-  `running` when its first run starts (best effort). A spawn whose `node` already
-  has `max_attempts` runs in that group is a 400 `max attempts reached`.
-- **Group deadlines.** Opening a group with a deadline arms one tokio task per
-  group that sleeps until `deadline_unix_ms` (immediately when it is past) and then
-  cancels the group through the ordinary cancel path plus one fan-in check, so a
-  passed deadline leaves the group `cancelled` with queued and running runs
-  cancelled and one partial-result follow-up; startup resume arms the same task
-  for every `open`/`running` group with a deadline, and no disarm is needed
-  because cancelling an already-closed group is a no-op.
+- **Group verbs.** `group open [--title T] [--id G]` creates an `open`
+  `delegate_groups` row (id generated when `--id` is absent) and returns it;
+  `--id G` must be 1–64 characters, HTTP 400 otherwise. `group status G` returns
+  the group, its runs and derived counts; `group cancel G` cancels every
+  `queued`/`running` run of the group through the ordinary cancel path and sets the
+  group `cancelled`; `group close G` sets `done` and is a 400 while any run is still
+  queued or running. A group's state is `open|running|done|cancelled`. A spawn whose
+  `group` has no row creates it `open` with an empty title; a spawn into a
+  `cancelled` or `done` group is a 400 `group closed`, and a group of another task is
+  a 404. A group moves `open` to `running` when its first run starts (best effort).
+  While any delegate run of a group is `queued` or `running`, ci_monitor holds that
+  task's CI FollowUp, so the CI follow-up waits for the group to settle.
 - **Restart.** On startup, right after the ownership claim, Ajax re-drives every `running`
   row and starts queued ones. `drive` submits the prompt only when the child session has no
   user message and no unfinished prompt, so a restart never sends a child's work order twice.
 - **Fan-in.** A group finishes when its last run reaches a terminal state. `drive` and
-  `cancel` then read every run of that `task_handle` + `group_id`, keep the latest attempt
-  per `node_key`, and hand one `AgentNotification::GroupDone` to the same delivery path CI
-  follow-ups use, so the parent chat gets one message listing each node's state, verify
-  exit and report path and telling it to retry failed nodes, apply, or Create PR. When the
+  `cancel` then read every run of that `task_handle` + `group_id` and hand one
+  `AgentNotification::GroupDone` to the same delivery path CI follow-ups use, so the
+  parent chat gets one message listing every run's id, state and report path (no
+  collapsing) and telling it to apply the results or Create PR. When the
   group has a non-empty title from `delegate group open --title`, the follow-up says
   ``Delegate group "<title>" (`<id>`) has finished: ...``; otherwise it keeps
   ``Delegate group `<id>` has finished: ...``. The notification always keeps the real
@@ -1522,16 +1494,17 @@ fallback, acceptance).
   `ajax-web` `push` slice's `notify` entry point and the existing subscription store (a
   host with no subscriptions delivers nothing). A group settle sends one
   `Delegate group done` push whose body is `<k> of <n> done`, plus `, <f> failed` when any
-  node failed, and it rides the same `group:<task>:<group_id>:<run count>` episode as the
+  run failed, and it rides the same `group:<task>:<group_id>:<run count>` episode as the
   fan-in follow-up, so a duplicate notify pushes nothing while a group that settles with
-  every node completed still pushes. Recording an apply conflict sends one
+  every run completed still pushes. Recording an apply conflict sends one
   `Delegate apply conflict` push naming up to three conflicting files. There is no push
-  per node, and a clean apply pushes nothing; a child awaiting approval or input still
+  per run, and a clean apply pushes nothing; a child awaiting approval or input still
   pushes through the parent attention path above.
 - **Slice boundary.** The `ajax-web` `delegate_runs` slice re-exports its entry points
   from `delegate_runs.rs`, including `activity_target`; its private submodules (`plan`,
-  `execute`, `verify`, `request`, `activity`, `fan_in`, `apply`, `groups`, `isolation`, `deadlines`)
-  are internal. No other production source in the crate names
+  `execute`, `request`, `activity`, `fan_in`, `apply`, `groups`, `isolation`)
+  are internal. `cockpit` re-exports the dashboard projection and is likewise
+  internal to the slice. No other production source in the crate names
   `delegate_runs::<submodule>::`, and `architecture.rs` enforces that rule over every
   production source. `delegate_runs/plan.rs` is a pure decision over rows: no runtime
   handle, clock, filesystem, process, registry store, or session directory type may appear

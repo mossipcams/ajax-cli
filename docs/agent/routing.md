@@ -57,6 +57,17 @@ context. State outcome, acceptance criteria, and a bounded `SCOPE` on
 the delegate stops and you emit a new `EXECUTION` — do not explore to fix scope
 first. Do not delegate a vague request without outcome and acceptance.
 
+## Fan out inside an Ajax task
+
+For independent write slices, open a group (`ajax delegate group open --title T`)
+and spawn each slice without `--wait`:
+`ajax delegate spawn --group G --isolation worktree --scope <paths> --prompt-file <file>`,
+using the router's chosen harness and model. Scopes must not overlap; read-only
+investigations use `--access read-only` instead. Then end the turn: Ajax sends
+one follow-up when the group finishes. Up to 3 children run at once per task.
+After the follow-up, review each child's result, then run `ajax delegate apply
+<run_id>` per accepted run and resolve any reported conflict.
+
 ## Acceptance and review
 
 Before accepting delegated work, the active agent must:

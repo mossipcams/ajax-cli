@@ -10,7 +10,7 @@ import { useTaskRuns } from "./useTaskRuns";
 
 function RunRow({ node }: { node: SwarmNodeView }) {
   const failure = failureDetailIndex(node.detail);
-  const stateTone = node.tone === "waiting" || node.tone === "error" ? ` tone-${node.tone}` : "";
+  const stateTone = node.tone === "error" ? ` tone-${node.tone}` : "";
   return (
     <a className="delegated-run-row" data-testid="delegated-run-row" href={node.href}>
       <span className={`status-dot tone-${node.tone}`} aria-hidden="true" />

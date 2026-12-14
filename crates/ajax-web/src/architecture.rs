@@ -166,17 +166,15 @@ mod tests {
     const FORBIDDEN_RUNTIME_DEPENDENCIES: [&str; 2] = ["ajax-web::runtime", "crate::runtime"];
     const SESSION_MECHANISM_ADAPTERS: [&str; 2] = ["web_session_acp", "web_session_store"];
     const WEB_SESSION_SLICE: &str = "web_session";
-    const DELEGATE_RUNS_INTERNAL_MODULES: [&str; 10] = [
+    const DELEGATE_RUNS_INTERNAL_MODULES: [&str; 8] = [
         "plan",
         "execute",
-        "verify",
         "request",
         "activity",
         "fan_in",
         "apply_work",
         "groups",
         "isolation",
-        "deadlines",
     ];
 
     #[test]
