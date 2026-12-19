@@ -16,7 +16,7 @@ license = "MIT"
 repository = "https://github.com/mossipcams/ajax-cli"
 
 [workspace.dependencies]
-agent-client-protocol = "=5.6.1"
+agent-client-protocol = "=5.9.0"
 axum = { version = "0.8", features = ["ws"] }
 base64 = { version = "0.23", features = ["std"] }
 blocking = "1.6"
@@ -33,7 +33,7 @@ ratatui = { version = "0.30", default-features = false }
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 rstest = "0.29.0"
 shuttle = "0.9"
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
