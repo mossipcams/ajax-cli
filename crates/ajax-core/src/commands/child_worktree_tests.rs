@@ -1,4 +1,4 @@
-use super::{apply, base_commit, create, diff, remove, unstage, ApplyOutcome};
+use super::{apply, base_commit, create, diff, remove, ApplyOutcome};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -445,7 +445,7 @@ fn base_commit_diff_and_apply_do_not_run_the_parents_fsmonitor() {
 }
 
 #[test]
-fn applied_changes_stay_in_the_parent_working_tree_and_unstage_clears_the_index() {
+fn applied_changes_stay_in_the_parent_working_tree_and_leave_the_index_clean() {
     let fixture = Fixture::new("unstage-clean");
     let repo = fixture.repo();
     let child = fixture.child();
@@ -455,11 +455,9 @@ fn applied_changes_stay_in_the_parent_working_tree_and_unstage_clears_the_index(
     fs::write(child.join("new.txt"), "brand new\n").unwrap();
     let patch = diff(&child, base.as_str()).unwrap();
 
-    let ApplyOutcome::Applied { files } = apply(&repo, &patch).unwrap() else {
+    let ApplyOutcome::Applied { files: _ } = apply(&repo, &patch).unwrap() else {
         panic!("apply reported a conflict");
     };
-
-    unstage(&repo, &files).unwrap();
 
     assert_eq!(
         fs::read_to_string(repo.join("tracked.txt")).unwrap(),
@@ -473,36 +471,54 @@ fn applied_changes_stay_in_the_parent_working_tree_and_unstage_clears_the_index(
 }
 
 #[test]
-fn unstage_restores_the_index_and_leaves_the_working_tree_edit_in_place() {
-    let fixture = Fixture::new("unstage-staged");
+fn apply_preserves_the_parents_staged_modification() {
+    let fixture = Fixture::new("apply-preserves-staged");
     let repo = fixture.repo();
+    let child = fixture.child();
     fs::write(repo.join("tracked.txt"), "alpha\nSTAGED\ngamma\n").unwrap();
     git(&repo, &["add", "--", "tracked.txt"]);
+    let base = base_commit(&repo).unwrap();
+    create(&repo, &child, "ajax/child", base.as_str()).unwrap();
+    fs::write(child.join("keep.txt"), "child keep\n").unwrap();
+    let patch = diff(&child, base.as_str()).unwrap();
+
+    let outcome = apply(&repo, &patch).unwrap();
+
+    assert_eq!(
+        outcome,
+        ApplyOutcome::Applied {
+            files: vec!["keep.txt".to_string()]
+        }
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("keep.txt")).unwrap(),
+        "child keep\n"
+    );
     assert_eq!(
         git(&repo, &["diff", "--cached", "--name-only"]),
         "tracked.txt\n"
     );
-
-    unstage(&repo, &["tracked.txt".to_string()]).unwrap();
-
-    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "");
-    assert_eq!(
-        fs::read_to_string(repo.join("tracked.txt")).unwrap(),
-        "alpha\nSTAGED\ngamma\n"
-    );
-    assert_eq!(
-        git(&repo, &["status", "--porcelain=v1"]),
-        " M tracked.txt\n"
-    );
 }
 
 #[test]
-fn unstage_ignores_paths_the_parent_never_tracked() {
-    let fixture = Fixture::new("unstage-untracked");
+fn apply_edits_a_file_the_parent_staged_as_new() {
+    let fixture = Fixture::new("apply-staged-new");
     let repo = fixture.repo();
-    fs::write(repo.join("new.txt"), "brand new\n").unwrap();
+    let child = fixture.child();
+    fs::write(repo.join("new.txt"), "parent\n").unwrap();
+    git(&repo, &["add", "--", "new.txt"]);
+    let base = base_commit(&repo).unwrap();
+    create(&repo, &child, "ajax/child", base.as_str()).unwrap();
+    fs::write(child.join("new.txt"), "child\n").unwrap();
+    let patch = diff(&child, base.as_str()).unwrap();
 
-    unstage(&repo, &["new.txt".to_string()]).unwrap();
+    let outcome = apply(&repo, &patch).unwrap();
 
-    assert_eq!(git(&repo, &["status", "--porcelain=v1"]), "?? new.txt\n");
+    assert_eq!(
+        outcome,
+        ApplyOutcome::Applied {
+            files: vec!["new.txt".to_string()]
+        }
+    );
+    assert_eq!(fs::read_to_string(repo.join("new.txt")).unwrap(), "child\n");
 }

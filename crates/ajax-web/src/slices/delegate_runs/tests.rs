@@ -283,15 +283,33 @@ fn read_only_child_handle_cases() {
         DelegateAccess::ReadOnly,
     );
     super::insert_for_test(directory.inner(), &read_row);
-    assert!(super::read_only_child(&storage, handle));
-    assert!(!super::read_only_child(&storage, "web/swarm~write01"));
+    assert_eq!(super::read_only_child(&storage, handle), Ok(true));
+    assert_eq!(
+        super::read_only_child(&storage, "web/swarm~write01"),
+        Ok(false)
+    );
     super::insert_for_test(
         directory.inner(),
         &running_row("web/swarm", "web/swarm~write01", "write01", "pong"),
     );
-    assert!(!super::read_only_child(&storage, "web/swarm~write01"));
-    assert!(!super::read_only_child(&storage, "web/swarm~missing"));
-    assert!(!super::read_only_child(&storage, "web/swarm"));
+    assert_eq!(
+        super::read_only_child(&storage, "web/swarm~write01"),
+        Ok(false)
+    );
+    assert_eq!(
+        super::read_only_child(&storage, "web/swarm~missing"),
+        Ok(false)
+    );
+    assert_eq!(super::read_only_child(&storage, "web/swarm"), Ok(false));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn read_only_child_registry_error_fails_closed() {
+    let dir = scratch_dir("delegate-runs-read-only-child-registry-error");
+    let storage = super::super::SessionStorage::under(dir.clone());
+    std::fs::write(storage.registry_db.clone(), b"not a sqlite database").unwrap();
+    assert!(super::read_only_child(&storage, "web/swarm~ro001").is_err());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -333,6 +351,46 @@ fn resume_drives_a_running_row_that_was_never_submitted() {
         assert_eq!(final_run.state, DelegateRunState::Completed);
         let artifacts: serde_json::Value = serde_json::from_str(&final_run.artifacts_json).unwrap();
         assert!(artifacts["message"].as_str().unwrap().contains("pong"));
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn drive_does_not_submit_prompt_for_cancelled_row() {
+    let dir = scratch_dir("delegate-runs-drive-cancelled");
+    let script = fake_acp_fixture();
+
+    with_test_acp_program(&script, || {
+        let directory = BlockingSessionDirectory::new(dir.clone());
+        let parent = parent("web/swarm", dir.clone());
+        let mut row = running_row("web/swarm", "web/swarm~cancel01", "cancel01", "hi");
+        row.state = DelegateRunState::Cancelled;
+        super::insert_for_test(directory.inner(), &row);
+        let runtime = directory.runtime_handle();
+        runtime.block_on(super::execute::drive(
+            Arc::clone(directory.inner()),
+            parent,
+            row,
+        ));
+        let stored = super::status(directory.inner(), "web/swarm", "cancel01")
+            .unwrap()
+            .expect("cancelled run");
+        assert_eq!(stored.state, DelegateRunState::Cancelled);
+        let page =
+            directory
+                .inner()
+                .retained_transcript_page("web/swarm~cancel01", None, Some(400));
+        let user_messages = page
+            .events
+            .iter()
+            .filter(|envelope| {
+                matches!(
+                    &envelope.payload,
+                    SessionServerEvent::Message { role, .. } if role == "user"
+                )
+            })
+            .count();
+        assert_eq!(user_messages, 0);
     });
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -74,15 +74,16 @@ struct SpawnBody {
 
 pub(crate) fn parse_spawn(body: &serde_json::Value) -> Result<SpawnRequest, SpawnError> {
     let body = SpawnBody::deserialize(body).map_err(|_| SpawnError::new("invalid spawn body"))?;
-    let harness = match body.harness.get().and_then(serde_json::Value::as_str) {
-        Some(name) => {
+    let harness = match body.harness.get() {
+        None | Some(serde_json::Value::Null) => AgentClient::Pi,
+        Some(serde_json::Value::String(name)) => {
             let client = super::model_change::agent_client_from_name(name);
             if client == AgentClient::Other {
                 return Err(SpawnError::new("invalid harness"));
             }
             client
         }
-        None => return Err(SpawnError::new("invalid harness")),
+        Some(_) => return Err(SpawnError::new("invalid harness")),
     };
     let Some(prompt) = body.prompt.get().and_then(serde_json::Value::as_str) else {
         return Err(SpawnError::new("prompt required"));
@@ -220,6 +221,22 @@ mod tests {
     }
 
     #[test]
+    fn spawn_defaults_missing_or_null_harness_to_pi() {
+        assert_eq!(
+            parsed(serde_json::json!({ "prompt": "ping" }))
+                .unwrap()
+                .harness,
+            AgentClient::Pi
+        );
+        assert_eq!(
+            parsed(serde_json::json!({ "harness": null, "prompt": "ping" }))
+                .unwrap()
+                .harness,
+            AgentClient::Pi
+        );
+    }
+
+    #[test]
     fn spawn_copies_scope_routing_report_path_and_budget() {
         let request = parsed(serde_json::json!({
             "harness": "cursor",
@@ -243,7 +260,10 @@ mod tests {
     #[test]
     fn spawn_rejects_invalid_scalars() {
         for (body, expected) in [
-            (serde_json::json!({ "prompt": "ping" }), "invalid harness"),
+            (
+                serde_json::json!({ "harness": 5, "prompt": "ping" }),
+                "invalid harness",
+            ),
             (
                 serde_json::json!({ "harness": "nope", "prompt": "ping" }),
                 "invalid harness",

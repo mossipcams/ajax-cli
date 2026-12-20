@@ -4,6 +4,7 @@ use super::client_tests::{
     wait_for_session_text, with_fake_spawn,
 };
 use crate::adapters::delegate_channel;
+use agent_client_protocol::v1::schema::SessionConfigOptionValue;
 use ajax_core::models::AgentClient;
 use std::time::Duration;
 
@@ -116,6 +117,37 @@ fn fake_acp_read_only_spawn_skips_full_access_mode_promotion() {
             &client,
             "model:session/set_config_option:mode:agent-full-access",
             Duration::from_secs(5),
+        );
+    });
+}
+
+#[test]
+fn fake_acp_read_only_refuses_mode_switch() {
+    with_fake_spawn("read-only-mode-lock", &["--codex-modes"], |dir| {
+        let (client, _) = spawn_fake_acp(dir, true);
+        wait_for_session_text(
+            &client,
+            "model:session/set_config_option:mode:read-only",
+            Duration::from_secs(5),
+        );
+        let outcome = client
+            .apply_config_option(
+                "mode",
+                SessionConfigOptionValue::value_id("agent-full-access"),
+            )
+            .expect("apply config option");
+        assert!(
+            outcome
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("read-only")),
+            "error: {:?}",
+            outcome.error
+        );
+        assert_spawn_never_sees(
+            &client,
+            "model:session/set_config_option:mode:agent-full-access",
+            Duration::from_secs(1),
         );
     });
 }

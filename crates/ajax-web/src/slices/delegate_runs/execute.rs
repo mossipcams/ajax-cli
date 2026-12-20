@@ -33,6 +33,10 @@ pub(super) async fn drive(
                 return;
             }
         };
+    if !still_running(&directory, &run.run_id) {
+        finish(&directory, &parent, &run).await;
+        return;
+    }
     if let Err(error) = directory
         .acquire(
             &run.session_handle,
@@ -43,6 +47,10 @@ pub(super) async fn drive(
         .await
     {
         fail(&directory, &run, &prompt, &error);
+        finish(&directory, &parent, &run).await;
+        return;
+    }
+    if !still_running(&directory, &run.run_id) {
         finish(&directory, &parent, &run).await;
         return;
     }
@@ -57,6 +65,11 @@ pub(super) async fn drive(
             .await
         {
             fail(&directory, &run, &prompt, &error);
+            finish(&directory, &parent, &run).await;
+            return;
+        }
+        if !still_running(&directory, &run.run_id) {
+            stop_child(&directory, &run).await;
             finish(&directory, &parent, &run).await;
             return;
         }
@@ -190,6 +203,14 @@ pub(super) fn running_deadline_unix_ms(
     const MAX_BUDGET_SECONDS: u32 = 86_400;
     let budget_seconds = u64::from(budget_seconds?.min(MAX_BUDGET_SECONDS));
     Some(start_unix_ms.saturating_add(budget_seconds.saturating_mul(1_000) as i64))
+}
+
+fn still_running(directory: &TaskSessionDirectory, run_id: &str) -> bool {
+    match directory.storage.registry_store().delegate_run(run_id) {
+        Ok(Some(row)) => row.state == DelegateRunState::Running,
+        Ok(None) => false,
+        Err(_) => true,
+    }
 }
 
 fn prompt_already_delivered(directory: &TaskSessionDirectory, session_handle: &str) -> bool {
