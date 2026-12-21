@@ -696,6 +696,23 @@ async fn command_loop(
                 let Some(live) = live_snapshot(&runtime) else {
                     break;
                 };
+                if runtime.read_only
+                    && (live
+                        .config_options
+                        .as_deref()
+                        .and_then(mode_option)
+                        .is_some_and(|option| option.id.0.to_string() == config_id)
+                        || (live.config_options.is_none() && config_id == "mode"))
+                {
+                    let _ = result.send(Ok(ApplyModelOutcome {
+                        applied_model: String::new(),
+                        config_options: live.config_options.clone(),
+                        error: Some(
+                            "mode is locked to read-only for this delegate child".to_string(),
+                        ),
+                    }));
+                    continue;
+                }
                 let outcome = apply_session_config_option(
                     &connection,
                     &live.session_id,

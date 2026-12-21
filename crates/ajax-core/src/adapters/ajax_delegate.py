@@ -2,7 +2,8 @@
 """ajax delegate -- agent-facing client for Ajax delegate-run endpoints.
 
 Usage:
-  ajax delegate spawn --harness H [--model M] (--prompt TEXT | --prompt-file PATH)
+  ajax delegate spawn [--harness H] [--model M] (--prompt TEXT | --prompt-file PATH)
+                      # --harness defaults to pi
                       [--scope PATH]... [--routing JSON] [--report PATH]
                       [--access {read-only,write}] [--isolation {shared,worktree}]
                       [--budget SECONDS] [--group G]
@@ -128,7 +129,7 @@ def build_parser():
     parser = argparse.ArgumentParser(prog="ajax delegate")
     sub = parser.add_subparsers(dest="verb", required=True)
     spawn = sub.add_parser("spawn")
-    spawn.add_argument("--harness", required=True,
+    spawn.add_argument("--harness", default="pi",
                        choices=["claude", "codex", "cursor", "pi"])
     spawn.add_argument("--model")
     group = spawn.add_mutually_exclusive_group(required=True)
@@ -210,6 +211,7 @@ def main(argv):
     return 0
 
 def self_test():
+    assert build_parser().parse_args(["spawn", "--prompt", "hi"]).harness == "pi"
     args = argparse.Namespace(harness="pi", model=None, prompt="hi",
                               prompt_file=None, scope=["a", "b"],
                               routing=None, report="/r.json", access=None,

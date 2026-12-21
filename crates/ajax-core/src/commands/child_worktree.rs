@@ -152,11 +152,25 @@ pub fn apply(parent_worktree: &Path, patch: &[u8]) -> Result<ApplyOutcome, Child
         return Ok(ApplyOutcome::Applied { files: Vec::new() });
     }
     let index = ScratchFile::empty("child-worktree-apply-index");
-    run_staged(
+    let real_index = run_text(
         parent_worktree,
-        ["read-tree".into(), "HEAD".into()],
-        index.path(),
+        [
+            "rev-parse".into(),
+            "--path-format=absolute".into(),
+            "--git-path".into(),
+            "index".into(),
+        ],
     )?;
+    let real_index = PathBuf::from(real_index.trim());
+    if real_index.exists() {
+        fs::copy(&real_index, index.path())?;
+    } else {
+        run_staged(
+            parent_worktree,
+            ["read-tree".into(), "HEAD".into()],
+            index.path(),
+        )?;
+    }
     run_staged(
         parent_worktree,
         ["add".into(), "--update".into()],
@@ -185,36 +199,6 @@ pub fn apply(parent_worktree: &Path, patch: &[u8]) -> Result<ApplyOutcome, Child
     Ok(ApplyOutcome::Conflict {
         files: conflict_files(&report, patch),
     })
-}
-
-pub fn unstage(parent_worktree: &Path, files: &[String]) -> Result<(), ChildWorktreeError> {
-    let tracked = tracked_entries(parent_worktree, files)?;
-    if tracked.is_empty() {
-        return Ok(());
-    }
-    let mut args: Vec<OsString> = vec!["restore".into(), "--staged".into(), "--".into()];
-    args.extend(tracked.into_iter().map(OsString::from));
-    run_successful(git(parent_worktree, args), parent_worktree)?;
-    Ok(())
-}
-
-fn tracked_entries(worktree: &Path, files: &[String]) -> Result<Vec<String>, ChildWorktreeError> {
-    if files.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut args: Vec<OsString> = vec![
-        "ls-files".into(),
-        "--cached".into(),
-        "-z".into(),
-        "--".into(),
-    ];
-    args.extend(files.iter().map(OsString::from));
-    let stdout = run_successful(git(worktree, args), worktree)?;
-    Ok(String::from_utf8_lossy(&stdout)
-        .split('\0')
-        .filter(|path| !path.is_empty())
-        .map(str::to_string)
-        .collect())
 }
 
 pub fn remove(child_path: &Path) -> Result<(), ChildWorktreeError> {
@@ -278,6 +262,7 @@ fn apply_command(worktree: &Path, index: &Path, patch: &Path, check: bool) -> Co
     args.push(path_argument(patch));
     let mut command = git(worktree, args);
     command.env("GIT_INDEX_FILE", index);
+    command.env("LC_ALL", "C");
     command
 }
 

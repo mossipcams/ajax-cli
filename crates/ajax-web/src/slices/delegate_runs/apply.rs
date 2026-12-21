@@ -88,7 +88,6 @@ fn apply_in_parent(
         child_worktree::apply(parent_worktree, &patch).map_err(|error| error.to_string())?;
     match outcome {
         ApplyOutcome::Applied { files } => {
-            child_worktree::unstage(parent_worktree, &files).map_err(|error| error.to_string())?;
             Ok((APPLY_APPLIED, serde_json::json!({ "files": files })))
         }
         ApplyOutcome::Conflict { files } => Ok((

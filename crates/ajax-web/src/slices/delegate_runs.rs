@@ -148,15 +148,20 @@ fn artifacts_json(prompt: &str) -> String {
     serde_json::json!({ "prompt": prompt }).to_string()
 }
 
-pub(crate) fn read_only_child(storage: &super::SessionStorage, handle: &str) -> bool {
+pub(crate) fn read_only_child(
+    storage: &super::SessionStorage,
+    handle: &str,
+) -> Result<bool, String> {
     let (_, run_id) = match handle.split_once(CHILD_SEPARATOR) {
         Some(pair) if !pair.0.is_empty() => pair,
-        _ => return false,
+        _ => return Ok(false),
     };
-    let Ok(Some(run)) = storage.registry_store().delegate_run(run_id) else {
-        return false;
+    let run = match storage.registry_store().delegate_run(run_id) {
+        Ok(run) => run,
+        Err(error) => return Err(format!("delegate run access unreadable: {error}")),
     };
-    run.session_handle == handle && run.access == DelegateAccess::ReadOnly
+    Ok(run
+        .is_some_and(|run| run.session_handle == handle && run.access == DelegateAccess::ReadOnly))
 }
 
 pub(crate) fn has_active_runs(storage: &super::SessionStorage, parent_handle: &str) -> bool {

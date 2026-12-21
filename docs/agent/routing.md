@@ -62,7 +62,8 @@ first. Do not delegate a vague request without outcome and acceptance.
 For independent write slices, open a group (`ajax delegate group open --title T`)
 and spawn each slice without `--wait`:
 `ajax delegate spawn --group G --isolation worktree --scope <paths> --prompt-file <file>`,
-using the router's chosen harness and model. Scopes must not overlap; read-only
+running on Pi by default (`--harness pi` is the default; pick the model with
+`--model` per the router). Scopes must not overlap; read-only
 investigations use `--access read-only` instead. Then end the turn: Ajax sends
 one follow-up when the group finishes. Up to 3 children run at once per task.
 After the follow-up, review each child's result, then run `ajax delegate apply

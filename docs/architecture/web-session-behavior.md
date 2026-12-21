@@ -1425,8 +1425,9 @@ acceptance).
 - **Client.** `ajax delegate <verb>` is the stdlib Python script
   `ajax-core/src/adapters/ajax_delegate.py`. It's installed as `/usr/local/bin/ajax` in
   the agent image (the image tag hashes it), and the host binary's hidden `delegate`
-  subcommand runs the same script with `python3`. `spawn` requires `--harness
-  {claude,codex,cursor,pi}` and `--prompt` or `--prompt-file`, and accepts optional
+  subcommand runs the same script with `python3`. `spawn` requires `--prompt`
+  or `--prompt-file`, defaults `--harness` to `pi` (choices
+  `{claude,codex,cursor,pi}`), and accepts optional
   `--model`, repeatable `--scope`, `--routing` (JSON), `--report`,
   `--access {read-only,write}` (default write on the server when omitted),
   `--budget SECONDS` (1–86400, stored in the `budget_seconds` column and converted
