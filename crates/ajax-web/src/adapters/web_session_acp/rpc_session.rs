@@ -297,7 +297,7 @@ impl RpcSession {
         self.ended_aborted |= mapping.ended_aborted;
         fold_pending_error(&mut self.pending_error, value, &mut mapping);
         if mapping.finished {
-            if !self.run_active {
+            if !self.run_active && !self.unprompted_turn {
                 self.unprompted_turn = false;
                 return (!mapping.events.is_empty()).then(|| RpcStep::Events(mapping.events));
             }
@@ -316,6 +316,11 @@ impl RpcSession {
             return Some(RpcStep::Events(mapping.events));
         }
         None
+    }
+
+    #[cfg(test)]
+    pub(super) fn apply_record_for_test(&mut self, value: &Value) -> Option<RpcStep> {
+        self.step_for_record(value)
     }
 
     pub(super) fn prompt_response_step(&mut self, value: &Value) -> Option<RpcStep> {

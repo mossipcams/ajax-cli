@@ -35,6 +35,56 @@ fn has_text(events: &[AgentEvent]) -> bool {
 }
 
 #[test]
+fn unprompted_agent_text_finishes_turn_but_idle_startup_settled_does_not() {
+    let mut run = session(&[], false);
+    assert!(!run.run_active());
+
+    let text = json!({
+        "type": "message_update",
+        "assistantMessageEvent": { "type": "text_delta", "delta": "wake" },
+    });
+    assert!(matches!(
+        run.apply_record_for_test(&text),
+        Some(RpcStep::Events(events)) if has_text(&events)
+    ));
+    assert!(
+        run.abortable(),
+        "busy agent text must mark an unprompted turn"
+    );
+
+    let settled = json!({ "type": "agent_settled", "aborted": false });
+    assert!(matches!(
+        run.apply_record_for_test(&settled),
+        Some(RpcStep::RunFinished { aborted: false })
+    ));
+    assert!(!run.run_active());
+    assert!(!run.abortable());
+
+    let mut idle = session(&[], false);
+    let note = json!({
+        "type": "extension_ui_request",
+        "method": "notify",
+        "message": "log_cleanup: removed 1 daily logs",
+    });
+    assert!(matches!(
+        idle.apply_record_for_test(&note),
+        Some(RpcStep::Events(events)) if events.iter().all(|event| matches!(
+            event,
+            AgentEvent::Native(NativeEvent::OperatorNote(_))
+        ))
+    ));
+    assert!(
+        !idle.abortable(),
+        "operator notes must not open an unprompted turn"
+    );
+
+    assert!(
+        idle.apply_record_for_test(&settled).is_none(),
+        "settled with no unprompted turn must not emit RunFinished"
+    );
+}
+
+#[test]
 fn pi_startup_notify_before_prompt_does_not_finish_a_phantom_turn_issue_1840() {
     let mut session = session(&["--startup-notify"], false);
     assert!(!session.run_active());
