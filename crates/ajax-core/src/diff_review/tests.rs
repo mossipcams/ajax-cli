@@ -4,10 +4,12 @@ use super::{
     DiffFileRole, DiffFlagKind, DiffFlagSeverity, DiffHunk, PullRequestRef, PullRequestState,
 };
 use crate::adapters::{
-    CommandOutput, CommandRunError, CommandRunner, CommandSpec, GithubChecksAdapter,
+    process::ProcessCommandRunner, CommandOutput, CommandRunError, CommandRunner, CommandSpec,
+    GithubChecksAdapter,
 };
 use crate::models::{AgentClient, Task, TaskId};
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 
 fn sample_pr(number: u64, state: PullRequestState, title: &str) -> PullRequestRef {
     PullRequestRef {
@@ -380,7 +382,7 @@ fn assess_diff_judgment_reading_order_sorts_signal_by_churn_then_path() {
 }
 
 #[test]
-fn assess_diff_judgment_flags_deleted_test_and_manifest_and_unexpected() {
+fn assess_diff_judgment_flags_deleted_test_and_manifest() {
     let files = vec![
         file(
             "crates/ajax-core/src/foo_test.rs",
@@ -410,9 +412,31 @@ fn assess_diff_judgment_flags_deleted_test_and_manifest_and_unexpected() {
     assert!(judgment.flags.iter().any(|flag| {
         flag.kind == DiffFlagKind::DependencyManifest && flag.path == "Cargo.toml"
     }));
-    assert!(judgment.flags.iter().any(|flag| {
-        flag.kind == DiffFlagKind::UnexpectedPath && flag.path == "tmp/scratch.rs"
-    }));
+}
+
+#[test]
+fn assess_diff_judgment_does_not_flag_paths_by_layout_1841() {
+    let files = vec![
+        file("README.md", "modified", 1, 0, DiffFileRole::Signal, vec![]),
+        file("notes.txt", "added", 1, 0, DiffFileRole::Signal, vec![]),
+        file("src/lib.rs", "modified", 3, 1, DiffFileRole::Signal, vec![]),
+        file(
+            "packages/web/app/page.tsx",
+            "added",
+            10,
+            0,
+            DiffFileRole::Signal,
+            vec![],
+        ),
+    ];
+
+    let judgment = assess_diff_judgment(&files);
+
+    assert!(
+        judgment.flags.is_empty(),
+        "ordinary paths must not be flagged: {:?}",
+        judgment.flags
+    );
 }
 
 #[test]
@@ -532,4 +556,192 @@ fn observe_task_pull_requests_uses_task_branch_when_worktree_is_on_it_or_unknown
 
         assert_eq!(pr_list_head(&runner).as_deref(), Some("ajax/fix-login"));
     }
+}
+
+struct TempGitRoot(PathBuf);
+
+impl TempGitRoot {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "ajax-diff-review-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&path).expect("temp git root");
+        Self(path)
+    }
+}
+
+impl Drop for TempGitRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const GIT_TEST_USER_NAME: &str = "Ajax Test";
+const GIT_TEST_USER_EMAIL: &str = "ajax-test@example.invalid";
+
+fn hermetic_git_command(dir: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    cmd.current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", GIT_TEST_USER_NAME)
+        .env("GIT_AUTHOR_EMAIL", GIT_TEST_USER_EMAIL)
+        .env("GIT_COMMITTER_NAME", GIT_TEST_USER_NAME)
+        .env("GIT_COMMITTER_EMAIL", GIT_TEST_USER_EMAIL)
+        .args([
+            "-c",
+            "user.name=Ajax Test",
+            "-c",
+            "user.email=ajax-test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ]);
+    cmd
+}
+
+fn git_configured(dir: &Path, args: &[&str]) {
+    let output = hermetic_git_command(dir)
+        .args(["-c", "init.defaultBranch=main"])
+        .args(args)
+        .output()
+        .expect("git spawn");
+    assert!(
+        output.status.success(),
+        "git {args:?} in {} failed: {}",
+        dir.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn git_in(dir: &Path, args: &[&str]) {
+    let output = hermetic_git_command(dir)
+        .args(args)
+        .output()
+        .expect("git spawn");
+    assert!(
+        output.status.success(),
+        "git {args:?} in {} failed: {}",
+        dir.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn index_snapshot(worktree: &Path) -> String {
+    let output = hermetic_git_command(worktree)
+        .args(["ls-files", "-s"])
+        .output()
+        .expect("git ls-files");
+    assert!(output.status.success());
+    let mut lines = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    lines.sort();
+    lines.join("\n")
+}
+
+fn run_local_diff(worktree: &Path, base_branch: &str) -> String {
+    let github = GithubChecksAdapter::new("gh");
+    let command = github.local_diff(&worktree.display().to_string(), base_branch);
+    let mut runner = ProcessCommandRunner;
+    let output = runner.run(&command).expect("local diff");
+    assert_eq!(
+        output.status_code, 0,
+        "local diff failed: {}",
+        output.stderr
+    );
+    output.stdout
+}
+
+#[test]
+fn local_diff_includes_worktree_changes_without_touching_index_1834() {
+    let root = TempGitRoot::new("1834");
+    let origin = root.0.join("origin.git");
+    let repo = root.0.join("repo");
+    let worktree = root.0.join("task");
+    let origin_str = origin.to_str().unwrap();
+    let repo_str = repo.to_str().unwrap();
+    let worktree_str = worktree.to_str().unwrap();
+
+    git_configured(&root.0, &["init", "--bare", origin_str]);
+    git_configured(&root.0, &["init", repo_str]);
+    std::fs::write(repo.join("committed.txt"), "committed-base\n").unwrap();
+    std::fs::write(repo.join("staged.txt"), "staged-base\n").unwrap();
+    std::fs::write(repo.join("unstaged.txt"), "unstaged-base\n").unwrap();
+    std::fs::write(repo.join(".gitignore"), "ignored.txt\n").unwrap();
+    git_in(&repo, &["add", "."]);
+    git_in(&repo, &["commit", "-m", "base"]);
+    git_in(&repo, &["remote", "add", "origin", origin_str]);
+    git_in(&repo, &["push", "-u", "origin", "main"]);
+    git_in(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "ajax/feature",
+            worktree_str,
+            "origin/main",
+        ],
+    );
+
+    std::fs::write(worktree.join("committed.txt"), "committed-head\n").unwrap();
+    git_in(&worktree, &["add", "committed.txt"]);
+    git_in(&worktree, &["commit", "-m", "committed"]);
+
+    std::fs::write(worktree.join("staged.txt"), "staged-head\n").unwrap();
+    git_in(&worktree, &["add", "staged.txt"]);
+
+    std::fs::write(worktree.join("unstaged.txt"), "unstaged-head\n").unwrap();
+    std::fs::write(worktree.join("untracked.txt"), "untracked\n").unwrap();
+    std::fs::write(worktree.join("ignored.txt"), "ignored\n").unwrap();
+
+    let before_index = index_snapshot(&worktree);
+    let patch = run_local_diff(&worktree, "main");
+    let after_index = index_snapshot(&worktree);
+    assert_eq!(
+        before_index, after_index,
+        "local diff must not mutate the real index"
+    );
+
+    let files = parse_unified_diff(&patch);
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        vec![
+            "committed.txt",
+            "staged.txt",
+            "unstaged.txt",
+            "untracked.txt"
+        ],
+        "patch:\n{patch}"
+    );
+    assert!(paths.iter().all(|path| *path != "ignored.txt"));
+    assert_eq!(files[0].additions, 1);
+    assert_eq!(files[0].deletions, 1);
+    assert_eq!(files[1].additions, 1);
+    assert_eq!(files[1].deletions, 1);
+    assert_eq!(files[2].additions, 1);
+    assert_eq!(files[2].deletions, 1);
+    assert_eq!(files[3].additions, 1);
+    assert_eq!(files[3].deletions, 0);
+    assert_eq!(
+        files.iter().map(|file| file.additions).sum::<u32>(),
+        4,
+        "staged changes must not be double-counted"
+    );
+
+    git_in(&worktree, &["reset", "--hard", "origin/main"]);
+    git_in(&worktree, &["clean", "-fd"]);
+    std::fs::write(worktree.join("README.md"), "draft\n").unwrap();
+    std::fs::write(worktree.join("notes.txt"), "note\n").unwrap();
+    let dirty_only = run_local_diff(&worktree, "main");
+    let dirty_files = parse_unified_diff(&dirty_only);
+    let dirty_paths: Vec<&str> = dirty_files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(dirty_paths, vec!["README.md", "notes.txt"]);
 }

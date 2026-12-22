@@ -86,7 +86,7 @@ fn rich_prompt_records_attachment_summary_without_base64() {
         let (events, _) = directory.read_from(handle, 0);
         assert!(events.iter().any(|event| matches!(
             event,
-            SessionServerEvent::Message { role, text, .. }
+            SessionServerEvent::Message { role, text, ..  }
                 if role == "user" && text.contains("[attached:") && !text.contains(PNG)
         )));
     });

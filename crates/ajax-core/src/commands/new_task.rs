@@ -8,7 +8,7 @@ use crate::{
     models::{
         sync_open_attempts, AgentAttempt, AgentClient, GitStatus, LifecycleStatus,
         RuntimeObservationSource, SideFlag, Task, TaskId, TaskOperationKind, TaskWindowStatus,
-        TmuxStatus,
+        TmuxStatus, START_FAILED_MESSAGE_KEY,
     },
     registry::{Registry, RegistryError},
 };
@@ -21,6 +21,37 @@ const HUSKY_GUARD: &str =
     "if [ -f package.json ] && [ -f .husky/pre-commit ]; then npm exec --yes husky; fi";
 pub const DEFAULT_TASK_WINDOW_NAME: &str = "task";
 pub const ORIGIN_FETCH_FRESH_FOR: Duration = Duration::from_secs(60);
+const START_FAILED_MESSAGE_MAX_LEN: usize = 240;
+
+pub fn concise_start_failure_message(message: &str) -> String {
+    let first_line = message.lines().next().unwrap_or(message).trim();
+    if first_line.chars().count() <= START_FAILED_MESSAGE_MAX_LEN {
+        return first_line.to_string();
+    }
+    let truncated = first_line
+        .chars()
+        .take(START_FAILED_MESSAGE_MAX_LEN.saturating_sub(1))
+        .collect::<String>();
+    format!("{truncated}…")
+}
+
+pub fn start_failure_message_from_error(error: &CommandError) -> Option<String> {
+    let raw = match error {
+        CommandError::CommandRun(run_error) => run_error.to_string(),
+        CommandError::TaskNotFound(message) | CommandError::RepoNotFound(message) => {
+            message.clone()
+        }
+        CommandError::Registry(registry_error) => registry_error.to_string(),
+        CommandError::PlanBlocked(reasons) => reasons.join("; "),
+        CommandError::ConfirmationRequired => return None,
+    };
+    let concise = concise_start_failure_message(&raw);
+    if concise.is_empty() {
+        None
+    } else {
+        Some(concise)
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NewTaskRequest {
@@ -256,6 +287,14 @@ pub fn mark_new_task_provisioning_failed<R: Registry>(
     context: &mut CommandContext<R>,
     task_id: &TaskId,
 ) -> Result<(), CommandError> {
+    mark_new_task_provisioning_failed_with_message(context, task_id, None)
+}
+
+pub fn mark_new_task_provisioning_failed_with_message<R: Registry>(
+    context: &mut CommandContext<R>,
+    task_id: &TaskId,
+    failure_message: Option<&str>,
+) -> Result<(), CommandError> {
     context
         .registry
         .update_lifecycle(task_id, LifecycleStatus::Error)
@@ -272,6 +311,13 @@ pub fn mark_new_task_provisioning_failed<R: Registry>(
         "operator_recommendation".to_string(),
         "retry ajax start after checking the failed provisioning step".to_string(),
     );
+    if let Some(message) = failure_message {
+        let concise = concise_start_failure_message(message);
+        if !concise.is_empty() {
+            task.metadata
+                .insert(START_FAILED_MESSAGE_KEY.to_string(), concise);
+        }
+    }
 
     Ok(())
 }

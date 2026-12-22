@@ -5,6 +5,7 @@ use super::client::AcpClientEvent;
 #[derive(Debug, Clone)]
 pub enum NativeEvent {
     AgentText(String),
+    OperatorNote(String),
     AgentThought(String),
     ToolCall {
         id: String,

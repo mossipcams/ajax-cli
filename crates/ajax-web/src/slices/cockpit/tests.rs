@@ -210,6 +210,26 @@ fn browser_cockpit_and_detail_pass_through_checkout_mismatch() {
 }
 
 #[test]
+fn issue_1833_task_detail_surfaces_start_failure_message_in_status_explanation() {
+    const GIT_ERROR: &str =
+        "git exited with status 128: fatal: 'origin' does not appear to be a git repository";
+    let mut registry = InMemoryRegistry::default();
+    let mut task = crate::test_support::fix_login_task();
+    task.lifecycle_status = LifecycleStatus::Error;
+    task.metadata.insert(
+        ajax_core::models::START_FAILED_MESSAGE_KEY.to_string(),
+        GIT_ERROR.to_string(),
+    );
+    registry.create_task(task).unwrap();
+    let context = CommandContext::new(Config::default(), registry);
+
+    let detail = super::browser_task_detail_view(&context, "web/fix-login").unwrap();
+
+    assert_eq!(detail.status, ajax_core::ui_state::TaskStatus::Error);
+    assert_eq!(detail.status_explanation.as_deref(), Some(GIT_ERROR));
+}
+
+#[test]
 fn task_detail_returns_missing_substrate_task_when_visible_in_cockpit() {
     let mut registry = InMemoryRegistry::default();
     let mut task = crate::test_support::fix_login_task();
@@ -449,6 +469,35 @@ fn browser_detail_exposes_repo_and_server_actions() {
         !detail.actions.is_empty(),
         "detail should expose server-provided actions"
     );
+}
+
+#[test]
+fn cockpit_card_carries_drop_confirm_git_issue_1831() {
+    let mut registry = InMemoryRegistry::default();
+    let mut task = crate::test_support::fix_login_task();
+    task.lifecycle_status = LifecycleStatus::Reviewable;
+    task.git_status = Some(GitStatus {
+        worktree_exists: true,
+        branch_exists: true,
+        current_branch: Some("ajax/fix-login".to_string()),
+        dirty: true,
+        ahead: 0,
+        behind: 0,
+        merged: false,
+        untracked_files: 0,
+        unpushed_commits: 2,
+        conflicted: false,
+        last_commit: None,
+    });
+    registry.create_task(task).unwrap();
+    let context = CommandContext::new(Config::default(), registry);
+
+    let json = browser_cockpit_json(&context).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let git = &value["cards"][0]["git"];
+
+    assert_eq!(git["unpushed_commits"], 2);
+    assert_eq!(git["dirty"], true);
 }
 
 #[test]

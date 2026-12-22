@@ -614,6 +614,7 @@ fn user_prompt_event(
         content_blocks: Vec::new(),
         item_id: queued_user_item_id(client_message_id, state),
         message_id: None,
+        at_ms: Some(super::wall_clock_ms()),
     }
 }
 

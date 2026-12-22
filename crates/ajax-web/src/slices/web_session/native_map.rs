@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 pub fn map_native_event(event: &NativeEvent) -> Vec<SessionServerEvent> {
     match event {
         NativeEvent::AgentText(text) => native_message("agent", text),
+        NativeEvent::OperatorNote(text) => native_message("note", text),
         NativeEvent::AgentThought(text) => native_message("thought", text),
         NativeEvent::ToolCall {
             id,

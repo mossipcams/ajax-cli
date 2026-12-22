@@ -171,5 +171,6 @@ fn host_note(text: &str, state: &mut TaskSessionState) -> SessionServerEvent {
         content_blocks: Vec::new(),
         item_id: state.stream_normalizer.fresh_item_id(),
         message_id: None,
+        at_ms: None,
     }
 }

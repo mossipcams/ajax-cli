@@ -77,7 +77,7 @@ fn run_contract(name: &str, agent: AgentClient) {
     assert_eq!(terminals[0].request_id, request_id, "{name}: request id");
     assert_eq!(terminals[0].outcome, PromptTerminalOutcome::Success);
     assert!(events.iter().any(|event| {
-        matches!(event, SessionServerEvent::Message { role, .. } if role == "agent")
+        matches!(event, SessionServerEvent::Message { role, ..  } if role == "agent")
     }));
     assert!(!client.prompt_in_flight(), "{name}: prompt in flight");
 

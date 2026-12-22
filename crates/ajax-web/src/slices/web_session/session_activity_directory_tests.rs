@@ -159,6 +159,7 @@ fn issue_1069_failed_report_retries_turn_end_on_next_append() {
             content_blocks: Vec::new(),
             item_id: "m1".to_string(),
             message_id: None,
+            at_ms: None,
         },
     );
 
@@ -788,6 +789,7 @@ fn rate_limit_note_is_stored_without_error_and_keeps_rate_limited_status() {
             content_blocks: Vec::new(),
             item_id: "i9".into(),
             message_id: None,
+            at_ms: None,
         }]
     );
 }

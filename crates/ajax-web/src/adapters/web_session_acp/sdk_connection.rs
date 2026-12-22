@@ -798,10 +798,7 @@ async fn command_loop(
                 )
                 .await
                 .map_err(|_| timeout_error("session/close"))
-                .and_then(|response| {
-                    response.map_err(|error| format!("ACP session/close failed: {error}"))
-                })
-                .map(|_| ());
+                .and_then(intentional_session_close_result);
                 if let Err(error) = &close_result {
                     tracing::warn!(target: "ajax_web", error = %error, "ACP session/close failed during shutdown");
                 }
@@ -845,4 +842,14 @@ fn cancel_permissions(permissions: &PendingPermissions) -> Vec<String> {
 
 fn timeout_error(method: &str) -> String {
     format!("{method} timed out after {}s", HANDSHAKE_TIMEOUT.as_secs())
+}
+
+pub(super) fn intentional_session_close_result<T>(
+    response: Result<T, agent_client_protocol::Error>,
+) -> Result<(), String> {
+    match response {
+        Ok(_) => Ok(()),
+        Err(error) if agent_client_protocol::is_incoming_transport_closed(&error) => Ok(()),
+        Err(error) => Err(format!("ACP session/close failed: {error}")),
+    }
 }

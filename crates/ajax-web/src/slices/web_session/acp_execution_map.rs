@@ -267,6 +267,7 @@ mod tests {
             content_blocks: vec![],
             item_id: "i1".into(),
             message_id: None,
+            at_ms: None,
         });
         assert_eq!(execution_event(e, false), AcpExecutionEvent::MessageChunk);
     }

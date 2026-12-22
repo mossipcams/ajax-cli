@@ -672,3 +672,32 @@ fn resting_task_bands_as_idle() {
         AttentionBand::Idle
     );
 }
+
+#[test]
+fn issue_1833_start_failure_surfaces_recorded_error_instead_of_generic_task_failed() {
+    let mut task = base_task();
+    mark_error(&mut task).unwrap();
+    let git_error =
+        "git exited with status 128: fatal: 'origin' does not appear to be a git repository";
+    task.metadata.insert(
+        crate::models::START_FAILED_MESSAGE_KEY.to_string(),
+        git_error.to_string(),
+    );
+
+    let status = derive_operator_status(&task);
+
+    assert_eq!(status.status, Error);
+    assert_eq!(status.explanation.as_deref(), Some(git_error));
+    assert_ne!(status.explanation.as_deref(), Some("Task failed"));
+}
+
+#[test]
+fn lifecycle_error_without_start_message_falls_back_to_task_failed() {
+    let mut task = base_task();
+    mark_error(&mut task).unwrap();
+
+    let status = derive_operator_status(&task);
+
+    assert_eq!(status.status, Error);
+    assert_eq!(status.explanation.as_deref(), Some("Task failed"));
+}

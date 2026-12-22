@@ -11,6 +11,31 @@ use super::rpc_handshake::RpcHandshake;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
+fn unprompted_marks_busy(event: &AgentEvent) -> bool {
+    match event {
+        AgentEvent::Native(NativeEvent::AgentText(text) | NativeEvent::AgentThought(text)) => {
+            !text.trim().is_empty()
+        }
+        AgentEvent::Native(
+            NativeEvent::ToolCall { .. }
+            | NativeEvent::ToolCallUpdate { .. }
+            | NativeEvent::ElicitationRequest { .. }
+            | NativeEvent::Plan(_),
+        ) => true,
+        AgentEvent::Native(NativeEvent::OperatorNote(_))
+        | AgentEvent::Native(
+            NativeEvent::Usage { .. }
+            | NativeEvent::UsageUnknown
+            | NativeEvent::TurnFinished { .. }
+            | NativeEvent::TurnRateLimited { .. }
+            | NativeEvent::Error(_)
+            | NativeEvent::RateLimited { .. }
+            | NativeEvent::Exited,
+        )
+        | AgentEvent::Acp(_) => false,
+    }
+}
+
 pub type RecordMapper = fn(&Value, &str) -> RpcMapping;
 
 pub struct RpcMapping {
@@ -272,6 +297,10 @@ impl RpcSession {
         self.ended_aborted |= mapping.ended_aborted;
         fold_pending_error(&mut self.pending_error, value, &mut mapping);
         if mapping.finished {
+            if !self.run_active && !self.unprompted_turn {
+                self.unprompted_turn = false;
+                return (!mapping.events.is_empty()).then(|| RpcStep::Events(mapping.events));
+            }
             self.unprompted_turn = false;
             let aborted = self.ended_aborted;
             if mapping.events.is_empty() {
@@ -282,10 +311,16 @@ impl RpcSession {
             return Some(RpcStep::Events(mapping.events));
         }
         if !mapping.events.is_empty() {
-            self.unprompted_turn |= !self.run_active;
+            let marks_busy = mapping.events.iter().any(unprompted_marks_busy);
+            self.unprompted_turn |= !self.run_active && marks_busy;
             return Some(RpcStep::Events(mapping.events));
         }
         None
+    }
+
+    #[cfg(test)]
+    pub(super) fn apply_record_for_test(&mut self, value: &Value) -> Option<RpcStep> {
+        self.step_for_record(value)
     }
 
     pub(super) fn prompt_response_step(&mut self, value: &Value) -> Option<RpcStep> {

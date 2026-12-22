@@ -83,6 +83,7 @@ impl Harness {
             content_blocks: Vec::new(),
             item_id: format!("{text}-{role}"),
             message_id: None,
+            at_ms: None,
         };
         self.child.record(&self.handle, event);
     }
@@ -302,7 +303,7 @@ fn start_fresh_after_cold_restore_failure_keeps_stored_history_issue_1432() {
         assert_eq!(visible.len(), stored_before.len() + 1 + 1);
         assert!(matches!(
             &visible[3],
-            SessionServerEvent::Message { text, .. } if text == CONTEXT_CLEARED_NOTE
+            SessionServerEvent::Message { text, ..  } if text == CONTEXT_CLEARED_NOTE
         ));
         assert_eq!(
             restarted.holders(),

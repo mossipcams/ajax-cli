@@ -111,7 +111,7 @@ fn run_terminal_persist_retry(
         events.iter().any(|event| {
             matches!(
                 event,
-                SessionServerEvent::Message { role, text, .. } if role == "user" && text == "next"
+                SessionServerEvent::Message { role, text, ..  } if role == "user" && text == "next"
             )
         })
     });
@@ -143,6 +143,7 @@ fn queued_dispatch_persist_failure_keeps_prompt_for_retry() {
             content_blocks: Vec::new(),
             item_id: "u:queued-1".to_string(),
             message_id: None,
+            at_ms: None,
         }],
     );
 
@@ -192,6 +193,7 @@ fn first_acquire_recover_failure_leaves_no_durable_spawn_side_effects() {
             content_blocks: Vec::new(),
             item_id: "seed".to_string(),
             message_id: None,
+            at_ms: None,
         }],
     );
 
@@ -209,7 +211,7 @@ fn first_acquire_recover_failure_leaves_no_durable_spawn_side_effects() {
         assert!(
             !stored.events.iter().any(|event| matches!(
                 event,
-                SessionServerEvent::Message { role, text, .. }
+                SessionServerEvent::Message { role, text, ..  }
                     if role == "note" && text == CONTEXT_RESET_NOTE
             )),
             "failed first acquire must not persist a context-reset note"
@@ -297,7 +299,7 @@ fn queued_while_busy_user_message_is_in_log_before_turn_end() {
             assert!(events.iter().any(|event| {
                 matches!(
                     event,
-                    SessionServerEvent::Message { role, text, .. }
+                    SessionServerEvent::Message { role, text, ..  }
                         if role == "user" && text == "second"
                 )
             }));
@@ -341,13 +343,13 @@ fn updating_queued_prompt_id_does_not_dispatch_twice() {
                 events.iter().any(|event| {
                     matches!(
                         event,
-                        SessionServerEvent::Message { role, text, .. }
+                        SessionServerEvent::Message { role, text, ..  }
                             if role == "user" && text == "revised"
                     )
                 }) && events.iter().any(|event| {
                     matches!(
                         event,
-                        SessionServerEvent::Message { text, .. } if text == "pong"
+                        SessionServerEvent::Message { text, ..  } if text == "pong"
                     )
                 })
             });
@@ -357,7 +359,7 @@ fn updating_queued_prompt_id_does_not_dispatch_twice() {
                     .iter()
                     .filter(|event| matches!(
                         event,
-                        SessionServerEvent::Message { role, text, .. }
+                        SessionServerEvent::Message { role, text, ..  }
                             if role == "user" && text == "revised"
                     ))
                     .count(),
@@ -432,6 +434,7 @@ fn transcript_append_failure_backlog_recovers_in_order() {
                     content_blocks: Vec::new(),
                     item_id: "backlog-a".to_string(),
                     message_id: None,
+                    at_ms: None,
                 },
             );
             directory.record(
@@ -442,6 +445,7 @@ fn transcript_append_failure_backlog_recovers_in_order() {
                     content_blocks: Vec::new(),
                     item_id: "backlog-b".to_string(),
                     message_id: None,
+                    at_ms: None,
                 },
             );
 
@@ -449,7 +453,7 @@ fn transcript_append_failure_backlog_recovers_in_order() {
             assert!(
                 !events.iter().any(|event| matches!(
                     event,
-                    SessionServerEvent::Message { text, .. }
+                    SessionServerEvent::Message { text, ..  }
                         if text == "backlog-a" || text == "backlog-b"
                 )),
                 "failed appends must not reach the log: {events:?}"
@@ -478,7 +482,7 @@ fn transcript_append_failure_backlog_recovers_in_order() {
                 assert!(
                     !events.iter().any(|event| matches!(
                         event,
-                        SessionServerEvent::Message { text, .. }
+                        SessionServerEvent::Message { text, ..  }
                             if text == "backlog-a" || text == "backlog-b"
                     )),
                     "backlog must wait for the terminal transaction: {events:?}"
@@ -489,7 +493,7 @@ fn transcript_append_failure_backlog_recovers_in_order() {
                 events.iter().any(|event| {
                     matches!(
                         event,
-                        SessionServerEvent::Message { text, .. } if text == "backlog-b"
+                        SessionServerEvent::Message { text, ..  } if text == "backlog-b"
                     )
                 })
             });
@@ -497,7 +501,7 @@ fn transcript_append_failure_backlog_recovers_in_order() {
             let (events, _) = directory.read_from(handle, 0);
             let index_of = |text: &str| {
                 events.iter().position(|event| {
-                    matches!(event, SessionServerEvent::Message { text: t, .. } if t == text)
+                    matches!(event, SessionServerEvent::Message { text: t, ..  } if t == text)
                 })
             };
             let a = index_of("backlog-a").expect("backlog-a must persist after recovery");
@@ -542,6 +546,7 @@ fn issue_1325_next_append_persists_backlog_before_new_events() {
             content_blocks: Vec::new(),
             item_id: text.into(),
             message_id: None,
+            at_ms: None,
         };
         let (_, before) = directory.read_from(handle, 0);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555))
@@ -654,13 +659,14 @@ fn assert_activity_waits_for_transcript_commit(recover_with_terminal: bool) {
                         content_blocks: Vec::new(),
                         item_id: "after-backlog".into(),
                         message_id: None,
+                        at_ms: None,
                     },
                 );
                 let (events, _) = directory.read_from(handle, before);
                 assert_eq!(events.len(), 2);
                 assert_eq!(events[0], permission);
                 assert!(
-                    matches!(&events[1], SessionServerEvent::Message { text, .. }
+                    matches!(&events[1], SessionServerEvent::Message { text, ..  }
                     if text == "after backlog")
                 );
                 assert_eq!(

@@ -56,7 +56,7 @@ fn restart_respawns_stored_session_and_keeps_transcript_and_queue() {
             let (events, _) = directory.read_from(handle, 0);
             assert!(events.iter().any(|event| matches!(
                 event,
-                SessionServerEvent::Message { role, text, .. }
+                SessionServerEvent::Message { role, text, ..  }
                     if role == "user" && text == "first"
             )));
             assert!(prompt_ledger::load(&dir, handle)
@@ -266,7 +266,7 @@ fn restart_wedged_claude_sdk_replaces_process_resumes_session_and_keeps_queue() 
                     events
                         .iter()
                         .filter(|event| matches!(event,
-                    SessionServerEvent::Message { role, text, .. }
+                    SessionServerEvent::Message { role, text, ..  }
                         if role == "user" && text == "second"))
                         .count(),
                     1
@@ -346,7 +346,7 @@ fn restart_resends_the_wedged_prompt_with_a_new_id() {
                     events
                         .iter()
                         .filter(|event| matches!(event,
-                            SessionServerEvent::Message { role, text, .. }
+                            SessionServerEvent::Message { role, text, ..  }
                                 if role == "user" && text == "please WEDGE"))
                         .count(),
                     2,
@@ -658,7 +658,7 @@ fn restart_keeps_subscribers_and_appends_host_note_1574() {
             delivered = batch.events.iter().any(|envelope| {
                 matches!(
                     &envelope.payload,
-                    SessionServerEvent::Message { role, text, .. }
+                    SessionServerEvent::Message { role, text, ..  }
                         if role == "agent" && text == "pong"
                 )
             });

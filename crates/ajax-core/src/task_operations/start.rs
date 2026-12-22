@@ -50,7 +50,12 @@ pub fn execute_start_task_operation_with_checkpoint<R: Registry>(
 ) -> Result<(Vec<CommandOutput>, Task), CommandError> {
     let task = commands::record_new_task(context, request)?;
     if let Err(error) = checkpoint(context) {
-        let _ = commands::mark_new_task_provisioning_failed(context, &task.id);
+        let message = commands::start_failure_message_from_error(&error);
+        let _ = commands::mark_new_task_provisioning_failed_with_message(
+            context,
+            &task.id,
+            message.as_deref(),
+        );
         return Err(error);
     }
     let external_outputs =
@@ -69,7 +74,12 @@ pub fn execute_start_task_operation_with_checkpoint<R: Registry>(
         }) {
             Ok(execution) => execution,
             Err(error @ CommandError::CommandRun(_)) => {
-                let _ = commands::mark_new_task_provisioning_failed(context, &task.id);
+                let message = commands::start_failure_message_from_error(&error);
+                let _ = commands::mark_new_task_provisioning_failed_with_message(
+                    context,
+                    &task.id,
+                    message.as_deref(),
+                );
                 return Err(error);
             }
             Err(error) => return Err(error),

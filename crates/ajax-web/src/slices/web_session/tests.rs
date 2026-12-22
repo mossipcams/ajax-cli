@@ -109,6 +109,7 @@ fn expected_message(role: &str, text: &str, message_id: Option<&str>) -> Session
         content_blocks: Vec::new(),
         item_id: String::new(),
         message_id: message_id.map(str::to_string),
+        at_ms: None,
     }
 }
 

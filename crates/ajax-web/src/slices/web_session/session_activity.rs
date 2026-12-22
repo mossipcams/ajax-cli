@@ -654,6 +654,7 @@ mod tests {
                 content_blocks: Vec::new(),
                 item_id: String::new(),
                 message_id: None,
+                at_ms: None,
             }),
             None
         );
@@ -821,6 +822,7 @@ mod tests {
                 content_blocks: Vec::new(),
                 item_id: String::new(),
                 message_id: None,
+                at_ms: None,
             }),
             None
         );

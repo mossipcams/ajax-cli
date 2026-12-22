@@ -152,6 +152,7 @@ fn seed_user_turn(directory: &BlockingSessionDirectory, handle: &str) {
             content_blocks: Vec::new(),
             item_id: "seed-user".to_string(),
             message_id: None,
+            at_ms: None,
         },
     );
 }

@@ -57,6 +57,8 @@ pub const SKIP_INTERACTIVE_AGENT_KEY: &str = "skip_interactive_agent";
 
 pub const SESSION_MODEL_KEY: &str = "session_model";
 
+pub const START_FAILED_MESSAGE_KEY: &str = "start_failed_message";
+
 impl Task {
     #[allow(clippy::too_many_arguments, reason = "persisted fields")]
     pub fn new(
@@ -158,6 +160,13 @@ impl Task {
         self.metadata
             .get(SKIP_INTERACTIVE_AGENT_KEY)
             .is_some_and(|value| value == "1")
+    }
+
+    pub fn start_failure_explanation(&self) -> Option<String> {
+        self.metadata
+            .get(START_FAILED_MESSAGE_KEY)
+            .filter(|value| !value.trim().is_empty())
+            .cloned()
     }
 
     pub fn kind(&self) -> TaskKind {

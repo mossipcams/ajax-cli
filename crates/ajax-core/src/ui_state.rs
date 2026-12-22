@@ -121,6 +121,9 @@ pub fn derive_operator_status(task: &Task) -> OperatorStatus {
         return status(TaskStatus::Error, true, "Agent unavailable");
     }
     if task.lifecycle_status == LifecycleStatus::Error {
+        if let Some(explanation) = task.start_failure_explanation() {
+            return status(TaskStatus::Error, true, explanation);
+        }
         return status(TaskStatus::Error, true, "Task failed");
     }
 

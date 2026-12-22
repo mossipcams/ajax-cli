@@ -18,14 +18,14 @@ fn fixture() -> PathBuf {
 
 fn restarted_note(events: &[SessionServerEvent]) -> bool {
     events.iter().any(|event| {
-        matches!(event, SessionServerEvent::Message { role, text, .. }
+        matches!(event, SessionServerEvent::Message { role, text, ..  }
             if role == "note" && text.contains("restarted"))
     })
 }
 
 fn agent_said(events: &[SessionServerEvent], expected: &str) -> bool {
     events.iter().any(|event| {
-        matches!(event, SessionServerEvent::Message { role, text, .. }
+        matches!(event, SessionServerEvent::Message { role, text, ..  }
             if role == "agent" && text.contains(expected))
     })
 }

@@ -125,7 +125,7 @@ impl Turn {
 
     fn assert_agent_message(&self) {
         let found = self.all_events().any(
-            |event| matches!(event, SessionServerEvent::Message { role, .. } if role == "agent"),
+            |event| matches!(event, SessionServerEvent::Message { role, ..  } if role == "agent"),
         );
         assert!(found, "{}: no agent message", self.label);
     }

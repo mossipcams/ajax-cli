@@ -261,7 +261,7 @@ fn extension_ui_notify_is_surfaced_1361() {
         let m = map_record(&record, SID);
         assert_eq!(m.events.len(), 1);
         assert!(
-            matches!(nat(&m.events[0]), NativeEvent::AgentText(t) if t == "3 extensions loaded\n")
+            matches!(nat(&m.events[0]), NativeEvent::OperatorNote(t) if t == "3 extensions loaded")
         );
         assert!(!m.finished);
     }

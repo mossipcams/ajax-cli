@@ -55,7 +55,7 @@ fn admitted_prompt_and_user_bubble_survive_a_restart() {
     assert!(
         transcript.events.iter().any(|event| matches!(
             event,
-            SessionServerEvent::Message { role, item_id, .. } if role == "user" && item_id == "u:p1"
+            SessionServerEvent::Message { role, item_id, ..  } if role == "user" && item_id == "u:p1"
         )),
         "the user bubble for p1 must be durable"
     );
