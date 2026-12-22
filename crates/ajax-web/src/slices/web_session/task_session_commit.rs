@@ -56,6 +56,7 @@ impl TaskSessionState {
 
         let mut filtered = self.unpersisted.clone();
         filtered.extend(self.filter_events_for_log(events));
+        self.log.stamp_messages_for_persist(&mut filtered);
 
         let cursors = self.log.superseded_cursors_for(&filtered);
         let rewrites: Vec<(usize, SessionServerEvent)> = cursors

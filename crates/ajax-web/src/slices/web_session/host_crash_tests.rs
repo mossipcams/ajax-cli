@@ -259,7 +259,7 @@ fn crash_and_restart(row_name: &str) {
 
     let (events, _) = dir.read_from(HANDLE, 0);
     let user_second = events.iter().filter(|event| {
-        matches!(event, SessionServerEvent::Message { role, text, .. } if role == "user" && text == "second")
+        matches!(event, SessionServerEvent::Message { role, text, ..  } if role == "user" && text == "second")
     }).count();
     assert_eq!(user_second, 1, "exactly one user message for p2");
 
@@ -275,7 +275,7 @@ fn crash_and_restart(row_name: &str) {
     );
 
     let first_prompt_user = events.iter().filter(|event| {
-        matches!(event, SessionServerEvent::Message { role, text, .. } if role == "user" && text == row.first_prompt)
+        matches!(event, SessionServerEvent::Message { role, text, ..  } if role == "user" && text == row.first_prompt)
     }).count();
     assert_eq!(
         first_prompt_user, 1,
@@ -289,7 +289,7 @@ fn crash_and_restart(row_name: &str) {
         .iter()
         .skip(error_idx.map_or(0, |idx| idx + 1))
         .filter(
-            |event| matches!(event, SessionServerEvent::Message { role, .. } if role == "agent"),
+            |event| matches!(event, SessionServerEvent::Message { role, ..  } if role == "agent"),
         )
         .count();
     assert!(

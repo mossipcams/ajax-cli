@@ -312,6 +312,7 @@ fn drain_maps_session_update_notifications() {
             content_blocks: Vec::new(),
             item_id: String::new(),
             message_id: None,
+            at_ms: None,
         }]
     );
 }
@@ -368,7 +369,7 @@ fn typed_mapper_covers_stable_acp_updates() {
 
     assert!(events.iter().any(|event| matches!(
         event,
-        SessionServerEvent::Message { role, text, .. }
+        SessionServerEvent::Message { role, text, ..  }
             if role == "thought" && text == "thinking"
     )));
     assert!(events.iter().any(
@@ -402,6 +403,7 @@ fn consecutive_agent_chunks_are_coalesced_before_persistence() {
             content_blocks: Vec::new(),
             item_id: String::new(),
             message_id: None,
+            at_ms: None,
         },
         SessionServerEvent::Message {
             role: "agent".to_string(),
@@ -409,6 +411,7 @@ fn consecutive_agent_chunks_are_coalesced_before_persistence() {
             content_blocks: Vec::new(),
             item_id: String::new(),
             message_id: None,
+            at_ms: None,
         },
         SessionServerEvent::TurnEnd { stop_reason: None },
     ]);
@@ -422,6 +425,7 @@ fn consecutive_agent_chunks_are_coalesced_before_persistence() {
                 content_blocks: Vec::new(),
                 item_id: "i1".to_string(),
                 message_id: None,
+                at_ms: None,
             },
             SessionServerEvent::TurnEnd { stop_reason: None },
         ]
@@ -447,6 +451,7 @@ fn pi_startup_info_is_a_note_instead_of_agent_prose() {
             content_blocks: Vec::new(),
             item_id: String::new(),
             message_id: None,
+            at_ms: None,
         }]
     );
 }

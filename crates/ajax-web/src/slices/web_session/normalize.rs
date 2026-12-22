@@ -95,6 +95,7 @@ impl StreamNormalizer {
                     content_blocks: lane.content_blocks.clone(),
                     message_id,
                     item_id: lane.item_id.clone(),
+                    at_ms: None,
                 }]
             }
             SessionServerEvent::TurnEnd { .. } => {

@@ -548,6 +548,41 @@ fn fake_acp_resume_drains_replayed_session_updates() {
 }
 
 #[test]
+fn issue_1839_shutdown_after_host_exit_does_not_surface_close_error() {
+    with_fake_spawn("issue-1839-close-transport", &["--session-close"], |dir| {
+        let (mut client, report) =
+            AcpStdioClient::spawn(AgentClient::Cursor, dir, None, None).expect("spawn");
+        assert!(report.close_advertised);
+        client.kill_host_for_test();
+        assert_eq!(
+            client.shutdown(),
+            None,
+            "incoming_transport_closed during intentional session/close must not surface to callers"
+        );
+    });
+}
+
+#[test]
+fn advertised_shutdown_close_failure_still_surfaces() {
+    with_fake_spawn(
+        "session-close-fail",
+        &["--session-close", "--session-close-fail"],
+        |dir| {
+            let (mut client, report) =
+                AcpStdioClient::spawn(AgentClient::Cursor, dir, None, None).expect("spawn");
+            assert!(report.close_advertised);
+            let message = client
+                .shutdown()
+                .expect("session/close-fail must return an error");
+            assert!(
+                message.contains("ACP session/close failed"),
+                "unexpected message: {message}"
+            );
+        },
+    );
+}
+
+#[test]
 fn fake_acp_drop_detaches_without_session_close() {
     with_fake_spawn("drop-detach-resume", &["--session-close"], |dir| {
         let marker = dir.join(".fake-acp-session-close-called");

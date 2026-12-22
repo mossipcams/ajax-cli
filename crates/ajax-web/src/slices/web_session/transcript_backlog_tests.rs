@@ -44,9 +44,9 @@ pub(super) fn restore_registry_files(dir: &Path, files: Vec<(String, Vec<u8>)>) 
 }
 
 fn message_index(events: &[SessionServerEvent], text: &str) -> Option<usize> {
-    events
-        .iter()
-        .position(|event| matches!(event, SessionServerEvent::Message { text: t, .. } if t == text))
+    events.iter().position(
+        |event| matches!(event, SessionServerEvent::Message { text: t, ..  } if t == text),
+    )
 }
 
 fn wait_for_message_on_tick(directory: &BlockingSessionDirectory, handle: &str, text: &str) {

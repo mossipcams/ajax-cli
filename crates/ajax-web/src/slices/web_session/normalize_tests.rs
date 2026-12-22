@@ -8,6 +8,7 @@ fn message(role: &str, text: &str) -> SessionServerEvent {
         content_blocks: Vec::new(),
         item_id: String::new(),
         message_id: None,
+        at_ms: None,
     }
 }
 
@@ -152,6 +153,7 @@ fn seeded_normalizer_does_not_reuse_item_ids_from_persisted_log() {
         content_blocks: Vec::new(),
         item_id: item_id.to_string(),
         message_id: None,
+        at_ms: None,
     };
     let mut normalizer = StreamNormalizer::seeded_from(&[persisted("i1"), persisted("i12")]);
     let events = normalizer.normalize_batch(vec![agent_message("new")]);

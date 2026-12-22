@@ -366,16 +366,14 @@ diff --git a/src/a.rs b/src/a.rs
         assert_eq!(projection.diff.judgment.totals.files, 1);
         assert_eq!(projection.diff.judgment.totals.signal, 1);
         assert_eq!(projection.diff.judgment.reading_order, vec!["src/a.rs"]);
-        assert!(projection
-            .diff
-            .judgment
-            .flags
-            .iter()
-            .any(|flag| flag.kind == DiffFlagKind::UnexpectedPath));
-        assert!(runner
-            .commands
-            .iter()
-            .any(|command| command.program == "git"));
+        assert!(projection.diff.judgment.flags.is_empty());
+        assert!(runner.commands.iter().any(|command| {
+            command.program == "sh"
+                && command
+                    .args
+                    .get(1)
+                    .is_some_and(|script| script.contains("git -C . diff"))
+        }));
     }
 
     #[test]

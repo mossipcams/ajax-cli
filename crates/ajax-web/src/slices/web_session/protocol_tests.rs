@@ -63,7 +63,7 @@ fn v1_message_records_without_item_id_deserialize() {
     let event: SessionServerEvent = serde_json::from_value(value).unwrap();
     assert!(matches!(
         event,
-        SessionServerEvent::Message { text, item_id, .. } if text == "legacy" && item_id.is_empty()
+        SessionServerEvent::Message { text, item_id, ..  } if text == "legacy" && item_id.is_empty()
     ));
 }
 

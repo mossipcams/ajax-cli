@@ -61,7 +61,7 @@ fn context_resets_append_usage_reset_after_the_host_note() {
 
             let stored = web_session_store::load::<SessionServerEvent>(&dir, handle);
             let note_index = stored.events.iter().position(|event| matches!(
-                event, SessionServerEvent::Message { role, text, .. } if role == "note" && text == note
+                event, SessionServerEvent::Message { role, text, ..  } if role == "note" && text == note
             )).expect("reset note persisted");
             assert_eq!(
                 stored.events.get(note_index + 1),

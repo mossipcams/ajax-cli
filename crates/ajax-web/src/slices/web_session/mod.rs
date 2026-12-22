@@ -158,6 +158,8 @@ pub enum SessionServerEvent {
         item_id: String,
         #[serde(rename = "messageId", default, skip_serializing_if = "Option::is_none")]
         message_id: Option<String>,
+        #[serde(rename = "atMs", default, skip_serializing_if = "Option::is_none")]
+        at_ms: Option<i64>,
     },
     #[serde(rename = "prompt_accepted")]
     PromptAccepted {
@@ -270,6 +272,14 @@ pub enum SessionServerEvent {
     },
     #[serde(rename = "error")]
     Error { message: String },
+}
+
+fn wall_clock_ms() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
 }
 
 fn default_session_model() -> String {
@@ -418,6 +428,8 @@ mod tests;
 #[cfg(test)]
 mod fake_acp_tests;
 
+#[cfg(test)]
+mod pi_startup_notice_tests;
 #[cfg(test)]
 mod stop_escalation_tests;
 #[cfg(test)]

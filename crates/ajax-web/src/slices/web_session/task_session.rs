@@ -332,6 +332,8 @@ impl TaskSessionState {
             return Ok(());
         }
 
+        self.log.stamp_messages_for_persist(&mut filtered);
+
         offload_tool_images(
             &self.storage.state_dir,
             &self.qualified_handle,

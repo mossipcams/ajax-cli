@@ -14,6 +14,7 @@ fn message(role: &str, text: &str) -> SessionServerEvent {
         content_blocks: Vec::new(),
         item_id: format!("{role}-{text}"),
         message_id: None,
+        at_ms: None,
     }
 }
 

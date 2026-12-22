@@ -85,6 +85,9 @@ mod cursor_sdk_map_tests;
 mod cursor_sdk_spawn_tests;
 
 #[cfg(test)]
+mod sdk_connection_close_tests;
+
+#[cfg(test)]
 mod client_restore_tests;
 
 #[cfg(test)]

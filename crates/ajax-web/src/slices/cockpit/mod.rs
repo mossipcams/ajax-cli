@@ -1,6 +1,6 @@
 use ajax_core::{
     commands::{self, CommandContext},
-    models::{AgentAttempt, GitStatus, Task, TmuxStatus},
+    models::{AgentAttempt, GitStatus, SideFlag, Task, TmuxStatus},
     output::{InboxResponse, ReposResponse, TaskCard},
     registry::Registry,
 };
@@ -36,6 +36,14 @@ pub struct BrowserTaskCard {
     pub last_activity_unix_secs: u64,
     pub actions: Vec<WebAction>,
     pub session_capable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git: Option<BrowserTaskCardGit>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct BrowserTaskCardGit {
+    pub unpushed_commits: u32,
+    pub dirty: bool,
 }
 
 pub fn browser_cockpit_json<R: Registry>(
@@ -69,9 +77,34 @@ fn session_capable(task: Option<&Task>) -> bool {
     })
 }
 
+fn task_card_git(task: Option<&Task>) -> Option<BrowserTaskCardGit> {
+    let task = task?;
+    let git = task.git_status.as_ref();
+    let mut unpushed = git
+        .filter(|status| status.has_unpushed_work())
+        .map(|status| status.unpushed_commits.max(status.ahead).max(1))
+        .unwrap_or_else(|| git.map(|status| status.unpushed_commits).unwrap_or(0));
+    if task.has_side_flag(SideFlag::Unpushed) {
+        unpushed = unpushed.max(1);
+    }
+    let mut dirty = git.is_some_and(|status| status.dirty || status.untracked_files > 0);
+    if task.has_side_flag(SideFlag::Dirty) {
+        dirty = true;
+    }
+    if unpushed == 0 && !dirty {
+        return None;
+    }
+    Some(BrowserTaskCardGit {
+        unpushed_commits: unpushed,
+        dirty,
+    })
+}
+
 fn browser_task_card<R: Registry>(context: &CommandContext<R>, card: &TaskCard) -> BrowserTaskCard {
+    let task = context.registry.get_task(&card.id);
     BrowserTaskCard {
-        session_capable: session_capable(context.registry.get_task(&card.id)),
+        session_capable: session_capable(task),
+        git: task_card_git(task),
         id: card.id.as_str().to_string(),
         qualified_handle: card.qualified_handle.clone(),
         repo: repo_of_handle(&card.qualified_handle),

@@ -51,13 +51,14 @@ fn message(role: &str, text: &str, item_id: &str) -> SessionServerEvent {
         content_blocks: Vec::new(),
         item_id: item_id.to_string(),
         message_id: None,
+        at_ms: None,
     }
 }
 
 fn is_text(event: &SessionServerEvent, role: &str, expected: &str) -> bool {
     matches!(
         event,
-        SessionServerEvent::Message { role: actual, text, .. }
+        SessionServerEvent::Message { role: actual, text, ..  }
             if actual == role && text == expected
     )
 }
@@ -401,7 +402,7 @@ impl Live {
         count_events(
             &self.directory,
             &self.handle,
-            |event| matches!(event, SessionServerEvent::Message { text, .. } if text == needle),
+            |event| matches!(event, SessionServerEvent::Message { text, ..  } if text == needle),
         )
     }
 

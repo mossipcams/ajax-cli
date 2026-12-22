@@ -83,7 +83,7 @@ fn queued_in_ledger(dir: &Path, handle: &str) -> usize {
 fn is_switch_note(event: &SessionServerEvent) -> bool {
     matches!(
         event,
-        SessionServerEvent::Message { text, .. } if text == HOST_SWITCH_NOTE
+        SessionServerEvent::Message { text, ..  } if text == HOST_SWITCH_NOTE
     )
 }
 

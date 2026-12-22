@@ -258,7 +258,7 @@ fn apply_client_message_set_config_option_persists_after_in_band_apply() {
         assert_eq!(session_acp_id(&fixture.dir, &fixture.handle), session);
         fixture.wait_until(|events| {
             events.iter().any(|event| {
-                matches!(event, SessionServerEvent::Message { text, .. }
+                matches!(event, SessionServerEvent::Message { text, ..  }
                 if text.contains("model:session/set_config_option:composer-2.5"))
             })
         });
@@ -524,7 +524,7 @@ fn apply_client_message_clear_resets_context_and_keeps_transcript() {
         assert!(events_contain_text(&events, "Context cleared."));
         assert!(!events.iter().any(|event| matches!(
             event,
-            SessionServerEvent::Message { role, text, .. }
+            SessionServerEvent::Message { role, text, ..  }
                 if role == "user" && text == "/clear"
         )));
         assert_ne!(fixture.child_id(), Some(child));
@@ -548,6 +548,7 @@ fn detached_attach_snapshot_serves_stored_transcript_while_restore_pending_issue
             content_blocks: Vec::new(),
             item_id: "seed-user".into(),
             message_id: None,
+            at_ms: None,
         };
         seed.directory.record(handle, seeded);
         seed.directory.kill_host_for_test(handle);
@@ -571,7 +572,7 @@ fn detached_attach_snapshot_serves_stored_transcript_while_restore_pending_issue
             assert!(attached.snapshot.reset);
             assert!(transcript.iter().any(|envelope| matches!(
                 &envelope.payload,
-                SessionServerEvent::Message { text, .. } if text == "seed"
+                SessionServerEvent::Message { text, ..  } if text == "seed"
             )));
             let restored = runtime.block_on(restore).expect("restore task");
             restored.expect("delayed restore must succeed");

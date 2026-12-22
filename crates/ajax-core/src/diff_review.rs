@@ -58,7 +58,6 @@ pub struct DiffTotals {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiffFlagKind {
-    UnexpectedPath,
     DeletedTest,
     SecretPattern,
     PermissionWiden,
@@ -110,21 +109,6 @@ pub fn classify_diff_path(path: &str) -> DiffFileRole {
         return DiffFileRole::Noise;
     }
     DiffFileRole::Signal
-}
-
-const EXPECTED_PATH_PREFIXES: &[&str] = &[
-    "crates/",
-    "scripts/",
-    ".github/",
-    "docs/",
-    ".planning/",
-    "web/",
-];
-
-fn path_is_expected(path: &str) -> bool {
-    EXPECTED_PATH_PREFIXES
-        .iter()
-        .any(|prefix| path.starts_with(prefix))
 }
 
 fn is_test_path(path: &str) -> bool {
@@ -211,9 +195,6 @@ pub fn assess_diff_judgment(files: &[DiffFile]) -> DiffJudgment {
         }
         if permission_widen {
             push_flag(DiffFlagKind::PermissionWiden, DiffFlagSeverity::Warn);
-        }
-        if file.role == DiffFileRole::Signal && !path_is_expected(&file.path) {
-            push_flag(DiffFlagKind::UnexpectedPath, DiffFlagSeverity::Info);
         }
     }
 

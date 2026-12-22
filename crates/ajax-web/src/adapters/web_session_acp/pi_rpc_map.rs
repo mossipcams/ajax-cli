@@ -174,7 +174,7 @@ fn notify_event(record: &Value) -> Option<NativeEvent> {
     if record.get("notifyType").and_then(Value::as_str) == Some("error") {
         return Some(NativeEvent::Error(message));
     }
-    Some(NativeEvent::AgentText(format!("{message}\n")))
+    Some(NativeEvent::OperatorNote(message))
 }
 
 fn string_field(record: &Value, key: &str) -> Option<String> {
@@ -188,6 +188,9 @@ fn map_message_update(record: &Value, events: &mut Vec<AgentEvent>) {
     let Some(delta) = event.get("delta").and_then(Value::as_str) else {
         return;
     };
+    if delta.is_empty() {
+        return;
+    }
     let update = match event.get("type").and_then(Value::as_str) {
         Some("text_delta") => NativeEvent::AgentText(delta.to_string()),
         Some("thinking_delta") => NativeEvent::AgentThought(delta.to_string()),

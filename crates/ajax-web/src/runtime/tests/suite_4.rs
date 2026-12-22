@@ -438,6 +438,7 @@ fn post_task_cross_harness_swap_resets_context_keeps_live_slot() {
                             content_blocks: Vec::new(),
                             item_id: "prior-user".to_string(),
                             message_id: None,
+                            at_ms: None,
                         },
                     )
                     .await;

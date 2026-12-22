@@ -1,4 +1,4 @@
-use super::command::{CommandOutput, CommandRunError, CommandSpec};
+use super::command::{CommandMode, CommandOutput, CommandRunError, CommandSpec};
 use crate::agent_notification::CiFailedCheck;
 use crate::diff_review::{PullRequestRef, PullRequestState};
 use serde::Deserialize;
@@ -171,11 +171,32 @@ impl GithubChecksAdapter {
     }
 
     pub fn local_diff(&self, worktree_path: &str, base_branch: &str) -> CommandSpec {
-        let range = format!("origin/{base_branch}...HEAD");
-        CommandSpec::new("git", ["diff", &range])
-            .with_cwd(worktree_path)
-            .with_timeout(GH_PR_CHECKS_TIMEOUT)
+        let script = local_diff_shell_script(base_branch);
+        CommandSpec {
+            program: "sh".into(),
+            args: vec!["-c".into(), script],
+            cwd: Some(worktree_path.into()),
+            mode: CommandMode::Capture,
+            timeout: Some(GH_PR_CHECKS_TIMEOUT),
+        }
     }
+}
+
+fn local_diff_shell_script(base_branch: &str) -> String {
+    let escaped = base_branch.replace('\'', "'\\''");
+    let base_ref = format!("origin/{escaped}");
+    format!(
+        "set -eu\n\
+base='{base_ref}'\n\
+mb=$(git -C . merge-base HEAD \"$base\")\n\
+idx=$(git -C . rev-parse --git-path index)\n\
+tmp=$(mktemp)\n\
+trap 'rm -f \"$tmp\"' EXIT\n\
+cp \"$idx\" \"$tmp\"\n\
+export GIT_INDEX_FILE=\"$tmp\"\n\
+git -C . ls-files --others --exclude-standard -z | xargs -0 git -C . add -N --\n\
+git -C . diff \"$mb\"\n"
+    )
 }
 
 struct CheckRow {
@@ -790,12 +811,38 @@ mod tests {
 
         let spec = adapter.local_diff("/worktrees/ajax-fix-login", "main");
 
-        assert_eq!(
-            spec,
-            CommandSpec::new("git", ["diff", "origin/main...HEAD"])
-                .with_cwd("/worktrees/ajax-fix-login")
-                .with_timeout(GH_PR_CHECKS_TIMEOUT)
+        assert_eq!(spec.program, "sh");
+        assert_eq!(spec.args.first().map(String::as_str), Some("-c"));
+        let script = spec.args.get(1).map(String::as_str).unwrap_or_default();
+        assert!(script.contains("merge-base HEAD"));
+        assert!(script.contains("origin/main"));
+        assert!(script.contains("GIT_INDEX_FILE"));
+        assert!(script.contains("add -N"));
+        assert!(
+            script.contains("ls-files --others --exclude-standard -z"),
+            "script should intent-to-add untracked paths: {script}"
         );
+        assert!(
+            script.contains("xargs -0 git"),
+            "BSD xargs must not use GNU-only -r: {script}"
+        );
+        assert!(
+            !script.contains("xargs -0r"),
+            "macOS xargs lacks -r: {script}"
+        );
+        assert!(
+            !script.contains("...HEAD"),
+            "committed-only triple-dot range must not be used: {script}"
+        );
+        assert!(
+            !script.contains("diff --cached"),
+            "staged changes must not be double-counted: {script}"
+        );
+        assert_eq!(
+            spec.cwd.as_deref(),
+            Some(std::path::Path::new("/worktrees/ajax-fix-login"))
+        );
+        assert_eq!(spec.timeout, Some(GH_PR_CHECKS_TIMEOUT));
     }
 
     #[test]

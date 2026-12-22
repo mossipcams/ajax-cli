@@ -11,6 +11,18 @@ fn message(item_id: &str, text: &str, message_id: Option<String>) -> SessionServ
         content_blocks: Vec::new(),
         item_id: item_id.to_string(),
         message_id,
+        at_ms: None,
+    }
+}
+
+fn stamped_agent_message(item_id: &str, text: &str, at_ms: i64) -> SessionServerEvent {
+    SessionServerEvent::Message {
+        role: "agent".to_string(),
+        text: text.to_string(),
+        content_blocks: Vec::new(),
+        item_id: item_id.to_string(),
+        message_id: None,
+        at_ms: Some(at_ms),
     }
 }
 
@@ -202,4 +214,32 @@ fn marker_for_matches_the_committed_log_without_mutating_it() {
     let last = events.last().unwrap();
     assert_eq!((last.cursor, cursor), (7, 8));
     assert_eq!(last.payload, version("i1", "v2"));
+}
+
+#[test]
+fn message_at_ms_survives_transcript_storage_and_replay() {
+    let at_ms = 1_735_000_000_123i64;
+    let event = stamped_agent_message("i9", "stored time", at_ms);
+    let dir = std::env::temp_dir().join(format!("ajax-web-at-ms-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    web_session_store::append_events(&dir, "web/at-ms", std::slice::from_ref(&event));
+    let loaded = web_session_store::load::<SessionServerEvent>(&dir, "web/at-ms");
+    assert_eq!(loaded.events.len(), 1);
+    assert_eq!(loaded.events[0], event);
+    let (replayed, _) = TranscriptLog::from_events(loaded.events, loaded.dropped).read_from(0);
+    assert_eq!(replayed, vec![event]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn stamp_messages_for_persist_reuses_at_ms_for_the_same_item_id() {
+    let first_at = 1_735_000_111_222i64;
+    let log = log_of(&[stamped_agent_message("i1", "v1", first_at)]);
+    let mut updated = message("i1", "v2", Some("m2".to_string()));
+    log.stamp_messages_for_persist(std::slice::from_mut(&mut updated));
+    let SessionServerEvent::Message { at_ms, text, .. } = updated else {
+        panic!("expected message");
+    };
+    assert_eq!(text, "v2");
+    assert_eq!(at_ms, Some(first_at));
 }

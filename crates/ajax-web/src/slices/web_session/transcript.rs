@@ -54,6 +54,41 @@ impl TranscriptLog {
         Self { events, dropped }
     }
 
+    fn at_ms_for_item(&self, item_id: &str) -> Option<i64> {
+        self.events.iter().rev().find_map(|event| match event {
+            SessionServerEvent::Message {
+                item_id: stored,
+                at_ms,
+                ..
+            } if stored == item_id => *at_ms,
+            _ => None,
+        })
+    }
+
+    pub(crate) fn stamp_messages_for_persist(&self, events: &mut [SessionServerEvent]) {
+        for event in events.iter_mut() {
+            let SessionServerEvent::Message {
+                role,
+                item_id,
+                at_ms,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            if !matches!(role.as_str(), "user" | "agent") || item_id.is_empty() {
+                continue;
+            }
+            if at_ms.is_some() {
+                continue;
+            }
+            *at_ms = Some(
+                self.at_ms_for_item(item_id)
+                    .unwrap_or_else(super::wall_clock_ms),
+            );
+        }
+    }
+
     pub(crate) fn absolute_next_cursor(&self) -> usize {
         self.dropped + self.events.len()
     }
@@ -202,7 +237,7 @@ impl TranscriptLog {
 pub(crate) fn is_superseded_marker(event: &SessionServerEvent) -> bool {
     matches!(
         event,
-        SessionServerEvent::Message { text, content_blocks, item_id, .. }
+        SessionServerEvent::Message { text, content_blocks, item_id, ..  }
             if text.is_empty() && content_blocks.is_empty() && !item_id.is_empty()
     )
 }
@@ -214,6 +249,7 @@ pub(crate) fn context_reset_note() -> SessionServerEvent {
         content_blocks: Vec::new(),
         item_id: "context-reset".to_string(),
         message_id: None,
+        at_ms: None,
     }
 }
 
@@ -224,6 +260,7 @@ pub(crate) fn harness_switch_note(item_id: String) -> SessionServerEvent {
         content_blocks: Vec::new(),
         item_id,
         message_id: None,
+        at_ms: None,
     }
 }
 
@@ -239,6 +276,7 @@ pub(crate) fn rate_limit_note(item_id: String, harness: &str, message: &str) -> 
         content_blocks: Vec::new(),
         item_id,
         message_id: None,
+        at_ms: None,
     }
 }
 
@@ -249,6 +287,7 @@ pub(crate) fn context_cleared_note(item_id: String) -> SessionServerEvent {
         content_blocks: Vec::new(),
         item_id,
         message_id: None,
+        at_ms: None,
     }
 }
 

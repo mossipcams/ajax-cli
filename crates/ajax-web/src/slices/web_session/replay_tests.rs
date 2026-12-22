@@ -17,6 +17,7 @@ fn message(role: &str, text: &str) -> SessionServerEvent {
         content_blocks: Vec::new(),
         item_id: format!("{role}-{text}"),
         message_id: None,
+        at_ms: None,
     }
 }
 
@@ -230,7 +231,7 @@ fn reset_tail_snaps_back_to_user_message_boundary() {
     assert_eq!(transcript.first().map(|env| env.cursor), Some(0));
     assert!(matches!(
         transcript[0].payload,
-        SessionServerEvent::Message { ref role, .. } if role == "user"
+        SessionServerEvent::Message { ref role, ..  } if role == "user"
     ));
     assert_eq!(snapshot.transcript_from, Some(0));
 }
@@ -267,7 +268,7 @@ fn read_before_snaps_back_to_user_message() {
     assert_eq!(page.from, 0);
     assert!(matches!(
         page.events[0].payload,
-        SessionServerEvent::Message { ref role, .. } if role == "user"
+        SessionServerEvent::Message { ref role, ..  } if role == "user"
     ));
     assert_eq!(page.events.len(), 5);
 }
@@ -394,6 +395,7 @@ fn stream_msg(
         content_blocks: blocks,
         item_id: item_id.to_string(),
         message_id: None,
+        at_ms: None,
     }
 }
 

@@ -193,6 +193,23 @@ fn start_failure_keeps_task_discoverable_with_recovery_metadata() {
             .map(String::as_str),
         Some("retry ajax start after checking the failed provisioning step")
     );
+    let failure_message = task
+        .metadata
+        .get(crate::models::START_FAILED_MESSAGE_KEY)
+        .map(String::as_str);
+    assert!(
+        failure_message.is_some_and(|message| message.contains("boom")),
+        "expected start failure stderr in metadata, got {failure_message:?}"
+    );
+    let status = crate::ui_state::derive_operator_status(task);
+    assert!(
+        status
+            .explanation
+            .as_ref()
+            .is_some_and(|explanation| explanation.contains("boom")),
+        "expected operator status to surface start failure, got {:?}",
+        status.explanation
+    );
     assert_eq!(runner.commands.len(), 1);
 }
 

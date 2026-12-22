@@ -182,6 +182,7 @@ pub(crate) fn note(text: &str) -> super::SessionServerEvent {
         content_blocks: Vec::new(),
         item_id: format!("note-{text}"),
         message_id: None,
+        at_ms: None,
     }
 }
 
@@ -189,7 +190,7 @@ pub(crate) fn has_message(events: &[super::SessionServerEvent], role: &str, text
     events.iter().any(|event| {
         matches!(
             event,
-            super::SessionServerEvent::Message { role: actual_role, text: actual_text, .. }
+            super::SessionServerEvent::Message { role: actual_role, text: actual_text, ..  }
                 if actual_role == role && actual_text == text
         )
     })
@@ -225,7 +226,7 @@ pub(crate) fn agent_pong_count(events: &[super::SessionServerEvent]) -> usize {
         .filter(|event| {
             matches!(
                 event,
-                super::SessionServerEvent::Message { role, text, .. }
+                super::SessionServerEvent::Message { role, text, ..  }
                     if role == "agent" && text == "pong"
             )
         })

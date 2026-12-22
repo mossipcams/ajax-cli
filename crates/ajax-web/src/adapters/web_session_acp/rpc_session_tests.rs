@@ -35,6 +35,32 @@ fn has_text(events: &[AgentEvent]) -> bool {
 }
 
 #[test]
+fn pi_startup_notify_before_prompt_does_not_finish_a_phantom_turn_issue_1840() {
+    let mut session = session(&["--startup-notify"], false);
+    assert!(!session.run_active());
+    assert!(!session.abortable());
+    let deadline = std::time::Instant::now() + T10;
+    loop {
+        match session.next_step(Duration::from_millis(100)) {
+            RpcStep::Events(events) => {
+                assert!(
+                    events.iter().all(|event| matches!(
+                        event,
+                        AgentEvent::Native(NativeEvent::OperatorNote(_))
+                    )),
+                    "startup chatter must not become agent prose: {events:?}"
+                );
+                assert!(!session.abortable(), "notes must not mark the session busy");
+            }
+            RpcStep::RunFinished { .. } => panic!("unprompted agent_settled must not finish a run"),
+            RpcStep::Idle if std::time::Instant::now() >= deadline => break,
+            RpcStep::Idle => {}
+            other => panic!("unexpected step: {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn issue_1272_and_1360_prompt_command_guard_and_edge_steps() {
     let mut run = session(&[], false);
     assert_eq!(run.session_id(), "fake-pi-rpc-session-1");

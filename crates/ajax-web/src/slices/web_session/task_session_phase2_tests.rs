@@ -62,7 +62,7 @@ fn harness_switch_ends_interrupted_prompt_1189() {
             )).expect("interrupted prompt must end before the harness-switch note");
             let note = stored.events.iter().position(|event| matches!(
                 event,
-                SessionServerEvent::Message { text, .. } if text == "Client switched harness. Context reset."
+                SessionServerEvent::Message { text, ..  } if text == "Client switched harness. Context reset."
             )).expect("harness-switch note");
             assert!(terminal < note);
             assert_eq!(
@@ -165,7 +165,7 @@ fn exit_during_prompt_interrupts_active_row_and_preserves_queue() {
             let (events, _) = directory.read_from(handle, 0);
             assert!(events.iter().any(|event| matches!(
                 event,
-                SessionServerEvent::Message { role, text, .. }
+                SessionServerEvent::Message { role, text, ..  }
                     if role == "user" && text == "queued"
             )));
         });
@@ -198,7 +198,7 @@ fn idle_unexpected_exit_replacement_dispatches_preserved_queue() {
             events.iter().any(|event| {
                 matches!(
                     event,
-                    SessionServerEvent::Message { role, text, .. }
+                    SessionServerEvent::Message { role, text, ..  }
                         if role == "user" && text == "first"
                 )
             })
@@ -308,7 +308,7 @@ fn issue_1086_exit_interruption_persist_failure_blocks_healthy_replacement() {
                 events.iter().any(|event| {
                     matches!(
                         event,
-                        SessionServerEvent::Message { role, text, .. }
+                        SessionServerEvent::Message { role, text, ..  }
                             if role == "user" && text == "next"
                     )
                 })
@@ -657,7 +657,7 @@ fn issue_1324_warm_acquire_converges_to_registry_agent() {
                 .iter()
                 .filter(|event| matches!(
                     event,
-                    SessionServerEvent::Message { text, .. }
+                    SessionServerEvent::Message { text, ..  }
                         if text == "Client switched harness. Context reset."
                 ))
                 .count(),

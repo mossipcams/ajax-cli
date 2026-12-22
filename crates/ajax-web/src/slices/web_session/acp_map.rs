@@ -394,6 +394,7 @@ pub(crate) fn message_event(
         content_blocks,
         item_id: String::new(),
         message_id,
+        at_ms: None,
     }]
 }
 

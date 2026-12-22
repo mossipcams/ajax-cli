@@ -128,7 +128,7 @@ fn user_message_boundary(
     replayed[..start]
         .iter()
         .rposition(|env| {
-            matches!(&env.payload, SessionServerEvent::Message { role, .. } if role == "user")
+            matches!(&env.payload, SessionServerEvent::Message { role, ..  } if role == "user")
         })
         .filter(|index| start - index <= bound)
 }

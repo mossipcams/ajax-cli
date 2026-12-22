@@ -52,6 +52,7 @@ const interleaveText = flags.has('--interleave-text');
 const silentStats = flags.has('--silent-stats');
 const chatterState = flags.has('--chatter-state');
 const sharedModelIds = flags.has('--shared-model-ids');
+const startupNotify = flags.has('--startup-notify');
 
 if (flags.has('--emit-u2028')) {
   process.stdout.write('{"type":"note","text":"one\u2028two"}\n');
@@ -123,6 +124,20 @@ rl.on('line', (raw) => {
       };
       if (!noSessionId) stateData.sessionId = overriddenSessionId ?? sessionId;
       emit({ id: command.id, type: 'response', command: 'get_state', success: true, data: stateData });
+      if (startupNotify) {
+        emit({
+          type: 'extension_ui_request',
+          id: 'startup-1',
+          method: 'notify',
+          message: 'log_cleanup: removed 1 daily logs',
+          notifyType: 'info',
+        });
+        emit({
+          type: 'message_update',
+          assistantMessageEvent: { type: 'text_delta', delta: '' },
+        });
+        emit({ type: 'agent_settled' });
+      }
       if (exitAfterState) {
         exiting = true;
         process.stdout.write('', () => process.exit(1));
