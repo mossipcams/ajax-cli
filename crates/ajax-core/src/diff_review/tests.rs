@@ -581,20 +581,33 @@ impl Drop for TempGitRoot {
     }
 }
 
-fn git_configured(dir: &Path, args: &[&str]) {
-    let output = std::process::Command::new("git")
+const GIT_TEST_USER_NAME: &str = "Ajax Test";
+const GIT_TEST_USER_EMAIL: &str = "ajax-test@example.invalid";
+
+fn hermetic_git_command(dir: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    cmd.current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", GIT_TEST_USER_NAME)
+        .env("GIT_AUTHOR_EMAIL", GIT_TEST_USER_EMAIL)
+        .env("GIT_COMMITTER_NAME", GIT_TEST_USER_NAME)
+        .env("GIT_COMMITTER_EMAIL", GIT_TEST_USER_EMAIL)
         .args([
             "-c",
-            "init.defaultBranch=main",
+            "user.name=Ajax Test",
             "-c",
-            "user.name=test",
-            "-c",
-            "user.email=test@example.com",
+            "user.email=ajax-test@example.invalid",
             "-c",
             "commit.gpgsign=false",
-        ])
+        ]);
+    cmd
+}
+
+fn git_configured(dir: &Path, args: &[&str]) {
+    let output = hermetic_git_command(dir)
+        .args(["-c", "init.defaultBranch=main"])
         .args(args)
-        .current_dir(dir)
         .output()
         .expect("git spawn");
     assert!(
@@ -606,9 +619,8 @@ fn git_configured(dir: &Path, args: &[&str]) {
 }
 
 fn git_in(dir: &Path, args: &[&str]) {
-    let output = std::process::Command::new("git")
+    let output = hermetic_git_command(dir)
         .args(args)
-        .current_dir(dir)
         .output()
         .expect("git spawn");
     assert!(
@@ -620,9 +632,8 @@ fn git_in(dir: &Path, args: &[&str]) {
 }
 
 fn index_snapshot(worktree: &Path) -> String {
-    let output = std::process::Command::new("git")
+    let output = hermetic_git_command(worktree)
         .args(["ls-files", "-s"])
-        .current_dir(worktree)
         .output()
         .expect("git ls-files");
     assert!(output.status.success());
