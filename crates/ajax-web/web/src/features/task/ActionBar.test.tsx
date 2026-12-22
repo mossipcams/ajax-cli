@@ -98,6 +98,25 @@ describe("ActionBar", () => {
     );
   });
 
+  it("#1831 arms Drop confirm with unpushed commit warning when git is known", () => {
+    const onResult = vi.fn();
+    render(
+      <ActionBar
+        actions={[drop]}
+        handle="demo/x"
+        git={{ unpushed_commits: 1 }}
+        onResult={onResult}
+      />,
+    );
+    fireEvent.click(screen.getByText("Drop"));
+    expect(onResult).toHaveBeenCalledWith(
+      "Drop demo/x? 1 unpushed commit will be deleted.",
+      null,
+      false,
+      expect.objectContaining({ pendingConfirm: expect.objectContaining({ handle: "demo/x" }) }),
+    );
+  });
+
   it("commits destructive actions after shell confirm and undo window", async () => {
     const spy = vi.spyOn(api, "postOperation").mockResolvedValue({ ok: true, response: {} });
     const onResult = vi.fn();

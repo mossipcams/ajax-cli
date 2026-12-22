@@ -46,6 +46,12 @@ function installFetch(ops: Ops = [], extra: {
     return Promise.reject(new Error(`unexpected fetch: ${path}`));
   }));
 }
+function swipeRowLeft(row: HTMLElement, distance = 200) {
+  fireEvent.touchStart(row, { touches: [{ clientX: 320, clientY: 40 }] });
+  fireEvent.touchMove(row, { touches: [{ clientX: 320 - distance, clientY: 40 }] });
+  fireEvent.touchEnd(row, { changedTouches: [{ clientX: 320 - distance, clientY: 40 }] });
+}
+
 function installShell(session = false) {
   window.location.hash = "";
   document.title = "";
@@ -75,6 +81,41 @@ async function beginDropping(ops: Ops = [], extra: Parameters<typeof installFetc
 describe("App drop shell confirm", () => {
   beforeEach(() => installShell());
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+  it("#1831 warns on cold dashboard Drop from cockpit card git without task detail", async () => {
+    const cockpitWithGit = {
+      ...cockpit,
+      cards: [
+        {
+          ...cockpit.cards[0],
+          git: { unpushed_commits: 3, dirty: true },
+        },
+      ],
+    };
+    installFetch([], { cockpitBody: cockpitWithGit });
+    render(<App />);
+    await screen.findByTestId("outlet-dashboard");
+    const wrap = await screen.findByTestId("task-row-wrap-web/fix-login");
+    const row = await screen.findByRole("button", { name: /Fix login/ });
+    swipeRowLeft(row);
+    fireEvent.click(within(wrap).getByRole("button", { name: "Drop" }));
+    const panel = await screen.findByTestId("result-panel-confirm");
+    expect(panel).toHaveTextContent(
+      "Drop web/fix-login? 3 unpushed commits will be deleted; uncommitted changes will be deleted.",
+    );
+  });
+  it("#1831 warns when Drop confirms unpushed commits on task details", async () => {
+    installFetch([], {
+      taskBody: {
+        ...taskDetail,
+        git: { unpushed_commits: 1, dirty: false },
+      },
+    });
+    render(<App />);
+    setHash(FIX_LOGIN);
+    fireEvent.click(await screen.findByText("Drop"));
+    const panel = await screen.findByTestId("result-panel-confirm");
+    expect(panel).toHaveTextContent("Drop web/fix-login? 1 unpushed commit will be deleted.");
+  });
   it("cancels shell confirm after navigating away from the task", async () => {
     const completeSpy = vi.spyOn(telemetry, "endTapToOperationComplete");
     installFetch();

@@ -4,14 +4,37 @@ import { render, screen, fireEvent, waitFor, act } from "@testing-library/react"
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { readOrderedStylesSource } from "@/shared/lib/styleSources";
-import NewTaskSheet, { resetNewTaskDraftTitle } from "./NewTaskSheet";
+import type { BrowserTaskCard } from "@/shared/lib/types";
+import NewTaskSheet, { conflictForExistingTask, resetNewTaskDraftTitle } from "./NewTaskSheet";
 import newTaskSheetSource from "./NewTaskSheet.tsx?raw";
 import * as api from "@/shared/lib/api";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const stylesSource = readOrderedStylesSource(join(here, "../.."));
 
-const repos = [{ name: "web" }, { name: "api" }];
+const repos = [{ name: "web" }, { name: "api" }, { name: "demo" }];
+
+function taskCard(handle: string, status: BrowserTaskCard["status"]): BrowserTaskCard {
+  const [repo] = handle.split("/");
+  return {
+    id: handle,
+    qualified_handle: handle,
+    repo: repo ?? "web",
+    title: handle,
+    status,
+    last_activity_unix_secs: 0,
+    actions: [],
+  };
+}
+
+function mockTaskAlreadyExists(handle: string) {
+  const message = `task already exists: ${handle}`;
+  return vi.fn().mockResolvedValue({
+    ok: false,
+    response: { ok: false, error: message },
+    error: new api.ApiError("conflict", message, 409),
+  });
+}
 
 const CATALOG = {
   models: [
@@ -450,6 +473,51 @@ describe("NewTaskSheet", () => {
     expect(arg.request_id.length).toBeGreaterThan(0);
     expect(onCockpit).toHaveBeenCalledWith(cockpit);
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["failed", "error", /An earlier attempt to start this task failed/],
+    ["active", "running", /A task with this name already exists/],
+  ] as const)(
+    "#1832 offers to open an existing %s task instead of a dead-end error",
+    async (_label, status, message) => {
+      stubCatalog();
+      const handle = "demo/hello-world";
+      vi.spyOn(api, "startTask").mockImplementation(mockTaskAlreadyExists(handle));
+      const onOpenTask = vi.fn();
+      const onClose = vi.fn();
+      render(
+        <NewTaskSheet
+          repos={repos}
+          cards={[taskCard(handle, status)]}
+          onOpenTask={onOpenTask}
+          onClose={onClose}
+        />,
+      );
+      fillTitle("Hello World");
+      fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "demo" } });
+      await goToModelStep();
+      fireEvent.submit(taskForm());
+      const conflict = await screen.findByTestId("new-task-existing-conflict");
+      expect(conflict).toHaveTextContent(message);
+      expect(screen.queryByText(`task already exists: ${handle}`)).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("new-task-open-existing"));
+      expect(onOpenTask).toHaveBeenCalledWith(handle);
+      expect(onClose).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("conflictForExistingTask maps cockpit card status to failed vs duplicate copy", () => {
+    const cards = [taskCard("demo/hello-world", "error")];
+    expect(conflictForExistingTask("task already exists: demo/hello-world", cards)?.failed).toBe(
+      true,
+    );
+    expect(
+      conflictForExistingTask("task already exists: demo/hello-world", [
+        taskCard("demo/hello-world", "idle"),
+      ])?.failed,
+    ).toBe(false);
+    expect(conflictForExistingTask("Repo busy", cards)).toBeNull();
   });
 
   it.each([

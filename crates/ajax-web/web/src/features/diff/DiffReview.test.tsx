@@ -118,7 +118,7 @@ beforeEach(() => {
       files: defaultFiles,
       judgment: judgmentFor(defaultFiles, [
         {
-          kind: "unexpected_path",
+          kind: "dependency_manifest",
           severity: "info",
           path: "src/a.ts",
         },
@@ -148,7 +148,14 @@ describe("DiffReview", () => {
       "1 files · 1 signal · 0 noise · +2 −1",
     );
     expect(screen.getByTestId("diff-flags")).toBeInTheDocument();
-    expect(screen.getByTestId("diff-flag")).toHaveAttribute("data-flag-kind", "unexpected_path");
+    expect(screen.getByTestId("diff-flag")).toHaveAttribute(
+      "data-flag-kind",
+      "dependency_manifest",
+    );
+    expect(screen.getByTestId("diff-flag")).toHaveTextContent(
+      "dependency manifest changed",
+    );
+    expect(screen.getByTestId("diff-flag")).not.toHaveTextContent("dependency_manifest");
     expect(screen.getByTestId("diff-guide-strip")).toBeInTheDocument();
     expect(screen.getByTestId("diff-guide-chip")).toHaveTextContent("a.ts");
     expect(await screen.findByTestId("diff-hunk-viewer")).toBeInTheDocument();

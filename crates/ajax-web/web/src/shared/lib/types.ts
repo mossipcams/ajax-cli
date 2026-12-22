@@ -45,7 +45,6 @@ interface DiffTotalsView {
 }
 
 export type DiffFlagKind =
-  | "unexpected_path"
   | "deleted_test"
   | "secret_pattern"
   | "permission_widen"
@@ -125,6 +124,11 @@ export interface BrowserCockpitDelegate {
   updated_unix_ms: number;
 }
 
+export interface BrowserTaskCardGit {
+  unpushed_commits: number;
+  dirty: boolean;
+}
+
 export interface BrowserTaskCard {
   id: string;
   qualified_handle: string;
@@ -136,6 +140,7 @@ export interface BrowserTaskCard {
   last_activity_unix_secs: number;
   actions: WebAction[];
   session_capable?: boolean;
+  git?: BrowserTaskCardGit | null;
   delegates?: BrowserCockpitDelegate[];
 }
 
@@ -148,6 +153,7 @@ export interface BrowserCockpitView {
 
 interface GitStatus {
   unpushed_commits?: number;
+  dirty?: boolean;
   [key: string]: unknown;
 }
 

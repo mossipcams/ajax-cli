@@ -70,7 +70,6 @@ type ComposerCommands = {
   showQueuedPrompt: (text: string, clientMessageId: string) => void;
   sendCancel: (keepQueue?: boolean) => void;
   sendClear: () => void;
-  markStopped: () => void;
 };
 
 type ComposerProviderProps = ComposerCommands & {
@@ -163,7 +162,6 @@ export function ComposerProvider({
   showQueuedPrompt,
   sendCancel,
   sendClear,
-  markStopped,
   children,
 }: ComposerProviderProps) {
   const initialDraft = readComposerDraft(handle);
@@ -466,13 +464,13 @@ export function ComposerProvider({
   useEffect(() => {
     const turnEnded = turnEndRevision > lastTurnEndRevisionRef.current;
     lastTurnEndRevisionRef.current = turnEndRevision;
-    const { intents, state } = flushQueuedFollowUp({
+    const state = flushQueuedFollowUp({
       composerState: composerStateRef.current,
       busy,
       connected,
       turnEnded,
     });
-    if (intents.length === 0 && state === composerStateRef.current) return;
+    if (state === composerStateRef.current) return;
 
     if (holdRestoredQueueRef.current) {
       if (!connected || !everOpened) return;
@@ -495,16 +493,13 @@ export function ComposerProvider({
       holdRestoredQueueRef.current = false;
     }
 
-    for (const intent of intents) {
-      if (intent.type === "mark_stopped") markStopped();
-    }
     const queuedText = composerQueuedText(composerStateRef.current);
     const queuedId = composerQueuedClientMessageId(composerStateRef.current);
     if (queuedText !== null && composerQueuedText(state) === null && queuedId !== undefined) {
       showQueuedPrompt(queuedText, queuedId);
     }
     setComposerState(state);
-  }, [busy, connected, everOpened, markStopped, restoreIdleCheck, showQueuedPrompt, turnEndRevision]);
+  }, [busy, connected, everOpened, restoreIdleCheck, showQueuedPrompt, turnEndRevision]);
 
   const editQueued = useCallback(() => {
     const priorId = composerQueuedClientMessageId(composerState);

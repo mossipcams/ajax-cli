@@ -30,7 +30,6 @@ const providerBase = {
   scrollToLatest: vi.fn(),
   withdrawQueuedPrompt: vi.fn(),
   sendCancel: vi.fn(),
-  markStopped: vi.fn(),
 };
 
 function renderGate(opts: Partial<Parameters<typeof ComposerProvider>[0]> & { transcriptError?: string } = {}) {

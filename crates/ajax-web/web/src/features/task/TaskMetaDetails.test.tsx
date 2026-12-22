@@ -91,6 +91,26 @@ describe("TaskMetaDetails", () => {
     expect(screen.getByText("5m ago")).toBeInTheDocument();
   });
 
+  it("does not label open attempts in progress when runtime is no longer running (#1842)", () => {
+    const now = Math.floor(Date.now() / 1000);
+    const started = now - 11 * 60;
+    render(
+      <TaskMetaDetails
+        detail={detail({
+          agent_status: "Done",
+          last_activity_unix_secs: now - 60,
+          agent_attempts: [
+            { started_unix_secs: started, completed_unix_secs: null, outcome: "Running" },
+          ],
+        })}
+      />,
+    );
+    const attempts = screen.getByTestId("agent-attempts");
+    expect(attempts.textContent).toContain("Running");
+    expect(attempts.textContent).not.toContain("in progress");
+    expect(attempts.textContent).toMatch(/10m|11m/);
+  });
+
   it("lists agent attempts with outcome, duration, and spaced relative time", () => {
     const now = Math.floor(Date.now() / 1000);
     render(

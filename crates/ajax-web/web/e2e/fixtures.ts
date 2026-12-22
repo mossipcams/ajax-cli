@@ -276,9 +276,9 @@ export async function mockFetch(page: Page, extra: Record<string, unknown> = {})
                 reading_order: ["src/a.ts"],
                 flags: [
                   {
-                    kind: "unexpected_path",
+                    kind: "dependency_manifest",
                     severity: "info",
-                    path: "src/a.ts",
+                    path: "package.json",
                   },
                 ],
               },

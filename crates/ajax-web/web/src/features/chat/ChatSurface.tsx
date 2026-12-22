@@ -88,7 +88,6 @@ function ChatSessionBody({
   retryRestore,
   startFresh,
   restoreUnavailable,
-  markStopped,
   applyConfigOption,
   respondPermission,
   respondElicitation,
@@ -119,7 +118,6 @@ function ChatSessionBody({
   retryRestore: ReturnType<typeof useChatSession>["retryRestore"];
   startFresh: ReturnType<typeof useChatSession>["startFresh"];
   restoreUnavailable: boolean;
-  markStopped: ReturnType<typeof useChatSession>["markStopped"];
   applyConfigOption: ReturnType<typeof useChatSession>["applyConfigOption"];
   respondPermission: ReturnType<typeof useChatSession>["respondPermission"];
   respondElicitation: ReturnType<typeof useChatSession>["respondElicitation"];
@@ -164,7 +162,6 @@ function ChatSessionBody({
           showQueuedPrompt={showQueuedPrompt}
           sendCancel={sendCancel}
           sendClear={sendClear}
-          markStopped={markStopped}
         >
           <SessionLiveHead
             view={view}
@@ -321,7 +318,6 @@ export default function ChatSurface({
     startFresh,
     restartAgent,
     restoreUnavailable,
-    markStopped,
     applyConfigOption,
     respondPermission,
     respondElicitation,
@@ -377,7 +373,6 @@ export default function ChatSurface({
         retryRestore={retryRestore}
         startFresh={startFresh}
         restoreUnavailable={restoreUnavailable}
-        markStopped={markStopped}
         applyConfigOption={applyConfigOption}
         respondPermission={respondPermission}
         respondElicitation={respondElicitation}

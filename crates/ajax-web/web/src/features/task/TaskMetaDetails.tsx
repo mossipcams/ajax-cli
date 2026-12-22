@@ -98,6 +98,24 @@ function evidenceLabel(type: string, variant?: string): string {
   return type.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
 }
 
+function attemptElapsedLabel(
+  attempt: { started_unix_secs: number; completed_unix_secs?: number | null },
+  agentStatus: string,
+  lastActivityUnixSecs: number,
+  nowSecs: number,
+): string {
+  if (attempt.completed_unix_secs != null && attempt.completed_unix_secs > 0) {
+    return formatDuration(attempt.completed_unix_secs - attempt.started_unix_secs);
+  }
+  if (agentStatus === "Running") {
+    return "in progress";
+  }
+  const endSecs = lastActivityUnixSecs > attempt.started_unix_secs
+    ? lastActivityUnixSecs
+  : nowSecs;
+  return formatDuration(Math.max(0, endSecs - attempt.started_unix_secs));
+}
+
 export function humanizeTaskAnnotation(note: string): string | null {
   const trimmed = note.trim();
   if (!trimmed) return null;
@@ -216,9 +234,12 @@ export default function TaskMetaDetails({
                 <span className="attempt-when">
                   {relativeTime(attempt.started_unix_secs, nowSecs())}
                   {" · "}
-                  {attempt.completed_unix_secs
-                    ? formatDuration(attempt.completed_unix_secs - attempt.started_unix_secs)
-                    : "in progress"}
+                  {attemptElapsedLabel(
+                    attempt,
+                    detail.agent_status,
+                    detail.last_activity_unix_secs,
+                    nowSecs(),
+                  )}
                 </span>
               </li>
             ))}

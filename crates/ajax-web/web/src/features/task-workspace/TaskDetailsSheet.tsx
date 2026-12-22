@@ -110,6 +110,8 @@ export default function TaskDetailsSheet({
   if (!open) return null;
 
   const isChildRun = Boolean(detail.parent_handle);
+  const taskFailedToStart = detail.lifecycle === "Error";
+  const harnessAgent = detail.agent.trim().toLowerCase();
   const handle = detail.qualified_handle;
   const actions = visibleTaskActions(detail.actions);
   const showAjaxChat =
@@ -222,22 +224,30 @@ export default function TaskDetailsSheet({
                       Show diff
                     </Button>
                   ) : null}
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    data-testid="session-restart-agent"
-                    onClick={requestRestartAgent}
-                  >
-                    {restartAgentArmed ? "Confirm restart agent" : "Restart agent"}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    data-testid="session-fresh-session"
-                    onClick={requestFreshSession}
-                  >
-                    {freshSessionArmed ? "Confirm fresh session" : "Fresh session"}
-                  </Button>
+                  {taskFailedToStart ? (
+                    <p className="sheet-note" data-testid="session-failed-start-note">
+                      This task failed to start. Drop it and start again.
+                    </p>
+                  ) : (
+                    <>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        data-testid="session-restart-agent"
+                        onClick={requestRestartAgent}
+                      >
+                        {restartAgentArmed ? "Confirm restart agent" : "Restart agent"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        data-testid="session-fresh-session"
+                        onClick={requestFreshSession}
+                      >
+                        {freshSessionArmed ? "Confirm fresh session" : "Fresh session"}
+                      </Button>
+                    </>
+                  )}
                   {sandbox ? (
                     <div>
                       <label className="settings-toggle" htmlFor="task-sandbox-toggle">
@@ -319,7 +329,7 @@ export default function TaskDetailsSheet({
                 {mode === "chat" && !isChildRun && detail.agent ? (
                   <HarnessSwap
                     handle={handle}
-                    currentAgent={detail.agent}
+                    currentAgent={harnessAgent}
                     disabled={harnessSwapDisabled}
                     onSwapped={handleHarnessSwapped}
                   />

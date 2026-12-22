@@ -189,10 +189,6 @@ export function useChatSession({ handle, detail, onMutated, onConfigError }: Opt
     return true;
   }, [connected]);
 
-  const markStopped = useCallback(() => {
-    dispatch({ type: "event", event: { type: "system_message", text: "Stopped" } });
-  }, []);
-
   const applyConfigOption = useCallback((configId: string, value: string | boolean) => {
     transportRef.current?.setConfigOption(configId, value);
   }, []);
@@ -247,7 +243,6 @@ export function useChatSession({ handle, detail, onMutated, onConfigError }: Opt
     startFresh,
     restartAgent,
     restoreUnavailable,
-    markStopped,
     applyConfigOption,
     respondPermission,
     respondElicitation,

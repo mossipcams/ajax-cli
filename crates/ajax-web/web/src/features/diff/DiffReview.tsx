@@ -17,7 +17,6 @@ interface Props {
 }
 
 const FLAG_DETAIL: Record<DiffFlagKind, string> = {
-  unexpected_path: "unexpected path outside common roots",
   deleted_test: "deleted test file",
   secret_pattern: "possible secret in added line",
   permission_widen: "permission widening in added line",
@@ -128,8 +127,7 @@ function JudgmentFlags({
             data-flag-severity={flag.severity}
             onClick={() => onSelectPath(flag.path)}
           >
-            <span className="diff-flag-kind">{flag.kind}</span>
-            <span className="diff-flag-detail">{FLAG_DETAIL[flag.kind]}</span>
+            <span className="diff-flag-kind">{FLAG_DETAIL[flag.kind]}</span>
             <span className="diff-flag-path">{flag.path}</span>
           </button>
         </li>

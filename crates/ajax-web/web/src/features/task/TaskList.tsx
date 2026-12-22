@@ -19,6 +19,7 @@ import {
 } from "./cockpitDelegateView";
 import { visibleTaskActions } from "./taskActions";
 import ActionBar from "./ActionBar";
+import { dropConfirmGitFromCard } from "./actionConfirmMessage";
 import { useRowFlip } from "./useRowFlip";
 import type { PendingConfirmRequest } from "./ActionBar";
 import { useSwipeReveal } from "@/shared/hooks/useSwipeReveal";
@@ -123,6 +124,7 @@ const TaskRow = memo(function TaskRow({
   pendingConfirmAction = null,
   onCancelPendingConfirm,
 }: TaskRowProps) {
+  const rowGit = dropConfirmGitFromCard(card);
   const statusInfo = taskRowStatus(card);
   const tone = statusInfo.tone;
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -234,6 +236,7 @@ const TaskRow = memo(function TaskRow({
             onMutated={onMutated}
             pendingConfirmAction={pendingConfirmAction}
             onCancelPendingConfirm={onCancelPendingConfirm}
+            git={rowGit}
           />
         </div>
       ) : null}
@@ -285,6 +288,7 @@ const TaskRow = memo(function TaskRow({
                 onMutated={onMutated}
                 pendingConfirmAction={pendingConfirmAction}
                 onCancelPendingConfirm={onCancelPendingConfirm}
+                git={rowGit}
               />
             </div>
           ) : null}

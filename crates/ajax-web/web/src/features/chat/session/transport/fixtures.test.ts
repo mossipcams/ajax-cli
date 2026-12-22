@@ -41,4 +41,17 @@ describe("webSessionFixtures", () => {
     expect(healthy?.kind === "snapshot" && "transcriptError" in healthy.snapshot).toBe(false);
     expect(notice?.kind === "snapshot" && "promptsBlocked" in notice.snapshot).toBe(false);
   });
+
+  it("parses message atMs from event payloads", () => {
+    const atMs = 1_735_000_000_321;
+    const payload = { ...FIXTURE_EVENTS.agentMessage, atMs };
+    const parsed = parseServerFrame(
+      JSON.stringify({ type: "event", protocolVersion: 2, cursor: 3, payload }),
+    );
+    expect(parsed).toEqual({
+      kind: "event",
+      cursor: 3,
+      event: { ...FIXTURE_EVENTS.agentMessage, atMs },
+    });
+  });
 });

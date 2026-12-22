@@ -393,11 +393,38 @@ describe("useSessionConnection", () => {
   });
 
   it("#1633 keeps retrying with backoff when the task is still running", () => {
-      const h = afterOpenFailure("running", 500);
-      expect(h.callbacks).toHaveLength(2);
-      expect(h.setConnectionState).not.toHaveBeenLastCalledWith("failed");
-      expect(h.onSessionInvalidated).not.toHaveBeenCalled();
-      h.unmount();
+    const h = afterOpenFailure("running", 500);
+    expect(h.callbacks).toHaveLength(2);
+    expect(h.setConnectionState).not.toHaveBeenLastCalledWith("failed");
+    expect(h.onSessionInvalidated).not.toHaveBeenCalled();
+    h.unmount();
+  });
+
+  it("#1838 leaves no can't-start note after a transient open failure reconnects", () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const h = renderUnstartable(unstartableDetail("running"));
+    act(() => {
+      h.callbacks[0]?.onReady("auto");
+      h.callbacks[0]?.onEvent({ type: "error", message: webSessionTransport.OPEN_FAILURE });
+      h.callbacks[0]?.onClosed();
+    });
+    act(() => vi.advanceTimersByTime(0));
+    expect(h.callbacks).toHaveLength(2);
+    act(() => h.callbacks[1]?.onReady("auto"));
+    expect(h.noteTexts()).toEqual([]);
+    h.unmount();
+  });
+
+  it("#1838 shows the can't-start note only once a permanent open failure is confirmed", () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const h = renderUnstartable(unstartableDetail("error"));
+    act(() => h.callbacks[0]?.onEvent({ type: "error", message: webSessionTransport.OPEN_FAILURE }));
+    expect(h.noteTexts()).toEqual([]);
+    act(() => h.callbacks[0]?.onClosed());
+    expect(h.noteTexts()).toEqual(["Can't start the session: Worktree missing"]);
+    h.unmount();
   });
 
   it("#1629 backs off instead of reopening every few milliseconds", () => {

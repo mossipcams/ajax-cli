@@ -26,7 +26,12 @@ const TranscriptRow = memo(function TranscriptRow({
           )}
           {item.id && (item.text || item.contentBlocks?.length) ? (
             <div className="session-message-actions">
-              <MessageTime handle={handle} itemId={item.id} role={item.role} />
+              <MessageTime
+                handle={handle}
+                itemId={item.id}
+                role={item.role}
+                atMs={item.atMs}
+              />
               {item.role === "agent" && !live && item.text ? <ProseCopyButton text={item.text} /> : null}
             </div>
           ) : null}

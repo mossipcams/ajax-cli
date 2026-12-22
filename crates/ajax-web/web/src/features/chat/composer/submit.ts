@@ -97,27 +97,16 @@ export function composerQueuedClientMessageId(state: ComposerState): string | un
   return state.clientMessageId;
 }
 
-type FlushQueuedFollowUpIntent = { type: "mark_stopped" };
-
-type FlushQueuedFollowUpResult = {
-  state: ComposerState;
-  intents: FlushQueuedFollowUpIntent[];
-};
-
 export function flushQueuedFollowUp(args: {
   composerState: ComposerState;
   busy: boolean;
   connected: boolean;
   turnEnded?: boolean;
-}): FlushQueuedFollowUpResult {
+}): ComposerState {
   const queued = composerQueuedText(args.composerState);
   if (queued === null || (args.busy && !args.turnEnded) || !args.connected) {
-    return { state: args.composerState, intents: [] };
+    return args.composerState;
   }
 
-  const intents: FlushQueuedFollowUpIntent[] = [];
-  if (composerIsStopping(args.composerState)) {
-    intents.push({ type: "mark_stopped" });
-  }
-  return { state: clearQueue(args.composerState), intents };
+  return clearQueue(args.composerState);
 }

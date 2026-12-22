@@ -1,4 +1,8 @@
 export { default as ActionBar } from "./ActionBar";
+export {
+  buildActionConfirmMessage,
+  type DropConfirmGit,
+} from "./actionConfirmMessage";
 export { visibleTaskActions } from "./taskActions";
 export { default as TaskLoadError } from "./TaskLoadError";
 export { default as HarnessSwap } from "./HarnessSwap";
