@@ -295,6 +295,15 @@ where
     spawn_heartbeat_loop(crate::slices::web_session::HEARTBEAT_EVERY, move || {
         directory.heartbeat_execution_ownership();
     });
+
+    if server::resolved_web_profile_from_env().as_deref()
+        == Some(crate::slices::self_update::TARGET_PROFILE)
+    {
+        spawn_heartbeat_loop(
+            crate::slices::self_update::AUTO_UPDATE_EVERY,
+            crate::slices::self_update::auto_update_tick,
+        );
+    }
 }
 
 fn spawn_heartbeat_loop<H>(period: Duration, heartbeat: H)
