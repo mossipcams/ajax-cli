@@ -44,6 +44,12 @@ pub fn classify_orphans(
     let mut branches_from_worktrees = BTreeSet::new();
 
     for worktree in worktrees {
+        if let Some(branch) = worktree.branch.as_ref() {
+            if branch.starts_with(crate::commands::child_worktree::BRANCH_PREFIX) {
+                branches_from_worktrees.insert(branch.clone());
+                continue;
+            }
+        }
         let path = Path::new(&worktree.path);
         if claimed_paths.contains(&worktree.path) {
             continue;
@@ -101,6 +107,11 @@ pub fn classify_orphans(
                 continue;
             }
             if !managed_worktree_path(path, repo_path, placement) {
+                continue;
+            }
+            if worktree.branch.as_deref().is_some_and(|branch| {
+                branch.starts_with(crate::commands::child_worktree::BRANCH_PREFIX)
+            }) {
                 continue;
             }
             let name = worktree.path.rsplit('/').next();
@@ -481,6 +492,52 @@ mod tests {
             vec![OrphanGcTarget::Branch {
                 repo_path: REPO_PATH.to_string(),
                 branch: "ajax/remote-only".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn classify_orphans_keeps_live_delegate_child_worktree_issue_1843() {
+        let worktrees = vec![GitWorktree {
+            path: "/repo/web__worktrees/ajax-delegate-run1".to_string(),
+            branch: Some("ajax/delegate-run1".to_string()),
+        }];
+        let branches = vec!["ajax/delegate-run1".to_string(), "main".to_string()];
+
+        for mode in [OrphanGcMode::AjaxShaped, OrphanGcMode::All] {
+            let targets = classify_orphans(
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                &worktrees,
+                &branches,
+                mode,
+                Path::new(REPO_PATH),
+                &legacy_placement(),
+            );
+
+            assert!(targets.is_empty(), "{mode:?} targets: {targets:?}");
+        }
+    }
+
+    #[test]
+    fn classify_orphans_collects_delegate_branch_without_worktree_issue_1843() {
+        let branches = vec!["ajax/delegate-run1".to_string(), "main".to_string()];
+
+        let targets = classify_orphans(
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &[],
+            &branches,
+            OrphanGcMode::AjaxShaped,
+            Path::new(REPO_PATH),
+            &legacy_placement(),
+        );
+
+        assert_eq!(
+            targets,
+            vec![OrphanGcTarget::Branch {
+                repo_path: REPO_PATH.to_string(),
+                branch: "ajax/delegate-run1".to_string(),
             }]
         );
     }

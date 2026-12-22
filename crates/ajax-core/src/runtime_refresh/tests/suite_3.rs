@@ -242,6 +242,56 @@ fn rooted_runtime_recovery_ignores_legacy_sibling_worktrees() {
 }
 
 #[test]
+fn orphan_recovery_skips_delegate_child_worktrees_issue_1843() {
+    struct DelegateChildRunner;
+
+    impl CommandRunner for DelegateChildRunner {
+        fn run(&mut self, command: &CommandSpec) -> Result<CommandOutput, CommandRunError> {
+            let stdout = match command.args.as_slice() {
+                [command, ..] if command == "list-sessions" => {
+                    "ajax-web-fix-login\najax-web-orphan-task\n".to_string()
+                }
+                [_, repo, subcommand, action, flag]
+                    if repo == REPO_PATH
+                        && subcommand == "worktree"
+                        && action == "list"
+                        && flag == "--porcelain" =>
+                {
+                    "worktree /Users/matt/projects/web\nHEAD 1111111\nbranch refs/heads/main\n\nworktree /tmp/worktrees/web-fix-login\nHEAD 2222222\nbranch refs/heads/ajax/fix-login\n\nworktree /tmp/worktrees/web-fix-login__delegate-run1\nHEAD 3333333\nbranch refs/heads/ajax/delegate-run1\n\nworktree /tmp/worktrees/web-orphan-task\nHEAD 4444444\nbranch refs/heads/ajax/orphan-task\n\n".to_string()
+                }
+                [_, repo, subcommand, format]
+                    if repo == REPO_PATH
+                        && subcommand == "branch"
+                        && format == "--format=%(refname:short)" =>
+                {
+                    "main\najax/fix-login\najax/delegate-run1\najax/orphan-task\n".to_string()
+                }
+                _ => runtime_stdout(&command.args).to_string(),
+            };
+            Ok(CommandOutput {
+                status_code: 0,
+                stdout,
+                stderr: String::new(),
+            })
+        }
+    }
+
+    let mut context = context_with_unchanged_running_task();
+    let mut runner = DelegateChildRunner;
+
+    let _changed = refresh_runtime_context(&mut context, &mut runner).unwrap();
+
+    assert!(context
+        .registry
+        .get_task(&TaskId::new("web/delegate-run1"))
+        .is_none());
+    assert!(context
+        .registry
+        .get_task(&TaskId::new("web/orphan-task"))
+        .is_some());
+}
+
+#[test]
 fn exited_agent_is_not_projected_as_running_after_refresh() {
     let mut context = context_with_active_task();
     let task = context

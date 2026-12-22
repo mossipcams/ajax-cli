@@ -712,6 +712,9 @@ fn recover_missing_tasks_from_substrate<R: Registry>(
             let Some(branch) = worktree.branch.as_deref() else {
                 continue;
             };
+            if branch.starts_with(crate::commands::child_worktree::BRANCH_PREFIX) {
+                continue;
+            }
             let Some(handle) = branch.strip_prefix("ajax/") else {
                 continue;
             };
