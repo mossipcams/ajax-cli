@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
+pub const BRANCH_PREFIX: &str = "ajax/delegate-";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TrackedOnlyBaseCommit(String);

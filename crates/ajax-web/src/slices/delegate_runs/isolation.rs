@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const SHARED: &str = "shared";
 pub(crate) const WORKTREE: &str = "worktree";
-const BRANCH_PREFIX: &str = "ajax/delegate-";
 const CHILD_SUFFIX: &str = "__delegate-";
 
 pub(crate) fn parse(requested: &str) -> Option<&'static str> {
@@ -49,7 +48,7 @@ fn create_child_worktree(
     run_id: &str,
 ) -> Result<PathBuf, String> {
     let child_path = child_path(parent_worktree, run_id)?;
-    let branch = format!("{BRANCH_PREFIX}{run_id}");
+    let branch = format!("{}{run_id}", child_worktree::BRANCH_PREFIX);
     let base = child_worktree::base_commit(parent_worktree).map_err(|error| error.to_string())?;
     child_worktree::create(parent_worktree, &child_path, &branch, base.as_str())
         .map_err(|error| error.to_string())?;
