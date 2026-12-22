@@ -303,6 +303,10 @@ where
             crate::slices::self_update::AUTO_UPDATE_EVERY,
             crate::slices::self_update::auto_update_tick,
         );
+        spawn_heartbeat_loop(
+            Duration::from_secs(3600),
+            crate::adapters::sandbox_image::ensure_image_in_background,
+        );
     }
 }
 
