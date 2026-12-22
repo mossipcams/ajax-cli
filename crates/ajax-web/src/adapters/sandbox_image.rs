@@ -11,12 +11,14 @@ use std::{
 mod prune;
 
 use ajax_core::adapters::{
-    docker_sandbox::{build_argv, image_tag, resolve_docker, DELEGATE_CLIENT, DOCKERFILE},
+    docker_sandbox::{
+        build_argv_with_harnesses, image_tag, resolve_docker, DELEGATE_CLIENT, DOCKERFILE,
+    },
     sandbox::sandbox_enabled,
 };
 use nix::unistd::{getgid, getuid};
 
-use super::program::global_npm_root;
+use super::program::{global_npm_root, resolve_program};
 
 const CONTEXT_DIR: &str = "ajax-sandbox-image-context";
 const PI_ACP: &str = "pi-acp";
@@ -30,6 +32,7 @@ struct ImagePlan<'a> {
     gid: u32,
     pub(crate) home: &'a Path,
     pub(crate) context: &'a Path,
+    harnesses: String,
     pi_acp: fn() -> Option<PathBuf>,
 }
 
@@ -49,6 +52,7 @@ pub fn ensure_image_then(after: impl FnOnce() + Send + 'static) {
             after();
         });
     if let Err(error) = spawned {
+        BUILD_STARTED.store(false, Ordering::SeqCst);
         tracing::warn!(target: "ajax_web", error = %error, "sandbox image build thread did not start");
     }
 }
@@ -62,12 +66,14 @@ fn build_missing_image() {
     };
     let tag = image_tag();
     let context = env::temp_dir().join(format!("{CONTEXT_DIR}-{}", std::process::id()));
+    let harnesses = resolve_current_harnesses();
     let plan = ImagePlan {
         tag: &tag,
         uid: getuid().as_raw(),
         gid: getgid().as_raw(),
         home: &home,
         context: &context,
+        harnesses,
         pi_acp: || global_npm_root().map(|root| root.join(PI_ACP)),
     };
     if let Err(error) = ensure_image(&docker, &plan, run_docker) {
@@ -88,14 +94,37 @@ fn ensure_image(
         return Ok(());
     }
     if succeeded(run(docker, &["image", "inspect", plan.tag], None)) {
-        return Ok(());
+        let current = run(
+            docker,
+            &[
+                "image",
+                "inspect",
+                "--format",
+                "{{index .Config.Labels \"ajax.harnesses\"}}",
+                plan.tag,
+            ],
+            None,
+        )
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string());
+        if current.as_deref() == Some(plan.harnesses.as_str()) {
+            return Ok(());
+        }
     }
-    tracing::info!(target: "ajax_web", tag = plan.tag, "building missing sandbox image");
+    tracing::info!(target: "ajax_web", tag = plan.tag, "building sandbox image");
     let pi_acp = (plan.pi_acp)();
     let built = prepare_context(plan.context, pi_acp.as_deref())
         .map_err(|error| format!("sandbox image context could not be prepared: {error}"))
         .and_then(|()| {
-            let argv = build_argv(plan.tag, plan.uid, plan.gid, plan.home, plan.context);
+            let argv = build_argv_with_harnesses(
+                plan.tag,
+                plan.uid,
+                plan.gid,
+                plan.home,
+                plan.context,
+                &plan.harnesses,
+            );
             run(docker, &refs(&argv), Some(DOCKERFILE.as_bytes()))
                 .map_err(|error| format!("sandbox image build could not start: {error}"))
         });
@@ -103,13 +132,140 @@ fn ensure_image(
     let output = built?;
     if output.status.success() {
         tracing::info!(target: "ajax_web", tag = plan.tag, "sandbox image built");
-        prune::prune_old_agent_images(docker, plan.tag, run);
+        prune::prune_old_agent_images(docker, plan.tag, &run);
+        let _ = run(
+            docker,
+            &[
+                "image",
+                "prune",
+                "-f",
+                "--filter",
+                "dangling=true",
+                "--filter",
+                "label=ajax.harnesses",
+            ],
+            None,
+        );
         return Ok(());
     }
     Err(format!(
         "sandbox image build failed: {}",
         stderr_tail(&output.stderr)
     ))
+}
+
+fn is_harness_pin(token: &str) -> bool {
+    token.contains('@')
+        && token
+            .rsplit_once('@')
+            .is_some_and(|(_, version)| parse_version(version).is_some())
+}
+
+fn default_harness_pins() -> Vec<String> {
+    let mut pins = Vec::new();
+    let mut in_arg = false;
+    for line in DOCKERFILE.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("ARG AJAX_HARNESSES=") {
+            in_arg = true;
+            let rest = trimmed
+                .trim_start_matches("ARG AJAX_HARNESSES=")
+                .trim_start_matches('\\')
+                .trim_start_matches('"')
+                .trim_end_matches('\\');
+            if !rest.is_empty() {
+                pins.extend(
+                    pin_tokens(rest)
+                        .into_iter()
+                        .filter(|token| is_harness_pin(token)),
+                );
+            }
+            if !trimmed.ends_with('\\') {
+                break;
+            }
+            continue;
+        }
+        if !in_arg {
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        pins.extend(
+            pin_tokens(trimmed.trim_end_matches('\\'))
+                .into_iter()
+                .filter(|token| is_harness_pin(token)),
+        );
+        if !trimmed.ends_with('\\') {
+            break;
+        }
+    }
+    pins
+}
+
+fn resolve_current_harnesses() -> String {
+    let pins = default_harness_pins();
+    let Some(npm) = resolve_program("npm") else {
+        return pins.join(" ");
+    };
+    resolve_harness_pins(&pins, |spec| {
+        Command::new(&npm)
+            .args(["view", spec, "version", "--json"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+    })
+}
+
+fn resolve_harness_pins(pins: &[String], lookup: impl Fn(&str) -> io::Result<Output>) -> String {
+    pins.iter()
+        .map(|pin| {
+            let Some((name, version)) = pin.rsplit_once('@') else {
+                return pin.clone();
+            };
+            let Some(resolved) = lookup(&format!("{name}@^{version}"))
+                .ok()
+                .filter(|output| output.status.success())
+                .and_then(|output| {
+                    let value: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+                    let candidates: Vec<&str> = match &value {
+                        serde_json::Value::String(single) => vec![single.as_str()],
+                        serde_json::Value::Array(items) => {
+                            items.iter().filter_map(|item| item.as_str()).collect()
+                        }
+                        _ => Vec::new(),
+                    };
+                    candidates
+                        .into_iter()
+                        .filter_map(|candidate| {
+                            parse_version(candidate).map(|parsed| (parsed, candidate))
+                        })
+                        .max_by_key(|(parsed, _)| *parsed)
+                        .map(|(_, candidate)| candidate.to_string())
+                })
+            else {
+                return pin.clone();
+            };
+            format!("{name}@{resolved}")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
+    let core = text.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    parts.next().is_none().then_some((major, minor, patch))
+}
+
+fn pin_tokens(line: &str) -> Vec<String> {
+    line.split_whitespace()
+        .map(|token| token.trim_matches('"').to_string())
+        .filter(|token| !token.is_empty())
+        .collect()
 }
 
 fn prepare_context(context: &Path, pi_acp: Option<&Path>) -> io::Result<()> {
@@ -187,12 +343,21 @@ mod tests {
     const UID: u32 = 501;
     const GID: u32 = 20;
     const HOME: &str = "/ajax-test-home";
+    const HARNESSES: &str = "pkg@1.0.0 other@2.0.0";
 
     fn argv(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| (*part).to_string()).collect()
     }
 
     type Calls = RefCell<Vec<(Vec<String>, Option<Vec<u8>>)>>;
+
+    fn output_with_stdout(code: i32, stdout: &[u8]) -> Output {
+        Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: stdout.to_vec(),
+            stderr: Vec::new(),
+        }
+    }
 
     fn output(code: i32) -> Output {
         Output {
@@ -231,6 +396,7 @@ mod tests {
             gid: GID,
             home,
             context,
+            harnesses: HARNESSES.to_string(),
             pi_acp: || None,
         }
     }
@@ -240,7 +406,13 @@ mod tests {
         let dir = scratch_dir("present");
         let context = dir.join("context");
         let calls = Calls::default();
-        let run = image_recorder(&calls, |_| output(0));
+        let run = image_recorder(&calls, |args| {
+            if args.iter().any(|arg| arg.contains("ajax.harnesses")) {
+                output_with_stdout(0, HARNESSES.as_bytes())
+            } else {
+                output(0)
+            }
+        });
 
         ensure_image(
             Path::new("/opt/docker"),
@@ -255,6 +427,16 @@ mod tests {
             vec![
                 (argv(&["info", "--format", "{{.ServerVersion}}"]), None),
                 (argv(&["image", "inspect", TAG]), None),
+                (
+                    argv(&[
+                        "image",
+                        "inspect",
+                        "--format",
+                        "{{index .Config.Labels \"ajax.harnesses\"}}",
+                        TAG
+                    ]),
+                    None
+                ),
             ]
         );
         assert!(!context.exists());
@@ -297,8 +479,9 @@ mod tests {
         .expect("successful build");
 
         let calls = calls.into_inner();
-        assert_eq!(calls.len(), 4);
-        let expected = build_argv(TAG, UID, GID, Path::new(HOME), &context);
+        assert_eq!(calls.len(), 5);
+        let expected =
+            build_argv_with_harnesses(TAG, UID, GID, Path::new(HOME), &context, HARNESSES);
 
         assert_eq!(calls[2].0, expected);
         assert_eq!(calls[2].1.as_deref(), Some(DOCKERFILE.as_bytes()));
@@ -311,6 +494,18 @@ mod tests {
                 "reference=ajax-agent:*",
                 "--format",
                 "{{.Repository}}:{{.Tag}}\t{{.CreatedSince}}"
+            ])
+        );
+        assert_eq!(
+            calls[4].0,
+            argv(&[
+                "image",
+                "prune",
+                "-f",
+                "--filter",
+                "dangling=true",
+                "--filter",
+                "label=ajax.harnesses",
             ])
         );
         assert!(!context.exists());
@@ -437,13 +632,13 @@ mod tests {
         .expect("successful build with cleanup");
 
         let calls = calls.into_inner();
-        assert_eq!(calls.len(), 6);
+        assert_eq!(calls.len(), 7);
         assert_eq!(
             calls[0].0,
             argv(&["info", "--format", "{{.ServerVersion}}"])
         );
         assert_eq!(calls[1].0, argv(&["image", "inspect", TAG]));
-        let build = build_argv(TAG, UID, GID, Path::new(HOME), &context);
+        let build = build_argv_with_harnesses(TAG, UID, GID, Path::new(HOME), &context, HARNESSES);
         assert_eq!(calls[2].0, build);
         assert_eq!(
             calls[3].0,
@@ -463,6 +658,18 @@ mod tests {
         assert_eq!(
             calls[5].0,
             argv(&["builder", "prune", "-f", "--filter", "until=168h"])
+        );
+        assert_eq!(
+            calls[6].0,
+            argv(&[
+                "image",
+                "prune",
+                "-f",
+                "--filter",
+                "dangling=true",
+                "--filter",
+                "label=ajax.harnesses",
+            ])
         );
     }
 
@@ -495,12 +702,81 @@ mod tests {
         .expect("cleanup failure is ignored");
 
         let calls = calls.into_inner();
-        assert_eq!(calls.len(), 6);
+        assert_eq!(calls.len(), 7);
         assert_eq!(calls[3].0[0..2], ["image".to_string(), "ls".to_string()]);
         assert_eq!(
             calls[4].0,
             argv(&["image", "rm", "ajax-agent:aaaaaaaaaaaaaaaa"])
         );
         assert_eq!(calls[5].0[0], "builder");
+        assert_eq!(
+            calls[6].0,
+            argv(&[
+                "image",
+                "prune",
+                "-f",
+                "--filter",
+                "dangling=true",
+                "--filter",
+                "label=ajax.harnesses",
+            ])
+        );
+    }
+
+    #[test]
+    fn a_label_mismatch_rebuilds_in_place_with_the_resolved_harnesses() {
+        let dir = scratch_dir("label-differs");
+        let context = dir.join("context");
+        let calls = Calls::default();
+        let run = image_recorder(&calls, |args| {
+            if args.iter().any(|arg| arg.contains("ajax.harnesses")) {
+                output_with_stdout(0, b"pkg@1.0.0\n")
+            } else {
+                output(0)
+            }
+        });
+
+        ensure_image(
+            Path::new("/opt/docker"),
+            &plan(Path::new(HOME), &context),
+            run,
+        )
+        .expect("rebuild with newer harnesses");
+
+        let calls = calls.into_inner();
+        assert_eq!(calls.len(), 7);
+        assert_eq!(
+            calls[3].0,
+            build_argv_with_harnesses(TAG, UID, GID, Path::new(HOME), &context, HARNESSES)
+        );
+        assert!(!context.exists());
+    }
+
+    #[test]
+    fn resolver_picks_the_highest_in_range_version_and_keeps_order() {
+        let pins = argv(&["@scope/pkg@1.2.3", "plain@0.2.0", "broken@1.0.0"]);
+        let resolved = resolve_harness_pins(&pins, |spec| match spec {
+            "@scope/pkg@^1.2.3" => Ok(output_with_stdout(0, br#"["1.2.4", "1.3.0", "1.2.3"]"#)),
+            "plain@^0.2.0" => Ok(output_with_stdout(0, br#""0.2.5""#)),
+            _ => Err(io::Error::other("npm unavailable")),
+        });
+        assert_eq!(resolved, "@scope/pkg@1.3.0 plain@0.2.5 broken@1.0.0");
+    }
+
+    #[test]
+    fn resolver_keeps_the_pin_when_npm_reports_failure() {
+        let pins = argv(&["pkg@1.0.0"]);
+        let resolved = resolve_harness_pins(&pins, |_| Ok(output(1)));
+        assert_eq!(resolved, "pkg@1.0.0");
+    }
+
+    #[test]
+    fn default_pins_are_parsed_from_the_dockerfile_arg() {
+        let pins = default_harness_pins();
+        assert_eq!(pins.len(), 10);
+        assert_eq!(pins[0], "@anthropic-ai/claude-code@2.1.355");
+        assert!(pins.iter().all(|pin| pin
+            .rsplit_once('@')
+            .is_some_and(|(_, v)| parse_version(v).is_some())));
     }
 }

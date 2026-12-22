@@ -263,10 +263,35 @@ pub fn docker_argv(launch: &DockerLaunch<'_>, exists: impl Fn(&Path) -> bool) ->
 }
 
 pub fn build_argv(tag: &str, uid: u32, gid: u32, home: &Path, context_dir: &Path) -> Vec<String> {
+    build_argv_inner(tag, uid, gid, home, context_dir, None)
+}
+
+pub fn build_argv_with_harnesses(
+    tag: &str,
+    uid: u32,
+    gid: u32,
+    home: &Path,
+    context_dir: &Path,
+    harnesses: &str,
+) -> Vec<String> {
+    build_argv_inner(tag, uid, gid, home, context_dir, Some(harnesses))
+}
+
+fn build_argv_inner(
+    tag: &str,
+    uid: u32,
+    gid: u32,
+    home: &Path,
+    context_dir: &Path,
+    harnesses: Option<&str>,
+) -> Vec<String> {
     let mut argv = strings(&["build"]);
     argv.extend(pair("--build-arg", format!("HOST_UID={uid}")));
     argv.extend(pair("--build-arg", format!("HOST_GID={gid}")));
     argv.extend(pair("--build-arg", format!("HOST_HOME={}", text(home))));
+    if let Some(harnesses) = harnesses {
+        argv.extend(pair("--build-arg", format!("AJAX_HARNESSES={harnesses}")));
+    }
     argv.extend(pair("-t", tag));
     argv.extend(pair("-f", "-"));
     argv.push(text(context_dir));
