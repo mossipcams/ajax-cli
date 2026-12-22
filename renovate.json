@@ -6,6 +6,15 @@
   ],
   "timezone": "America/Chicago",
   "schedule": ["before 6am on Monday"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "npm harness pins baked into the agent sandbox image",
+      "managerFilePatterns": ["/(^|/)agent\\.Dockerfile$/"],
+      "matchStrings": ["(?<depName>@?[a-z0-9][a-z0-9._/-]*)@(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "datasourceTemplate": "npm"
+    }
+  ],
   "packageRules": [
     {
       "matchUpdateTypes": ["patch", "minor"],
