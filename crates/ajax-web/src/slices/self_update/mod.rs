@@ -435,6 +435,23 @@ pub fn overview() -> UpdateOverview {
     }
 }
 
+pub const AUTO_UPDATE_EVERY: Duration = Duration::from_secs(3600);
+
+pub fn wants_auto_update(overview: &UpdateOverview) -> bool {
+    overview.update_available
+        && !overview.status.phase.is_active()
+        && overview.status.phase != UpdatePhase::RolledBack
+}
+
+pub fn auto_update_tick() {
+    if !wants_auto_update(&overview()) {
+        return;
+    }
+    if let Err(error) = spawn_updater(UpdateChannel::Release) {
+        tracing::warn!(target: "ajax_web", %error, "auto-update did not start");
+    }
+}
+
 #[derive(Deserialize)]
 pub struct StartUpdateRequest {
     pub channel: String,

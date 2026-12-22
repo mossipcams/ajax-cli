@@ -38,7 +38,7 @@ RUN printf '%s\n' \
       '	HostKeyAlias 192.168.1.76' > /etc/ssh/ssh_config.d/ajax-llm.conf
 
 RUN npm install -g \
-      @anthropic-ai/claude-code \
+      @anthropic-ai/claude-code@2.1.355 \
       @anthropic-ai/claude-agent-sdk@0.3.331 \
       @agentclientprotocol/claude-agent-acp@0.112.0 \
       @agentclientprotocol/codex-acp@2.12.0 \

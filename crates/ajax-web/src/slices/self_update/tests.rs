@@ -161,3 +161,23 @@ fn health_checks_target_the_address_the_service_binds() {
     assert_eq!(host("100.64.0.2"), "100.64.0.2");
     assert_eq!(host("fd00::2"), "[fd00::2]");
 }
+
+#[test]
+fn auto_update_only_starts_for_a_newer_release_when_no_update_is_running_or_rolled_back() {
+    let overview = |update_available, phase| UpdateOverview {
+        installed: None,
+        available: None,
+        update_available,
+        check_error: None,
+        status: UpdateStatus {
+            phase,
+            ..UpdateStatus::default()
+        },
+    };
+    assert!(wants_auto_update(&overview(true, UpdatePhase::Idle)));
+    assert!(wants_auto_update(&overview(true, UpdatePhase::Failed)));
+    assert!(wants_auto_update(&overview(true, UpdatePhase::Succeeded)));
+    assert!(!wants_auto_update(&overview(false, UpdatePhase::Idle)));
+    assert!(!wants_auto_update(&overview(true, UpdatePhase::Installing)));
+    assert!(!wants_auto_update(&overview(true, UpdatePhase::RolledBack)));
+}
