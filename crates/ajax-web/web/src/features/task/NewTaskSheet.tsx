@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
-import type { BrowserCockpitView, RepoSummary } from "@/shared/lib/types";
+import type { BrowserCockpitView, BrowserTaskCard, RepoSummary } from "@/shared/lib/types";
 import { startTaskHandle } from "./taskSlug";
 import { useStartTaskMutation } from "./useStartTaskMutation";
 import { useSheetDrag } from "@/shared/hooks/useSheetDrag";
@@ -10,13 +10,32 @@ import { Sheet, SheetContent, SheetTitle } from "@/shared/ui/sheet";
 import ModelPicker from "./ModelPicker";
 import { AGENTS, agentLabel } from "./agents";
 
+interface ExistingTaskConflict {
+  handle: string;
+  failed: boolean;
+}
+
 interface Props {
   repos: RepoSummary[];
+  cards?: BrowserTaskCard[];
   selectedProject?: string | null;
   orchestrationChat?: boolean;
   onClose?: () => void;
   onCockpit?: (cockpit: BrowserCockpitView) => void;
   onOpenTask?: (handle: string, cockpit?: BrowserCockpitView) => void;
+}
+
+const TASK_ALREADY_EXISTS = /^task already exists:\s*(.+)$/i;
+
+export function conflictForExistingTask(
+  message: string,
+  cards: BrowserTaskCard[] | undefined,
+): ExistingTaskConflict | null {
+  const match = TASK_ALREADY_EXISTS.exec(message.trim());
+  if (!match) return null;
+  const handle = match[1]!.trim();
+  const card = cards?.find((entry) => entry.qualified_handle === handle);
+  return { handle, failed: card?.status === "error" };
 }
 
 const LAST_AGENT_KEY = "ajax.newTask.agent";
@@ -61,6 +80,7 @@ function agentForArrowKey(current: string, key: string): string | null {
 
 export default function NewTaskSheet({
   repos,
+  cards,
   selectedProject = null,
   orchestrationChat = false,
   onClose,
@@ -73,6 +93,7 @@ export default function NewTaskSheet({
   const [step, setStep] = useState<"task" | "model">("task");
   const [model, setModel] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [existingConflict, setExistingConflict] = useState<ExistingTaskConflict | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -122,6 +143,7 @@ export default function NewTaskSheet({
       return;
     }
     setError(null);
+    setExistingConflict(null);
     if (step === "task") {
       const card = cardRef.current;
       if (card) card.style.minHeight = `${card.offsetHeight}px`;
@@ -146,8 +168,16 @@ export default function NewTaskSheet({
       }
       if (result.response.cockpit) onCockpit?.(result.response.cockpit);
       if (!result.ok) {
-        const message = result.error?.message ?? "Action failed";
-        setError(message);
+        const message =
+          result.error?.message ?? result.response.error ?? "Action failed";
+        const conflict = conflictForExistingTask(message, cards);
+        if (conflict) {
+          setExistingConflict(conflict);
+          setError(null);
+        } else {
+          setExistingConflict(null);
+          setError(message);
+        }
         return;
       }
       savePrefs();
@@ -241,6 +271,7 @@ export default function NewTaskSheet({
               onChange={(e) => {
                 setRepo(e.target.value);
                 setError(null);
+                setExistingConflict(null);
               }}
             >
               {repos.map((option) => (
@@ -267,6 +298,7 @@ export default function NewTaskSheet({
               draftTitle = e.target.value;
               setTitle(e.target.value);
               setError(null);
+              setExistingConflict(null);
             }}
           />
 
@@ -301,7 +333,28 @@ export default function NewTaskSheet({
             </>
           )}
 
-          {error ? <p className="sheet-error">{error}</p> : null}
+          {existingConflict ? (
+            <div className="sheet-error" data-testid="new-task-existing-conflict">
+              <p>
+                {existingConflict.failed
+                  ? "An earlier attempt to start this task failed. Open it to see why, or drop it and try again."
+                  : "A task with this name already exists."}
+              </p>
+              <Button
+                type="button"
+                variant="secondary"
+                data-testid="new-task-open-existing"
+                onClick={() => {
+                  onOpenTask?.(existingConflict.handle);
+                  onClose?.();
+                }}
+              >
+                Open task
+              </Button>
+            </div>
+          ) : error ? (
+            <p className="sheet-error">{error}</p>
+          ) : null}
 
           <div className="sheet-actions">
             <Button

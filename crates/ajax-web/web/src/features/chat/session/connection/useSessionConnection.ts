@@ -142,14 +142,20 @@ export function useSessionConnection({
       reconnecting = false;
       setState("failed");
       onSessionInvalidated?.();
-      if (openFailed) return;
+      if (openFailed) {
+        dispatchWireEvent(dispatch, {
+          type: "error",
+          message: explainOpenFailure(detailRef.current),
+        });
+        return;
+      }
       dispatchWireEvent(dispatch, {
         type: "error",
         message: "Lost the session connection. Reopen the task to try again.",
       });
     };
 
-    const normalizeEvent = (event: WebSessionServerEvent): WebSessionServerEvent => {
+    const normalizeEvent = (event: WebSessionServerEvent): WebSessionServerEvent | undefined => {
       onActivity();
       if (event.type !== "error") return event;
       if (/ACP restore unavailable/i.test(event.message)) onRestoreFailure?.();
@@ -157,10 +163,11 @@ export function useSessionConnection({
       if (isSessionConfigChangeFailure(event.message)) onConfigError?.(event.message);
       if (event.message !== OPEN_FAILURE) return event;
       openFailed = true;
-      return { type: "error", message: explainOpenFailure(detailRef.current) };
+      return undefined;
     };
 
     const applySnapshot = (snapshot: SessionSnapshot) => {
+      openFailed = false;
       onSessionModel?.(snapshot.model);
       onSessionConfigOptions?.(snapshot.sessionConfigOptions);
       onSessionAvailableCommands?.(snapshot.availableCommands);
@@ -184,7 +191,8 @@ export function useSessionConnection({
         ...snapshot.transcript.map(({ event }) => event),
         { ...ready, reset: false },
       ].flatMap((event) => {
-        const next = projectWireEvent(normalizeEvent(event));
+        const normalized = normalizeEvent(event);
+        const next = normalized ? projectWireEvent(normalized) : undefined;
         return next ? [next] : [];
       });
       if (transcriptError !== undefined || promptsBlocked === true || transcriptChanged) {
@@ -222,6 +230,7 @@ export function useSessionConnection({
             applySnapshot(snapshot);
           },
           onReady: (nextModel) => {
+            openFailed = false;
             signalOpen();
             buffer?.flushAll();
             handshakeAttempts = 0;
@@ -243,7 +252,8 @@ export function useSessionConnection({
           },
           onEvent: (event) => {
             signalOpen();
-            buffer?.push(normalizeEvent(event));
+            const normalized = normalizeEvent(event);
+            if (normalized) buffer?.push(normalized);
           },
           onClosed: () => {
             signalOpen();

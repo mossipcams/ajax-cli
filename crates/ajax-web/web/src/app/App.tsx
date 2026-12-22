@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   dashboardHash,
   parseRoute,
@@ -21,7 +21,9 @@ import {
   NewTaskSheet,
   useTaskDetailResource,
   useTaskOperationMutation,
+  buildActionConfirmMessage,
   commitConfirmedAction,
+  type DropConfirmGit,
   type DropUndoHandles,
 } from "@/features/task/public";
 import DiffReview from "@/features/diff/DiffReview";
@@ -172,6 +174,22 @@ function AppContent() {
     applyConnectionError,
     markConnected,
   });
+  const gitForPendingConfirm = useCallback(
+    (handle: string): DropConfirmGit => {
+      const cardGit = cockpit.data?.cards.find(
+        (card) => card.qualified_handle === handle,
+      )?.git;
+      if (cardGit) return cardGit;
+      if (detail.data?.qualified_handle === handle && detail.data.git) {
+        return {
+          unpushed_commits: detail.data.git.unpushed_commits,
+          dirty: detail.data.git.dirty === true,
+        };
+      }
+      return null;
+    },
+    [cockpit.data, detail.data],
+  );
   const { updateAvailable, checkVersion } = useVersionMonitor();
   const executeOperation = useTaskOperationMutation();
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -746,6 +764,7 @@ function AppContent() {
         >
           <NewTaskSheet
             repos={cockpit.data?.repos?.repos ?? []}
+            cards={cockpit.data?.cards ?? []}
             selectedProject={selectedProject}
             orchestrationChat={orchestrationChat}
             onClose={() => go(dashboardHash())}
@@ -934,7 +953,11 @@ function AppContent() {
 
       {pendingConfirm ? (
         <ResultPanel
-          message={`Confirm ${pendingConfirm.action.label} for ${pendingConfirm.handle}?`}
+          message={buildActionConfirmMessage(
+            pendingConfirm.action,
+            pendingConfirm.handle,
+            gitForPendingConfirm(pendingConfirm.handle),
+          )}
           onConfirm={commitPendingConfirm}
           onCancelConfirm={cancelPendingConfirm}
           onConfirmTimeout={expirePendingConfirm}
@@ -957,6 +980,7 @@ function AppContent() {
       {sheetOpen && sheetAllowed && (
         <NewTaskSheet
           repos={cockpit.data?.repos?.repos ?? []}
+          cards={cockpit.data?.cards ?? []}
           selectedProject={selectedProject}
           orchestrationChat={orchestrationChat}
           onClose={() => setSheetOpen(false)}

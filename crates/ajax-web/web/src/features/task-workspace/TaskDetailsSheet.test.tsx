@@ -114,6 +114,15 @@ describe("TaskDetailsSheet chat entry", () => {
     await waitFor(() => expect(onSwappedAgent).toHaveBeenCalledOnce());
     expect(onMutated).toHaveBeenCalledOnce();
   });
+
+  it("pre-selects the current harness when the payload uses sentence case (#1842)", () => {
+    renderSheet({ mode: "chat", detail: detail({ agent: "Claude" }) });
+    fireEvent.click(screen.getByTestId("harness-swap-open"));
+    expect(screen.getByRole("radio", { name: "Claude" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("harness-swap-apply")).toBeDisabled();
+    fireEvent.click(screen.getByRole("radio", { name: "Codex" }));
+    expect(screen.getByTestId("harness-swap-apply")).toBeEnabled();
+  });
 });
 
 describe("TaskDetailsSheet restart agent action", () => {
@@ -287,6 +296,31 @@ describe("TaskDetailsSheet restart agent action", () => {
     expect(
       screen.queryByRole("button", { name: "Restart agent" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("replaces Restart and Fresh session with a failed-start note when lifecycle is Error (#1832)", () => {
+    renderSheet({
+      mode: "chat",
+      detail: detail({
+        lifecycle: "Error",
+        actions: [
+          {
+            action: "drop",
+            label: "Drop",
+            destructive: true,
+            confirmation_required: true,
+          },
+        ],
+      }),
+    });
+    expect(screen.getByTestId("session-failed-start-note")).toHaveTextContent(
+      "This task failed to start. Drop it and start again.",
+    );
+    expect(screen.queryByTestId("session-restart-agent")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("session-fresh-session")).not.toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("session-quick-actions")).getByRole("button", { name: "Drop" }),
+    ).toBeInTheDocument();
   });
 });
 

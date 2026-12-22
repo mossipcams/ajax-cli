@@ -64,6 +64,9 @@ function parsePayload(payload: Record<string, unknown>): WebSessionServerEvent |
         ...(contentBlocks.length ? { contentBlocks } : {}),
         ...(typeof payload.itemId === "string" ? { itemId: payload.itemId } : {}),
         ...(typeof payload.messageId === "string" ? { messageId: payload.messageId } : {}),
+        ...(typeof payload.atMs === "number" && Number.isFinite(payload.atMs)
+          ? { atMs: payload.atMs }
+          : {}),
       };
     }
     case "prompt_accepted":

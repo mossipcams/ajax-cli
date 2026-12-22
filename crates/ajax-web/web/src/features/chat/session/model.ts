@@ -30,6 +30,7 @@ export type ConversationItem =
       messageId?: string;
       clientMessageId?: string;
       pending?: boolean;
+      atMs?: number;
     }
   | { kind: "note"; id: string; tone: "info" | "error"; text: string }
   | {
@@ -113,6 +114,7 @@ export type ChatSessionEvent =
       contentBlocks?: OutputContentBlock[];
       itemId?: string;
       messageId?: string;
+      atMs?: number;
     }
   | {
       type: "user_message";
@@ -120,6 +122,7 @@ export type ChatSessionEvent =
       contentBlocks?: OutputContentBlock[];
       itemId?: string;
       messageId?: string;
+      atMs?: number;
     }
   | {
       type: "thought_message";

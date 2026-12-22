@@ -68,6 +68,7 @@ function upsertMessage(
         contentBlocks?: OutputContentBlock[];
         itemId: string;
         messageId?: string;
+        atMs?: number;
       }
     | {
         kind: "thought";
@@ -82,12 +83,23 @@ function upsertMessage(
     const existing = state.view.conversation[index];
     if ((existing.kind === "prose" || existing.kind === "thought") && existing.kind === item.kind) {
       const contentBlocks = mergeContentBlocks(existing.contentBlocks, item.contentBlocks);
-      if (existing.text === item.text && contentBlocks === existing.contentBlocks) return state;
+      const nextAtMs =
+        item.kind === "prose"
+          ? (item.atMs ?? (existing.kind === "prose" ? existing.atMs : undefined))
+          : undefined;
+      if (
+        existing.text === item.text &&
+        contentBlocks === existing.contentBlocks &&
+        (item.kind !== "prose" || nextAtMs === (existing.kind === "prose" ? existing.atMs : undefined))
+      ) {
+        return state;
+      }
       return replaceAt(state, index, {
         ...existing,
         text: item.text,
         ...(contentBlocks ? { contentBlocks } : {}),
         messageId: item.messageId ?? existing.messageId,
+        ...(item.kind === "prose" && nextAtMs !== undefined ? { atMs: nextAtMs } : {}),
       });
     }
   }
@@ -100,6 +112,7 @@ function upsertMessage(
           text: item.text,
           ...(item.contentBlocks ? { contentBlocks: item.contentBlocks } : {}),
           messageId: item.messageId,
+          ...(item.atMs !== undefined ? { atMs: item.atMs } : {}),
         }
       : {
           kind: "thought",
@@ -120,6 +133,7 @@ function upsertOrPushUser(
   itemId?: string,
   messageId?: string,
   contentBlocks?: OutputContentBlock[],
+  atMs?: number,
 ): ChatSessionReducerState {
   if (itemId) {
     const optimisticIndex = state.view.conversation.findIndex(
@@ -136,6 +150,7 @@ function upsertOrPushUser(
         text,
         ...(contentBlocks ? { contentBlocks } : {}),
         messageId: messageId ?? optimistic.messageId,
+        ...(atMs !== undefined ? { atMs } : {}),
       });
     }
     const tail = state.view.conversation[state.view.conversation.length - 1];
@@ -149,6 +164,7 @@ function upsertOrPushUser(
         ...tail,
         id: itemId,
         messageId: messageId ?? tail.messageId,
+        ...(atMs !== undefined ? { atMs } : {}),
       });
     }
     return upsertMessage(state, {
@@ -158,6 +174,7 @@ function upsertOrPushUser(
       contentBlocks,
       itemId,
       messageId,
+      atMs,
     });
   }
   const tail = state.view.conversation[state.view.conversation.length - 1];
@@ -195,6 +212,7 @@ export function applyTurnEvent(
               text: event.text,
               ...(event.contentBlocks ? { contentBlocks: event.contentBlocks } : {}),
               messageId: event.messageId,
+              ...(event.atMs !== undefined ? { atMs: event.atMs } : {}),
             }
           : {
               kind: "thought",
@@ -204,15 +222,23 @@ export function applyTurnEvent(
             };
         return withView(push(state, item), { turn: { busy: true, proseOpen: true } });
       }
-      const draft = {
-        text: event.text,
-        contentBlocks: event.contentBlocks,
-        itemId: event.itemId,
-        messageId: event.messageId,
-      };
       const next = prose
-        ? upsertMessage(state, { kind: "prose", role: "agent", ...draft })
-        : upsertMessage(state, { kind: "thought", ...draft });
+        ? upsertMessage(state, {
+            kind: "prose",
+            role: "agent",
+            text: event.text,
+            contentBlocks: event.contentBlocks,
+            itemId: event.itemId,
+            messageId: event.messageId,
+            atMs: event.atMs,
+          })
+        : upsertMessage(state, {
+            kind: "thought",
+            text: event.text,
+            contentBlocks: event.contentBlocks,
+            itemId: event.itemId,
+            messageId: event.messageId,
+          });
       return withView(next, { turn: { ...next.view.turn, busy: true } });
     }
     case "user_message":
@@ -222,6 +248,7 @@ export function applyTurnEvent(
         event.itemId,
         event.messageId,
         event.contentBlocks,
+        event.atMs,
       );
     case "host_note":
     case "system_message":
@@ -310,6 +337,15 @@ function turnAlreadyReported(state: ChatSessionReducerState): boolean {
   return hasAgentProse || errorNoteId !== null;
 }
 
+function turnTailHasStoppedNote(conversation: ConversationItem[]): boolean {
+  for (let i = conversation.length - 1; i >= 0; i -= 1) {
+    const item = conversation[i];
+    if (item.kind === "prose" && item.role === "user") return false;
+    if (item.kind === "note" && item.tone === "info" && item.text === "Stopped") return true;
+  }
+  return false;
+}
+
 export function failedTurnPromptToRestore(
   conversation: ConversationItem[],
 ): { promptText: string; failureKey: string } | null {
@@ -336,7 +372,9 @@ export function applyTurnEnd(
   state: ChatSessionReducerState,
   stopReason?: string,
 ): ChatSessionReducerState {
-  const failed = stopReason?.toLowerCase() === "error";
+  const normalized = stopReason?.toLowerCase();
+  const failed = normalized === "error";
+  const userCancelled = normalized === "cancelled";
   const completed = {
     ...state,
     view: { ...state.view, turnEndRevision: state.view.revision + 1 },
@@ -349,6 +387,9 @@ export function applyTurnEnd(
       tone: "error",
       text: "The agent stopped without a response. Check the selected model or try again.",
     });
+  }
+  if (userCancelled && !turnTailHasStoppedNote(settled.view.conversation)) {
+    return push(settled, { kind: "note", tone: "info", text: "Stopped" });
   }
   return settled;
 }

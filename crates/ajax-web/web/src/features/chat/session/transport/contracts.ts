@@ -36,6 +36,7 @@ export type WebSessionServerEvent =
       contentBlocks?: OutputContentBlock[];
       itemId?: string;
       messageId?: string;
+      atMs?: number;
     }
   | { type: "prompt_accepted"; clientMessageId: string }
   | { type: "artifact"; kind: string; title?: string | null; body?: string | null }

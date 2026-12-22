@@ -88,6 +88,22 @@ describe("optimistic prompt acknowledgement", () => {
     ]);
   });
 
+  it("carries server atMs onto prose items", () => {
+    const atMs = 1_735_000_000_000;
+    const next = applyTurnEvent(initialChatSessionReducerState, {
+      type: "agent_message",
+      text: "Timed reply",
+      itemId: "i1",
+      atMs,
+    });
+    expect(next.view.conversation[0]).toMatchObject({
+      kind: "prose",
+      role: "agent",
+      id: "i1",
+      atMs,
+    });
+  });
+
   it("never marks a transcript-restored prompt as pending", () => {
     const restored = applyTurnEvent(initialChatSessionReducerState, {
       type: "user_message",

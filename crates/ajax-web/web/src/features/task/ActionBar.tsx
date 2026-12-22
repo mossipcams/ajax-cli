@@ -5,6 +5,7 @@ import {
   endTapToFeedback,
   endTapToOperationComplete,
 } from "@/shared/lib/telemetry";
+import { buildActionConfirmMessage, type DropConfirmGit } from "./actionConfirmMessage";
 import { runTaskAction, type TaskMutationCallbacks } from "./taskMutations";
 import { useTaskOperationMutation } from "./useTaskOperationMutation";
 
@@ -32,6 +33,7 @@ interface Props {
   onDismiss?: () => void;
   pendingConfirmAction?: string | null;
   onCancelPendingConfirm?: () => void;
+  git?: DropConfirmGit;
 }
 
 const REMEDIATION = new Set([
@@ -68,6 +70,7 @@ export default function ActionBar({
   onDismiss,
   pendingConfirmAction = null,
   onCancelPendingConfirm,
+  git = null,
 }: Props) {
   const [runningAction, setRunningAction] = useState<string | null>(null);
   const mountedRef = useRef(true);
@@ -133,7 +136,7 @@ export default function ActionBar({
       clickLatchRef.current = true;
       const interactionId = beginInteraction(action.action);
       endTapToFeedback(interactionId, "confirm");
-      onResult?.(`Confirm ${action.label} for ${handle}?`, null, false, {
+      onResult?.(buildActionConfirmMessage(action, handle, git), null, false, {
         pendingConfirm: { action, handle, interactionId },
       });
       return;

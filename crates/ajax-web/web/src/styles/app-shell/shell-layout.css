@@ -93,8 +93,12 @@ html[data-session-viewport="owned"]:not(.keyboard-open) .app-viewport {
   border-radius: 50%;
   border: 2px solid var(--rule-strong);
   border-top-color: var(--accent);
-  opacity: 0.5;
+  opacity: 0;
   transition: opacity 140ms var(--ease), transform 140ms var(--ease);
+}
+
+.pull-indicator.is-pulling .pull-spinner {
+  opacity: 0.5;
 }
 
 .pull-indicator.armed .pull-spinner {

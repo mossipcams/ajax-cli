@@ -40,12 +40,14 @@ export default function MessageTime({
   handle,
   itemId,
   role,
+  atMs,
 }: {
   handle: string;
   itemId: string;
   role: "user" | "agent";
+  atMs?: number;
 }) {
-  const [ms] = useState(() => stamp(handle, itemId));
+  const [ms] = useState(() => (atMs !== undefined ? atMs : stamp(handle, itemId)));
   return (
     <time
       className="session-time"

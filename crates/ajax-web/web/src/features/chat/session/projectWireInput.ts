@@ -20,6 +20,7 @@ function projectServerEvent(event: WebSessionServerEvent): ChatSessionEvent | nu
           ...(contentBlocks ? { contentBlocks } : {}),
           itemId: event.itemId,
           messageId: event.messageId,
+          ...(event.atMs !== undefined ? { atMs: event.atMs } : {}),
         };
       }
       if (event.role === "agent") {
@@ -29,6 +30,7 @@ function projectServerEvent(event: WebSessionServerEvent): ChatSessionEvent | nu
           ...(contentBlocks ? { contentBlocks } : {}),
           itemId: event.itemId,
           messageId: event.messageId,
+          ...(event.atMs !== undefined ? { atMs: event.atMs } : {}),
         };
       }
       if (event.role === "user") {
@@ -38,6 +40,7 @@ function projectServerEvent(event: WebSessionServerEvent): ChatSessionEvent | nu
           ...(contentBlocks ? { contentBlocks } : {}),
           itemId: event.itemId,
           messageId: event.messageId,
+          ...(event.atMs !== undefined ? { atMs: event.atMs } : {}),
         };
       }
       if (event.role === "note") {

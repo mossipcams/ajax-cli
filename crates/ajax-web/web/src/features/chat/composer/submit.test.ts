@@ -10,24 +10,16 @@ const on = { connected: true };
 describe("flushQueuedFollowUp", () => {
   it("flushes or ignores queued state depending on busy, connection, and stopping", () => {
     const queued = queueFollowUp(idle, "Next");
-    expect(flushQueuedFollowUp({ composerState: queued, busy: true, connected: true })).toEqual({
-      state: queued,
-      intents: [],
-    });
-    expect(flushQueuedFollowUp({ composerState: queued, busy: false, connected: false })).toEqual({
-      state: queued,
-      intents: [],
-    });
+    expect(flushQueuedFollowUp({ composerState: queued, busy: true, connected: true })).toBe(queued);
+    expect(flushQueuedFollowUp({ composerState: queued, busy: false, connected: false })).toBe(queued);
     const stopping = beginStopAndSend(queueFollowUp(idle, "Next", IMG));
-    expect(flushQueuedFollowUp({ composerState: stopping, busy: false, connected: true })).toEqual({
-      state: clearQueue(stopping),
-      intents: [{ type: "mark_stopped" }],
-    });
+    expect(flushQueuedFollowUp({ composerState: stopping, busy: false, connected: true })).toEqual(
+      clearQueue(stopping),
+    );
     const staged = queueFollowUp(idle, "Next", RESOURCE);
-    expect(flushQueuedFollowUp({ composerState: staged, busy: false, connected: true })).toEqual({
-      state: clearQueue(staged),
-      intents: [],
-    });
+    expect(flushQueuedFollowUp({ composerState: staged, busy: false, connected: true })).toEqual(
+      clearQueue(staged),
+    );
   });
 });
 

@@ -324,6 +324,25 @@ describe("TaskList", () => {
     expect(onOpenTask).toHaveBeenCalledWith("web/b");
   });
 
+  it("#1831 cold dashboard row Drop uses cockpit card git for confirm", () => {
+    const dropOnly = {
+      ...cockpit,
+      cards: [{ ...cockpit.cards[0], git: { unpushed_commits: 2, dirty: false } }],
+    };
+    const onResult = vi.fn();
+    render(<TaskList cockpit={dropOnly} onResult={onResult} />);
+    const wrap = screen.getByTestId("task-row-wrap-web/a");
+    const row = screen.getByRole("button", { name: /web\/a/ });
+    swipeRowLeft(row);
+    fireEvent.click(within(wrap).getByRole("button", { name: "Drop" }));
+    expect(onResult).toHaveBeenCalledWith(
+      "Drop web/a? 2 unpushed commits will be deleted.",
+      null,
+      false,
+      expect.objectContaining({ pendingConfirm: expect.anything() }),
+    );
+  });
+
   it("1630 cancelling the inline Drop confirmation closes the revealed row", () => {
     const dropOnly = { ...cockpit, cards: [cockpit.cards[0]] };
     const onResult = vi.fn();
