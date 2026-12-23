@@ -39,6 +39,90 @@ pub fn volume_create_argv(server_id: &str, volume: &str) -> Vec<String> {
     argv
 }
 
+const TARGET_CLONE_SCRIPT: &str = r#"set -e; if [ -d /src/debug ]; then cd /src/debug; fd=3; for lock in .cargo*lock; do [ -f "$lock" ] || continue; eval "exec $fd<\"$lock\""; flock -s -w 10 $fd; fd=$((fd+1)); done; cp -a --reflink=always /src/debug /v/; rm -rf /v/debug/incremental; fi; chown "$1" /v"#;
+const NODE_MODULES_CLONE_SCRIPT: &str =
+    r#"set -e; cp -a --reflink=always /src/. /v/; chown "$1" /v"#;
+
+pub fn volume_clone_argv(
+    image: &str,
+    source: &str,
+    volume: &str,
+    uid: u32,
+    gid: u32,
+) -> Vec<String> {
+    let script = if volume.starts_with(TARGET_PREFIX) {
+        TARGET_CLONE_SCRIPT
+    } else {
+        NODE_MODULES_CLONE_SCRIPT
+    };
+    let mut argv = strings(&["run", "--rm", "--user", "0"]);
+    argv.extend(pair("-v", format!("{volume}:/v")));
+    argv.extend(pair("-v", format!("{source}:/src:ro")));
+    argv.extend(strings(&[
+        "--entrypoint",
+        "timeout",
+        image,
+        "60",
+        "sh",
+        "-c",
+    ]));
+    argv.push(script.to_string());
+    argv.push("sh".to_string());
+    argv.push(format!("{uid}:{gid}"));
+    argv
+}
+
+pub fn clone_task_volumes(
+    docker: &Path,
+    image: &str,
+    key: &str,
+    source_key: &str,
+    server_id: &str,
+    owner: (u32, u32),
+    run: impl Fn(&Path, &[&str]) -> io::Result<Output>,
+) {
+    for (volume, source) in task_volumes(key).into_iter().zip(task_volumes(source_key)) {
+        if succeeded(run(docker, &["volume", "inspect", volume.as_str()])) {
+            continue;
+        }
+        if !succeeded(run(docker, &["volume", "inspect", source.as_str()])) {
+            continue;
+        }
+        let create = volume_create_argv(server_id, &volume);
+        let create_args: Vec<&str> = create.iter().map(String::as_str).collect();
+        if !succeeded(run(docker, &create_args)) {
+            continue;
+        }
+        let clone = volume_clone_argv(image, &source, &volume, owner.0, owner.1);
+        let clone_args: Vec<&str> = clone.iter().map(String::as_str).collect();
+        if !succeeded(run(docker, &clone_args)) {
+            let _ = run(docker, &["volume", "rm", "-f", volume.as_str()]);
+        }
+    }
+}
+
+pub fn clone_parent_volumes(
+    docker: &Path,
+    image: &str,
+    cwd: &Path,
+    server_id: &str,
+    owner: (u32, u32),
+    run: impl Fn(&Path, &[&str]) -> io::Result<Output>,
+) {
+    let Some(parent) = crate::commands::child_worktree::parent_worktree(cwd) else {
+        return;
+    };
+    clone_task_volumes(
+        docker,
+        image,
+        &crate::adapters::docker_sandbox::task_key(cwd),
+        &crate::adapters::docker_sandbox::task_key(&parent),
+        server_id,
+        owner,
+        run,
+    );
+}
+
 pub fn volume_ls_argv(server_id: &str) -> Vec<String> {
     let mut argv = strings(&["volume", "ls", "-q"]);
     argv.extend(pair("--filter", format!("label=ajax.server={server_id}")));
@@ -399,5 +483,277 @@ mod tests {
             sweep_volume_rm_argv(&volumes),
             strings(&["volume", "rm", "ajax-target-x", "ajax-node-modules-x"])
         );
+    }
+
+    const CHILD_KEY: &str = "child-0badc0de";
+    const SOURCE_KEY: &str = "source-0badc0de";
+
+    fn child_volumes() -> [String; 2] {
+        task_volumes(CHILD_KEY)
+    }
+
+    fn source_volumes() -> [String; 2] {
+        task_volumes(SOURCE_KEY)
+    }
+
+    fn clone<'a>(calls: &'a VolumeCalls, respond: impl Fn(&[&str]) -> Output + 'a) {
+        clone_task_volumes(
+            Path::new("/opt/docker"),
+            IMAGE,
+            CHILD_KEY,
+            SOURCE_KEY,
+            SERVER_ID,
+            (UID, GID),
+            volume_recorder(calls, respond),
+        );
+    }
+
+    fn inspect_fails_for(child: bool, source: bool) -> impl Fn(&[&str]) -> Output {
+        move |args| {
+            let is_inspect = args.len() == 3 && args[0] == "volume" && args[1] == "inspect";
+            let missing = is_inspect
+                && ((child && child_volumes().contains(&args[2].to_string()))
+                    || (source && source_volumes().contains(&args[2].to_string())));
+            output(if missing { 1 } else { 0 })
+        }
+    }
+
+    fn expected_clone_calls() -> Vec<Vec<String>> {
+        let mut expected = Vec::new();
+        for (child, source) in child_volumes().into_iter().zip(source_volumes()) {
+            expected.push(strings(&["volume", "inspect", &child]));
+            expected.push(strings(&["volume", "inspect", &source]));
+            expected.push(volume_create_argv(SERVER_ID, &child));
+            expected.push(volume_clone_argv(IMAGE, &source, &child, UID, GID));
+        }
+        expected
+    }
+
+    #[test]
+    fn clone_argv_mounts_the_source_read_only() {
+        assert_eq!(
+            volume_clone_argv(IMAGE, "ajax-target-source", "ajax-target-child", UID, GID),
+            strings(&[
+                "run",
+                "--rm",
+                "--user",
+                "0",
+                "-v",
+                "ajax-target-child:/v",
+                "-v",
+                "ajax-target-source:/src:ro",
+                "--entrypoint",
+                "timeout",
+                IMAGE,
+                "60",
+                "sh",
+                "-c",
+                r#"set -e; if [ -d /src/debug ]; then cd /src/debug; fd=3; for lock in .cargo*lock; do [ -f "$lock" ] || continue; eval "exec $fd<\"$lock\""; flock -s -w 10 $fd; fd=$((fd+1)); done; cp -a --reflink=always /src/debug /v/; rm -rf /v/debug/incremental; fi; chown "$1" /v"#,
+                "sh",
+                "501:20",
+            ])
+        );
+        assert_eq!(
+            volume_clone_argv(
+                IMAGE,
+                "ajax-node-modules-source",
+                "ajax-node-modules-child",
+                UID,
+                GID
+            ),
+            strings(&[
+                "run",
+                "--rm",
+                "--user",
+                "0",
+                "-v",
+                "ajax-node-modules-child:/v",
+                "-v",
+                "ajax-node-modules-source:/src:ro",
+                "--entrypoint",
+                "timeout",
+                IMAGE,
+                "60",
+                "sh",
+                "-c",
+                r#"set -e; cp -a --reflink=always /src/. /v/; chown "$1" /v"#,
+                "sh",
+                "501:20",
+            ])
+        );
+    }
+
+    #[test]
+    fn a_child_volume_is_cloned_from_its_parent() {
+        let calls = VolumeCalls::default();
+
+        clone(&calls, inspect_fails_for(true, false));
+
+        assert_eq!(calls.into_inner(), expected_clone_calls());
+    }
+
+    #[test]
+    fn an_existing_child_volume_is_not_overwritten() {
+        let calls = VolumeCalls::default();
+
+        clone(&calls, |_| output(0));
+
+        assert_eq!(
+            calls.into_inner(),
+            child_volumes()
+                .into_iter()
+                .map(|volume| strings(&["volume", "inspect", &volume]))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_missing_parent_volume_is_skipped() {
+        let calls = VolumeCalls::default();
+
+        clone(&calls, inspect_fails_for(true, true));
+
+        let mut expected = Vec::new();
+        for (child, source) in child_volumes().into_iter().zip(source_volumes()) {
+            expected.push(strings(&["volume", "inspect", &child]));
+            expected.push(strings(&["volume", "inspect", &source]));
+        }
+        assert_eq!(calls.into_inner(), expected);
+    }
+
+    #[test]
+    fn a_failed_clone_removes_only_the_child_volume() {
+        let calls = VolumeCalls::default();
+
+        clone(&calls, |args| {
+            if args[0] == "run" {
+                output(1)
+            } else {
+                inspect_fails_for(true, false)(args)
+            }
+        });
+
+        let mut expected = Vec::new();
+        for (child, source) in child_volumes().into_iter().zip(source_volumes()) {
+            expected.push(strings(&["volume", "inspect", &child]));
+            expected.push(strings(&["volume", "inspect", &source]));
+            expected.push(volume_create_argv(SERVER_ID, &child));
+            expected.push(volume_clone_argv(IMAGE, &source, &child, UID, GID));
+            expected.push(strings(&["volume", "rm", "-f", &child]));
+        }
+        assert_eq!(calls.into_inner(), expected);
+    }
+
+    #[test]
+    fn only_delegate_children_clone_parent_volumes() {
+        let calls = VolumeCalls::default();
+
+        clone_parent_volumes(
+            Path::new("/opt/docker"),
+            IMAGE,
+            Path::new("/work/task"),
+            SERVER_ID,
+            (UID, GID),
+            volume_recorder(&calls, |_| output(0)),
+        );
+
+        assert!(calls.borrow().is_empty());
+
+        let child = Path::new("/work/task__delegate-ab12");
+        let child_volumes = task_volumes(&crate::adapters::docker_sandbox::task_key(child));
+        let source_volumes = task_volumes(&crate::adapters::docker_sandbox::task_key(Path::new(
+            "/work/task",
+        )));
+        let child_volumes_for_closure = child_volumes.clone();
+        clone_parent_volumes(
+            Path::new("/opt/docker"),
+            IMAGE,
+            child,
+            SERVER_ID,
+            (UID, GID),
+            volume_recorder(&calls, move |args| {
+                let missing = args.len() == 3
+                    && args[0] == "volume"
+                    && args[1] == "inspect"
+                    && child_volumes_for_closure.contains(&args[2].to_string());
+                output(if missing { 1 } else { 0 })
+            }),
+        );
+
+        let mut expected = Vec::new();
+        for (child_volume, source_volume) in child_volumes.into_iter().zip(source_volumes) {
+            expected.push(strings(&["volume", "inspect", &child_volume]));
+            expected.push(strings(&["volume", "inspect", &source_volume]));
+            expected.push(volume_create_argv(SERVER_ID, &child_volume));
+            expected.push(volume_clone_argv(
+                IMAGE,
+                &source_volume,
+                &child_volume,
+                UID,
+                GID,
+            ));
+        }
+        assert_eq!(calls.into_inner(), expected);
+    }
+
+    thread_local! {
+        static LAUNCH_CALLS: RefCell<Vec<Vec<String>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    const CLONE_CWD: &str = "/work/clone-ensure__delegate-c0de";
+
+    fn child_launch_docker_run(_: &Path, args: &[&str]) -> io::Result<Output> {
+        LAUNCH_CALLS.with(|calls| {
+            calls
+                .borrow_mut()
+                .push(args.iter().map(|arg| (*arg).to_string()).collect());
+        });
+        let child_volumes = task_volumes(&crate::adapters::docker_sandbox::task_key(Path::new(
+            CLONE_CWD,
+        )));
+        let missing = args.len() == 3
+            && args[0] == "volume"
+            && args[1] == "inspect"
+            && child_volumes.contains(&args[2].to_string());
+        Ok(output(if missing { 1 } else { 0 }))
+    }
+
+    #[test]
+    fn child_launch_clones_before_it_ensures() {
+        use crate::adapters::docker_sandbox::forget_ensured_task_volumes;
+        use crate::adapters::sandbox::{docker_command, DockerHost};
+
+        let cwd = Path::new(CLONE_CWD);
+        forget_ensured_task_volumes(&crate::adapters::docker_sandbox::task_key(cwd));
+        LAUNCH_CALLS.with(|calls| calls.borrow_mut().clear());
+        let host = DockerHost {
+            resolve: || Ok(PathBuf::from("/opt/docker")),
+            run: child_launch_docker_run,
+            home: Some(PathBuf::from("/ajax-clone-home")),
+            store: None,
+            uid: UID,
+            gid: GID,
+            pass_gh_token: false,
+            boot_id: "boot-clone".to_string(),
+            server: "server-clone".to_string(),
+        };
+
+        docker_command(&host, "claude", &[], cwd, &[], &[], false, false)
+            .expect("child launch wraps");
+
+        let calls = LAUNCH_CALLS.with(|calls| calls.borrow().clone());
+        let child_target = task_volumes(&crate::adapters::docker_sandbox::task_key(cwd))[0].clone();
+        let clone_at = calls
+            .iter()
+            .position(|call| {
+                call.windows(2)
+                    .any(|pair| pair[0] == "--entrypoint" && pair[1] == "timeout")
+            })
+            .expect("clone call");
+        let last_inspect = calls
+            .iter()
+            .rposition(|call| *call == strings(&["volume", "inspect", &child_target]))
+            .expect("ensure inspect");
+        assert!(clone_at < last_inspect, "{calls:?}");
     }
 }

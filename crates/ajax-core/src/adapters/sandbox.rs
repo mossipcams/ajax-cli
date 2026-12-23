@@ -16,10 +16,11 @@ use std::time::Duration;
 use nix::unistd::{getgid, getuid};
 
 use super::docker_sandbox::{
-    agent_cpuset, check_ready_once, docker_argv, ensure_task_volumes_once, image_tag,
-    resolve_docker, stable_hash, task_key, DockerLaunch,
+    agent_cpuset, check_ready_once, clone_parent_volumes, docker_argv, ensure_task_volumes_once,
+    image_tag, resolve_docker, stable_hash, task_key, DockerLaunch,
 };
 use super::trusted_git::{self, TrustedGit};
+use crate::commands::child_worktree;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct GitGrants {
@@ -266,11 +267,14 @@ pub fn docker_command(
     } else {
         ssh_agent_relay(&home.join(SSH_AGENT_SOCK))
     };
-    let env: Vec<(String, String)> = env
+    let mut env: Vec<(String, String)> = env
         .iter()
         .filter(|(key, _)| key.as_str() != "PATH")
         .cloned()
         .collect();
+    if child_worktree::parent_worktree(cwd).is_some() {
+        apply_child_cargo_limits(&mut env);
+    }
     let instance = launch_instance();
     let launch = DockerLaunch {
         home,
@@ -300,6 +304,14 @@ pub fn docker_command(
         argv.splice(at..at, ["--cpuset-cpus".to_string(), cpuset]);
     }
     repair_home_once(host, &docker, &image, &argv, home)?;
+    clone_parent_volumes(
+        &docker,
+        &image,
+        cwd,
+        launch.server,
+        (host.uid, host.gid),
+        host.run,
+    );
     ensure_task_volumes_once(
         &docker,
         &image,
@@ -310,6 +322,14 @@ pub fn docker_command(
         host.run,
     )?;
     Ok((docker, argv))
+}
+
+fn apply_child_cargo_limits(env: &mut Vec<(String, String)>) {
+    for (key, value) in [("CARGO_BUILD_JOBS", "2"), ("CARGO_INCREMENTAL", "0")] {
+        if !env.iter().any(|(existing, _)| existing == key) {
+            env.push((key.to_string(), value.to_string()));
+        }
+    }
 }
 
 pub fn home_repair_argv(
@@ -924,5 +944,43 @@ mod tests {
         let port = stable_relay_port(socket);
         assert_eq!(port, stable_relay_port(socket));
         assert!((20_000..40_000).contains(&port), "port {port} out of range");
+    }
+
+    fn has_env(argv: &[String], expected: &str) -> bool {
+        argv.windows(2)
+            .any(|pair| pair[0] == "-e" && pair[1] == expected)
+    }
+
+    fn cargo_argv(cwd: &Path, env: &[(String, String)]) -> Vec<String> {
+        let host = fake_docker_host(Some(PathBuf::from("/ajax-test-home")));
+        docker_command(&host, "claude", &[], cwd, env, &[], false, false)
+            .expect("launch wraps")
+            .1
+    }
+
+    #[test]
+    fn delegate_child_launch_limits_cargo_builds() {
+        let argv = cargo_argv(Path::new("/work/task__delegate-ab12"), &[]);
+        assert!(has_env(&argv, "CARGO_BUILD_JOBS=2"));
+        assert!(has_env(&argv, "CARGO_INCREMENTAL=0"));
+    }
+
+    #[test]
+    fn ordinary_launch_has_no_cargo_limits() {
+        let argv = cargo_argv(Path::new("/work/task"), &[]);
+        assert!(!argv.iter().any(|arg| arg.starts_with("CARGO_")));
+    }
+
+    #[test]
+    fn caller_cargo_env_wins_over_the_child_limit() {
+        let env = [
+            ("CARGO_BUILD_JOBS".to_string(), "8".to_string()),
+            ("CARGO_INCREMENTAL".to_string(), "1".to_string()),
+        ];
+        let argv = cargo_argv(Path::new("/work/task__delegate-ab12"), &env);
+        assert!(has_env(&argv, "CARGO_BUILD_JOBS=8"));
+        assert!(has_env(&argv, "CARGO_INCREMENTAL=1"));
+        assert!(!has_env(&argv, "CARGO_BUILD_JOBS=2"));
+        assert!(!has_env(&argv, "CARGO_INCREMENTAL=0"));
     }
 }

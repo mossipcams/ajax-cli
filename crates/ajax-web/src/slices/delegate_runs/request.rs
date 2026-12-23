@@ -1,4 +1,8 @@
-use ajax_core::{models::AgentClient, registry::DelegateAccess};
+use ajax_core::{
+    adapters::agent::{is_unspecified_acp_model, PI_DEFAULT_MODEL},
+    models::AgentClient,
+    registry::DelegateAccess,
+};
 use serde::{Deserialize, Deserializer};
 
 pub(crate) struct SpawnRequest {
@@ -144,14 +148,15 @@ pub(crate) fn parse_spawn(body: &serde_json::Value) -> Result<SpawnRequest, Spaw
     };
     let group_id =
         parse_spawn_key(body.group.get()).map_err(|()| SpawnError::new("invalid group"))?;
+    let raw_model = body.model.get().and_then(serde_json::Value::as_str);
+    let model = if harness == AgentClient::Pi && is_unspecified_acp_model(raw_model) {
+        PI_DEFAULT_MODEL.to_string()
+    } else {
+        raw_model.unwrap_or("auto").to_string()
+    };
     Ok(SpawnRequest {
         harness,
-        model: body
-            .model
-            .get()
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("auto")
-            .to_string(),
+        model,
         prompt: prompt.to_string(),
         scope,
         routing,
@@ -337,5 +342,31 @@ mod tests {
             rejected(serde_json::json!({ "harness": "cursor", "prompt": "ping", "group": null })),
             SpawnError::new("invalid group")
         );
+    }
+
+    #[test]
+    fn pi_without_a_model_uses_the_local_default() {
+        for body in [
+            serde_json::json!({ "harness": "pi", "prompt": "ping" }),
+            serde_json::json!({ "harness": "pi", "prompt": "ping", "model": null }),
+            serde_json::json!({ "harness": "pi", "prompt": "ping", "model": "auto" }),
+            serde_json::json!({ "harness": "pi", "prompt": "ping", "model": "" }),
+        ] {
+            assert_eq!(
+                parsed(body).unwrap().model,
+                ajax_core::adapters::agent::PI_DEFAULT_MODEL
+            );
+        }
+    }
+
+    #[test]
+    fn pi_keeps_an_explicit_model() {
+        let request = parsed(serde_json::json!({
+            "harness": "pi",
+            "prompt": "ping",
+            "model": "cursor-grok-4.6-high"
+        }))
+        .unwrap();
+        assert_eq!(request.model, "cursor-grok-4.6-high");
     }
 }

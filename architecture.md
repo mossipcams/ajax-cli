@@ -168,7 +168,7 @@ differ, chat is the default path and terminal-agent is the special case.
   the next web host adopts a live shim whose prompt is still dispatching and
   interrupts it otherwise. See
   [web-session-behavior.md](docs/architecture/web-session-behavior.md#session-shim-and-restart-adoption).
-- Delegated work runs as Ajax-owned child chat sessions (`<task>~<run_id>`), started through the token-scoped `/api/delegate/*` channel and the `ajax delegate` client; the model router keeps routing policy and acceptance. Worktree-isolated children run in their own worktree and their diff is 3-way applied to the parent with `ajax delegate apply <run>`; the parent receives one fan-in follow-up (plus a push) when every run in a group is terminal. See [web-session-behavior.md](docs/architecture/web-session-behavior.md#delegate-child-runs).
+- Delegated work runs as Ajax-owned child chat sessions (`<task>~<run_id>`), started through the token-scoped `/api/delegate/*` channel and the `ajax delegate` client; the model router keeps routing policy and acceptance. Worktree-isolated children run in their own worktree and their diff is 3-way applied to the parent with `ajax delegate apply <run>`; an ended child's result is saved to a private git ref and its worktree and volumes are removed in the background; the parent receives one fan-in follow-up (plus a push) when every run in a group is terminal. See [web-session-behavior.md](docs/architecture/web-session-behavior.md#delegate-child-runs).
 - Chat status is partly live (Phase 3). The live `TaskSession` publishes the
   activity it computed. Cockpit and task-detail reads overlay it on a clone of
   the registry context via `apply_authoritative_observation_at`; the overlay is

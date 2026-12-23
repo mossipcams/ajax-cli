@@ -93,8 +93,7 @@ def apply_exit(run):
 
 def write_message(run, path):
     art = run.get("artifacts") or {}
-    message = art["message"] if art.get("message") is not None else (
-        art["error"] if art.get("error") is not None else "")
+    message = "\n\n".join(part for part in (art.get("message"), art.get("error")) if part)
     with open(path, "w") as handle:
         handle.write(message)
 
@@ -264,6 +263,10 @@ def self_test():
     assert calls[-1][1]["run_id"] == "ab12"
     with open(out) as handle:
         assert handle.read() == "done"
+    os.remove(out)
+    write_message({"artifacts": {"message": "partial", "error": "boom"}}, out)
+    with open(out) as handle:
+        assert handle.read() == "partial\n\nboom"
     os.remove(out)
     apply_calls, apply_state = [], {"value": "applied"}
     def fake_apply(url, token, verb, body):

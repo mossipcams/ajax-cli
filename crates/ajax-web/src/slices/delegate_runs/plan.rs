@@ -3,9 +3,11 @@ use ajax_core::registry::{DelegateAccess, DelegateRun, DelegateRunState};
 use std::collections::BTreeMap;
 
 const PER_PARENT_CAP: usize = 3;
+const LOCAL_CAP: usize = 1;
 
 struct Lanes {
     running: usize,
+    local_running: usize,
     write_running: bool,
     queued: Vec<Queued>,
     isolated_writes: Vec<Vec<String>>,
@@ -17,12 +19,14 @@ struct Queued {
     access: DelegateAccess,
     isolated: bool,
     scope: Vec<String>,
+    local: bool,
 }
 
 impl Lanes {
     fn new() -> Self {
         Self {
             running: 0,
+            local_running: 0,
             write_running: false,
             queued: Vec::new(),
             isolated_writes: Vec::new(),
@@ -38,6 +42,7 @@ impl Queued {
             access: run.access,
             isolated: run.isolation == ISOLATION_WORKTREE,
             scope: run_scope(run),
+            local: run.model.starts_with("local/"),
         }
     }
 }
@@ -66,6 +71,9 @@ pub(crate) fn plan_starts(runs: &[DelegateRun]) -> Vec<String> {
                     .entry(run.task_handle.as_str())
                     .or_insert_with(Lanes::new);
                 lanes.running += 1;
+                if run.model.starts_with("local/") {
+                    lanes.local_running += 1;
+                }
                 if run.access == DelegateAccess::Write {
                     if run.isolation == ISOLATION_WORKTREE {
                         lanes.isolated_writes.push(run_scope(run));
@@ -97,6 +105,9 @@ pub(crate) fn plan_starts(runs: &[DelegateRun]) -> Vec<String> {
             if lanes.running >= PER_PARENT_CAP {
                 break;
             }
+            if queued.local && lanes.local_running >= LOCAL_CAP {
+                continue;
+            }
             if queued.access == DelegateAccess::Write {
                 if queued.isolated {
                     if lanes
@@ -112,6 +123,9 @@ pub(crate) fn plan_starts(runs: &[DelegateRun]) -> Vec<String> {
                 } else {
                     lanes.write_running = true;
                 }
+            }
+            if queued.local {
+                lanes.local_running += 1;
             }
             lanes.running += 1;
             starts.push(queued.run_id);

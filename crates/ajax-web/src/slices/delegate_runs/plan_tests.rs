@@ -355,3 +355,103 @@ fn full_cap_starts_nothing() {
     ];
     assert!(plan_starts(&runs).is_empty());
 }
+
+#[test]
+fn local_children_run_one_at_a_time() {
+    let mut r1 = run_with_access(
+        "web/swarm",
+        "r1",
+        DelegateRunState::Queued,
+        100,
+        DelegateAccess::ReadOnly,
+    );
+    r1.model = "local/current".to_string();
+    let mut r2 = run_with_access(
+        "web/swarm",
+        "r2",
+        DelegateRunState::Queued,
+        200,
+        DelegateAccess::ReadOnly,
+    );
+    r2.model = "local/current".to_string();
+    let mut r3 = run_with_access(
+        "web/swarm",
+        "r3",
+        DelegateRunState::Queued,
+        300,
+        DelegateAccess::ReadOnly,
+    );
+    r3.model = "local/current".to_string();
+    assert_eq!(plan_starts(&[r1, r2, r3]), vec!["r1".to_string()]);
+    let mut running = run_with_access(
+        "web/swarm",
+        "running",
+        DelegateRunState::Running,
+        50,
+        DelegateAccess::ReadOnly,
+    );
+    running.model = "local/current".to_string();
+    let mut queued = run_with_access(
+        "web/swarm",
+        "queued",
+        DelegateRunState::Queued,
+        100,
+        DelegateAccess::ReadOnly,
+    );
+    queued.model = "local/current".to_string();
+    assert!(plan_starts(&[running, queued]).is_empty());
+}
+
+#[test]
+fn a_waiting_local_child_does_not_block_remote_children() {
+    let mut running = run_with_access(
+        "web/swarm",
+        "running",
+        DelegateRunState::Running,
+        50,
+        DelegateAccess::ReadOnly,
+    );
+    running.model = "local/current".to_string();
+    let mut local = run_with_access(
+        "web/swarm",
+        "local",
+        DelegateRunState::Queued,
+        100,
+        DelegateAccess::Write,
+    );
+    local.model = "local/current".to_string();
+    let remote = run_with_access(
+        "web/swarm",
+        "remote",
+        DelegateRunState::Queued,
+        200,
+        DelegateAccess::Write,
+    );
+    assert_eq!(
+        plan_starts(&[running, local, remote]),
+        vec!["remote".to_string()]
+    );
+}
+
+#[test]
+fn local_cap_is_per_parent_task() {
+    let mut r1 = run_with_access(
+        "web/swarm",
+        "r1",
+        DelegateRunState::Queued,
+        100,
+        DelegateAccess::ReadOnly,
+    );
+    r1.model = "local/current".to_string();
+    let mut r2 = run_with_access(
+        "web/other",
+        "r2",
+        DelegateRunState::Queued,
+        100,
+        DelegateAccess::ReadOnly,
+    );
+    r2.model = "local/current".to_string();
+    let mut starts = plan_starts(&[r1, r2]);
+    starts.sort();
+    assert_eq!(starts, vec!["r1".to_string(), "r2".to_string()]);
+}

@@ -2,8 +2,9 @@ mod mounts;
 mod volumes;
 
 pub use volumes::{
-    ensure_task_volumes, ensure_task_volumes_once, forget_ensured_task_volumes,
-    sweep_orphan_task_volumes, task_volumes, volume_init_argv, volume_rm_argv,
+    clone_parent_volumes, ensure_task_volumes, ensure_task_volumes_once,
+    forget_ensured_task_volumes, sweep_orphan_task_volumes, task_volumes, volume_init_argv,
+    volume_rm_argv,
 };
 
 use std::collections::BTreeSet;
