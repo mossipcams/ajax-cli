@@ -8,6 +8,20 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 pub const BRANCH_PREFIX: &str = "ajax/delegate-";
+pub const DIR_SUFFIX: &str = "__delegate-";
+pub const RESULT_REF_PREFIX: &str = "refs/ajax/delegate/";
+
+pub fn parent_worktree(child_path: &Path) -> Option<PathBuf> {
+    let name = child_path.file_name()?.to_str()?;
+    let (parent, run_id) = name.rsplit_once(DIR_SUFFIX)?;
+    if parent.is_empty() || run_id.is_empty() {
+        return None;
+    }
+    Some(match child_path.parent() {
+        Some(parent_dir) => parent_dir.join(parent),
+        None => PathBuf::from(parent),
+    })
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TrackedOnlyBaseCommit(String);
@@ -132,20 +146,116 @@ pub fn diff(child_path: &Path, base: &str) -> Result<Vec<u8>, ChildWorktreeError
         index.path(),
     )?;
     run_staged(child_path, ["add".into(), "--all".into()], index.path())?;
+    let mut args: Vec<OsString> = vec!["diff".into(), "--cached".into()];
+    args.extend(diff_flags());
+    args.push(OsString::from(base));
+    run_staged(child_path, args, index.path())
+}
+
+fn diff_flags() -> Vec<OsString> {
+    vec![
+        "--binary".into(),
+        "--full-index".into(),
+        "--no-color".into(),
+        "--no-ext-diff".into(),
+        "--no-textconv".into(),
+    ]
+}
+
+fn result_ref(run_id: &str) -> String {
+    format!("{RESULT_REF_PREFIX}{run_id}")
+}
+
+pub fn save_result(child_path: &Path, base: &str, run_id: &str) -> Result<(), ChildWorktreeError> {
+    let index = ScratchFile::empty(&format!("child-worktree-save-{run_id}"));
     run_staged(
         child_path,
-        [
-            "diff".into(),
-            "--cached".into(),
-            "--binary".into(),
-            "--full-index".into(),
-            "--no-color".into(),
-            "--no-ext-diff".into(),
-            "--no-textconv".into(),
-            OsString::from(base),
-        ],
+        ["read-tree".into(), OsString::from(base)],
         index.path(),
-    )
+    )?;
+    run_staged(child_path, ["add".into(), "--all".into()], index.path())?;
+    let tree = run_staged(child_path, ["write-tree".into()], index.path())?;
+    let tree = String::from_utf8_lossy(&tree).trim().to_string();
+    let mut command = git(
+        child_path,
+        [
+            "commit-tree".into(),
+            OsString::from(tree),
+            "-p".into(),
+            OsString::from(base),
+            "-m".into(),
+            format!("ajax delegate {run_id}").into(),
+        ],
+    );
+    command.env("GIT_AUTHOR_NAME", "ajax");
+    command.env("GIT_AUTHOR_EMAIL", "ajax@localhost");
+    command.env("GIT_COMMITTER_NAME", "ajax");
+    command.env("GIT_COMMITTER_EMAIL", "ajax@localhost");
+    let commit = run_successful(command, child_path)?;
+    let commit = String::from_utf8_lossy(&commit).trim().to_string();
+    run_successful(
+        git(
+            child_path,
+            [
+                "update-ref".into(),
+                OsString::from(result_ref(run_id)),
+                OsString::from(commit),
+            ],
+        ),
+        child_path,
+    )?;
+    Ok(())
+}
+
+pub fn has_result(repo: &Path, run_id: &str) -> Result<bool, ChildWorktreeError> {
+    let refs = run_text(
+        repo,
+        [
+            "for-each-ref".into(),
+            "--format=%(refname)".into(),
+            OsString::from(result_ref(run_id)),
+        ],
+    )?;
+    Ok(refs.lines().any(|line| line == result_ref(run_id)))
+}
+
+pub fn diff_result(repo: &Path, base: &str, run_id: &str) -> Result<Vec<u8>, ChildWorktreeError> {
+    let mut args: Vec<OsString> = vec!["diff".into()];
+    args.extend(diff_flags());
+    args.push(OsString::from(base));
+    args.push(OsString::from(result_ref(run_id)));
+    run_successful(git(repo, args), repo)
+}
+
+pub fn delete_result(repo: &Path, run_id: &str) -> Result<(), ChildWorktreeError> {
+    run_successful(
+        git(
+            repo,
+            [
+                "update-ref".into(),
+                "-d".into(),
+                OsString::from(result_ref(run_id)),
+            ],
+        ),
+        repo,
+    )?;
+    Ok(())
+}
+
+pub fn result_run_ids(repo: &Path) -> Result<Vec<String>, ChildWorktreeError> {
+    let refs = run_text(
+        repo,
+        [
+            "for-each-ref".into(),
+            "--format=%(refname)".into(),
+            OsString::from(RESULT_REF_PREFIX),
+        ],
+    )?;
+    Ok(refs
+        .lines()
+        .filter_map(|line| line.strip_prefix(RESULT_REF_PREFIX))
+        .map(ToString::to_string)
+        .collect())
 }
 
 pub fn apply(parent_worktree: &Path, patch: &[u8]) -> Result<ApplyOutcome, ChildWorktreeError> {
@@ -206,6 +316,19 @@ pub fn remove(child_path: &Path) -> Result<(), ChildWorktreeError> {
     if !child_path.exists() {
         return Ok(());
     }
+    let branch = run(git(
+        child_path,
+        [
+            "symbolic-ref".into(),
+            "--quiet".into(),
+            "--short".into(),
+            "HEAD".into(),
+        ],
+    ))
+    .ok()
+    .filter(|output| output.status.success())
+    .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    .filter(|branch| !branch.is_empty());
     let common = run_text(
         child_path,
         [
@@ -229,6 +352,17 @@ pub fn remove(child_path: &Path) -> Result<(), ChildWorktreeError> {
     )?;
     if common.is_dir() {
         run_successful(git(&common, ["worktree".into(), "prune".into()]), &common)?;
+    }
+    if let Some(branch) = branch {
+        if branch.starts_with(BRANCH_PREFIX) {
+            run_successful(
+                git(
+                    &common,
+                    ["branch".into(), "-D".into(), OsString::from(branch)],
+                ),
+                &common,
+            )?;
+        }
     }
     Ok(())
 }

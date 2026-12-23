@@ -5,7 +5,7 @@ pub const CURSOR_DEFAULT_MODEL: &str = "cursor-grok-4.6-high";
 
 pub const CURSOR_DEFAULT_SPAWN_MODEL: &str = "grok-4.6";
 
-pub const PI_DEFAULT_MODEL: &str = "local/swift-1.5-qwen-3.8-27b";
+pub const PI_DEFAULT_MODEL: &str = "local/current";
 
 const CURSOR_EFFORT_SUFFIXES: [&str; 6] = ["xhigh", "high", "medium", "low", "none", "max"];
 

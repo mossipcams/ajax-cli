@@ -1,4 +1,7 @@
-use super::{apply, base_commit, create, diff, remove, ApplyOutcome};
+use super::{
+    apply, base_commit, create, delete_result, diff, diff_result, has_result, parent_worktree,
+    remove, result_run_ids, save_result, ApplyOutcome,
+};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -521,4 +524,124 @@ fn apply_edits_a_file_the_parent_staged_as_new() {
         }
     );
     assert_eq!(fs::read_to_string(repo.join("new.txt")).unwrap(), "child\n");
+}
+
+#[test]
+fn saved_result_diff_equals_the_live_diff() {
+    let fixture = Fixture::new("saved-result-diff");
+    let repo = fixture.repo();
+    let child = fixture.child();
+    let base = base_commit(&repo).unwrap();
+    create(&repo, &child, "ajax/delegate-run-1", base.as_str()).unwrap();
+    fs::write(child.join("tracked.txt"), "alpha\nCHILD\ngamma\n").unwrap();
+    fs::write(child.join("new.txt"), "brand new\n").unwrap();
+    fs::remove_file(child.join("keep.txt")).unwrap();
+    fs::write(
+        child.join("blob.bin"),
+        vec![0x00, 0xf7, 0x01, 0xfe, 0x80, 0x0a],
+    )
+    .unwrap();
+    let live = diff(&child, base.as_str()).unwrap();
+    save_result(&child, base.as_str(), "run-1").unwrap();
+    assert_eq!(diff_result(&repo, base.as_str(), "run-1").unwrap(), live);
+    remove(&child).unwrap();
+    assert_eq!(diff_result(&repo, base.as_str(), "run-1").unwrap(), live);
+}
+
+#[test]
+fn saved_result_includes_changes_the_child_committed() {
+    let fixture = Fixture::new("saved-result-committed");
+    let repo = fixture.repo();
+    let child = fixture.child();
+    let base = base_commit(&repo).unwrap();
+    create(&repo, &child, "ajax/delegate-run-2", base.as_str()).unwrap();
+    fs::write(child.join("tracked.txt"), "alpha\nCHILD\ngamma\n").unwrap();
+    git(&child, &["commit", "-q", "-am", "child work"]);
+    fs::write(child.join("new.txt"), "brand new\n").unwrap();
+    save_result(&child, base.as_str(), "run-2").unwrap();
+    let saved = diff_result(&repo, base.as_str(), "run-2").unwrap();
+    assert_eq!(saved, diff(&child, base.as_str()).unwrap());
+    let text = String::from_utf8(saved).unwrap();
+    assert!(text.contains("+CHILD"));
+    assert!(text.contains("+brand new"));
+}
+
+#[test]
+fn save_result_leaves_the_child_untouched() {
+    let fixture = Fixture::new("save-leaves-child");
+    let repo = fixture.repo();
+    let child = fixture.child();
+    let base = base_commit(&repo).unwrap();
+    create(&repo, &child, "ajax/delegate-run-3", base.as_str()).unwrap();
+    fs::write(child.join("tracked.txt"), "alpha\nCHILD\ngamma\n").unwrap();
+    fs::write(child.join("new.txt"), "brand new\n").unwrap();
+    let status_before = git(&child, &["status", "--porcelain"]);
+    let head_before = git(&child, &["rev-parse", "HEAD"]);
+    save_result(&child, base.as_str(), "run-3").unwrap();
+    assert_eq!(git(&child, &["status", "--porcelain"]), status_before);
+    assert_eq!(git(&child, &["rev-parse", "HEAD"]), head_before);
+}
+
+#[test]
+fn delete_result_and_has_result_round_trip() {
+    let fixture = Fixture::new("result-round-trip");
+    let repo = fixture.repo();
+    let child = fixture.child();
+    let base = base_commit(&repo).unwrap();
+    create(&repo, &child, "ajax/delegate-run-4", base.as_str()).unwrap();
+    fs::write(child.join("tracked.txt"), "alpha\nCHILD\ngamma\n").unwrap();
+    assert!(!has_result(&repo, "run-4").unwrap());
+    save_result(&child, base.as_str(), "run-4").unwrap();
+    save_result(&child, base.as_str(), "run-5").unwrap();
+    assert!(has_result(&repo, "run-4").unwrap());
+    assert!(has_result(&repo, "run-5").unwrap());
+    let ids = result_run_ids(&repo).unwrap();
+    assert!(ids.contains(&"run-4".to_string()));
+    assert!(ids.contains(&"run-5".to_string()));
+    delete_result(&repo, "run-4").unwrap();
+    assert!(!has_result(&repo, "run-4").unwrap());
+    assert!(has_result(&repo, "run-5").unwrap());
+    assert!(!result_run_ids(&repo)
+        .unwrap()
+        .contains(&"run-4".to_string()));
+    delete_result(&repo, "missing").unwrap();
+    assert!(!has_result(&repo, "missing").unwrap());
+    delete_result(&repo, "run-5").unwrap();
+    assert!(result_run_ids(&repo).unwrap().is_empty());
+}
+
+#[test]
+fn remove_deletes_the_delegate_branch_only() {
+    let fixture = Fixture::new("remove-branch");
+    let repo = fixture.repo();
+    let delegate_child = fixture.child();
+    let other_child = fixture.root.join("child-other");
+    let base = base_commit(&repo).unwrap();
+    create(&repo, &delegate_child, "ajax/delegate-x", base.as_str()).unwrap();
+    create(&repo, &other_child, "other/x", base.as_str()).unwrap();
+    remove(&delegate_child).unwrap();
+    assert!(!git_succeeds(
+        &repo,
+        &["show-ref", "--verify", "refs/heads/ajax/delegate-x"]
+    ));
+    remove(&other_child).unwrap();
+    assert!(git_succeeds(
+        &repo,
+        &["show-ref", "--verify", "refs/heads/other/x"]
+    ));
+}
+
+#[test]
+fn parent_worktree_is_derived_from_the_child_directory_name() {
+    assert_eq!(
+        parent_worktree(Path::new("/work/task__delegate-ab12")),
+        Some(PathBuf::from("/work/task"))
+    );
+    assert_eq!(
+        parent_worktree(Path::new("/work/my-task-name__delegate-ab12")),
+        Some(PathBuf::from("/work/my-task-name"))
+    );
+    assert_eq!(parent_worktree(Path::new("/work/task")), None);
+    assert_eq!(parent_worktree(Path::new("/work/task__delegate-")), None);
+    assert_eq!(parent_worktree(Path::new("/work/__delegate-ab12")), None);
 }
