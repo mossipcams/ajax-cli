@@ -3,7 +3,7 @@ use super::super::{insert_for_test, ParentTask};
 use super::{apply, set_apply_probe};
 use crate::slices::web_session::test_support::BlockingSessionDirectory;
 use ajax_core::{
-    commands::child_worktree::{base_commit, create},
+    commands::child_worktree::{base_commit, create, has_result, remove, save_result},
     registry::{DelegateRun, DelegateRunState},
 };
 use std::{
@@ -457,5 +457,79 @@ fn applies_for_one_parent_do_not_overlap() {
     assert_eq!(
         git(&fixture.parent(), &["diff", "--cached", "--name-only"]),
         ""
+    );
+}
+
+#[test]
+fn apply_uses_the_saved_result_after_the_child_worktree_is_gone() {
+    let _serial = serial();
+    let fixture = Fixture::new("saved-applied");
+    let (child, base) = fixture.child_worktree("child");
+    fs::write(child.join("tracked.txt"), "alpha\nCHILD\ngamma\n").unwrap();
+    fs::write(child.join("new.txt"), "brand new\n").unwrap();
+    save_result(&child, &base, "run-saved").unwrap();
+    assert!(has_result(&fixture.parent(), "run-saved").unwrap());
+    remove(&child).unwrap();
+    let directory = BlockingSessionDirectory::new(fixture.state());
+    insert_for_test(directory.inner(), &fixture.run("run-saved", &child, &base));
+    let applied = directory
+        .runtime_handle()
+        .block_on(apply(
+            directory.inner(),
+            &fixture.parent_task(),
+            "run-saved",
+        ))
+        .expect("apply should succeed from the saved result");
+    assert_eq!(applied.apply_state.as_deref(), Some("applied"));
+    assert_eq!(
+        artifacts(&applied)["apply"]["files"],
+        serde_json::json!(["new.txt", "tracked.txt"])
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.parent().join("tracked.txt")).unwrap(),
+        "alpha\nCHILD\ngamma\n"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.parent().join("new.txt")).unwrap(),
+        "brand new\n"
+    );
+    assert!(!has_result(&fixture.parent(), "run-saved").unwrap());
+}
+
+#[test]
+fn conflict_keeps_the_saved_result() {
+    let _serial = serial();
+    let fixture = Fixture::new("saved-conflict");
+    let (child, base) = fixture.child_worktree("child");
+    fs::write(child.join("tracked.txt"), "alpha\nCHILD\ngamma\n").unwrap();
+    fs::write(
+        fixture.parent().join("tracked.txt"),
+        "alpha\nPARENT\ngamma\n",
+    )
+    .unwrap();
+    save_result(&child, &base, "run-saved-conflict").unwrap();
+    remove(&child).unwrap();
+    let directory = BlockingSessionDirectory::new(fixture.state());
+    insert_for_test(
+        directory.inner(),
+        &fixture.run("run-saved-conflict", &child, &base),
+    );
+    let conflicted = directory
+        .runtime_handle()
+        .block_on(apply(
+            directory.inner(),
+            &fixture.parent_task(),
+            "run-saved-conflict",
+        ))
+        .expect("a conflict is a recorded outcome, not an error");
+    assert_eq!(conflicted.apply_state.as_deref(), Some("conflict"));
+    assert_eq!(
+        artifacts(&conflicted)["apply"]["conflict_files"],
+        serde_json::json!(["tracked.txt"])
+    );
+    assert!(has_result(&fixture.parent(), "run-saved-conflict").unwrap());
+    assert_eq!(
+        fs::read_to_string(fixture.parent().join("tracked.txt")).unwrap(),
+        "alpha\nPARENT\ngamma\n"
     );
 }

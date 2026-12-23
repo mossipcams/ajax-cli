@@ -1379,26 +1379,52 @@ acceptance).
   `ajax-web` `delegate_runs` slice acquires it through `TaskSessionDirectory` in the
   child's worktree (the parent's for a shared run), submits the prompt, waits for the turn
   to go idle (the same wait as headless dispatch), stores the last turn's assistant text,
-  and releases it. So a child has the transcript, permissions, sandbox and recovery of
+  and releases it. The prompt ledger decides the outcome: a child whose last prompt is
+  `Interrupted` (a harness error, a usage limit, an agent exit or a web restart ended
+  the turn) is `failed`, and its artifacts keep both `error` and the partial
+  `message`. An error the harness recovered from within the turn leaves the prompt
+  `Completed` and does not fail the run. So a child has the transcript, permissions,
+  sandbox and recovery of
   any chat. Activity reports for child handles are no-ops, because no registry task has
   that handle. Cleanup and startup pruning count a child handle as owned when its parent is.
 - **Scheduling.** `delegate_runs::plan_starts` decides which `queued` rows start. At most
-  three children run at once per parent task. A shared `write` child is the single shared
+  three children run at once per parent task. At most one of them runs on a
+  `local/` model, because parallel local sessions share one context pool and
+  overflow it; further local children stay queued while remote children may still
+  start. A shared `write` child is the single shared
   writer, one at a time; a `worktree` write child does not take the shared write lane and
   runs concurrently with other children unless their scopes overlap (one scope path is a
   prefix of, or equal to, the other; an empty scope overlaps everything), so two worktree
   writers of the same parent serialize only when their scopes overlap. `read-only` children
   run concurrently. Queued rows start FIFO (created time, then run id), and a candidate that
   breaks a rule is skipped so later candidates can start, letting readers pass a blocked
-  writer. Every run end re-plans.
+  writer. Every run end re-plans. A Pi child spawned without a model, or with
+  `auto`, runs `PI_DEFAULT_MODEL` (`local/current`) instead of Pi's own default.
 - **Worktree isolation.** A `worktree` run starts isolated: before acquiring the child
   session, `drive` reads the parent worktree's tracked-only base commit, creates
   `<parent worktree dir>__delegate-<run_id>` beside it on branch `ajax/delegate-<run_id>`,
   stores `base_commit` and `worktree_path` on the row, and acquires the child session in
   that directory. Any failure fails the run with the error and no session is acquired. The
-  parent's tree is untouched until the router applies the child's patch, so child
-  worktrees outlive the run. Cleaning up the parent task's sessions also removes each
-  recorded child worktree (best effort, logged).
+  parent's tree is untouched until the router applies the child's patch. When
+  the run ends, completed, failed or cancelled, `finish` closes the session,
+  starts the next queued child, commits the child's tree on top of `base_commit`
+  and stores it at `refs/ajax/delegate/<run_id>`, sends the group follow-up,
+  and then removes the worktree, its `ajax/delegate-<run_id>` branch and its
+  Docker volumes in a background task that holds the parent's apply lock. The
+  parent can inspect a result with `git diff <base_commit>
+  refs/ajax/delegate/<run_id>`. Gitignored files are not saved. If saving
+  fails, the worktree is kept and the failure logged. An existing ref is never
+  overwritten, so a half-deleted directory cannot replace a good result.
+  Startup finishes the teardown of ended runs, and deletes refs of runs whose
+  parent task is gone, but only refs with a row in this server's database,
+  because other Ajax servers share the repository.
+- **Child build cost.** A worktree child's container gets
+  `CARGO_BUILD_JOBS=2` and `CARGO_INCREMENTAL=0`. Before its first launch,
+  its `target` and `node_modules` volumes are cloned copy-on-write from the
+  parent's (`target/debug` only, without the incremental cache), under a
+  shared lock on cargo's own lock files. If the parent is building, has no
+  volumes, or the clone fails, the child starts with empty volumes. The
+  parent's volumes are mounted read-only for the clone.
 - **Channel.** The delegate API is served by a dedicated listener bound to
   127.0.0.1 only (not the web port, so the Cloudflare tunnel and LAN never see
   it), plain HTTP, on a port persisted as `web-delegate-port` in the web state
@@ -1469,10 +1495,12 @@ acceptance).
   the token's task that are `completed`, `worktree` isolated, and carry `worktree_path` and
   `base_commit`; anything else is a 400 with the reason. Applies take a per-parent async lock,
   so one parent's working tree is never patched twice at once (a merge queue). The slice
-  diffs the child against `base_commit`, runs `child_worktree::apply` (a `git apply --3way
+  diffs the saved ref (or the live worktree when no ref exists yet) against
+  `base_commit`, runs `child_worktree::apply` (a `git apply --3way
   --check` first, so a conflict changes nothing), unstages exactly the touched files so the
   change stays in the working tree but out of the index, then records `apply_state` and
-  `artifacts.apply` (`{ files }` applied, `{ conflict_files }` conflicting). An empty diff is
+  `artifacts.apply` (`{ files }` applied, `{ conflict_files }` conflicting). A
+  clean apply deletes the ref; a conflict keeps it. An empty diff is
   `applied` with no files. The response is the run JSON; the CLI exits 0 applied, 1
   conflict or error.
 - **Opening a child.** A child opens in the normal chat route (`#/session/<task>~<run_id>`).

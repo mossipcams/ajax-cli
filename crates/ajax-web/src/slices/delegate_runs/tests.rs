@@ -631,15 +631,13 @@ fn worktree_run_creates_child_worktree_and_cleanup_removes_it() {
             .parent()
             .unwrap()
             .join(format!("parent-repo__delegate-{}", spawned.run_id));
-        assert!(
-            expected.is_dir(),
-            "child worktree must be created at {}",
-            expected.display()
-        );
+        let expected_canonical = std::fs::canonicalize(expected.parent().unwrap())
+            .unwrap()
+            .join(expected.file_name().unwrap());
         let recorded_path = final_run.worktree_path.clone().expect("worktree path");
         assert_eq!(
             canonical(std::path::Path::new(&recorded_path)),
-            canonical(&expected)
+            expected_canonical
         );
         let base = final_run.base_commit.clone().expect("base commit");
         assert_eq!(base.len(), 40);
@@ -648,10 +646,20 @@ fn worktree_run_creates_child_worktree_and_cleanup_removes_it() {
         let acp_cwd = std::fs::read_to_string(&cwd_record).unwrap();
         assert_eq!(
             canonical(std::path::Path::new(acp_cwd.trim())),
-            canonical(&expected),
+            expected_canonical,
             "child session worktree must be the child worktree"
         );
-        assert!(expected.join("tracked.txt").is_file());
+        for _ in 0..100 {
+            if !expected.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(!expected.exists(), "ended child worktree must be removed");
+        assert!(
+            ajax_core::commands::child_worktree::has_result(&parent_worktree, &spawned.run_id)
+                .unwrap()
+        );
 
         directory.cleanup_session("web/swarm");
         assert!(
@@ -693,5 +701,253 @@ fn stale_sweep_removes_child_worktrees_of_dropped_child_sessions() {
 
     assert!(!child.exists(), "sweep must remove the child worktree");
     assert!(parent_worktree.join("tracked.txt").is_file());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+fn removed_keys_contains(key: &str) -> bool {
+    super::isolation::REMOVED_KEYS
+        .lock()
+        .map(|keys| keys.iter().any(|recorded| recorded == key))
+        .unwrap_or(false)
+}
+
+#[test]
+fn child_volumes_are_removed_with_the_child_worktree_issue_1857() {
+    let root = scratch_dir("delegate-runs-child-volume-1857");
+    let parent_worktree = git_repo(&root, "parent-repo");
+    let child = parent_worktree
+        .parent()
+        .unwrap()
+        .join("parent-repo__delegate-run-child1857");
+    let base = ajax_core::commands::child_worktree::base_commit(&parent_worktree).unwrap();
+    ajax_core::commands::child_worktree::create(
+        &parent_worktree,
+        &child,
+        "ajax/delegate-run-child1857",
+        base.as_str(),
+    )
+    .unwrap();
+    assert!(child.is_dir());
+
+    let _directory = BlockingSessionDirectory::new(root.clone());
+    let mut run = delegate_run("web/swarm", "run-child1857", DelegateRunState::Completed);
+    run.isolation = super::isolation::WORKTREE.to_string();
+    run.worktree_path = Some(child.to_string_lossy().to_string());
+    run.base_commit = Some(base.as_str().to_string());
+    let storage = super::super::SessionStorage::under(root.clone());
+    storage.registry_store().create_delegate_run(&run).unwrap();
+
+    super::isolation::cleanup_handle_worktrees(&storage, &[run.session_handle.clone()]);
+
+    assert!(!child.exists(), "sweep must remove the child worktree");
+    assert!(
+        removed_keys_contains(&ajax_core::adapters::docker_sandbox::task_key(&child)),
+        "removing the child worktree must remove its Docker volumes"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn child_volumes_are_removed_when_the_worktree_is_already_gone_issue_1857() {
+    let root = scratch_dir("delegate-runs-child-volume-missing-1857");
+    let child = root.join("missing-child-1857");
+    assert!(!child.exists());
+
+    let mut run = delegate_run("web/swarm", "run-missing1857", DelegateRunState::Completed);
+    run.isolation = super::isolation::WORKTREE.to_string();
+    run.worktree_path = Some(child.to_string_lossy().to_string());
+    run.base_commit = Some("0000000000000000000000000000000000000000".to_string());
+    let storage = super::super::SessionStorage::under(root.clone());
+    storage.registry_store().create_delegate_run(&run).unwrap();
+
+    super::isolation::cleanup_handle_worktrees(&storage, &[run.session_handle.clone()]);
+
+    assert!(
+        removed_keys_contains(&ajax_core::adapters::docker_sandbox::task_key(&child)),
+        "missing worktree must still trigger Docker volume removal"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn running_child_volumes_count_as_live_issue_1857() {
+    let root = scratch_dir("delegate-runs-active-worktree-keys-1857");
+    let live_path = root.join("live-child-1857");
+    let done_path = root.join("done-child-1857");
+    let shared_path = root.join("shared-child-1857");
+
+    let mut running = delegate_run("web/swarm", "run-live1857", DelegateRunState::Running);
+    running.isolation = super::isolation::WORKTREE.to_string();
+    running.worktree_path = Some(live_path.to_string_lossy().to_string());
+    running.base_commit = Some("0000000000000000000000000000000000000000".to_string());
+
+    let mut completed = delegate_run("web/swarm", "run-done1857", DelegateRunState::Completed);
+    completed.isolation = super::isolation::WORKTREE.to_string();
+    completed.worktree_path = Some(done_path.to_string_lossy().to_string());
+    completed.base_commit = Some("0000000000000000000000000000000000000000".to_string());
+
+    let mut shared = delegate_run("web/swarm", "run-shared1857", DelegateRunState::Running);
+    shared.isolation = super::isolation::SHARED.to_string();
+    shared.worktree_path = Some(shared_path.to_string_lossy().to_string());
+    shared.base_commit = Some("0000000000000000000000000000000000000000".to_string());
+
+    let storage = super::super::SessionStorage::under(root.clone());
+    let store = storage.registry_store();
+    store.create_delegate_run(&running).unwrap();
+    store.create_delegate_run(&completed).unwrap();
+    store.create_delegate_run(&shared).unwrap();
+
+    let keys = super::isolation::active_worktree_keys(&store).unwrap();
+    assert_eq!(
+        keys,
+        vec![ajax_core::adapters::docker_sandbox::task_key(&live_path)]
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+fn poll_until_gone(path: &std::path::Path) {
+    for _ in 0..100 {
+        if !path.exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn ended_child(
+    parent_worktree: &std::path::Path,
+    task_handle: &str,
+    run_id: &str,
+) -> (std::path::PathBuf, String, DelegateRun) {
+    let child = parent_worktree
+        .parent()
+        .unwrap()
+        .join(format!("parent-repo__delegate-{run_id}"));
+    let base = ajax_core::commands::child_worktree::base_commit(parent_worktree)
+        .unwrap()
+        .as_str()
+        .to_string();
+    ajax_core::commands::child_worktree::create(
+        parent_worktree,
+        &child,
+        &format!("ajax/delegate-{run_id}"),
+        base.as_str(),
+    )
+    .unwrap();
+    let mut run = delegate_run(task_handle, run_id, DelegateRunState::Completed);
+    run.isolation = super::isolation::WORKTREE.to_string();
+    run.worktree_path = Some(child.to_string_lossy().to_string());
+    run.base_commit = Some(base.clone());
+    run.session_handle = format!("{task_handle}~{run_id}");
+    (child, base, run)
+}
+
+#[test]
+fn half_deleted_child_does_not_overwrite_its_saved_result() {
+    let root = scratch_dir("delegate-runs-half-deleted");
+    let parent_worktree = git_repo(&root, "parent-repo");
+    let (child, base, run) = ended_child(&parent_worktree, "web/swarm", "half001");
+    ajax_core::commands::child_worktree::save_result(&child, &base, "half001").unwrap();
+    let before =
+        ajax_core::commands::child_worktree::diff_result(&parent_worktree, &base, "half001")
+            .unwrap();
+    let directory = BlockingSessionDirectory::new(root.clone());
+    directory
+        .inner()
+        .storage
+        .registry_store()
+        .create_delegate_run(&run)
+        .unwrap();
+    std::fs::remove_file(child.join("tracked.txt")).unwrap();
+    let saved = directory
+        .runtime_handle()
+        .block_on(super::isolation::save_ended(
+            directory.inner(),
+            &parent_worktree,
+            "half001",
+        ));
+    assert_eq!(saved.as_deref(), Some(child.as_path()));
+    assert_eq!(
+        ajax_core::commands::child_worktree::diff_result(&parent_worktree, &base, "half001")
+            .unwrap(),
+        before
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn child_is_kept_when_its_result_cannot_be_saved() {
+    let root = scratch_dir("delegate-runs-invalid-base");
+    let parent_worktree = git_repo(&root, "parent-repo");
+    let (child, _base, mut run) = ended_child(&parent_worktree, "web/swarm", "badbase01");
+    run.base_commit = Some("not-a-valid-id".to_string());
+    let directory = BlockingSessionDirectory::new(root.clone());
+    directory
+        .inner()
+        .storage
+        .registry_store()
+        .create_delegate_run(&run)
+        .unwrap();
+    let saved = directory
+        .runtime_handle()
+        .block_on(super::isolation::save_ended(
+            directory.inner(),
+            &parent_worktree,
+            "badbase01",
+        ));
+    assert!(saved.is_none());
+    assert!(child.is_dir());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn startup_removes_ended_child_worktrees() {
+    let root = scratch_dir("delegate-runs-startup-teardown");
+    let parent_worktree = git_repo(&root, "parent-repo");
+    let (child, _base, run) = ended_child(&parent_worktree, "web/swarm", "startup01");
+    let directory = BlockingSessionDirectory::new(root.clone());
+    directory
+        .inner()
+        .storage
+        .registry_store()
+        .create_delegate_run(&run)
+        .unwrap();
+    let parent = parent("web/swarm", parent_worktree.clone());
+    directory.runtime_handle().block_on(async {
+        super::resume(&Arc::clone(directory.inner()), vec![parent]);
+    });
+    poll_until_gone(&child);
+    assert!(!child.exists());
+    assert!(
+        ajax_core::commands::child_worktree::has_result(&parent_worktree, "startup01").unwrap()
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn startup_deletes_results_of_dropped_tasks_only() {
+    let root = scratch_dir("delegate-runs-dropped-results");
+    let parent_worktree = git_repo(&root, "parent-repo");
+    let (live_child, base, live_run) = ended_child(&parent_worktree, "web/swarm", "live001");
+    let (dropped_child, _base, dropped_run) = ended_child(&parent_worktree, "web/other", "drop001");
+    let (no_row_child, _base, _no_row) = ended_child(&parent_worktree, "web/ghost", "norow001");
+    for (child, id) in [
+        (live_child.clone(), "live001"),
+        (dropped_child.clone(), "drop001"),
+        (no_row_child.clone(), "norow001"),
+    ] {
+        ajax_core::commands::child_worktree::save_result(&child, &base, id).unwrap();
+    }
+    let storage = super::super::SessionStorage::under(root.clone());
+    let store = storage.registry_store();
+    store.create_delegate_run(&live_run).unwrap();
+    store.create_delegate_run(&dropped_run).unwrap();
+    super::isolation::sweep_dropped_results(
+        &storage,
+        &[parent("web/swarm", parent_worktree.clone())],
+    );
+    assert!(ajax_core::commands::child_worktree::has_result(&parent_worktree, "live001").unwrap());
+    assert!(!ajax_core::commands::child_worktree::has_result(&parent_worktree, "drop001").unwrap());
+    assert!(ajax_core::commands::child_worktree::has_result(&parent_worktree, "norow001").unwrap());
     let _ = std::fs::remove_dir_all(root);
 }

@@ -208,6 +208,20 @@ impl TaskSessionDirectory {
             .count()
     }
 
+    pub(crate) fn last_prompt_interrupted(&self, handle: &str) -> bool {
+        crate::adapters::web_session_store::prompt_ledger::try_load(
+            &self.storage.registry_store(),
+            &self.storage.state_dir,
+            handle,
+        )
+        .is_ok_and(|ledger| {
+            ledger
+                .entries
+                .last()
+                .is_some_and(|entry| entry.phase == PromptPhase::Interrupted)
+        })
+    }
+
     pub(crate) fn heartbeat_execution_ownership(&self) {
         self.ownership.heartbeat();
         self.report_recovered_turns();

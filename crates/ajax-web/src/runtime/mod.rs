@@ -270,15 +270,27 @@ fn spawn_sandbox_volume_sweep(state_dir: &Path) {
         let Ok(docker) = docker_sandbox::resolve_docker() else {
             return;
         };
-        let Ok(registry) = SqliteRegistryStore::new(state_dir.join("ajax.db")).load_tasks_only()
-        else {
+        let store = SqliteRegistryStore::new(state_dir.join("ajax.db"));
+        let active_keys = match crate::slices::web_session::active_worktree_keys(&store) {
+            Ok(keys) => keys,
+            Err(error) => {
+                tracing::warn!(
+                    target: "ajax_web",
+                    error = %error,
+                    "failed to read active delegate worktree keys for sandbox volume sweep"
+                );
+                return;
+            }
+        };
+        let Ok(registry) = store.load_tasks_only() else {
             return;
         };
-        let live_keys: HashSet<String> = registry
+        let mut live_keys: HashSet<String> = registry
             .list_tasks()
             .into_iter()
             .map(|task| docker_sandbox::task_key(&task.worktree_path))
             .collect();
+        live_keys.extend(active_keys);
         docker_sandbox::sweep_orphan_task_volumes(&docker, &server, &live_keys);
     });
 }

@@ -54,10 +54,12 @@ pub(crate) async fn apply(
     let run = existing(directory, parent, run_id)?;
     let (child_path, base) = eligible(&run)?;
     let parent_worktree = parent.worktree_path.clone();
-    let applied =
-        tokio::task::spawn_blocking(move || apply_in_parent(&parent_worktree, &child_path, &base))
-            .await
-            .map_err(|error| format!("delegate run {run_id} apply task failed: {error}"))?;
+    let run_id_owned = run_id.to_string();
+    let applied = tokio::task::spawn_blocking(move || {
+        apply_in_parent(&parent_worktree, &child_path, &base, &run_id_owned)
+    })
+    .await
+    .map_err(|error| format!("delegate run {run_id} apply task failed: {error}"))?;
     let (apply_state, apply_json) = applied?;
     let conflict =
         (apply_state == APPLY_CONFLICT).then(|| apply_conflict_push(run_id, &apply_json));
@@ -72,6 +74,23 @@ pub(crate) async fn apply(
             "delegate run {run_id} could not record its apply outcome"
         ));
     }
+    if apply_state == APPLY_APPLIED {
+        let parent_worktree = parent.worktree_path.clone();
+        let run_id_owned = run_id.to_string();
+        let deleted = tokio::task::spawn_blocking(move || {
+            child_worktree::delete_result(&parent_worktree, &run_id_owned)
+        })
+        .await;
+        match deleted {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(target: "ajax_web", "failed to delete saved result for delegate run {run_id}: {error}")
+            }
+            Err(error) => {
+                tracing::warn!(target: "ajax_web", "saved result deletion task failed for delegate run {run_id}: {error}")
+            }
+        }
+    }
     if let Some(conflict) = conflict {
         notify(conflict);
     }
@@ -82,8 +101,16 @@ fn apply_in_parent(
     parent_worktree: &Path,
     child_path: &Path,
     base: &str,
+    run_id: &str,
 ) -> Result<(&'static str, serde_json::Value), String> {
-    let patch = child_worktree::diff(child_path, base).map_err(|error| error.to_string())?;
+    let patch = if child_worktree::has_result(parent_worktree, run_id)
+        .map_err(|error| error.to_string())?
+    {
+        child_worktree::diff_result(parent_worktree, base, run_id)
+    } else {
+        child_worktree::diff(child_path, base)
+    }
+    .map_err(|error| error.to_string())?;
     let outcome =
         child_worktree::apply(parent_worktree, &patch).map_err(|error| error.to_string())?;
     match outcome {
@@ -164,7 +191,7 @@ fn eligible(run: &DelegateRun) -> Result<(PathBuf, String), String> {
     Ok((PathBuf::from(child_path), base))
 }
 
-fn queue_for(parent_handle: &str) -> Arc<AsyncMutex<()>> {
+pub(super) fn queue_for(parent_handle: &str) -> Arc<AsyncMutex<()>> {
     let queues = APPLY_QUEUES.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = queues
         .lock()

@@ -58,7 +58,7 @@ pub(super) async fn drive(
         if let Err(error) = directory
             .submit_prompt_with_id(
                 &run.session_handle,
-                String::new(),
+                run.run_id.clone(),
                 prompt.clone(),
                 Vec::new(),
             )
@@ -114,17 +114,8 @@ pub(super) async fn drive(
         return;
     }
     let page = directory.retained_transcript_page(&run.session_handle, None, Some(400));
-    let (text, last_error) = last_turn_text(&page.events);
-    let (state, artifacts) = match (text.is_empty(), &last_error) {
-        (false, _) | (true, None) => (
-            DelegateRunState::Completed,
-            serde_json::json!({ "prompt": prompt, "message": text }),
-        ),
-        (true, Some(message)) => (
-            DelegateRunState::Failed,
-            serde_json::json!({ "prompt": prompt, "error": message }),
-        ),
-    };
+    let interrupted = directory.last_prompt_interrupted(&run.session_handle);
+    let (state, artifacts) = turn_outcome(&page.events, interrupted, &prompt);
     let updated = directory
         .storage
         .registry_store()
@@ -142,7 +133,11 @@ pub(super) async fn drive(
 async fn finish(directory: &Arc<TaskSessionDirectory>, parent: &ParentTask, run: &DelegateRun) {
     directory.close_session(&run.session_handle).await;
     start_next(directory, parent);
+    let saved = super::isolation::save_ended(directory, &parent.worktree_path, &run.run_id).await;
     fan_in::notify_group_done(directory, &parent.handle, run.group_id.as_deref()).await;
+    if let Some(child_path) = saved {
+        super::isolation::teardown(&parent.handle, child_path);
+    }
 }
 
 pub(super) fn start_next(directory: &Arc<TaskSessionDirectory>, parent: &ParentTask) {
@@ -226,9 +221,35 @@ fn prompt_already_delivered(directory: &TaskSessionDirectory, session_handle: &s
     })
 }
 
-fn last_turn_text(events: &[SessionEventEnvelope]) -> (String, Option<String>) {
+fn turn_outcome(
+    events: &[SessionEventEnvelope],
+    interrupted: bool,
+    prompt: &str,
+) -> (DelegateRunState, serde_json::Value) {
+    let (text, last_error, last_note) = last_turn_text(events);
+    let mut artifacts = serde_json::json!({ "prompt": prompt });
+    let failed = interrupted || (text.is_empty() && last_error.is_some());
+    if failed {
+        let error = last_error
+            .or(last_note)
+            .unwrap_or_else(|| "the child's turn ended before it finished".to_string());
+        artifacts["error"] = error.into();
+    }
+    if !failed || !text.is_empty() {
+        artifacts["message"] = text.into();
+    }
+    let state = if failed {
+        DelegateRunState::Failed
+    } else {
+        DelegateRunState::Completed
+    };
+    (state, artifacts)
+}
+
+fn last_turn_text(events: &[SessionEventEnvelope]) -> (String, Option<String>, Option<String>) {
     let mut messages: Vec<String> = Vec::new();
     let mut last_error = None;
+    let mut last_note = None;
     for envelope in events.iter().rev() {
         match &envelope.payload {
             SessionServerEvent::Message { role, text, .. } if role == "user" => break,
@@ -237,6 +258,11 @@ fn last_turn_text(events: &[SessionEventEnvelope]) -> (String, Option<String>) {
             {
                 messages.push(text.clone());
             }
+            SessionServerEvent::Message { role, text, .. }
+                if !text.is_empty() && role == "note" && last_note.is_none() =>
+            {
+                last_note = Some(text.clone());
+            }
             SessionServerEvent::Error { message } if last_error.is_none() => {
                 last_error = Some(message.clone());
             }
@@ -244,5 +270,9 @@ fn last_turn_text(events: &[SessionEventEnvelope]) -> (String, Option<String>) {
         }
     }
     messages.reverse();
-    (messages.join("\n\n"), last_error)
+    (messages.join("\n\n"), last_error, last_note)
 }
+
+#[cfg(test)]
+#[path = "execute_tests.rs"]
+mod tests;

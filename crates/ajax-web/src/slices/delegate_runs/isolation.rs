@@ -3,11 +3,11 @@ use super::{store_error, unix_ms, TaskSessionDirectory};
 use crate::adapters::delegate_channel::CHILD_SEPARATOR;
 use ajax_core::{commands::child_worktree, registry::DelegateRun};
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::Mutex;
 
 pub(crate) const SHARED: &str = "shared";
 pub(crate) const WORKTREE: &str = "worktree";
-const CHILD_SUFFIX: &str = "__delegate-";
-
 pub(crate) fn parse(requested: &str) -> Option<&'static str> {
     match requested {
         SHARED => Some(SHARED),
@@ -125,6 +125,39 @@ fn worktree_paths<'a>(runs: impl Iterator<Item = &'a DelegateRun>) -> Vec<PathBu
         .collect()
 }
 
+#[cfg(test)]
+pub(crate) static REMOVED_KEYS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub(crate) fn active_worktree_keys(
+    store: &ajax_core::registry::SqliteRegistryStore,
+) -> Result<Vec<String>, String> {
+    let runs = store
+        .delegate_runs_for_cockpit(i64::MAX)
+        .map_err(store_error)?;
+    Ok(worktree_paths(runs.iter().filter(|run| {
+        matches!(
+            run.state,
+            ajax_core::registry::DelegateRunState::Queued
+                | ajax_core::registry::DelegateRunState::Running
+        )
+    }))
+    .into_iter()
+    .map(|path| ajax_core::adapters::docker_sandbox::task_key(&path))
+    .collect())
+}
+
+fn remove_child_resources(path: &Path) {
+    let key = ajax_core::adapters::docker_sandbox::task_key(path);
+    #[cfg(test)]
+    {
+        if let Ok(mut keys) = REMOVED_KEYS.lock() {
+            keys.push(key);
+        }
+    }
+    #[cfg(not(test))]
+    ajax_core::adapters::docker_sandbox::remove_task_resources(&key);
+}
+
 fn remove_all(paths: Vec<PathBuf>) {
     for path in paths {
         if let Err(error) = child_worktree::remove(&path) {
@@ -135,6 +168,7 @@ fn remove_all(paths: Vec<PathBuf>) {
                 "failed to remove delegate child worktree"
             );
         }
+        remove_child_resources(&path);
     }
 }
 
@@ -152,6 +186,134 @@ fn child_path(parent_worktree: &Path, run_id: &str) -> Result<PathBuf, String> {
         )
     })?;
     let mut child_name = name.to_os_string();
-    child_name.push(format!("{CHILD_SUFFIX}{run_id}"));
+    child_name.push(format!("{}{run_id}", child_worktree::DIR_SUFFIX));
     Ok(parent_dir.join(child_name))
+}
+
+pub(super) async fn save_ended(
+    directory: &TaskSessionDirectory,
+    parent_worktree: &Path,
+    run_id: &str,
+) -> Option<PathBuf> {
+    let run = match directory.storage.registry_store().delegate_run(run_id) {
+        Ok(Some(run)) => run,
+        Ok(None) => return None,
+        Err(error) => {
+            tracing::warn!(
+                target: "ajax_web",
+                run_id,
+                error = %error,
+                "failed to read delegate run before saving its result"
+            );
+            return None;
+        }
+    };
+    if !is_worktree(&run) || !run.state.is_terminal() {
+        return None;
+    }
+    let worktree_path = run.worktree_path.as_deref()?;
+    let child_path = PathBuf::from(worktree_path);
+    if !child_path.is_dir() {
+        return None;
+    }
+    if run.apply_state.as_deref() == Some("applied") {
+        return Some(child_path);
+    }
+    let base_commit = run.base_commit.clone();
+    let parent_worktree = parent_worktree.to_path_buf();
+    let run_id_owned = run_id.to_string();
+    let result = tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
+        if child_worktree::has_result(&parent_worktree, &run_id_owned)
+            .map_err(|error| error.to_string())?
+        {
+            return Ok(child_path.clone());
+        }
+        let Some(base) = base_commit.as_deref() else {
+            return Err(format!("delegate run {run_id_owned} has no base_commit"));
+        };
+        child_worktree::save_result(&child_path, base, &run_id_owned)
+            .map_err(|error| error.to_string())?;
+        Ok(child_path)
+    })
+    .await;
+    match result {
+        Ok(Ok(path)) => Some(path),
+        Ok(Err(error)) => {
+            tracing::warn!(
+                target: "ajax_web",
+                run_id,
+                error = %error,
+                "failed to save delegate run result; keeping worktree"
+            );
+            None
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "ajax_web",
+                run_id,
+                error = %error,
+                "delegate run result save task failed; keeping worktree"
+            );
+            None
+        }
+    }
+}
+
+pub(super) fn teardown(parent_handle: &str, child_path: PathBuf) {
+    let parent_handle = parent_handle.to_string();
+    tokio::spawn(async move {
+        let queue = super::apply_work::queue_for(&parent_handle);
+        let _guard = queue.lock().await;
+        let _ = tokio::task::spawn_blocking(move || remove_all(vec![child_path])).await;
+    });
+}
+
+pub(super) fn sweep_dropped_results(storage: &SessionStorage, parents: &[super::ParentTask]) {
+    for parent in parents {
+        let ids = match child_worktree::result_run_ids(&parent.worktree_path) {
+            Ok(ids) => ids,
+            Err(error) => {
+                tracing::warn!(
+                    target: "ajax_web",
+                    task = %parent.handle,
+                    error = %error,
+                    "failed to list saved delegate run results"
+                );
+                continue;
+            }
+        };
+        for id in ids {
+            let run = match storage.registry_store().delegate_run(&id) {
+                Ok(run) => run,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "ajax_web",
+                        task = %parent.handle,
+                        run_id = %id,
+                        error = %error,
+                        "failed to read delegate run while sweeping saved results; keeping result"
+                    );
+                    continue;
+                }
+            };
+            let Some(run) = run else {
+                continue;
+            };
+            if parents
+                .iter()
+                .any(|candidate| candidate.handle == run.task_handle)
+            {
+                continue;
+            }
+            if let Err(error) = child_worktree::delete_result(&parent.worktree_path, &id) {
+                tracing::warn!(
+                    target: "ajax_web",
+                    task = %parent.handle,
+                    run_id = %id,
+                    error = %error,
+                    "failed to delete saved result of dropped delegate run"
+                );
+            }
+        }
+    }
 }

@@ -62,12 +62,18 @@ first. Do not delegate a vague request without outcome and acceptance.
 For independent write slices, open a group (`ajax delegate group open --title T`)
 and spawn each slice without `--wait`:
 `ajax delegate spawn --group G --isolation worktree --scope <paths> --prompt-file <file>`,
-running on Pi by default (`--harness pi` is the default; pick the model with
-`--model` per the router). Scopes must not overlap; read-only
-investigations use `--access read-only` instead. Then end the turn: Ajax sends
-one follow-up when the group finishes. Up to 3 children run at once per task.
-After the follow-up, review each child's result, then run `ajax delegate apply
-<run_id>` per accepted run and resolve any reported conflict.
+running on Pi and the local model by default. Leave out `--harness` and
+`--model`; use a remote model only when the user asks for one or the local
+model is down. Scopes must not overlap; read-only investigations use
+`--access read-only` instead. Then end the turn: Ajax sends one follow-up when
+the group finishes. Up to 3 children run at once per task, at most one of them
+on the local model; the rest wait in the queue. Children run focused checks
+for their own scope only; the parent runs the full verification gate once,
+after applying. A finished child's worktree is removed automatically. Review
+its result with `git diff <base_commit> refs/ajax/delegate/<run_id>` (`ajax
+delegate status <run_id>` prints `base_commit`). After the follow-up, review
+each child's result, then run `ajax delegate apply <run_id>` per accepted run
+and resolve any reported conflict.
 
 ## Acceptance and review
 

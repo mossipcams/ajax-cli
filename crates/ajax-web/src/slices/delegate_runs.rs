@@ -251,7 +251,12 @@ pub(crate) async fn send(
     match status(directory, task_handle, run_id)? {
         Some(run) if run.state == DelegateRunState::Running => {
             directory
-                .submit_prompt_with_id(&run.session_handle, String::new(), text, Vec::new())
+                .submit_prompt_with_id(
+                    &run.session_handle,
+                    format!("{run_id}-{}", new_run_id()?),
+                    text,
+                    Vec::new(),
+                )
                 .await
         }
         _ => Err("run is not running".to_string()),
@@ -259,6 +264,16 @@ pub(crate) async fn send(
 }
 
 pub(crate) fn resume(directory: &Arc<TaskSessionDirectory>, parents: Vec<ParentTask>) {
+    {
+        let storage = directory.storage.clone();
+        let sweep_parents = parents.clone();
+        tokio::spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || {
+                isolation::sweep_dropped_results(&storage, &sweep_parents)
+            })
+            .await;
+        });
+    }
     for parent in parents {
         let runs = match directory
             .storage
@@ -276,12 +291,30 @@ pub(crate) fn resume(directory: &Arc<TaskSessionDirectory>, parents: Vec<ParentT
                 continue;
             }
         };
-        for run in runs {
+        for run in &runs {
             if run.state == DelegateRunState::Running {
-                tokio::spawn(drive(Arc::clone(directory), parent.clone(), run));
+                tokio::spawn(drive(Arc::clone(directory), parent.clone(), run.clone()));
             }
         }
         start_next(directory, &parent);
+        let ended_ids: Vec<String> = runs
+            .iter()
+            .filter(|run| run.state.is_terminal() && run.isolation == isolation::WORKTREE)
+            .map(|run| run.run_id.clone())
+            .collect();
+        if !ended_ids.is_empty() {
+            let directory = Arc::clone(directory);
+            let parent = parent.clone();
+            tokio::spawn(async move {
+                for run_id in ended_ids {
+                    if let Some(child_path) =
+                        isolation::save_ended(&directory, &parent.worktree_path, &run_id).await
+                    {
+                        isolation::teardown(&parent.handle, child_path);
+                    }
+                }
+            });
+        }
     }
 }
 
