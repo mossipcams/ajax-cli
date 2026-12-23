@@ -223,7 +223,7 @@ fn resolve_harness_pins(pins: &[String], lookup: impl Fn(&str) -> io::Result<Out
             let Some((name, version)) = pin.rsplit_once('@') else {
                 return pin.clone();
             };
-            let Some(resolved) = lookup(&format!("{name}@^{version}"))
+            let Some(resolved) = lookup(&harness_spec(name, version))
                 .ok()
                 .filter(|output| output.status.success())
                 .and_then(|output| {
@@ -250,6 +250,16 @@ fn resolve_harness_pins(pins: &[String], lookup: impl Fn(&str) -> io::Result<Out
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn harness_spec(name: &str, version: &str) -> String {
+    if name != "@anthropic-ai/claude-agent-sdk"
+        && parse_version(version).is_some_and(|(major, _, _)| major == 0)
+    {
+        format!("{name}@>={version} <1.0.0")
+    } else {
+        format!("{name}@^{version}")
+    }
 }
 
 fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
@@ -757,10 +767,22 @@ mod tests {
         let pins = argv(&["@scope/pkg@1.2.3", "plain@0.2.0", "broken@1.0.0"]);
         let resolved = resolve_harness_pins(&pins, |spec| match spec {
             "@scope/pkg@^1.2.3" => Ok(output_with_stdout(0, br#"["1.2.4", "1.3.0", "1.2.3"]"#)),
-            "plain@^0.2.0" => Ok(output_with_stdout(0, br#""0.2.5""#)),
+            "plain@>=0.2.0 <1.0.0" => Ok(output_with_stdout(0, br#"["0.2.0", "0.2.5", "0.10.0"]"#)),
             _ => Err(io::Error::other("npm unavailable")),
         });
-        assert_eq!(resolved, "@scope/pkg@1.3.0 plain@0.2.5 broken@1.0.0");
+        assert_eq!(resolved, "@scope/pkg@1.3.0 plain@0.10.0 broken@1.0.0");
+    }
+
+    #[test]
+    fn claude_agent_sdk_keeps_its_caret_range() {
+        let pins = argv(&["@anthropic-ai/claude-agent-sdk@0.3.331"]);
+        let resolved = resolve_harness_pins(&pins, |spec| match spec {
+            "@anthropic-ai/claude-agent-sdk@^0.3.331" => {
+                Ok(output_with_stdout(0, br#"["0.3.331", "0.3.356"]"#))
+            }
+            _ => Err(io::Error::other("unexpected spec")),
+        });
+        assert_eq!(resolved, "@anthropic-ai/claude-agent-sdk@0.3.356");
     }
 
     #[test]

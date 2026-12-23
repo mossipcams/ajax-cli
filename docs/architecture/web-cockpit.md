@@ -606,10 +606,12 @@ therefore switch off its own task's sandbox and restart itself.
 
 The sandbox image is built from `agent.Dockerfile` (embedded in core) with its
 harness pins passed as the `AJAX_HARNESSES` build arg and recorded on the image
-as the `ajax.harnesses` label. The stable web server resolves each pin to the
-latest release within its caret range via npm at startup and hourly; when the
-resolved set differs from the label on the current image it rebuilds in place
-on the same tag. If npm resolution fails, the Dockerfile pins are used as-is.
+as the `ajax.harnesses` label. The stable web server resolves each pin via npm
+at startup and hourly to the latest release in its range: the caret range for
+pins at 1.x and above and for the Claude Agent SDK, and anything below 1.0.0
+for other 0.x pins. When the resolved set differs from the label on the current
+image it rebuilds in place on the same tag. If npm resolution fails, the
+Dockerfile pins are used as-is.
 
 ### Task-session module ownership
 
