@@ -1164,21 +1164,29 @@ create browser-owned task state, persist pending work, cache operational data,
 or replay mutations. It is a transport recovery mechanism for the host-native
 private listener.
 
-Protected API requests send `X-Requested-With: XMLHttpRequest` so Cloudflare
-Access answers an expired session with a direct error instead of an HTML login
-redirect. When `POST /api/session` renewal fails, the retried request is still
-unauthorized or redirected, or a protected fetch rejects without an abort or
-timeout — an unrecoverable session expiry such as Cloudflare Access expiring
-while a Home Screen app stays open — the shared browser API transport performs
-a one-shot top-level navigation to the current URL so Cloudflare Access can run
-its normal sign-in flow in place, without closing and reopening the app. A
+Protected API requests send `X-Requested-With: XMLHttpRequest` so
+Cloudflare Access answers an expired session with a direct error instead
+of an HTML login redirect. When `POST /api/session` renewal fails, the
+retried request is still unauthorized or redirected, or a protected fetch
+rejects without an abort or timeout — an unrecoverable session expiry
+such as Cloudflare Access expiring while a Home Screen app stays open —
+the shared browser API transport performs a one-shot full document
+reload through `reloadCockpitDocument` so Cloudflare Access can run its
+normal sign-in flow in place, without closing and reopening the app.
+Replacing a hash-route URL with itself does not reload. A
 `sessionStorage` flag plus an in-memory guard bound this to at most one
-navigation per page load / tab session, so repeated unauthorized responses
-cannot cause a reload loop; if navigation does not proceed (storage or
-navigation unavailable), the caller retains the stale-session error. Successful
-renewal alone does not clear the guard; only a successful protected API
-response (completed reauthentication) clears it. The recovery path never
-replays failed mutations. Session renewal does not follow redirects, so an edge login redirect counts as an expired sign-in rather than a network failure. The stale-session status offers Sign in beside Retry and Reload. The chat workspace shows the connection status only when sign-in is needed.
+reload per page load / tab session, so repeated unauthorized responses
+cannot cause a reload loop; if the reload does not proceed (storage or
+navigation unavailable), the caller retains the stale-session error.
+Successful renewal alone does not clear the guard; only a successful
+protected API response (completed reauthentication) clears it. The
+recovery path never replays failed mutations. Session renewal does not
+follow redirects, so a login redirect or a 401 on renewal counts as an
+expired edge sign-in rather than a network failure. The current hash
+route is kept in `localStorage` for up to 10 minutes and restored once
+after sign-in, so the operator returns to the same screen. The
+stale-session status offers Sign in beside Retry and Reload. The chat
+workspace shows the connection status only when sign-in is needed.
 The server keeps `Cf-Access-Jwt-Assertion` verification and the HttpOnly
 browser-session cookie authoritative, and the browser stores no Access
 tokens.

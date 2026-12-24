@@ -4,6 +4,8 @@ import {
   assertOperationResponse,
 } from "./contracts";
 import { RESTART_POLL_MS, RESTART_TIMEOUT_MS, UPDATE_CHECK_TIMEOUT_MS, GET_REQUEST_TIMEOUT_MS, DIFF_REQUEST_TIMEOUT_MS } from "./polling";
+import { reloadCockpitDocument } from "./reloadCockpitDocument";
+import { rememberSignInReturn } from "./signInReturn";
 import {
   ApiError,
   type ApiErrorKind,
@@ -121,16 +123,20 @@ function clearSessionRecoveryGuard(): void {
   }
 }
 
+export function navigateToSignIn(): boolean {
+  rememberSignInReturn(window.location.hash);
+  return reloadCockpitDocument();
+}
+
 export function attemptSessionExpiryNavigation(): boolean {
   if (sessionExpiryNavigationStarted) return false;
   if (claimSessionRecovery()) return false;
   sessionExpiryNavigationStarted = true;
-  try {
-    window.location.replace(window.location.href);
-    return true;
-  } catch {
+  if (!navigateToSignIn()) {
+    sessionExpiryNavigationStarted = false;
     return false;
   }
+  return true;
 }
 
 async function readJson(response: Response): Promise<unknown> {
@@ -150,6 +156,9 @@ export async function renewBrowserSession(): Promise<void> {
         throw rejectedProtectedFetch(error);
       });
       rejectAuthProxyRedirect(response);
+      if (response.status === 401) {
+        throw new ApiError("auth-proxy", "Sign-in expired", 401);
+      }
       if (!response.ok) {
         throw new ApiError("stale-session", `HTTP ${response.status}`, response.status);
       }

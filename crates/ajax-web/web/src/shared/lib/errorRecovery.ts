@@ -34,6 +34,7 @@ function recoveryKey(code: string | null, kind: string | null): string | null {
   if (kind === "stale-session") return "stale_session";
   if (kind === "network") return "network";
   if (kind === "terminal") return "needs_terminal";
+  if (kind === "auth-proxy") return "sign_in_expired";
   return null;
 }
 
@@ -64,6 +65,11 @@ export function operatorErrorPresentation(error: ErrorInput): {
       message = rawMessage || "Use the terminal for this action";
       hint = "open_terminal";
       telemetryKind = "needs_terminal";
+      break;
+    case "sign_in_expired":
+      message = "Sign-in expired. Sign in, then try again.";
+      hint = "none";
+      telemetryKind = "stale_session";
       break;
     case "stale_session":
       message = rawMessage || "Session expired — reload";

@@ -79,6 +79,13 @@ describe("operatorErrorPresentation", () => {
     expect(missing.telemetryKind).toBe("operation_failed");
   });
 
+  it("maps auth-proxy ApiError to sign-in expired without reload suffix", () => {
+    const result = operatorErrorPresentation(new ApiError("auth-proxy", "Sign-in expired", 401));
+    expect(result.message).toBe("Sign-in expired. Sign in, then try again.");
+    expect(result.hint).toBe("none");
+    expect(result.telemetryKind).toBe("stale_session");
+  });
+
   it("reads ApiError code when present", () => {
     const error = new ApiError("conflict", "already running", 409, null, "conflict");
     expect(operatorErrorPresentation(error).telemetryKind).toBe("conflict");

@@ -74,7 +74,7 @@ import {
   isNavigationPending,
   markNavigationStart,
 } from "@/shared/lib/telemetry";
-import { checkHealth } from "@/shared/lib/api";
+import { checkHealth, navigateToSignIn } from "@/shared/lib/api";
 import { reloadCockpitDocument } from "@/shared/lib/reloadCockpitDocument";
 import { filterByProject } from "@/shared/lib/state";
 import { setupScreenWakeLock } from "@/shared/lib/screenWakeLock";
@@ -867,7 +867,7 @@ function AppContent() {
       onRetry={() => void loadCockpit({ trailing: true })}
       onReload={reloadConnectionOnce}
       onCopyDiagnostics={() => go(settingsHash())}
-      onSignIn={() => window.location.assign("/")}
+      onSignIn={() => void navigateToSignIn()}
     />
   );
   const chrome = (

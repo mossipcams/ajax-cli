@@ -446,7 +446,7 @@ describe("App shell", () => {
       { ok: false, status: 503, text: () => Promise.resolve("Service Unavailable") },
     ],
     [
-      "stale session: HTTP 401",
+      "Sign-in expired. Tap to sign in.",
       "disconnected: HTTP 401",
       {
         ok: false,

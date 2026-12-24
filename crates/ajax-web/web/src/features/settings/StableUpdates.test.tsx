@@ -88,6 +88,7 @@ describe("StableUpdates", () => {
     const replace = vi.fn();
     vi.stubGlobal("location", {
       ...window.location,
+      href: "https://ajax.local:8787/#/settings",
       origin: "https://ajax.local:8787",
       hash: "#/settings",
       replace,
@@ -102,7 +103,11 @@ describe("StableUpdates", () => {
     await settle();
 
     expect(fetchOverview).toHaveBeenCalledTimes(4);
-    expect(replace).toHaveBeenCalledWith("https://ajax.local:8787#/settings");
+    expect(replace).toHaveBeenCalledTimes(1);
+    const url = new URL(replace.mock.calls[0][0]);
+    expect(url.origin).toBe("https://ajax.local:8787");
+    expect(url.hash).toBe("#/settings");
+    expect(/^\d+$/.test(url.searchParams.get("_r") ?? "")).toBe(true);
   });
 
   it("reports a rollback as an error on another instance", async () => {

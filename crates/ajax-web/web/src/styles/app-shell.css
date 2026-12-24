@@ -179,6 +179,11 @@ header .bar h1 {
   color: var(--paper);
 }
 
+.connection-status[data-state="sign-in expired"] button {
+  min-height: 44px;
+  padding-inline: 16px;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .connection-actions button.is-primary:hover {
     background: var(--ink-bright);

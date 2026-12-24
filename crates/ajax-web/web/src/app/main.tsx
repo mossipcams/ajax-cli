@@ -5,8 +5,10 @@ import App from "./App";
 import { ErrorBoundary } from "@/shared/ui/ErrorBoundary";
 import { queryClient } from "@/shared/lib/queryClient";
 import { initTelemetry } from "@/shared/lib/telemetry";
+import { restoreSignInReturn } from "@/shared/lib/signInReturn";
 import "../styles.css";
 
+restoreSignInReturn();
 initTelemetry();
 
 const el = document.getElementById("app");
