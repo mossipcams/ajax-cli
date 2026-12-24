@@ -94,7 +94,7 @@ function cockpitGetOptions(timeoutMs: number = GET_REQUEST_TIMEOUT_MS): RequestI
 }
 
 function sessionRenewOptions(): RequestInit {
-  return protectedInit({ method: "POST", signal: AbortSignal.timeout(GET_REQUEST_TIMEOUT_MS) });
+  return protectedInit({ method: "POST", redirect: "manual", signal: AbortSignal.timeout(GET_REQUEST_TIMEOUT_MS) });
 }
 
 let browserSessionRenewal: Promise<void> | null = null;
@@ -149,6 +149,7 @@ export async function renewBrowserSession(): Promise<void> {
       const response = await fetch("/api/session", sessionRenewOptions()).catch((error) => {
         throw rejectedProtectedFetch(error);
       });
+      rejectAuthProxyRedirect(response);
       if (!response.ok) {
         throw new ApiError("stale-session", `HTTP ${response.status}`, response.status);
       }

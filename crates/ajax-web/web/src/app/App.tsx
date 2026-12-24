@@ -859,6 +859,17 @@ function AppContent() {
     })();
   }
 
+  const connectionStatus = (
+    <ConnectionStatus
+      state={connection}
+      holdErrors={cockpit.status === "stale"}
+      detail={connectionDetail}
+      onRetry={() => void loadCockpit({ trailing: true })}
+      onReload={reloadConnectionOnce}
+      onCopyDiagnostics={() => go(settingsHash())}
+      onSignIn={() => window.location.assign("/")}
+    />
+  );
   const chrome = (
     <div className="cockpit-chrome">
       <header>
@@ -888,15 +899,7 @@ function AppContent() {
             aria-hidden="true"
           />
         </div>
-        <ConnectionStatus
-          state={connection}
-          holdErrors={cockpit.status === "stale"}
-          detail={connectionDetail}
-          onRetry={() => void loadCockpit({ trailing: true })}
-          onReload={reloadConnectionOnce}
-          onCopyDiagnostics={() => go(settingsHash())}
-          onSignIn={() => window.location.assign("/")}
-        />
+        {connectionStatus}
       </header>
 
       <div className="page-lead">
@@ -943,7 +946,7 @@ function AppContent() {
   return (
     <AppViewport>
       <AppShell
-        chrome={isChatWorkspace ? null : chrome}
+        chrome={isChatWorkspace ? (connection === "stale session" || connection === "sign-in expired" ? connectionStatus : null) : chrome}
         nav={nav}
         className={isChatWorkspace ? "app-shell--session" : undefined}
       >

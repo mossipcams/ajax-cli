@@ -15,6 +15,22 @@ describe("ConnectionStatus", () => {
     expect(screen.getByTestId("connection-status")).toHaveAttribute("data-state", "connected");
   });
 
+  it("shows Sign in for a stale session and calls onSignIn", () => {
+    const onSignIn = vi.fn();
+    render(<ConnectionStatus state="stale session" onSignIn={onSignIn} />);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy diagnostics" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open health URL" })).toBeInTheDocument();
+  });
+
+  it("hides Sign in for a stale session without onSignIn", () => {
+    render(<ConnectionStatus state="stale session" />);
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+  });
+
   it("appends a detail to the label when provided", () => {
     render(<ConnectionStatus state="backend unreachable" detail="HTTP 503" />);
     expect(screen.getByText("backend unreachable: HTTP 503")).toBeInTheDocument();

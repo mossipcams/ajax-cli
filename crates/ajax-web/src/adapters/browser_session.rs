@@ -1,7 +1,7 @@
 use axum::http::{header, HeaderMap, HeaderValue};
 use std::{fs, path::Path};
 
-use crate::WebError;
+use crate::{util::write_private_file, WebError};
 
 const BROWSER_SESSION_COOKIE_NAME: &str = "ajax_browser_session";
 const BROWSER_SESSION_TOKEN_FILE: &str = "web-browser-session-token";
@@ -87,7 +87,10 @@ fn read_or_create_token(dir: &Path, file: &str) -> Result<String, WebError> {
         WebError::CommandFailed(format!("web session dir create failed: {error}"))
     })?;
     let token = generate_session_token()?;
-    write_private_session_token(&token_path, &token)?;
+    let contents = format!("{token}\n");
+    write_private_file(&token_path, contents.as_bytes()).map_err(|error| {
+        WebError::CommandFailed(format!("web session token write failed: {error}"))
+    })?;
     Ok(token)
 }
 
@@ -101,20 +104,6 @@ fn generate_session_token() -> Result<String, WebError> {
 
 fn is_valid_session_token(token: &str) -> bool {
     token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-fn write_private_session_token(path: &Path, token: &str) -> Result<(), WebError> {
-    fs::write(path, format!("{token}\n")).map_err(|error| {
-        WebError::CommandFailed(format!("web session token write failed: {error}"))
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|error| {
-            WebError::CommandFailed(format!("web session token chmod failed: {error}"))
-        })?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

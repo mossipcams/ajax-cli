@@ -1178,7 +1178,7 @@ cannot cause a reload loop; if navigation does not proceed (storage or
 navigation unavailable), the caller retains the stale-session error. Successful
 renewal alone does not clear the guard; only a successful protected API
 response (completed reauthentication) clears it. The recovery path never
-replays failed mutations.
+replays failed mutations. Session renewal does not follow redirects, so an edge login redirect counts as an expired sign-in rather than a network failure. The stale-session status offers Sign in beside Retry and Reload. The chat workspace shows the connection status only when sign-in is needed.
 The server keeps `Cf-Access-Jwt-Assertion` verification and the HttpOnly
 browser-session cookie authoritative, and the browser stores no Access
 tokens.

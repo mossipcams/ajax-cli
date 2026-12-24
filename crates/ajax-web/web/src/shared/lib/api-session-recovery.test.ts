@@ -161,6 +161,27 @@ describe("session-expiry recovery", () => {
     expect(navigate).not.toHaveBeenCalled();
     expect(sessionStorage.getItem("ajax.pwa.session-expiry-recovered")).toBeNull();
   });
+  it("navigates once and rejects as auth-proxy when renewal hits an opaqueredirect", async () => {
+    await loadApi();
+    mockFetch((path) =>
+      path === "/api/session"
+        ? Promise.resolve({ type: "opaqueredirect", status: 0, ok: false, redirected: false } as Response)
+        : Promise.resolve(new Response(null, { status: 401 })),
+    );
+    await expect(api.fetchCockpit()).rejects.toMatchObject({ kind: "auth-proxy" });
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenCalledWith(cockpitUrl);
+    expect(vi.mocked(fetch).mock.calls.filter(([path]) => String(path) === "/api/session")[0][1]).toMatchObject({ redirect: "manual" });
+  });
+
+  it("rejects a rejected renewal fetch as network without navigating", async () => {
+    await loadApi();
+    mockFetch(() => Promise.reject(new TypeError("Load failed")));
+    await expect(api.renewBrowserSession()).rejects.toMatchObject({ kind: "network" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetch).mock.calls[0][1]).toMatchObject({ redirect: "manual" });
+    expect(navigate).not.toHaveBeenCalled();
+  });
 
   it("reports an edge auth-proxy redirect as auth-proxy without retrying or navigating", async () => {
     await loadApi();

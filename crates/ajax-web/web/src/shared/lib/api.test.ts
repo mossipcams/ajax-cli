@@ -85,6 +85,7 @@ const sessionPostInit = {
   method: "POST",
   cache: "no-store",
   credentials: "same-origin",
+  redirect: "manual",
   headers: ajaxHeaders,
   signal: expect.any(AbortSignal),
 };
