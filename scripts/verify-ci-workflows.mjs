@@ -55,6 +55,7 @@ export function verifyWorkflows(root) {
   const ci = load("ci.yml");
   const releasePlease = load("release-please.yml");
   const exploratory = load("exploratory-testing.yml");
+  const releaseRetry = load("release-retry.yml");
 
   if (ci) {
     verifyCi(ci, fail, root);
@@ -62,6 +63,10 @@ export function verifyWorkflows(root) {
 
   if (releasePlease) {
     verifyReleasePlease(releasePlease, fail);
+  }
+
+  if (releaseRetry) {
+    verifyReleaseRetry(releaseRetry, fail);
   }
 
   if (exploratory) {
@@ -514,6 +519,40 @@ function verifyReleasePlease(workflow, fail) {
       "release-please.yml must use RELEASE_PLEASE_TOKEN: a PR opened with the " +
         "default GITHUB_TOKEN never reports the required CI check.",
     );
+  }
+}
+
+function verifyReleaseRetry(workflow, fail) {
+  const on = workflow.on ?? workflow.true;
+  const triggers = Object.keys(on ?? {});
+  if (triggers.length !== 1 || triggers[0] !== "workflow_run") {
+    fail("release-retry.yml must trigger only on workflow_run.");
+  }
+  const run = on?.workflow_run ?? {};
+  if (JSON.stringify(run.workflows) !== JSON.stringify(["Release Please"])) {
+    fail("release-retry.yml must trigger only on the Release Please workflow.");
+  }
+  if (JSON.stringify(run.types) !== JSON.stringify(["completed"])) {
+    fail("release-retry.yml must trigger only on completed workflow_run events.");
+  }
+
+  const job = workflow.jobs?.["retry-unacquired"];
+  if (!job) {
+    fail("release-retry.yml must define the retry-unacquired job.");
+    return;
+  }
+
+  const condition = String(job.if ?? "");
+  if (!condition.includes("run_attempt < 5")) {
+    fail("release-retry.yml retry-unacquired job must stop retrying at run_attempt < 5.");
+  }
+  if (!condition.includes("conclusion == 'failure'")) {
+    fail("release-retry.yml retry-unacquired job must only run after a failed Release Please run.");
+  }
+
+  const steps = JSON.stringify(job.steps ?? []);
+  if (!steps.includes(".steps | length == 0")) {
+    fail("release-retry.yml retry-unacquired job must only rerun jobs that ran no steps.");
   }
 }
 

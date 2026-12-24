@@ -60,6 +60,7 @@ Change the workflows and that script together.
 | Normal PR merged to `main` | Release Please only; no CI run |
 | Release Please updates its PR | Release Candidate job only; superseded runs cancelled; CodeQL |
 | Release Please PR merged | tag and GitHub release; no test run |
+| Release Please fails because GitHub had no free runner | Release Retry reruns the jobs that never started, up to 5 attempts; real failures are not retried |
 
 There is no `push: main` CI run. This is safe only while the `CI` repository
 ruleset has `strict_required_status_checks_policy: true`, so the exact up-to-date
