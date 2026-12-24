@@ -93,6 +93,11 @@ export default function ConnectionStatus({
         >
           Reload
         </button>
+        {displayed === "stale session" && onSignIn ? (
+          <button type="button" onClick={() => onSignIn()}>
+            Sign in
+          </button>
+        ) : null}
         <button type="button" onClick={() => onCopyDiagnostics?.()}>
           Copy diagnostics
         </button>

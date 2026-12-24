@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::WebError;
+use crate::{util::write_private_file, WebError};
 
 const CERT_FILE: &str = "web-tls-cert.pem";
 const KEY_FILE: &str = "web-tls-key.pem";
@@ -27,7 +27,8 @@ pub fn load_or_create_identity(dir: &Path) -> Result<TlsIdentity, WebError> {
     let identity = generate_identity()?;
     std::fs::create_dir_all(dir)
         .map_err(|error| WebError::CommandFailed(format!("web tls dir create failed: {error}")))?;
-    write_private(&key_path, &identity.key_pem)?;
+    write_private_file(&key_path, identity.key_pem.as_bytes())
+        .map_err(|error| WebError::CommandFailed(format!("web tls key write failed: {error}")))?;
     std::fs::write(&cert_path, &identity.cert_pem)
         .map_err(|error| WebError::CommandFailed(format!("web tls cert write failed: {error}")))?;
     Ok(identity)
@@ -80,22 +81,9 @@ pub fn tls_server_config(identity: &TlsIdentity) -> Result<Arc<rustls::ServerCon
     Ok(Arc::new(config))
 }
 
-pub fn write_private(path: &Path, contents: &str) -> Result<(), WebError> {
-    std::fs::write(path, contents)
-        .map_err(|error| WebError::CommandFailed(format!("web tls key write failed: {error}")))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(
-            |error| WebError::CommandFailed(format!("web tls key chmod failed: {error}")),
-        )?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{load_or_create_identity, tls_server_config};
+    use super::{load_or_create_identity, tls_server_config, KEY_FILE};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn scratch_dir(tag: &str) -> std::path::PathBuf {
@@ -130,6 +118,26 @@ mod tests {
 
         let config = tls_server_config(&identity);
         assert!(config.is_ok(), "{:?}", config.err());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn generated_key_file_has_private_mode() {
+        let dir = scratch_dir("key-mode");
+        let identity = load_or_create_identity(&dir).unwrap();
+        let key_path = dir.join(KEY_FILE);
+
+        assert_eq!(
+            std::fs::read_to_string(&key_path).unwrap(),
+            identity.key_pem
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
 
         std::fs::remove_dir_all(&dir).ok();
     }

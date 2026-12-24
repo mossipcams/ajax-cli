@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { fetchUpdateOverview, startUpdate } from "@/shared/lib/api";
 import { CONFIRM_TIMEOUT_MS, UPDATE_POLL_MS, UPDATE_TIMEOUT_MS } from "@/shared/lib/polling";
+import { reloadCockpitDocument } from "@/shared/lib/reloadCockpitDocument";
 import type {
   InstalledBuild,
   UpdateChannel,
@@ -73,7 +74,7 @@ export default function StableUpdates({ restartsThisInstance, onResult }: Props)
       const message = next.status.message ?? PHASE_LABELS[next.status.phase];
       if (next.status.phase === "succeeded") {
         if (restartsThisInstance) {
-          window.location.replace(`${window.location.origin}${window.location.hash}`);
+          reloadCockpitDocument();
           return;
         }
         onResult?.(message, null, false);

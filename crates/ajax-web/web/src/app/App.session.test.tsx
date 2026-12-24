@@ -112,4 +112,46 @@ describe("App session routing", () => {
     expect(window.location.hash).toBe("#/session/web/fix-login");
     expect(screen.queryByTestId("outlet-task")).not.toBeInTheDocument();
   });
+
+  it("shows the sign-in prompt in chat when the cockpit fetch reports an expired sign-in", async () => {
+    writeOrchestrationChatEnabled(true);
+    let cockpitCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = String(input);
+        if (path === "/api/cockpit") {
+          cockpitCalls += 1;
+          return cockpitCalls === 1
+            ? Promise.resolve(jsonResponse(cockpit))
+            : Promise.resolve({ type: "opaqueredirect", status: 0, ok: false } as Response);
+        }
+        if (path === "/api/version") return Promise.resolve(jsonResponse({ version: "test" }));
+        if (path.startsWith("/api/session/models")) return Promise.resolve(jsonResponse({ models: [{ id: "auto", label: "Auto" }] }));
+        if (path.startsWith("/api/tasks/")) return Promise.resolve(jsonResponse({ ...taskDetail, session_capable: true }));
+        return Promise.reject(new Error(`unexpected fetch: ${path}`));
+      }),
+    );
+    render(<App />);
+    await screen.findByText("Fix login");
+    setHash("#/session/web/fix-login");
+    expect(await screen.findByTestId("session-chat")).toBeInTheDocument();
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(
+      () =>
+        expect(screen.getByTestId("connection-status")).toHaveAttribute("data-state", "sign-in expired"),
+      { timeout: 5000 },
+    );
+    expect(screen.getByRole("button", { name: "Sign-in expired. Tap to sign in." })).toBeInTheDocument();
+  });
+
+  it("shows no connection-status in chat when connected", async () => {
+    writeOrchestrationChatEnabled(true);
+    installFetch({ session_capable: true });
+    render(<App />);
+    await screen.findByText("Fix login");
+    setHash("#/session/web/fix-login");
+    expect(await screen.findByTestId("session-chat")).toBeInTheDocument();
+    expect(screen.queryByTestId("connection-status")).not.toBeInTheDocument();
+  });
 });

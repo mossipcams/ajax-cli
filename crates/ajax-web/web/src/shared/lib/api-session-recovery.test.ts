@@ -30,6 +30,19 @@ const versionGetInit = {
   signal: expect.any(AbortSignal),
 };
 
+function expectCockpitReloadNavigation(navigatedUrl: string, expectedUrl: string = cockpitUrl) {
+  const navigated = new URL(navigatedUrl);
+  const expected = new URL(expectedUrl);
+  expect(navigated.origin).toBe(expected.origin);
+  expect(navigated.pathname).toBe(expected.pathname);
+  expect(navigated.hash).toBe(expected.hash);
+  const params = new URLSearchParams(navigated.search);
+  expect(params.get("_r")).toMatch(/^\d+$/);
+  params.delete("_r");
+  expect(params.toString()).toBe(expected.searchParams.toString());
+  expect(navigated.toString()).not.toBe(expected.toString());
+}
+
 async function withFakeTimers(run: () => Promise<void>) {
   vi.useFakeTimers();
   try {
@@ -50,7 +63,7 @@ describe("session-expiry recovery", () => {
     navigate = vi.fn();
     Object.defineProperty(window, "location", {
       configurable: true,
-      value: { href: cockpitUrl, replace: (url: string) => navigate(url) },
+      value: { href: cockpitUrl, hash: "", replace: (url: string) => navigate(url) },
     });
   });
 
@@ -91,7 +104,7 @@ describe("session-expiry recovery", () => {
     setup();
     await expect(api.fetchCockpit()).rejects.toMatchObject({ kind: "stale-session" });
     expect(navigate).toHaveBeenCalledTimes(1);
-    expect(navigate).toHaveBeenCalledWith(cockpitUrl);
+    expectCockpitReloadNavigation(String(navigate.mock.calls[0][0]));
   });
 
   it("does not navigate again while the recovery guard is already set", async () => {
@@ -160,6 +173,27 @@ describe("session-expiry recovery", () => {
     await expect(api.fetchCockpit()).rejects.toMatchObject({ kind: "network" });
     expect(navigate).not.toHaveBeenCalled();
     expect(sessionStorage.getItem("ajax.pwa.session-expiry-recovered")).toBeNull();
+  });
+  it("navigates once and rejects as auth-proxy when renewal hits an opaqueredirect", async () => {
+    await loadApi();
+    mockFetch((path) =>
+      path === "/api/session"
+        ? Promise.resolve({ type: "opaqueredirect", status: 0, ok: false, redirected: false } as Response)
+        : Promise.resolve(new Response(null, { status: 401 })),
+    );
+    await expect(api.fetchCockpit()).rejects.toMatchObject({ kind: "auth-proxy" });
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expectCockpitReloadNavigation(String(navigate.mock.calls[0][0]));
+    expect(vi.mocked(fetch).mock.calls.filter(([path]) => String(path) === "/api/session")[0][1]).toMatchObject({ redirect: "manual" });
+  });
+
+  it("rejects a rejected renewal fetch as network without navigating", async () => {
+    await loadApi();
+    mockFetch(() => Promise.reject(new TypeError("Load failed")));
+    await expect(api.renewBrowserSession()).rejects.toMatchObject({ kind: "network" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetch).mock.calls[0][1]).toMatchObject({ redirect: "manual" });
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it("reports an edge auth-proxy redirect as auth-proxy without retrying or navigating", async () => {
@@ -283,8 +317,62 @@ describe("session-expiry recovery", () => {
       await vi.advanceTimersByTimeAsync(1500);
       await expect(promise).resolves.toBe(false);
       expect(navigate).toHaveBeenCalledTimes(1);
-      expect(navigate).toHaveBeenCalledWith(cockpitUrl);
+      expectCockpitReloadNavigation(String(navigate.mock.calls[0][0]));
     });
+  });
+
+  it("reloads a hash route and remembers the route", async () => {
+    await loadApi();
+    localStorage.clear();
+    const hashUrl = `${cockpitUrl}#/session/web/x`;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { href: hashUrl, hash: "#/session/web/x", replace: (url: string) => navigate(url) },
+    });
+    expiredFetch();
+    await expect(api.fetchCockpit()).rejects.toMatchObject({ kind: "stale-session" });
+    expect(navigate).toHaveBeenCalledTimes(1);
+    const navigatedUrl = String(navigate.mock.calls[0][0]);
+    expect(navigatedUrl.split("#")[0]).not.toBe(hashUrl.split("#")[0]);
+    expectCockpitReloadNavigation(navigatedUrl, hashUrl);
+    const remembered = JSON.parse(localStorage.getItem("ajax.pwa.sign-in-return") ?? "null") as { hash?: unknown; at?: unknown };
+    expect(remembered.hash).toBe("#/session/web/x");
+    expect(typeof remembered.at).toBe("number");
+  });
+
+  it("rejects as auth-proxy and navigates once when renewal itself returns 401", async () => {
+    await loadApi();
+    mockFetch((path) =>
+      path === "/api/session"
+        ? Promise.resolve(new Response(null, { status: 401 }))
+        : Promise.resolve(new Response(null, { status: 401 })),
+    );
+    await expect(api.fetchCockpit()).rejects.toMatchObject({ kind: "auth-proxy", status: 401 });
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expectCockpitReloadNavigation(String(navigate.mock.calls[0][0]));
+  });
+
+  it("allows a later attempt when location.replace throws", async () => {
+    await loadApi();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: {
+        href: cockpitUrl,
+        hash: "",
+        replace: () => {
+          throw new Error("navigation failed");
+        },
+      },
+    });
+    expect(api.attemptSessionExpiryNavigation()).toBe(false);
+    sessionStorage.clear();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { href: cockpitUrl, hash: "", replace: (url: string) => navigate(url) },
+    });
+    expect(api.attemptSessionExpiryNavigation()).toBe(true);
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expectCockpitReloadNavigation(String(navigate.mock.calls[0][0]));
   });
 
   it("sends the XMLHttpRequest marker on protected GET and POST requests", async () => {

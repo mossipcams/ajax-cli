@@ -80,6 +80,18 @@
   padding-bottom: 0;
 }
 
+.app-shell--session > .connection-status {
+  width: 100%;
+  max-width: var(--shell);
+  box-sizing: border-box;
+  flex: none;
+  padding: calc(8px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 10px calc(16px + env(safe-area-inset-left));
+}
+
+.app-shell--session > .connection-status:not([data-state="reconnecting"]) ~ .app-main .route-scroll {
+  padding-top: 0;
+}
+
 /* Diff in the chat workspace keeps the 20px route gutter and home-indicator
    clearance; the header row stays flush so its Back lines up with Chat (#1604). */
 .app-shell--session .diff-review {
