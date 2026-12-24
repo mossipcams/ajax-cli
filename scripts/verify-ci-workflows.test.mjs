@@ -70,3 +70,44 @@ test("fails when a package.json script contains a /Users/ path", () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("fails when release-retry loses the run_attempt limit", () => {
+  const root = mkdtempSync(join(tmpdir(), "ajax-ci-workflows-"));
+  try {
+    copyWorkflowFixture(root);
+    const retryPath = join(root, ".github", "workflows", "release-retry.yml");
+    writeFileSync(
+      retryPath,
+      readFileSync(retryPath, "utf8").replace(
+        " &&\n      github.event.workflow_run.run_attempt < 5",
+        "",
+      ),
+    );
+    const problems = verifyWorkflows(root);
+    assert.ok(
+      problems.some((problem) => /run_attempt < 5/.test(problem)),
+      problems.join("\n"),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("fails when release-retry loses the no-steps guard", () => {
+  const root = mkdtempSync(join(tmpdir(), "ajax-ci-workflows-"));
+  try {
+    copyWorkflowFixture(root);
+    const retryPath = join(root, ".github", "workflows", "release-retry.yml");
+    writeFileSync(
+      retryPath,
+      readFileSync(retryPath, "utf8").replace(".steps | length == 0", ".steps | length >= 0"),
+    );
+    const problems = verifyWorkflows(root);
+    assert.ok(
+      problems.some((problem) => /ran no steps/.test(problem)),
+      problems.join("\n"),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
