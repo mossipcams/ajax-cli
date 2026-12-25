@@ -265,12 +265,14 @@ authentication failures point back at Settings > Cursor.
 `GET /api/agent-auth` reports whether each harness is installed on the host and
 signed in, in the fixed order `claude`, `codex`, `cursor`, `pi`. It requires a browser
 session and is read-only: it never logs in, logs out, or passes credentials to a CLI.
-Each probe runs on the host with a fixed argv (no shell) against the binary resolved
-by `resolve_program`, with stdin closed and a 10s timeout, and the four probes run
-concurrently. Every request probes fresh, so a sign-in completed in Settings is visible
+Probes run in the sandbox image when the Docker sandbox is on and on the host
+otherwise, except Claude, which checks both logins when the sandbox is on. Each probe
+uses a fixed argv (no shell) with stdin closed and a 10s timeout, and the four probes
+run concurrently. Every request probes fresh, so a sign-in completed in Settings is visible
 on the refetch that follows it.
 
-- Claude: `claude auth status --json`; `signedIn` is its `loggedIn` field.
+- Claude: `claude auth status --json`; `signedIn` is its `loggedIn` field, but is `false`
+  when `loginExpiresAt` has passed, and `detail` warns when a login ends within 7 days.
 - Codex: `codex login status`; `signedIn` is the exit status.
 - Pi: `pi auth check --provider <provider> --json --no-refresh`, where the provider is
   the prefix of the default Pi model; `signedIn` is `status == "ready"`, and a ready

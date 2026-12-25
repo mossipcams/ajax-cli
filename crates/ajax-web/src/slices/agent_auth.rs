@@ -1,5 +1,5 @@
 use crate::adapters::{
-    program::{probe_command, resolve_program, sandbox_on},
+    program::{harness_command, probe_command, resolve_program, sandbox_on},
     web_session_acp::{CursorCredentialStatus, CursorLogin},
 };
 use ajax_core::adapters::agent::PI_DEFAULT_MODEL;
@@ -14,8 +14,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod claude_login;
+
 const WORKER_FAILED: &str = "agent auth worker failed";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const HOST_CLAUDE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const PROBE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const PROBE_READ_GRACE: Duration = Duration::from_millis(500);
@@ -118,10 +121,7 @@ fn probe_harness(harness: Harness) -> HarnessAuthStatus {
     let version_deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
 
     let mut status = match harness {
-        Harness::Claude => {
-            let command = probe_command("claude", &["auth", "status", "--json"]);
-            cli_status(harness, command, |output| claude_signed_in(&output.stdout))
-        }
+        Harness::Claude => claude_status(),
         Harness::Codex => {
             let command = probe_command("codex", &["login", "status"]);
             cli_status(harness, command, codex_signed_in)
@@ -150,6 +150,70 @@ fn probe_harness(harness: Harness) -> HarnessAuthStatus {
     let wait = version_deadline.saturating_duration_since(Instant::now());
     status.version = version_receiver.recv_timeout(wait).unwrap_or(None);
     status
+}
+
+fn claude_status() -> HarnessAuthStatus {
+    let sandbox = sandbox_on();
+    let (installed, container_login, host_login, error) = if !sandbox {
+        let (installed, login, error) =
+            claude_probe_result(probe_command("claude", &["auth", "status", "--json"]));
+        (installed, None, login, error)
+    } else {
+        let container_command = probe_command("claude", &["auth", "status", "--json"]);
+        let mut host_command = harness_command("claude");
+        if let Some(command) = host_command.as_mut() {
+            command.args(["auth", "status", "--json"]);
+        }
+        let host_handle = thread::spawn(move || {
+            host_command
+                .and_then(|command| run_probe(command, HOST_CLAUDE_PROBE_TIMEOUT))
+                .and_then(|output| claude_login::parse_claude_login(&output.stdout))
+        });
+        let (installed, container_login, error) = claude_probe_result(container_command);
+        (
+            installed,
+            container_login,
+            host_handle.join().ok().flatten(),
+            error,
+        )
+    };
+    if !installed {
+        return harness_status(
+            Harness::Claude,
+            false,
+            None,
+            detail(Harness::Claude, false, None),
+        );
+    }
+    let now = claude_login::current_unix_seconds();
+    if let Some(error) = &error {
+        let detail = if sandbox {
+            claude_login::claude_host_problem(host_login.as_ref(), now)
+                .map_or_else(|| error.clone(), |host| format!("{error} {host}"))
+        } else {
+            error.clone()
+        };
+        return harness_status(Harness::Claude, installed, None, Some(detail));
+    }
+    let (signed_in, detail) =
+        claude_login::combine_claude_logins(container_login, host_login, now, sandbox);
+    let detail = detail.or_else(|| signed_in.is_none().then(|| UNDETERMINED.to_string()));
+    harness_status(Harness::Claude, installed, signed_in, detail)
+}
+
+fn claude_probe_result(
+    command: io::Result<Command>,
+) -> (bool, Option<claude_login::ClaudeLogin>, Option<String>) {
+    match command {
+        Ok(command) => (
+            true,
+            run_probe(command, PROBE_TIMEOUT)
+                .and_then(|output| claude_login::parse_claude_login(&output.stdout)),
+            None,
+        ),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (false, None, None),
+        Err(error) => (true, None, Some(error.to_string())),
+    }
 }
 
 fn version_from_output(output: &str) -> Option<String> {
