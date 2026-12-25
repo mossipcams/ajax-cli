@@ -1388,9 +1388,9 @@ acceptance).
   any chat. Activity reports for child handles are no-ops, because no registry task has
   that handle. Cleanup and startup pruning count a child handle as owned when its parent is.
 - **Scheduling.** `delegate_runs::plan_starts` decides which `queued` rows start. At most
-  three children run at once per parent task. At most one of them runs on a
+  five children run at once per parent task. At most three of them run on a
   `local/` model, because parallel local sessions share one context pool and
-  overflow it; further local children stay queued while remote children may still
+  more would overflow it; further local children stay queued while remote children may still
   start. A shared `write` child is the single shared
   writer, one at a time; a `worktree` write child does not take the shared write lane and
   runs concurrently with other children unless their scopes overlap (one scope path is a
