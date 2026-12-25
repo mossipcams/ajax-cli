@@ -259,6 +259,31 @@ fn apply_onto_parent_that_changed_the_same_lines_reports_conflict_and_changes_no
 }
 
 #[test]
+fn issue_1872_reapplying_an_added_and_deleted_file_is_applied_not_conflict() {
+    let fixture = Fixture::new("apply-twice");
+    let repo = fixture.repo();
+    let child = fixture.child();
+    let base = base_commit(&repo).unwrap();
+    create(&repo, &child, "ajax/child", base.as_str()).unwrap();
+    fs::write(child.join("tracked.txt"), "alpha\nCHILD\ngamma\n").unwrap();
+    fs::write(child.join("new.txt"), "brand new\n").unwrap();
+    fs::remove_file(child.join("keep.txt")).unwrap();
+    let patch = diff(&child, base.as_str()).unwrap();
+    let first = apply(&repo, &patch).unwrap();
+    assert!(matches!(first, ApplyOutcome::Applied { .. }));
+    let before = snapshot(&repo);
+
+    assert_eq!(apply(&repo, &patch).unwrap(), first);
+    assert_eq!(snapshot(&repo), before);
+
+    fs::write(repo.join("new.txt"), "parent rewrote this\n").unwrap();
+    let edited = snapshot(&repo);
+    let outcome = apply(&repo, &patch).unwrap();
+    assert!(matches!(outcome, ApplyOutcome::Conflict { .. }));
+    assert_eq!(snapshot(&repo), edited);
+}
+
+#[test]
 fn apply_onto_parent_with_the_same_tracked_edits_applies_the_child_patch() {
     let fixture = Fixture::new("apply-dirty");
     let repo = fixture.repo();

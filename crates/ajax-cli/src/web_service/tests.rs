@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use super::{
     current_launchd_domain, default_port_for, explicit_path_args, forwarded_env, install,
-    install_with_unload_timeout, run_web_service_action, start, uninstall, ServiceConfig,
+    install_with_unload_timeout, run_web_service_action, start, stop, uninstall, ServiceConfig,
 };
 
 const DOMAIN: &str = "gui/501";
@@ -247,6 +247,26 @@ fn stop_boots_out_job_so_keepalive_does_not_respawn() {
 }
 
 #[test]
+fn issue_1873_stop_and_uninstall_fail_when_launchd_keeps_the_job() {
+    let config = temp_config("bootout-refused");
+    install(&config, DOMAIN, &mut FakeLaunchctl::default()).unwrap();
+    let refused = |loaded_prints| FakeLaunchctl {
+        failing_status: Some(5),
+        ..fake(Some("bootout"), loaded_prints)
+    };
+    let message = "launchctl bootout gui/501/com.ajax.web.dev failed: boom";
+
+    let stopped = stop(&config, DOMAIN, &mut refused(1)).unwrap_err();
+    assert!(stopped.to_string().contains(message));
+    let removed = uninstall(&config, DOMAIN, &mut refused(1)).unwrap_err();
+    assert!(removed.to_string().contains(message));
+    assert!(config.plist_path().exists());
+
+    uninstall(&config, DOMAIN, &mut refused(0)).unwrap();
+    assert!(!config.plist_path().exists());
+}
+
+#[test]
 fn status_reports_installed_loaded_state_and_pid() {
     let config = temp_config("status");
     let installed = "label: com.ajax.web.dev\ninstalled: no\nloaded: ";
@@ -272,6 +292,7 @@ fn launchd_domain_comes_from_id_through_the_runner() {
 struct FakeLaunchctl {
     commands: Vec<CommandSpec>,
     failing_verb: Option<&'static str>,
+    failing_status: Option<i32>,
     stdout: String,
     loaded_prints: usize,
 }
@@ -288,7 +309,7 @@ impl CommandRunner for FakeLaunchctl {
             return Ok(output(0, &self.stdout, ""));
         }
         if verb == self.failing_verb || verb == Some("print") {
-            return Ok(output(113, "", "boom"));
+            return Ok(output(self.failing_status.unwrap_or(113), "", "boom"));
         }
         Ok(output(0, "", ""))
     }

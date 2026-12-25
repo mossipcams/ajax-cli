@@ -307,6 +307,11 @@ pub fn apply(parent_worktree: &Path, patch: &[u8]) -> Result<ApplyOutcome, Child
             files: patched_files(patch),
         });
     }
+    if already_applied(parent_worktree, scratch.path())? {
+        return Ok(ApplyOutcome::Applied {
+            files: patched_files(patch),
+        });
+    }
     Ok(ApplyOutcome::Conflict {
         files: conflict_files(&report, patch),
     })
@@ -399,6 +404,19 @@ fn apply_command(worktree: &Path, index: &Path, patch: &Path, check: bool) -> Co
     command.env("GIT_INDEX_FILE", index);
     command.env("LC_ALL", "C");
     command
+}
+
+fn already_applied(worktree: &Path, patch: &Path) -> Result<bool, ChildWorktreeError> {
+    let reverse = run(git(
+        worktree,
+        [
+            "apply".into(),
+            "--check".into(),
+            "--reverse".into(),
+            path_argument(patch),
+        ],
+    ))?;
+    Ok(reverse.status.success())
 }
 
 fn run(mut command: Command) -> Result<std::process::Output, ChildWorktreeError> {

@@ -36,6 +36,9 @@ const RESTART_PORT_ENV: &str = "AJAX_WEB_RESTART_PORT";
 const SUPERVISOR_ENV: (&str, &str) = ("AJAX_WEB_SUPERVISOR", "launchd");
 const UNLOAD_TIMEOUT: Duration = Duration::from_secs(5);
 const UNLOAD_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const BOOTOUT_NO_SUCH_PROCESS: i32 = 3;
+const BOOTOUT_IN_PROGRESS: i32 = 36;
+const BOOTOUT_SERVICE_NOT_FOUND: i32 = 113;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ServiceConfig {
@@ -294,13 +297,28 @@ fn is_loaded(runner: &mut impl CommandRunner, target: &str) -> Result<bool, CliE
     Ok(run_launchctl_tolerant(runner, &["print", target])?.is_some())
 }
 
+fn bootout(runner: &mut impl CommandRunner, target: &str) -> Result<(), CliError> {
+    let output = run_launchctl_raw(runner, &["bootout", target])?;
+    let accepted = matches!(
+        output.status_code,
+        0 | BOOTOUT_NO_SUCH_PROCESS | BOOTOUT_IN_PROGRESS | BOOTOUT_SERVICE_NOT_FOUND
+    );
+    if accepted || !is_loaded(runner, target)? {
+        return Ok(());
+    }
+    Err(CliError::CommandFailed(format!(
+        "launchctl bootout {target} failed: {}",
+        output.stderr.trim()
+    )))
+}
+
 fn uninstall(
     config: &ServiceConfig,
     domain: &str,
     runner: &mut impl CommandRunner,
 ) -> Result<String, CliError> {
     let target = service_target(domain, &config.label());
-    run_launchctl_tolerant(runner, &["bootout", &target])?;
+    bootout(runner, &target)?;
 
     let plist = config.plist_path();
     match std::fs::remove_file(&plist) {
@@ -344,7 +362,7 @@ fn stop(
     runner: &mut impl CommandRunner,
 ) -> Result<String, CliError> {
     let target = service_target(domain, &config.label());
-    run_launchctl_tolerant(runner, &["bootout", &target])?;
+    bootout(runner, &target)?;
 
     Ok(format!("stopped {}\n", config.label()))
 }
