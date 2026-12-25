@@ -469,3 +469,75 @@ fn group_settle_pushes_the_phone_once_and_repeat_notify_is_silent() {
     });
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn failed_group_delivery_is_retried_until_it_succeeds_1869() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let attempts = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+    let counter = std::sync::Arc::clone(&attempts);
+    let delivered = runtime.block_on(async move {
+        super::retry_delivery(
+            &[
+                Duration::from_millis(1),
+                Duration::from_millis(1),
+                Duration::from_millis(1),
+            ],
+            move || {
+                let counter = std::sync::Arc::clone(&counter);
+                async move {
+                    let mut count = counter.lock().unwrap();
+                    *count += 1;
+                    if *count <= 2 {
+                        Err("delivery failed".to_string())
+                    } else {
+                        Ok(true)
+                    }
+                }
+            },
+        )
+        .await
+    });
+    assert_eq!(*attempts.lock().unwrap(), 3);
+    assert!(delivered);
+}
+
+#[test]
+fn group_delivery_gives_up_after_the_last_delay_1869() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let attempts = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+    let counter = std::sync::Arc::clone(&attempts);
+    let delivered = runtime.block_on(async move {
+        super::retry_delivery(
+            &[
+                Duration::from_millis(1),
+                Duration::from_millis(1),
+                Duration::from_millis(1),
+            ],
+            move || {
+                let counter = std::sync::Arc::clone(&counter);
+                async move {
+                    *counter.lock().unwrap() += 1;
+                    Err("delivery failed".to_string())
+                }
+            },
+        )
+        .await
+    });
+    assert_eq!(*attempts.lock().unwrap(), 3);
+    assert!(!delivered);
+}
+
+#[test]
+fn released_group_claim_can_be_taken_again_1869() {
+    let episode_id = "group:1869-release-test:unique";
+    assert!(super::claim(episode_id));
+    assert!(!super::claim(episode_id));
+    super::release_claim(episode_id);
+    assert!(super::claim(episode_id));
+}

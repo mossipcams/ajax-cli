@@ -589,16 +589,7 @@ impl AcpStdioClient {
                 .send(ClientCommand::CloseSession { result: result_tx })
                 .is_ok()
             {
-                close_error = match result_rx.recv_timeout(CLOSE_SESSION_TIMEOUT) {
-                    Ok(Ok(())) => None,
-                    Ok(Err(error)) => Some(error),
-                    Err(_) => Some(format!(
-                        "ACP session/close timed out after {}s",
-                        CLOSE_SESSION_TIMEOUT.as_secs()
-                    )),
-                };
-            } else {
-                close_error = Some("ACP connection is closed".to_string());
+                close_error = close_outcome(result_rx.recv_timeout(CLOSE_SESSION_TIMEOUT));
             }
         }
         let _ = self.commands.send(ClientCommand::Shutdown);
@@ -759,6 +750,20 @@ impl AcpStdioClient {
         result_rx
             .recv_timeout(HANDSHAKE_TIMEOUT)
             .map_err(|_| "ACP command timed out".to_string())?
+    }
+}
+
+pub(super) fn close_outcome(
+    result: Result<Result<(), String>, mpsc::RecvTimeoutError>,
+) -> Option<String> {
+    match result {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) => Some(error),
+        Err(mpsc::RecvTimeoutError::Timeout) => Some(format!(
+            "ACP session/close timed out after {}s",
+            CLOSE_SESSION_TIMEOUT.as_secs()
+        )),
+        Err(mpsc::RecvTimeoutError::Disconnected) => None,
     }
 }
 

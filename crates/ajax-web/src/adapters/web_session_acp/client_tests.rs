@@ -1,4 +1,4 @@
-use super::client::{AcpClientEvent, AcpStdioClient};
+use super::client::{close_outcome, AcpClientEvent, AcpStdioClient};
 use super::sdk_connection::preferred_permission_config;
 use super::{with_test_acp_extra_args, with_test_acp_program};
 use crate::adapters::delegate_channel;
@@ -40,6 +40,24 @@ fn scratch_dir(label: &str) -> PathBuf {
     ));
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+#[test]
+fn close_after_connection_loop_ended_is_not_a_timeout_1870() {
+    assert_eq!(close_outcome(Ok(Ok(()))), None);
+    assert_eq!(
+        close_outcome(Ok(Err("close failed".to_string()))),
+        Some("close failed".to_string())
+    );
+    assert!(
+        close_outcome(Err(std::sync::mpsc::RecvTimeoutError::Timeout))
+            .unwrap()
+            .contains("timed out")
+    );
+    assert_eq!(
+        close_outcome(Err(std::sync::mpsc::RecvTimeoutError::Disconnected)),
+        None
+    );
 }
 
 fn session_update_text(params: &SessionNotification) -> Option<&str> {

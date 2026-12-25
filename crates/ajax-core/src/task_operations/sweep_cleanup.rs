@@ -76,7 +76,7 @@ pub fn execute_sweep_cleanup_operation<R: Registry>(
             .find(|task| task.qualified_handle() == *candidate)
             .cloned()
             .ok_or_else(|| (CommandError::TaskNotFound(candidate.clone()), state_changed))?;
-        let observation = commands::observe_drop_resources_with_cache(
+        let mut observation = commands::observe_drop_resources_with_cache(
             context,
             &task,
             runner,
@@ -84,6 +84,13 @@ pub fn execute_sweep_cleanup_operation<R: Registry>(
             repo_observations.entry(task.repo.clone()).or_default(),
         )
         .map_err(|error| (error, state_changed))?;
+        if matches!(observation.tmux_session, commands::ResourceState::Present)
+            || matches!(observation.worktree, commands::ResourceState::Present)
+            || matches!(observation.branch, commands::ResourceState::Present)
+        {
+            observation = commands::observe_drop_resources(context, &task, runner)
+                .map_err(|error| (error, state_changed))?;
+        }
         match complete_drop_task_operation(context, candidate, &observation)
             .map_err(|error| (error, state_changed))?
         {

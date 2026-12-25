@@ -322,13 +322,17 @@ fn sweep_execute_persists_completed_removals_when_later_command_fails() {
     SqliteRegistryStore::new(&state_file)
         .save(&plan_context.registry)
         .unwrap();
+    let mut plan_command_counts = Vec::new();
     let mut total_plan_commands = 0;
     for candidate in ajax_core::commands::sweep_cleanup_candidates(&plan_context) {
-        total_plan_commands += ajax_core::commands::clean_task_plan(&plan_context, &candidate)
+        let command_count = ajax_core::commands::clean_task_plan(&plan_context, &candidate)
             .unwrap()
             .commands
             .len();
+        total_plan_commands += command_count;
+        plan_command_counts.push(command_count);
     }
+    let first_candidate_command_count = plan_command_counts.first().copied().unwrap_or(0);
     let trash_sweeps = ajax_core::commands::sweep_trash_commands(&plan_context);
     let mut runner_outputs = vec![output(0, ""); trash_sweeps.len()];
     runner_outputs.push(output(0, PRESENT_TMUX));
@@ -337,6 +341,16 @@ fn sweep_execute_persists_completed_removals_when_later_command_fails() {
         .last_mut()
         .expect("sweep should queue commands");
     *last = failed_output(2, "worktree remove failed");
+    let recheck_index = trash_sweeps.len() + 1 + first_candidate_command_count + 3;
+    drop(runner_outputs.splice(
+        recheck_index..recheck_index,
+        [
+            output(0, PRESENT_TMUX),
+            output(0, ""),
+            output(0, ""),
+            output(0, ""),
+        ],
+    ));
     let mut runner = QueuedRunner::new(runner_outputs);
     let error = run_with_context_paths_and_runner(
         ["ajax", "tidy", "--execute"],
