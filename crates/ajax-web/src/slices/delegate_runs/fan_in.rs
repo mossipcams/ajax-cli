@@ -6,7 +6,11 @@ use ajax_core::{
     models::{LifecycleStatus, Task},
     registry::{DelegateRun, Registry},
 };
-use std::sync::{Arc, Mutex};
+use std::{
+    future::Future,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 static DELIVERED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -61,7 +65,7 @@ pub(super) async fn notify_group_done(
         &task,
         group_id,
         directory.group_titles(task_handle).get(group_id),
-        episode_id,
+        episode_id.clone(),
         nodes,
     );
     if let Err(error) = ci_agent_delivery::deliver(directory, &task, &notification).await {
@@ -72,6 +76,45 @@ pub(super) async fn notify_group_done(
             error = %error,
             "failed to deliver group fan-in follow-up",
         );
+        let retry_directory = Arc::clone(directory);
+        let retry_task_handle = task_handle.to_string();
+        let retry_group_id = group_id.to_string();
+        let retry_notification = notification.clone();
+        tokio::spawn(async move {
+            let log_task_handle = retry_task_handle.clone();
+            let attempt = move || {
+                let directory = Arc::clone(&retry_directory);
+                let task_handle = retry_task_handle.clone();
+                let notification = retry_notification.clone();
+                async move {
+                    let Some(task) = parent_task(&directory, &task_handle) else {
+                        return Ok(false);
+                    };
+                    ci_agent_delivery::deliver(&directory, &task, &notification)
+                        .await
+                        .map(|_| true)
+                }
+            };
+            let delivered = retry_delivery(
+                &[
+                    Duration::from_secs(5),
+                    Duration::from_secs(30),
+                    Duration::from_secs(120),
+                    Duration::from_secs(300),
+                ],
+                attempt,
+            )
+            .await;
+            if !delivered {
+                tracing::warn!(
+                    target: "ajax_web",
+                    task = %log_task_handle,
+                    group = %retry_group_id,
+                    "failed to deliver group fan-in follow-up after retries",
+                );
+                release_claim(&episode_id);
+            }
+        });
     }
     notify(push);
 }
@@ -102,6 +145,29 @@ fn claim(episode_id: &str) -> bool {
     }
     delivered.push(episode_id.to_string());
     true
+}
+
+fn release_claim(episode_id: &str) {
+    let mut delivered = DELIVERED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    delivered.retain(|id| id != episode_id);
+}
+
+async fn retry_delivery<F, Fut>(delays: &[Duration], mut attempt: F) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<bool, String>>,
+{
+    for delay in delays {
+        tokio::time::sleep(*delay).await;
+        match attempt().await {
+            Ok(true) => return true,
+            Ok(false) => return false,
+            Err(_) => {}
+        }
+    }
+    false
 }
 
 fn group_done_push(episode_id: &str, nodes: &[GroupNodeSummary]) -> PushMessage {

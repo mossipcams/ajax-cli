@@ -210,6 +210,47 @@ fn issue_1272_and_1360_prompt_command_guard_and_edge_steps() {
         .is_none());
     assert!(started.run_active());
 }
+fn adopted_like() -> RpcSession {
+    let mut run = session(&[], false);
+    run.begin_prompt("hello fake pi").expect("prompt");
+    run.prompt_id = None;
+    run
+}
+
+#[test]
+fn adopted_turn_ignores_replies_to_other_requests_1867() {
+    for command in [
+        "set_model",
+        "set_thinking_level",
+        "get_session_stats",
+        "get_context_usage",
+        "elicitation_response",
+        "abort",
+    ] {
+        for (success, error) in [(true, None), (false, Some("boom"))] {
+            let mut run = adopted_like();
+            let mut record = json!({"id": "other", "type": "response", "command": command, "success": success, "data": {}});
+            if let Some(error) = error {
+                record["error"] = json!(error);
+            }
+            assert!(
+                run.prompt_response_step(&record).is_none(),
+                "{command} success={success}"
+            );
+            assert!(run.run_active(), "{command} success={success}");
+        }
+    }
+    let mut compact = adopted_like();
+    assert!(matches!(
+        compact.prompt_response_step(&json!({"id": "other", "type": "response", "command": "compact", "success": true, "data": {}})),
+        Some(RpcStep::RunFinished { aborted: false })
+    ));
+    let mut rejected = adopted_like();
+    assert!(matches!(
+        rejected.prompt_response_step(&json!({"id": "other", "type": "response", "command": "prompt", "success": false, "error": "nope", "data": {}})),
+        Some(RpcStep::PromptRejected(_))
+    ));
+}
 
 fn tu(id: &str, st: &str, raw: Option<Value>) -> AgentEvent {
     AgentEvent::Native(NativeEvent::ToolCallUpdate {

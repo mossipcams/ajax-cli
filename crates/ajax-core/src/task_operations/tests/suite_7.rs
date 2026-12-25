@@ -174,3 +174,138 @@ fn skip_agent_keeps_existing_agent_receipt_without_duplicating_it() {
 
     assert_eq!(agent_receipt_count(&context, &intent.id), 1);
 }
+struct StatefulCleanupRunner {
+    sessions: Vec<String>,
+    worktrees: Vec<(String, String)>,
+    branches: Vec<String>,
+}
+
+impl StatefulCleanupRunner {
+    fn from_context(context: &CommandContext<InMemoryRegistry>) -> Self {
+        let mut runner = Self {
+            sessions: Vec::new(),
+            worktrees: Vec::new(),
+            branches: Vec::new(),
+        };
+        for task in context.registry.list_tasks() {
+            if task
+                .tmux_status
+                .as_ref()
+                .is_some_and(|status| status.exists)
+            {
+                runner.sessions.push(task.tmux_session.clone());
+            }
+            if task
+                .git_status
+                .as_ref()
+                .is_some_and(|status| status.worktree_exists)
+            {
+                runner.worktrees.push((
+                    task.worktree_path.display().to_string(),
+                    task.branch.clone(),
+                ));
+            }
+            if task
+                .git_status
+                .as_ref()
+                .is_some_and(|status| status.branch_exists)
+            {
+                runner.branches.push(task.branch.clone());
+            }
+        }
+        runner
+    }
+}
+
+impl CommandRunner for StatefulCleanupRunner {
+    fn run(
+        &mut self,
+        command: &CommandSpec,
+    ) -> Result<CommandOutput, crate::adapters::CommandRunError> {
+        if command.program == "tmux"
+            && command.args.first().map(String::as_str) == Some("list-sessions")
+        {
+            return Ok(output(
+                0,
+                self.sessions
+                    .iter()
+                    .map(|session| format!("{session}\n"))
+                    .collect::<String>(),
+                "",
+            ));
+        }
+        if command.program == "tmux"
+            && command.args.first().map(String::as_str) == Some("kill-session")
+        {
+            if let Some(target) = command.args.get(2) {
+                let name = target.strip_prefix('=').unwrap_or(target);
+                self.sessions.retain(|session| session != name);
+            }
+            return Ok(output(0, "", ""));
+        }
+        if command.program == "git"
+            && command.args.iter().any(|arg| arg == "worktree")
+            && command.args.iter().any(|arg| arg == "list")
+        {
+            let mut stdout = String::new();
+            for (path, branch) in &self.worktrees {
+                stdout.push_str(&format!("worktree {path}\nbranch refs/heads/{branch}\n\n"));
+            }
+            return Ok(output(0, stdout, ""));
+        }
+        if command.program == "git"
+            && command
+                .args
+                .iter()
+                .any(|arg| arg == "--format=%(refname:short)")
+        {
+            if command.args.iter().any(|arg| arg == "-r") {
+                return Ok(output(0, "", ""));
+            }
+            return Ok(output(
+                0,
+                self.branches
+                    .iter()
+                    .map(|branch| format!("{branch}\n"))
+                    .collect::<String>(),
+                "",
+            ));
+        }
+        self.worktrees
+            .retain(|(path, _)| !command.args.iter().any(|arg| arg == path));
+        self.branches
+            .retain(|branch| !command.args.iter().any(|arg| arg == branch));
+        Ok(output(0, "", ""))
+    }
+}
+
+#[test]
+fn tidy_removes_every_cleaned_task_in_one_repo_1868() {
+    let mut context = context_with_two_cleanable_tasks();
+    let mut runner = StatefulCleanupRunner::from_context(&context);
+
+    execute_sweep_cleanup_operation(&mut context, true, &mut runner, None).unwrap();
+
+    assert!(context
+        .registry
+        .get_task(&TaskId::new("web/fix-login"))
+        .is_none());
+    assert!(context
+        .registry
+        .get_task(&TaskId::new("web/fix-sidebar"))
+        .is_none());
+}
+
+#[test]
+fn tidy_removes_task_after_killing_its_live_tmux_session_1868() {
+    let mut context = context_with_cleanable_task();
+    let mut runner = StatefulCleanupRunner::from_context(&context);
+
+    execute_sweep_cleanup_operation(&mut context, true, &mut runner, None).unwrap();
+
+    assert!(context
+        .registry
+        .get_task(&TaskId::new("web/fix-login"))
+        .is_none());
+    assert!(runner.sessions.is_empty());
+}

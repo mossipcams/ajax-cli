@@ -103,19 +103,26 @@ fn run_capture(
     let stderr_reader = spawn_pipe_reader(child.stderr.take(), "stderr")?;
 
     let started = Instant::now();
+    let mut status: Option<std::process::ExitStatus> = None;
     let status = loop {
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|error| CommandRunError::SpawnFailed(error.to_string()))?
-        {
-            break status;
+        if status.is_none() {
+            if let Some(exit_status) = child
+                .try_wait()
+                .map_err(|error| CommandRunError::SpawnFailed(error.to_string()))?
+            {
+                status = Some(exit_status);
+            }
+        }
+
+        if let Some(status) = status {
+            if stdout_reader.is_finished() && stderr_reader.is_finished() {
+                break status;
+            }
         }
 
         if started.elapsed() >= timeout {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = stdout_reader.join();
-            let _ = stderr_reader.join();
             return Err(CommandRunError::TimedOut {
                 program: command.program.clone(),
                 timeout,
@@ -276,6 +283,34 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn timed_out_command_returns_while_background_child_holds_pipe_1866() {
+        let mut runner = ProcessCommandRunner;
+        let command = CommandSpec::new("sh", ["-c", "sleep 3 & wait"])
+            .with_timeout(Duration::from_millis(100));
+        let started = std::time::Instant::now();
+
+        let error = runner.run(&command).unwrap_err();
+        let elapsed = started.elapsed();
+
+        assert!(matches!(error, CommandRunError::TimedOut { .. }));
+        assert!(elapsed < Duration::from_secs(2), "elapsed: {elapsed:?}");
+    }
+
+    #[test]
+    fn exited_command_with_pipe_held_by_background_child_times_out_1866() {
+        let mut runner = ProcessCommandRunner;
+        let command = CommandSpec::new("sh", ["-c", "sleep 3 & exit 0"])
+            .with_timeout(Duration::from_millis(100));
+        let started = std::time::Instant::now();
+
+        let error = runner.run(&command).unwrap_err();
+        let elapsed = started.elapsed();
+
+        assert!(matches!(error, CommandRunError::TimedOut { .. }));
+        assert!(elapsed < Duration::from_secs(2), "elapsed: {elapsed:?}");
     }
 
     #[test]

@@ -318,6 +318,8 @@ fn tidy_keeps_task_recoverable_when_tmux_survives_cleanup() {
         .collect::<Vec<_>>();
     runner_outputs.push(output(0, "ajax-web-fix-login\n", ""));
     runner_outputs.extend(plan.commands.iter().map(|_| output(0, "", "")));
+    runner_outputs.extend([output(0, "", ""), output(0, "", ""), output(0, "", "")]);
+    runner_outputs.push(output(0, "ajax-web-fix-login\n", ""));
     let mut runner = RecordingQueuedRunner::new(runner_outputs);
 
     execute_sweep_cleanup_operation(&mut context, true, &mut runner, None).unwrap();

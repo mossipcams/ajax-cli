@@ -10,6 +10,7 @@ use super::pi_rpc_map::{run_error, PiRunError};
 use super::rpc_handshake::RpcHandshake;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
+const TURN_STARTING_COMMANDS: &[&str] = &["prompt", "compact", "set_session_name"];
 
 fn unprompted_marks_busy(event: &AgentEvent) -> bool {
     match event {
@@ -331,7 +332,11 @@ impl RpcSession {
         match self.prompt_id.as_deref() {
             Some(prompt_id) if id != prompt_id => return None,
             Some(_) => {}
-            None if self.run_active => {}
+            None if self.run_active
+                && value
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .is_none_or(|command| TURN_STARTING_COMMANDS.contains(&command)) => {}
             None => return None,
         }
 
