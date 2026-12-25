@@ -66,7 +66,7 @@ running on Pi and the local model by default. Leave out `--harness` and
 `--model`; use a remote model only when the user asks for one or the local
 model is down. Scopes must not overlap; read-only investigations use
 `--access read-only` instead. Then end the turn: Ajax sends one follow-up when
-the group finishes. Up to 3 children run at once per task, at most one of them
+the group finishes. Up to 5 children run at once per task, at most three of them
 on the local model; the rest wait in the queue. Children run focused checks
 for their own scope only; the parent runs the full verification gate once,
 after applying. A finished child's worktree is removed automatically. Review

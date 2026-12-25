@@ -2,8 +2,8 @@ use super::isolation::WORKTREE as ISOLATION_WORKTREE;
 use ajax_core::registry::{DelegateAccess, DelegateRun, DelegateRunState};
 use std::collections::BTreeMap;
 
-const PER_PARENT_CAP: usize = 3;
-const LOCAL_CAP: usize = 1;
+const PER_PARENT_CAP: usize = 5;
+const LOCAL_CAP: usize = 3;
 
 struct Lanes {
     running: usize,
