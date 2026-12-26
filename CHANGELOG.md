@@ -2,6 +2,21 @@
 
 All notable Ajax CLI changes should be recorded here.
 
+## [0.64.0](https://github.com/mossipcams/ajax-cli/compare/ajax-cli-v0.63.0...ajax-cli-v0.64.0) (2026-12-26)
+
+
+### Features
+
+* **web:** claude sign in from settings ([#1879](https://github.com/mossipcams/ajax-cli/issues/1879)) ([51f9a57](https://github.com/mossipcams/ajax-cli/commit/51f9a57b72397fd405ad75c363472f69078ed806))
+
+
+### Bug Fixes
+
+* **core:** false apply conflict and service stop ([#1874](https://github.com/mossipcams/ajax-cli/issues/1874)) ([0faa889](https://github.com/mossipcams/ajax-cli/commit/0faa8890cbbeee1ca5cbef627e1b2159dba1c083))
+* **core:** hung commands stuck tidy and early chat end ([#1871](https://github.com/mossipcams/ajax-cli/issues/1871)) ([fe29a06](https://github.com/mossipcams/ajax-cli/commit/fe29a06b7dea7b8742dc149c0e8ba296bd3cc9a8))
+* **delegates:** raise swarm limits ([#1864](https://github.com/mossipcams/ajax-cli/issues/1864)) ([712b6bf](https://github.com/mossipcams/ajax-cli/commit/712b6bfa856ddb8f1547196e7e3d30592744b504))
+* **web:** show expired claude host login in settings ([#1877](https://github.com/mossipcams/ajax-cli/issues/1877)) ([3f13336](https://github.com/mossipcams/ajax-cli/commit/3f13336e5eeee40f82594ae84dad9d93ea1bb77e))
+
 ## [0.63.0](https://github.com/mossipcams/ajax-cli/compare/ajax-cli-v0.62.2...ajax-cli-v0.63.0) (2026-12-24)
 
 
