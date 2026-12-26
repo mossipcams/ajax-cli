@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/playwright:v1.65.1-noble
+FROM mcr.microsoft.com/playwright:v1.66.1-noble
 
 ARG HOST_UID=501
 ARG HOST_GID=20
@@ -37,16 +37,16 @@ RUN printf '%s\n' \
       '	User LLM' \
       '	HostKeyAlias 192.168.1.76' > /etc/ssh/ssh_config.d/ajax-llm.conf
 
-ARG AJAX_HARNESSES="@anthropic-ai/claude-code@2.1.355 \
-      @anthropic-ai/claude-agent-sdk@0.3.331 \
-      @agentclientprotocol/claude-agent-acp@0.112.0 \
-      @agentclientprotocol/codex-acp@2.12.0 \
-      @openai/codex@0.172.0 \
-      acpx@0.22.0 \
-      @earendil-works/pi-coding-agent@1.6.0 \
-      @cursor/sdk@1.4.2 \
+ARG AJAX_HARNESSES="@anthropic-ai/claude-code@2.1.358 \
+      @anthropic-ai/claude-agent-sdk@0.3.358 \
+      @agentclientprotocol/claude-agent-acp@0.120.1 \
+      @agentclientprotocol/codex-acp@2.18.0 \
+      @openai/codex@0.180.0 \
+      acpx@0.27.4 \
+      @earendil-works/pi-coding-agent@1.12.0 \
+      @cursor/sdk@1.7.0 \
       opencode-ai@1.19.6 \
-      @devcontainers/cli@0.91.0"
+      @devcontainers/cli@0.93.0"
 RUN npm install -g $AJAX_HARNESSES
 LABEL ajax.harnesses="$AJAX_HARNESSES"
 RUN mkdir -p /opt/ajax && ln -s "$(npm root -g)/@anthropic-ai/claude-agent-sdk" /opt/ajax/claude-agent-sdk \
