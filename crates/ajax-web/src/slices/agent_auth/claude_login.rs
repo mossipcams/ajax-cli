@@ -114,26 +114,19 @@ fn login_sentence(
 ) -> Option<String> {
     match login_state(login, now) {
         LoginState::Expired => Some(match kind {
-            LoginKind::Container => {
-                "Sandbox login expired. Run `claude auth login` inside an Ajax container."
-                    .to_string()
-            }
+            LoginKind::Container => "Sandbox login expired. Sign in below.".to_string(),
             LoginKind::Host if host_parenthetical => {
-                "Host login (used when a task's sandbox is off) expired. Run `claude auth login` on the host."
-                    .to_string()
+                "Host login (used when a task's sandbox is off) expired. Sign in below.".to_string()
             }
-            LoginKind::Host => "Host login expired. Run `claude auth login` on the host.".to_string(),
+            LoginKind::Host => "Host login expired. Sign in below.".to_string(),
         }),
         LoginState::SignedOut => Some(match kind {
-            LoginKind::Container => {
-                "Sandbox login is signed out. Run `claude auth login` inside an Ajax container."
-                    .to_string()
-            }
+            LoginKind::Container => "Sandbox login is signed out. Sign in below.".to_string(),
             LoginKind::Host if host_parenthetical => {
-                "Host login (used when a task's sandbox is off) is signed out. Run `claude auth login` on the host."
+                "Host login (used when a task's sandbox is off) is signed out. Sign in below."
                     .to_string()
             }
-            LoginKind::Host => "Run `claude auth login` on the host".to_string(),
+            LoginKind::Host => "Host login is signed out. Sign in below.".to_string(),
         }),
         LoginState::Valid => {
             let ends_at = login.ends_at?;
@@ -144,12 +137,12 @@ fn login_sentence(
             let days = remaining.checked_add(DAY_SECONDS.checked_sub(1)?)? / DAY_SECONDS;
             Some(match kind {
                 LoginKind::Container => format!(
-                    "Sandbox login ends in {} {}. Run `claude auth login` inside an Ajax container.",
+                    "Sandbox login ends in {} {}. Sign in below.",
                     days,
                     if days == 1 { "day" } else { "days" }
                 ),
                 LoginKind::Host => format!(
-                    "Host login ends in {} {}. Run `claude auth login` on the host.",
+                    "Host login ends in {} {}. Sign in below.",
                     days,
                     if days == 1 { "day" } else { "days" }
                 ),
@@ -316,7 +309,7 @@ mod tests {
         assert_eq!(signed_in, Some(false));
         assert_eq!(
             detail.as_deref(),
-            Some("Host login expired. Run `claude auth login` on the host.")
+            Some("Host login expired. Sign in below.")
         );
     }
 
@@ -329,7 +322,7 @@ mod tests {
         assert_eq!(signed_in, Some(false));
         assert_eq!(
             detail.as_deref(),
-            Some("Host login (used when a task's sandbox is off) expired. Run `claude auth login` on the host.")
+            Some("Host login (used when a task's sandbox is off) expired. Sign in below.")
         );
     }
 
@@ -341,7 +334,7 @@ mod tests {
         assert_eq!(signed_in, Some(false));
         assert_eq!(
             detail.as_deref(),
-            Some("Sandbox login expired. Run `claude auth login` inside an Ajax container.")
+            Some("Sandbox login expired. Sign in below.")
         );
     }
 
@@ -357,7 +350,9 @@ mod tests {
         assert_eq!(signed_in, Some(false));
         assert_eq!(
             detail.as_deref(),
-            Some("Sandbox login is signed out. Run `claude auth login` inside an Ajax container. Host login (used when a task's sandbox is off) is signed out. Run `claude auth login` on the host.")
+            Some(
+                "Sandbox login is signed out. Sign in below. Host login (used when a task's sandbox is off) is signed out. Sign in below."
+            )
         );
     }
 
@@ -383,14 +378,14 @@ mod tests {
         assert_eq!(signed_in, Some(true));
         assert_eq!(
             detail.as_deref(),
-            Some("Host login ends in 2 days. Run `claude auth login` on the host.")
+            Some("Host login ends in 2 days. Sign in below.")
         );
         let ends_in_one_day = login(r#"{"loggedIn":true,"loginExpiresAt":"2023-11-15T22:13:20Z"}"#);
         let (signed_in, detail) = combine_claude_logins(Some(ends_in_one_day), None, now, true);
         assert_eq!(signed_in, Some(true));
         assert_eq!(
             detail.as_deref(),
-            Some("Sandbox login ends in 1 day. Run `claude auth login` inside an Ajax container.")
+            Some("Sandbox login ends in 1 day. Sign in below.")
         );
     }
 
@@ -419,14 +414,14 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_off_plain_signed_out_keeps_the_existing_detail() {
+    fn sandbox_off_signed_out_points_at_the_sign_in_controls() {
         let now = 1_700_000_000;
         let (signed_in, detail) =
             combine_claude_logins(None, Some(login(r#"{"loggedIn":false}"#)), now, false);
         assert_eq!(signed_in, Some(false));
         assert_eq!(
             detail.as_deref(),
-            Some("Run `claude auth login` on the host")
+            Some("Host login is signed out. Sign in below.")
         );
     }
 

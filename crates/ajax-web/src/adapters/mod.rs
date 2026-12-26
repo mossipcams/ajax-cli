@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod browser_session;
+pub mod claude_login_flow;
 pub(crate) mod cloudflare_access;
 pub(crate) mod delegate_channel;
 pub mod health;

@@ -282,9 +282,28 @@ on the refetch that follows it.
 
 `signedIn` is `null` when the probe could not decide (timeout, unparseable output, or a
 probe error); `installed` is `false` when the binary does not resolve. `detail` is a
-short operator-facing hint such as ``Run `claude auth login` on the host``. No account
+short operator-facing hint such as `Sign in below.` No account
 identifiers (email, organization, account id), tokens, or raw CLI output leave the host:
 the endpoint returns only the `harness`, `installed`, `signedIn`, and `detail` fields.
+
+#### Claude sign-in
+
+Settings > Agents signs in to Claude without a terminal. Sandboxed and
+unsandboxed tasks use separate logins, so there is one sign-in for each and
+tokens are never copied between them because refresh tokens rotate. Ajax runs
+`claude auth login --claudeai` in the sandbox image or on the host, shows its
+claude.ai or claude.com link, and writes the pasted code to its stdin.
+
+One flow at a time, held in memory, with a 30 second limit to get the link and
+10 minutes overall. Cancel and timeouts kill the process and remove its
+container, because the CLI ignores a closed stdin. The code is never in argv,
+logs, task state or responses, and raw CLI output is never returned.
+
+The routes `GET` and `POST /api/claude/auth/login`, `POST
+/api/claude/auth/login/code`, and `POST /api/claude/auth/login/cancel` require
+a browser session. The accepted risk is that `POST /api/session` is public
+(#1413), so a local process that can reach the server could start a sign-in,
+as with Cursor.
 
 Codex is reached through its Agent Client
 Protocol adapter, a separate install:
