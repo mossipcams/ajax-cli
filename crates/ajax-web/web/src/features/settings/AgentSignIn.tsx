@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import * as api from "@/shared/lib/api";
 import type { AgentAuthStatus } from "@/shared/lib/api";
+import ClaudeSignIn from "./ClaudeSignIn";
 import CursorSignIn from "./CursorSignIn";
 
 const HARNESS_LABELS: Record<AgentAuthStatus["harness"], string> = {
@@ -65,6 +66,7 @@ export default function AgentSignIn() {
           ))}
         </dl>
       ) : null}
+      <ClaudeSignIn onSignedIn={refresh} />
       <CursorSignIn signedIn={cursorSignedIn} onSignedIn={refresh} />
     </div>
   );

@@ -582,6 +582,34 @@ export async function cancelCursorLogin(): Promise<CursorLoginPhase> {
   return postCursorLogin("/api/cursor/auth/login/cancel");
 }
 
+export type ClaudeLoginTarget = "sandbox" | "host";
+
+type ClaudeLoginPhase =
+  | { phase: "idle" }
+  | { phase: "starting"; target: ClaudeLoginTarget }
+  | { phase: "waiting"; target: ClaudeLoginTarget; url: string }
+  | { phase: "verifying"; target: ClaudeLoginTarget }
+  | { phase: "succeeded"; target: ClaudeLoginTarget }
+  | { phase: "failed"; target: ClaudeLoginTarget; message: string };
+
+export type ClaudeLoginState = ClaudeLoginPhase & { targets: ClaudeLoginTarget[] };
+
+export async function fetchClaudeLogin(): Promise<ClaudeLoginState> {
+  return (await getJson("/api/claude/auth/login")) as ClaudeLoginState;
+}
+
+export async function startClaudeLogin(target: ClaudeLoginTarget): Promise<ClaudeLoginState> {
+  return (await postJsonOk("/api/claude/auth/login", { target })) as ClaudeLoginState;
+}
+
+export async function submitClaudeLoginCode(code: string): Promise<ClaudeLoginState> {
+  return (await postJsonOk("/api/claude/auth/login/code", { code })) as ClaudeLoginState;
+}
+
+export async function cancelClaudeLogin(): Promise<ClaudeLoginState> {
+  return (await postJsonOk("/api/claude/auth/login/cancel", {})) as ClaudeLoginState;
+}
+
 export async function fetchDevDeploy(querySignal?: AbortSignal): Promise<DevDeployResponse> {
   return (await getJson("/api/dev-deploy", GET_REQUEST_TIMEOUT_MS, querySignal)) as DevDeployResponse;
 }
