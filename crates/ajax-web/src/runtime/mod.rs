@@ -108,6 +108,19 @@ where
             post(crate::slices::cursor_auth::axum_cursor_login_cancel),
         )
         .route(
+            "/api/claude/auth/login",
+            get(crate::slices::claude_auth::axum_claude_login_phase)
+                .post(crate::slices::claude_auth::axum_claude_login_start),
+        )
+        .route(
+            "/api/claude/auth/login/code",
+            post(crate::slices::claude_auth::axum_claude_login_code),
+        )
+        .route(
+            "/api/claude/auth/login/cancel",
+            post(crate::slices::claude_auth::axum_claude_login_cancel),
+        )
+        .route(
             "/api/agent-auth",
             get(crate::slices::agent_auth::axum_agent_auth_status),
         )
@@ -780,6 +793,22 @@ mod cursor_auth_access_tests {
             ("POST", "/api/cursor/auth/login"),
             ("POST", "/api/cursor/auth/login/cancel"),
             ("GET", "/api/agent-auth"),
+        ];
+        for (method, path) in cases {
+            assert_eq!(
+                api_access_policy(method, path),
+                ApiAccess::BrowserSessionRequired
+            );
+        }
+    }
+
+    #[test]
+    fn claude_login_routes_require_browser_session() {
+        let cases = [
+            ("GET", "/api/claude/auth/login"),
+            ("POST", "/api/claude/auth/login"),
+            ("POST", "/api/claude/auth/login/code"),
+            ("POST", "/api/claude/auth/login/cancel"),
         ];
         for (method, path) in cases {
             assert_eq!(

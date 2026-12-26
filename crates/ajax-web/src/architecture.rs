@@ -128,8 +128,9 @@ mod tests {
     };
     use std::path::{Path, PathBuf};
 
-    const SLICES: [&str; 14] = [
+    const SLICES: [&str; 15] = [
         "agent_auth",
+        "claude_auth",
         "cockpit",
         "cursor_auth",
         "dev_deploy",
@@ -144,9 +145,10 @@ mod tests {
         "training",
         "web_session",
     ];
-    const ADAPTERS: [&str; 16] = [
+    const ADAPTERS: [&str; 17] = [
         "assets",
         "browser_session",
+        "claude_login_flow",
         "cloudflare_access",
         "delegate_channel",
         "health",
