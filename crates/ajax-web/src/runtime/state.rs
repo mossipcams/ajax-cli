@@ -359,6 +359,7 @@ where
             .or_else(|_| self.apply_task_session_activity(handle, activity, true))?;
         self.task_session_directory
             .applied_live_activity(handle, activity);
+        self.spawn_turn_git_check(handle, activity);
         Ok(())
     }
 
@@ -628,7 +629,7 @@ where
         })
     }
 
-    fn apply_and_commit(
+    pub(super) fn apply_and_commit(
         &self,
         conflict_message: &str,
         reload: bool,

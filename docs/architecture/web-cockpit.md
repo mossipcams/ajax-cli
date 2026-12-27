@@ -444,6 +444,8 @@ is an exact full match. After a successful apply, `snapshot.model` stays the
 harness `currentValue`; task `session_model` storage keeps Ajax collapsed
 pipe-form. The catalog endpoint serves the complete list — Cursor from its collapsed SDK
 model catalog, the bridges from their own `session/new` handshake.
+In Ajax Chat the sheet also takes an optional first message, sent as the start
+request's prompt; a blank title is derived from its first words.
 
 That handshake costs a short-lived bridge process, so the catalog is cached
 against the **harness CLI version** rather than a clock: each request reads
@@ -1694,8 +1696,10 @@ when the operator needs full interactive attach.
 
 Chat tasks offer chat verbs as remediation IDs, not `OperatorAction`s. Create PR
 sends a chat prompt through the chat queue and is offered only when the task has
-no open PR, has uncommitted or unpushed work, and the agent is not running.
-Create PR and Merge PR both require confirmation; once confirmed, they
+no open PR, has uncommitted or unpushed work, and the agent is not running. When
+a chat turn ends, fails or hits a rate limit, Ajax re-reads that one task's
+git status in the background, outside the control lane, so the offer matches the
+worktree. Create PR and Merge PR both require confirmation; once confirmed, they
 open the same short undo window as Drop before the operation is sent. Merge PR
 runs `gh pr merge <n> --squash` through the core GitHub adapter, and records the
 PR as merged; the lifecycle follows on the next CI-monitor reconcile. Restart
