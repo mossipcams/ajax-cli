@@ -3,10 +3,11 @@ use super::{
     remove, result_run_ids, save_result, ApplyOutcome,
 };
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 struct Fixture {
     root: PathBuf,
@@ -654,6 +655,171 @@ fn remove_deletes_the_delegate_branch_only() {
         &repo,
         &["show-ref", "--verify", "refs/heads/other/x"]
     ));
+}
+
+fn parent_index_path(repo: &Path) -> PathBuf {
+    PathBuf::from(
+        git(
+            repo,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        )
+        .trim(),
+    )
+}
+
+fn issue_1850_racy_time() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_700_000_000)
+}
+
+fn set_path_mtime(path: &Path, time: SystemTime) {
+    let file = OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(time).unwrap();
+}
+
+fn issue_1850_racy_same_size_tracked_edit(repo: &Path) {
+    let racy_time = issue_1850_racy_time();
+    git(repo, &["config", "core.trustctime", "false"]);
+    let tracked = repo.join("tracked.txt");
+    fs::write(&tracked, "alpha\nBETa\ngamma\n").unwrap();
+    set_path_mtime(&tracked, racy_time);
+    git(repo, &["add", "--", "tracked.txt"]);
+    git(repo, &["commit", "-q", "-m", "racy anchor"]);
+    set_path_mtime(&parent_index_path(repo), racy_time);
+    fs::write(&tracked, "alpha\nRACY\ngamma\n").unwrap();
+    set_path_mtime(&tracked, racy_time);
+}
+
+#[test]
+fn issue_1853_scratch_temp_paths_differ_for_identical_nanos() {
+    let nanos = 42_000_000_000_000u128;
+    let first = super::scratch_temp_path("probe", nanos);
+    let second = super::scratch_temp_path("probe", nanos);
+    assert_ne!(first, second);
+}
+
+#[test]
+fn issue_1850_base_commit_keeps_a_same_size_edit_git_considers_racy() {
+    let fixture = Fixture::new("issue-1850-racy-base");
+    let repo = fixture.repo();
+    issue_1850_racy_same_size_tracked_edit(&repo);
+
+    let base = base_commit(&repo).unwrap();
+
+    assert_eq!(
+        git(&repo, &["show", &format!("{}:tracked.txt", base.as_str())]),
+        "alpha\nRACY\ngamma\n"
+    );
+}
+
+#[test]
+fn issue_1850_apply_leaves_racy_parent_edit_when_patch_touches_other_file() {
+    let fixture = Fixture::new("issue-1850-racy-apply");
+    let repo = fixture.repo();
+    let child = fixture.child();
+    issue_1850_racy_same_size_tracked_edit(&repo);
+    let base = base_commit(&repo).unwrap();
+    create(&repo, &child, "ajax/child-racy", base.as_str()).unwrap();
+    fs::write(child.join("keep.txt"), "keep\nchild\n").unwrap();
+    let patch = diff(&child, base.as_str()).unwrap();
+
+    let outcome = apply(&repo, &patch).unwrap();
+
+    assert_eq!(
+        outcome,
+        ApplyOutcome::Applied {
+            files: vec!["keep.txt".to_string()]
+        }
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("tracked.txt")).unwrap(),
+        "alpha\nRACY\ngamma\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("keep.txt")).unwrap(),
+        "keep\nchild\n"
+    );
+}
+
+#[test]
+fn issue_1850_base_commit_succeeds_while_parent_index_lock_held() {
+    let fixture = Fixture::new("issue-1850-lock");
+    let repo = fixture.repo();
+    let index_path = parent_index_path(&repo);
+    let lock_path = index_path.with_file_name("index.lock");
+    let index_before = fs::read(&index_path).unwrap();
+
+    fs::write(repo.join("tracked.txt"), "alpha\nLOCKED EDIT\ngamma\n").unwrap();
+    fs::write(&lock_path, b"simulated concurrent git\n").unwrap();
+
+    let base = base_commit(&repo).unwrap();
+
+    assert_ne!(
+        git(&repo, &["show", &format!("{}:tracked.txt", base.as_str())]),
+        "alpha\nbeta\ngamma\n"
+    );
+    assert_eq!(
+        git(&repo, &["show", &format!("{}:tracked.txt", base.as_str())]),
+        "alpha\nLOCKED EDIT\ngamma\n"
+    );
+    assert_eq!(fs::read(&index_path).unwrap(), index_before);
+    assert_eq!(fs::read(&lock_path).unwrap(), b"simulated concurrent git\n");
+    assert_eq!(
+        fs::read_to_string(repo.join("tracked.txt")).unwrap(),
+        "alpha\nLOCKED EDIT\ngamma\n"
+    );
+
+    fs::remove_file(&lock_path).unwrap();
+    fs::write(repo.join("staged-new.txt"), "staged body\n").unwrap();
+    git(&repo, &["add", "--", "staged-new.txt"]);
+    let index_before = fs::read(&index_path).unwrap();
+    fs::write(&lock_path, b"simulated concurrent git again\n").unwrap();
+
+    let staged_base = base_commit(&repo).unwrap();
+
+    assert_eq!(
+        git(
+            &repo,
+            &["show", &format!("{}:staged-new.txt", staged_base.as_str())]
+        ),
+        "staged body\n"
+    );
+    assert_eq!(fs::read(&index_path).unwrap(), index_before);
+    assert_eq!(
+        fs::read(&lock_path).unwrap(),
+        b"simulated concurrent git again\n"
+    );
+}
+
+#[test]
+fn concurrent_base_commit_and_create_for_dirty_parent_all_succeed() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    let fixture = Fixture::new("issue-1850-concurrent");
+    let repo = fixture.repo();
+    fs::write(repo.join("tracked.txt"), "alpha\nSHARED\ngamma\n").unwrap();
+    let repo = repo.clone();
+    let root = fixture.root.clone();
+    let barrier = Arc::new(Barrier::new(6));
+    let mut handles = Vec::new();
+
+    for index in 0..6u32 {
+        let repo = repo.clone();
+        let root = root.clone();
+        let barrier = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            barrier.wait();
+            let child = root.join(format!("child-{index}"));
+            let branch = format!("ajax/concurrent-{index}");
+            let base = base_commit(&repo).unwrap();
+            create(&repo, &child, &branch, base.as_str()).unwrap();
+            child
+        }));
+    }
+
+    for handle in handles {
+        assert!(handle.join().unwrap().exists());
+    }
 }
 
 #[test]

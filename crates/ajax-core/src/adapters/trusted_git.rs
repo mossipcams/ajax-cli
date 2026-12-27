@@ -3,7 +3,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static RECORD_TMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedGit {
@@ -24,6 +27,14 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 fn record_path(store: &Path, work_tree: &Path) -> PathBuf {
     let hash = fnv1a_64(work_tree.as_os_str().as_encoded_bytes());
     store.join(format!("{hash:016x}"))
+}
+
+fn record_tmp_path(store: &Path, nanos: u128) -> PathBuf {
+    let sequence = RECORD_TMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    store.join(format!(
+        ".record.{}.{nanos}.{sequence}.tmp",
+        std::process::id()
+    ))
 }
 
 pub fn record(store: &Path, trusted: &TrustedGit) -> io::Result<()> {
@@ -51,7 +62,7 @@ pub fn record(store: &Path, trusted: &TrustedGit) -> io::Result<()> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
-    let tmp = store.join(format!(".record.{}.{nanos}.tmp", std::process::id()));
+    let tmp = record_tmp_path(store, nanos);
     fs::write(&tmp, content)?;
     if let Err(err) = fs::rename(&tmp, &path) {
         let _ = fs::remove_file(&tmp);
@@ -430,6 +441,15 @@ mod tests {
             marker.exists(),
             "forged worktree link did not run fsmonitor; regression test does not exercise the exploit"
         );
+    }
+
+    #[test]
+    fn issue_1853_record_tmp_paths_differ_for_identical_nanos() {
+        let store = scratch("issue-1853");
+        let nanos = 99_000_000_000_000u128;
+        let first = record_tmp_path(&store, nanos);
+        let second = record_tmp_path(&store, nanos);
+        assert_ne!(first, second);
     }
 
     #[test]
