@@ -6,7 +6,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static SCRATCH_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static WORKTREE_ADMIN: Mutex<()> = Mutex::new(());
+
 pub const BRANCH_PREFIX: &str = "ajax/delegate-";
 pub const DIR_SUFFIX: &str = "__delegate-";
 pub const RESULT_REF_PREFIX: &str = "refs/ajax/delegate/";
@@ -78,13 +84,20 @@ struct ScratchFile {
     path: PathBuf,
 }
 
+fn scratch_temp_path(prefix: &str, nanos: u128) -> PathBuf {
+    let sequence = SCRATCH_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "ajax-{prefix}-{}-{nanos}-{sequence}",
+        std::process::id()
+    ))
+}
+
 impl ScratchFile {
     fn empty(prefix: &str) -> Self {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
-        let path =
-            std::env::temp_dir().join(format!("ajax-{prefix}-{}-{nanos}", std::process::id()));
+        let path = scratch_temp_path(prefix, nanos);
         Self { path }
     }
 
@@ -106,7 +119,14 @@ impl Drop for ScratchFile {
 }
 
 pub fn base_commit(parent_worktree: &Path) -> Result<TrackedOnlyBaseCommit, ChildWorktreeError> {
-    let stashed = run_text(parent_worktree, ["stash".into(), "create".into()])?;
+    let index = ScratchFile::empty("child-worktree-base-index");
+    populate_scratch_index_from_parent(parent_worktree, index.path())?;
+    let stashed = run_staged(
+        parent_worktree,
+        ["stash".into(), "create".into()],
+        index.path(),
+    )?;
+    let stashed = String::from_utf8_lossy(&stashed);
     let stashed = stashed.trim();
     if stashed.is_empty() {
         let head = run_text(parent_worktree, ["rev-parse".into(), "HEAD".into()])?;
@@ -121,6 +141,9 @@ pub fn create(
     branch: &str,
     base: &str,
 ) -> Result<(), ChildWorktreeError> {
+    let _guard = WORKTREE_ADMIN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     run_successful(
         git(
             parent_worktree,
@@ -263,25 +286,7 @@ pub fn apply(parent_worktree: &Path, patch: &[u8]) -> Result<ApplyOutcome, Child
         return Ok(ApplyOutcome::Applied { files: Vec::new() });
     }
     let index = ScratchFile::empty("child-worktree-apply-index");
-    let real_index = run_text(
-        parent_worktree,
-        [
-            "rev-parse".into(),
-            "--path-format=absolute".into(),
-            "--git-path".into(),
-            "index".into(),
-        ],
-    )?;
-    let real_index = PathBuf::from(real_index.trim());
-    if real_index.exists() {
-        fs::copy(&real_index, index.path())?;
-    } else {
-        run_staged(
-            parent_worktree,
-            ["read-tree".into(), "HEAD".into()],
-            index.path(),
-        )?;
-    }
+    populate_scratch_index_from_parent(parent_worktree, index.path())?;
     run_staged(
         parent_worktree,
         ["add".into(), "--update".into()],
@@ -343,20 +348,25 @@ pub fn remove(child_path: &Path) -> Result<(), ChildWorktreeError> {
         ],
     )?;
     let common = PathBuf::from(common.trim());
-    run_successful(
-        git(
+    {
+        let _guard = WORKTREE_ADMIN
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_successful(
+            git(
+                child_path,
+                [
+                    "worktree".into(),
+                    "remove".into(),
+                    "--force".into(),
+                    path_argument(child_path),
+                ],
+            ),
             child_path,
-            [
-                "worktree".into(),
-                "remove".into(),
-                "--force".into(),
-                path_argument(child_path),
-            ],
-        ),
-        child_path,
-    )?;
-    if common.is_dir() {
-        run_successful(git(&common, ["worktree".into(), "prune".into()]), &common)?;
+        )?;
+        if common.is_dir() {
+            run_successful(git(&common, ["worktree".into(), "prune".into()]), &common)?;
+        }
     }
     if let Some(branch) = branch {
         if branch.starts_with(BRANCH_PREFIX) {
@@ -368,6 +378,35 @@ pub fn remove(child_path: &Path) -> Result<(), ChildWorktreeError> {
                 &common,
             )?;
         }
+    }
+    Ok(())
+}
+
+fn populate_scratch_index_from_parent(
+    parent_worktree: &Path,
+    scratch_index: &Path,
+) -> Result<(), ChildWorktreeError> {
+    let real_index = run_text(
+        parent_worktree,
+        [
+            "rev-parse".into(),
+            "--path-format=absolute".into(),
+            "--git-path".into(),
+            "index".into(),
+        ],
+    )?;
+    let real_index = PathBuf::from(real_index.trim());
+    if real_index.exists() {
+        let modified = fs::metadata(&real_index)?.modified()?;
+        fs::copy(&real_index, scratch_index)?;
+        let scratch = fs::OpenOptions::new().write(true).open(scratch_index)?;
+        scratch.set_modified(modified)?;
+    } else {
+        run_staged(
+            parent_worktree,
+            ["read-tree".into(), "HEAD".into()],
+            scratch_index,
+        )?;
     }
     Ok(())
 }
