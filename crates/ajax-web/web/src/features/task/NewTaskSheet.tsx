@@ -43,9 +43,26 @@ const LAST_REPO_KEY = "ajax.newTask.repo";
 const LAST_MODEL_KEY_PREFIX = "ajax.newTask.model.";
 
 let draftTitle = "";
+let draftMessage = "";
 
 export function resetNewTaskDraftTitle() {
   draftTitle = "";
+  draftMessage = "";
+}
+
+function titleFromMessage(message: string): string {
+  const firstLine = message.split(/\r?\n/).find((line) => line.trim().length > 0) ?? "";
+  const words = firstLine.trim().split(/\s+/).filter(Boolean).slice(0, 6);
+  let result = "";
+  for (const word of words) {
+    const candidate = result ? `${result} ${word}` : word;
+    if (candidate.length > 50) {
+      if (!result) result = word.slice(0, 50);
+      break;
+    }
+    result = candidate;
+  }
+  return result;
 }
 
 function readPref(key: string): string | null {
@@ -89,6 +106,7 @@ export default function NewTaskSheet({
 }: Props) {
   const [repo, setRepo] = useState(() => initialRepo(repos, selectedProject));
   const [title, setTitle] = useState(() => draftTitle);
+  const [message, setMessage] = useState(() => draftMessage);
   const [agent, setAgent] = useState(initialAgent);
   const [step, setStep] = useState<"task" | "model">("task");
   const [model, setModel] = useState("");
@@ -100,6 +118,7 @@ export default function NewTaskSheet({
   const { scrimRef, cardRef, requestClose } = useSheetExit<HTMLFormElement>(() => onClose?.());
   const grabRef = useRef<HTMLDivElement>(null);
   const startTaskMutation = useStartTaskMutation();
+  const effectiveTitle = title.trim() || (orchestrationChat ? titleFromMessage(message) : "");
 
   useEffect(() => {
     if (repos.length && !repos.some((option) => option.name === repo)) {
@@ -138,8 +157,12 @@ export default function NewTaskSheet({
       setError("Pick a repository first");
       return;
     }
-    if (!title.trim()) {
-      setError("Add a title");
+    if (!effectiveTitle) {
+      setError(
+        orchestrationChat && !title.trim() && !message.trim()
+          ? "Add a message or a title"
+          : "Add a title",
+      );
       return;
     }
     setError(null);
@@ -156,12 +179,16 @@ export default function NewTaskSheet({
     try {
       const result = await startTaskMutation.mutateAsync({
         repo,
-        title: title.trim(),
+        title: effectiveTitle,
         agent,
         ...(model ? { model } : {}),
         ...(orchestrationChat ? { orchestration_chat: true } : {}),
+        ...(orchestrationChat && message.trim() ? { prompt: message.trim() } : {}),
       });
-      if (result.ok) draftTitle = "";
+      if (result.ok) {
+        draftTitle = "";
+        draftMessage = "";
+      }
       if (!mountedRef.current) {
         if (result.ok && result.response.cockpit) onCockpit?.(result.response.cockpit);
         return;
@@ -181,7 +208,7 @@ export default function NewTaskSheet({
         return;
       }
       savePrefs();
-      const handle = startTaskHandle(repo, title);
+      const handle = startTaskHandle(repo, effectiveTitle);
       if (result.response.cockpit) onOpenTask?.(handle, result.response.cockpit);
       else onOpenTask?.(handle);
       onClose?.();
@@ -286,13 +313,31 @@ export default function NewTaskSheet({
             </select>
           )}
 
+          {orchestrationChat ? (
+            <>
+              <label htmlFor="new-task-message">Message</label>
+              <textarea
+                id="new-task-message"
+                rows={3}
+                placeholder="What should the agent do?"
+                value={message}
+                onChange={(e) => {
+                  draftMessage = e.target.value;
+                  setMessage(e.target.value);
+                  setError(null);
+                  setExistingConflict(null);
+                }}
+              />
+            </>
+          ) : null}
+
           <label htmlFor="new-task-title-input">Title</label>
           <input
             id="new-task-title-input"
             type="text"
             maxLength={80}
             enterKeyHint="go"
-            placeholder="Short title"
+            placeholder={orchestrationChat ? titleFromMessage(message) || "Short title" : "Short title"}
             value={title}
             onChange={(e) => {
               draftTitle = e.target.value;

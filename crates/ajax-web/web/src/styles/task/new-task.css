@@ -82,7 +82,8 @@
 }
 
 .sheet-card input,
-.sheet-card select {
+.sheet-card select,
+.sheet-card textarea {
   width: 100%;
   margin-top: 5px;
   padding: 10px 12px;
@@ -94,9 +95,14 @@
 }
 
 .sheet-card input:focus,
-.sheet-card select:focus {
+.sheet-card select:focus,
+.sheet-card textarea:focus {
   outline: none;
   border-color: var(--accent-bright);
+}
+
+.sheet-card textarea {
+  resize: none;
 }
 
 /* Segmented agent picker — all choices visible, one tap, no dropdown scroll. */

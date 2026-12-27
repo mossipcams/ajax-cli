@@ -620,6 +620,70 @@ describe("NewTaskSheet", () => {
       expect(screen.queryByRole("button", { name: "Starting…" })).not.toBeInTheDocument(),
     );
   });
+
+  it("derives the title from a message and sends it as prompt when orchestrationChat is on", async () => {
+    stubCatalog();
+    const spy = vi.spyOn(api, "startTask").mockResolvedValue({ ok: true, response: {} });
+    render(<NewTaskSheet repos={repos} orchestrationChat />);
+    fireEvent.input(screen.getByLabelText("Message"), {
+      target: { value: "  Fix   login flow for users  \nSecond line is not the title" },
+    });
+    expect(screen.getByLabelText("Title")).toHaveAttribute(
+      "placeholder",
+      "Fix login flow for users",
+    );
+    await goToModelStep();
+    await submitFromModelStep();
+    expect(spy.mock.calls[0][0].title).toBe("Fix login flow for users");
+    expect(spy.mock.calls[0][0].prompt).toBe("Fix   login flow for users  \nSecond line is not the title");
+  });
+
+  it("lets a typed title win over the derived title", async () => {
+    stubCatalog();
+    const spy = vi.spyOn(api, "startTask").mockResolvedValue({ ok: true, response: {} });
+    render(<NewTaskSheet repos={repos} orchestrationChat />);
+    fireEvent.input(screen.getByLabelText("Message"), {
+      target: { value: "Fix the login flow" },
+    });
+    fillTitle("Custom title");
+    await goToModelStep();
+    await submitFromModelStep();
+    expect(spy.mock.calls[0][0].title).toBe("Custom title");
+    expect(spy.mock.calls[0][0].prompt).toBe("Fix the login flow");
+  });
+
+  it("sends no prompt key when the message is blank", async () => {
+    stubCatalog();
+    const spy = vi.spyOn(api, "startTask").mockResolvedValue({ ok: true, response: {} });
+    render(<NewTaskSheet repos={repos} orchestrationChat />);
+    fillTitle();
+    await goToModelStep();
+    await submitFromModelStep();
+    expect("prompt" in spy.mock.calls[0][0]).toBe(false);
+  });
+
+  it("shows no Message field without orchestrationChat", () => {
+    render(<NewTaskSheet repos={repos} />);
+    expect(screen.queryByLabelText("Message")).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("What should the agent do?")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Title")).toHaveAttribute("placeholder", "Short title");
+  });
+
+  it("keeps a typed message when dismissed and clears it after a successful start", async () => {
+    vi.spyOn(api, "startTask").mockResolvedValue({ ok: true, response: {} });
+    const { unmount } = render(<NewTaskSheet repos={repos} orchestrationChat />);
+    fireEvent.input(screen.getByLabelText("Message"), {
+      target: { value: "Draft message" },
+    });
+    unmount();
+    const view = render(<NewTaskSheet repos={repos} orchestrationChat />);
+    expect(screen.getByLabelText("Message")).toHaveValue("Draft message");
+    await goToModelStep();
+    await submitFromModelStep();
+    view.unmount();
+    render(<NewTaskSheet repos={repos} orchestrationChat />);
+    expect(screen.getByLabelText("Message")).toHaveValue("");
+  });
 });
 
 describe("NewTaskSheet remembered defaults", () => {

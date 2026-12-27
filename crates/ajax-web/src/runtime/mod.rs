@@ -47,6 +47,7 @@ mod state;
 mod state_query;
 mod task_activity_write;
 mod task_routes;
+mod turn_git_check;
 use task_routes::{
     axum_action, axum_cockpit, axum_presence, axum_start_task, axum_task_get, axum_task_post,
     refresh_cockpit_and_cache,

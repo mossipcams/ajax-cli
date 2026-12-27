@@ -14,6 +14,7 @@ mod swap_agent;
 mod task_state;
 mod task_window;
 mod teardown;
+mod turn_git;
 
 pub use crate::adapters::DoctorEnvironment;
 pub(crate) use check::check_task_plan_after_worktree_recreate;
@@ -54,6 +55,7 @@ pub use teardown::{
     sweep_cleanup_plan, sweep_trash_commands, DropObservation, DropOp, RepoDropObservationCache,
     ResourceState, DROP_TEARDOWN_ORDER,
 };
+pub use turn_git::observe_task_git_work;
 
 use crate::{
     adapters::{CommandOutput, CommandRunError, CommandRunner, CommandSpec, GitAdapter},

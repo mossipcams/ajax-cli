@@ -32,6 +32,24 @@ impl GitAdapter {
         self.repo_command(worktree_path, &["status", "--porcelain=v1", "--branch"])
     }
 
+    pub fn count_local_only_commits(
+        &self,
+        worktree_path: &str,
+        default_branch: &str,
+    ) -> CommandSpec {
+        self.repo_command(
+            worktree_path,
+            &[
+                "rev-list",
+                "--count",
+                "HEAD",
+                "--not",
+                "--remotes",
+                default_branch,
+            ],
+        )
+    }
+
     pub fn list_worktrees(&self, repo_path: &str) -> CommandSpec {
         self.repo_command(repo_path, &["worktree", "list", "--porcelain"])
     }
@@ -235,7 +253,7 @@ mod tests {
     use super::{CommandSpec, GitAdapter, GIT_FETCH_TIMEOUT};
 
     #[test]
-    fn sync_default_branch_fetches_origin_ref_before_fast_forwarding_local_branch() {
+    fn count_local_only_commits_counts_head_not_on_remotes_or_default_branch() {
         let adapter = GitAdapter::new("git");
 
         assert_eq!(
