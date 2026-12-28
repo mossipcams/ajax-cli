@@ -55,7 +55,7 @@ pub use teardown::{
     sweep_cleanup_plan, sweep_trash_commands, DropObservation, DropOp, RepoDropObservationCache,
     ResourceState, DROP_TEARDOWN_ORDER,
 };
-pub use turn_git::observe_task_git_work;
+pub use turn_git::{has_work_after_merge, observe_task_git_work};
 
 use crate::{
     adapters::{CommandOutput, CommandRunError, CommandRunner, CommandSpec, GitAdapter},

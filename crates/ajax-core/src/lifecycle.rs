@@ -7,7 +7,10 @@ pub enum LifecycleTransitionReason {
     OperationResult,
     ForceRemove,
     Restore,
+    NewWork,
 }
+
+pub const REOPENED_AFTER_PR_KEY: &str = "reopened_after_pr";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LifecycleTransitionError {
@@ -136,6 +139,38 @@ pub fn mark_error(task: &mut Task) -> Result<(), LifecycleTransitionError> {
     )
 }
 
+pub fn current_merged_pull_request(task: &Task) -> Option<crate::diff_review::PullRequestRef> {
+    let reopened_after = task
+        .metadata
+        .get(REOPENED_AFTER_PR_KEY)
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0);
+    crate::diff_review::stored_pull_requests(task)
+        .into_iter()
+        .filter(|pr| {
+            pr.state == crate::diff_review::PullRequestState::Merged && pr.number > reopened_after
+        })
+        .max_by_key(|pr| pr.number)
+}
+
+pub fn reopen_for_new_work(task: &mut Task) -> Result<(), LifecycleTransitionError> {
+    let current = current_merged_pull_request(task);
+    transition_lifecycle(
+        task,
+        LifecycleStatus::Active,
+        LifecycleTransitionReason::NewWork,
+    )?;
+    if let Some(pr) = current {
+        task.metadata
+            .insert(REOPENED_AFTER_PR_KEY.to_string(), pr.number.to_string());
+    }
+    if let Some(git_status) = task.git_status.as_mut() {
+        git_status.merged = false;
+    }
+    task.annotations = crate::attention::annotate(task);
+    Ok(())
+}
+
 fn named_transition_allowed(
     from: LifecycleStatus,
     to: LifecycleStatus,
@@ -167,6 +202,10 @@ fn named_transition_allowed(
         ) | (
             LifecycleTransitionReason::Restore,
             LifecycleStatus::Removed,
+            LifecycleStatus::Active
+        ) | (
+            LifecycleTransitionReason::NewWork,
+            LifecycleStatus::Merged,
             LifecycleStatus::Active
         )
     )
@@ -229,11 +268,13 @@ fn generic_transition_allowed(from: LifecycleStatus, to: LifecycleStatus) -> boo
 #[cfg(test)]
 mod tests {
     use super::{
-        mark_active, mark_cleanable, mark_error, mark_merged, mark_provisioning, mark_removed,
-        mark_reviewable, transition_lifecycle, validate_lifecycle_transition,
-        LifecycleTransitionReason,
+        current_merged_pull_request, mark_active, mark_cleanable, mark_error, mark_merged,
+        mark_provisioning, mark_removed, mark_reviewable, named_transition_allowed,
+        reopen_for_new_work, transition_lifecycle, validate_lifecycle_transition,
+        LifecycleTransitionReason, REOPENED_AFTER_PR_KEY,
     };
-    use crate::models::{AgentClient, LifecycleStatus, Task, TaskId};
+    use crate::diff_review::{remember_pull_requests, PullRequestRef, PullRequestState};
+    use crate::models::{AgentClient, GitStatus, LifecycleStatus, Task, TaskId};
     use rstest::rstest;
 
     #[rstest]
@@ -570,5 +611,110 @@ mod tests {
                 visit(&path);
             }
         }
+    }
+
+    fn pull_request(number: u64, state: PullRequestState) -> PullRequestRef {
+        PullRequestRef {
+            number,
+            title: "Fix login".to_string(),
+            url: format!("https://github.test/pull/{number}"),
+            state,
+            head_ref: "ajax/fix-login".to_string(),
+            head_sha: None,
+        }
+    }
+
+    fn merged_task() -> Task {
+        let mut task = task();
+        mark_active(&mut task).unwrap();
+        mark_reviewable(&mut task).unwrap();
+        mark_merged(&mut task).unwrap();
+        task
+    }
+
+    #[test]
+    fn new_work_allows_merged_to_active() {
+        assert!(named_transition_allowed(
+            LifecycleStatus::Merged,
+            LifecycleStatus::Active,
+            LifecycleTransitionReason::NewWork
+        ));
+        assert!(validate_lifecycle_transition(
+            LifecycleStatus::Merged,
+            LifecycleStatus::Active,
+            LifecycleTransitionReason::NewWork
+        )
+        .is_ok());
+        assert!(validate_lifecycle_transition(
+            LifecycleStatus::Merged,
+            LifecycleStatus::Active,
+            LifecycleTransitionReason::Generic
+        )
+        .is_err());
+    }
+
+    #[rstest]
+    #[case(LifecycleStatus::Cleanable)]
+    #[case(LifecycleStatus::Removing)]
+    #[case(LifecycleStatus::Removed)]
+    #[case(LifecycleStatus::Error)]
+    #[case(LifecycleStatus::Active)]
+    fn new_work_is_refused_from_other_states(#[case] from: LifecycleStatus) {
+        assert!(!named_transition_allowed(
+            from,
+            LifecycleStatus::Active,
+            LifecycleTransitionReason::NewWork
+        ));
+    }
+
+    #[test]
+    fn refused_reopen_leaves_metadata_unchanged() {
+        let mut task = merged_task();
+        mark_cleanable(&mut task).unwrap();
+        remember_pull_requests(&mut task, &[pull_request(7, PullRequestState::Merged)]);
+        let metadata_before = task.metadata.clone();
+        assert!(reopen_for_new_work(&mut task).is_err());
+        assert_eq!(task.metadata, metadata_before);
+        assert_eq!(task.lifecycle_status, LifecycleStatus::Cleanable);
+    }
+
+    #[test]
+    fn reopening_stores_the_highest_merged_number() {
+        let mut task = merged_task();
+        task.git_status = Some(GitStatus {
+            worktree_exists: true,
+            branch_exists: true,
+            current_branch: Some("ajax/fix-login".to_string()),
+            dirty: false,
+            ahead: 1,
+            behind: 0,
+            merged: true,
+            untracked_files: 0,
+            unpushed_commits: 0,
+            conflicted: false,
+            last_commit: None,
+        });
+        remember_pull_requests(
+            &mut task,
+            &[
+                pull_request(5, PullRequestState::Merged),
+                pull_request(7, PullRequestState::Merged),
+                pull_request(3, PullRequestState::Closed),
+                pull_request(9, PullRequestState::Open),
+            ],
+        );
+        reopen_for_new_work(&mut task).unwrap();
+        assert_eq!(task.lifecycle_status, LifecycleStatus::Active);
+        assert_eq!(
+            task.metadata.get(REOPENED_AFTER_PR_KEY).map(String::as_str),
+            Some("7")
+        );
+        assert!(!task.git_status.as_ref().unwrap().merged);
+        assert!(current_merged_pull_request(&task).is_none());
+        remember_pull_requests(&mut task, &[pull_request(9, PullRequestState::Merged)]);
+        assert_eq!(
+            current_merged_pull_request(&task).map(|pr| pr.number),
+            Some(9)
+        );
     }
 }

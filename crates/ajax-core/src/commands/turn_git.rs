@@ -1,7 +1,8 @@
 use crate::{
     adapters::{CommandRunner, GitAdapter},
     analysis::git_evidence::interpret_git_status,
-    models::{GitStatus, Task},
+    lifecycle::current_merged_pull_request,
+    models::{GitStatus, LifecycleStatus, Task},
 };
 
 use super::{run_successful_command, CommandError};
@@ -36,16 +37,52 @@ pub fn observe_task_git_work(
     Ok(Some(git_status))
 }
 
+pub fn has_work_after_merge(
+    runner: &mut impl CommandRunner,
+    task: &Task,
+    status: &GitStatus,
+    default_branch: &str,
+) -> bool {
+    if task.lifecycle_status != LifecycleStatus::Merged {
+        return false;
+    }
+    let Some(pr) = current_merged_pull_request(task) else {
+        return false;
+    };
+    let worktree_path = task.worktree_path.display().to_string();
+    let git = GitAdapter::new("git");
+    if status.dirty {
+        if let Ok(tracked) = run_successful_command(runner, &git.tracked_changes(&worktree_path)) {
+            if !tracked.trim().is_empty() {
+                return true;
+            }
+        }
+    }
+    let Some(head_sha) = pr.head_sha.as_deref() else {
+        return false;
+    };
+    if head_sha.trim().is_empty() {
+        return false;
+    }
+    let Ok(count) = run_successful_command(
+        runner,
+        &git.count_commits_beyond_merge(&worktree_path, head_sha, default_branch),
+    ) else {
+        return false;
+    };
+    count.trim().parse::<u32>().is_ok_and(|count| count > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
 
     use rstest::rstest;
 
-    use super::observe_task_git_work;
+    use super::{has_work_after_merge, observe_task_git_work};
     use crate::{
         adapters::{CommandOutput, CommandRunError, CommandRunner, CommandSpec},
-        models::{AgentClient, Task, TaskId},
+        models::{AgentClient, GitStatus, Task, TaskId},
     };
 
     struct FakeRunner {
@@ -206,5 +243,208 @@ mod tests {
                 )
             );
         }
+    }
+
+    fn status_with_dirty(dirty: bool) -> GitStatus {
+        GitStatus {
+            worktree_exists: true,
+            branch_exists: true,
+            current_branch: Some("ajax/fix-login".to_string()),
+            dirty,
+            ahead: 0,
+            behind: 0,
+            merged: true,
+            untracked_files: 0,
+            unpushed_commits: 0,
+            conflicted: false,
+            last_commit: None,
+        }
+    }
+
+    fn merged_task_with_pr(head_sha: Option<&str>) -> Task {
+        let mut task = test_task();
+        crate::lifecycle::mark_active(&mut task).unwrap();
+        crate::lifecycle::mark_reviewable(&mut task).unwrap();
+        crate::lifecycle::mark_merged(&mut task).unwrap();
+        crate::diff_review::remember_pull_requests(
+            &mut task,
+            &[crate::diff_review::PullRequestRef {
+                number: 7,
+                title: "Fix login".to_string(),
+                url: "https://github.test/pull/7".to_string(),
+                state: crate::diff_review::PullRequestState::Merged,
+                head_ref: "ajax/fix-login".to_string(),
+                head_sha: head_sha.map(str::to_string),
+            }],
+        );
+        task
+    }
+
+    #[test]
+    fn has_work_after_merge_is_false_for_non_merged_task_without_command() {
+        let mut runner = FakeRunner::new(vec![]);
+        assert!(!has_work_after_merge(
+            &mut runner,
+            &test_task(),
+            &status_with_dirty(true),
+            "main"
+        ));
+        assert!(runner.commands.is_empty());
+    }
+
+    #[test]
+    fn has_work_after_merge_is_false_without_merged_pr_without_command() {
+        let mut task = test_task();
+        crate::lifecycle::mark_active(&mut task).unwrap();
+        crate::lifecycle::mark_reviewable(&mut task).unwrap();
+        crate::lifecycle::mark_merged(&mut task).unwrap();
+        let mut runner = FakeRunner::new(vec![]);
+        assert!(!has_work_after_merge(
+            &mut runner,
+            &task,
+            &status_with_dirty(true),
+            "main"
+        ));
+        assert!(runner.commands.is_empty());
+    }
+
+    #[test]
+    fn has_work_after_merge_is_true_when_dirty_tracked_changes_exist() {
+        let mut runner = FakeRunner::new(vec![ok(" M src/lib.rs\n")]);
+        assert!(has_work_after_merge(
+            &mut runner,
+            &merged_task_with_pr(Some("abc123")),
+            &status_with_dirty(true),
+            "main"
+        ));
+        assert_eq!(
+            runner.commands,
+            vec![CommandSpec::new(
+                "git",
+                [
+                    "-C",
+                    "/tmp/worktrees/web-fix-login",
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=no"
+                ]
+            )]
+        );
+    }
+
+    fn tracked_changes_and_count_commands() -> Vec<CommandSpec> {
+        vec![
+            CommandSpec::new(
+                "git",
+                [
+                    "-C",
+                    "/tmp/worktrees/web-fix-login",
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=no",
+                ],
+            ),
+            CommandSpec::new(
+                "git",
+                [
+                    "-C",
+                    "/tmp/worktrees/web-fix-login",
+                    "rev-list",
+                    "--count",
+                    "HEAD",
+                    "--not",
+                    "abc123",
+                    "origin/main",
+                ],
+            ),
+        ]
+    }
+
+    #[test]
+    fn has_work_after_merge_is_false_when_dirty_only_untracked_and_no_new_commits() {
+        let mut runner = FakeRunner::new(vec![ok("\n"), ok("0\n")]);
+        assert!(!has_work_after_merge(
+            &mut runner,
+            &merged_task_with_pr(Some("abc123")),
+            &status_with_dirty(true),
+            "main"
+        ));
+        assert_eq!(runner.commands, tracked_changes_and_count_commands());
+    }
+
+    #[test]
+    fn has_work_after_merge_is_true_when_dirty_only_untracked_but_new_commits_exist() {
+        let mut runner = FakeRunner::new(vec![ok(""), ok("2\n")]);
+        assert!(has_work_after_merge(
+            &mut runner,
+            &merged_task_with_pr(Some("abc123")),
+            &status_with_dirty(true),
+            "main"
+        ));
+        assert_eq!(runner.commands, tracked_changes_and_count_commands());
+    }
+
+    #[test]
+    fn has_work_after_merge_is_false_when_tracked_changes_fails_and_no_new_commits() {
+        let mut runner = FakeRunner::new(vec![failed(), ok("0\n")]);
+        assert!(!has_work_after_merge(
+            &mut runner,
+            &merged_task_with_pr(Some("abc123")),
+            &status_with_dirty(true),
+            "main"
+        ));
+        assert_eq!(runner.commands, tracked_changes_and_count_commands());
+    }
+
+    #[test]
+    fn has_work_after_merge_is_false_when_head_sha_missing_or_blank_without_command() {
+        for head_sha in [None, Some(""), Some("  ")] {
+            let mut runner = FakeRunner::new(vec![]);
+            assert!(!has_work_after_merge(
+                &mut runner,
+                &merged_task_with_pr(head_sha),
+                &status_with_dirty(false),
+                "main"
+            ));
+            assert!(runner.commands.is_empty());
+        }
+    }
+
+    #[rstest]
+    #[case::positive_count(ok("2\n"), true)]
+    #[case::zero_count(ok("0\n"), false)]
+    #[case::unparsable_count(ok("not-a-number\n"), false)]
+    #[case::command_failure(failed(), false)]
+    #[case::spawn_failure(Err(CommandRunError::SpawnFailed("no git".to_string())), false)]
+    fn has_work_after_merge_counts_commits_beyond_merged_head(
+        #[case] count_output: Result<CommandOutput, CommandRunError>,
+        #[case] expected: bool,
+    ) {
+        let mut runner = FakeRunner::new(vec![count_output]);
+        assert_eq!(
+            has_work_after_merge(
+                &mut runner,
+                &merged_task_with_pr(Some("abc123")),
+                &status_with_dirty(false),
+                "main"
+            ),
+            expected
+        );
+        assert_eq!(
+            runner.commands,
+            vec![CommandSpec::new(
+                "git",
+                [
+                    "-C",
+                    "/tmp/worktrees/web-fix-login",
+                    "rev-list",
+                    "--count",
+                    "HEAD",
+                    "--not",
+                    "abc123",
+                    "origin/main"
+                ]
+            )]
+        );
     }
 }

@@ -73,6 +73,23 @@ describe("LiveHead task attention chrome", () => {
   });
 });
 
+describe("LiveHead idle actions (#1888)", () => {
+  it("shows the given actions on an idle connected head", () => {
+    mountHead({ state: "idle", connected: true }, { actions: <button type="button">Create PR</button> });
+    expect(screen.getByRole("button", { name: "Create PR" })).toBeInTheDocument();
+  });
+
+  it("hides idle actions while disconnected", () => {
+    mountHead({ state: "idle", connected: false }, { actions: <button type="button">Create PR</button> });
+    expect(screen.queryByRole("button", { name: "Create PR" })).not.toBeInTheDocument();
+  });
+
+  it("does not show actions on a working head", () => {
+    mountHead({ state: "working", tone: "running", connected: true }, { actions: <button type="button">Create PR</button> });
+    expect(screen.queryByRole("button", { name: "Create PR" })).not.toBeInTheDocument();
+  });
+});
+
 describe("LiveHead connection badge", () => {
   it("shows one badge: a dropped socket replaces the state label", () => {
     mountHead({ state: "idle", connected: false });

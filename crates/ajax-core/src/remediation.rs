@@ -72,7 +72,8 @@ fn offers_create_pr(task: &Task) -> bool {
         && !agent_is_running(task)
         && stored_pull_requests(task)
             .iter()
-            .all(|pr| pr.state == PullRequestState::Closed)
+            .all(|pr| pr.state != PullRequestState::Open)
+        && crate::lifecycle::current_merged_pull_request(task).is_none()
 }
 
 fn live_kind(task: &Task) -> Option<LiveStatusKind> {
@@ -225,7 +226,7 @@ mod tests {
         CREATE_PR, FIX_CI, MERGE_PR, RESOLVE_MERGE_CONFLICTS,
     };
     use crate::{
-        adapters::RecordingCommandRunner,
+        adapters::{GitAdapter, RecordingCommandRunner},
         commands::CommandContext,
         config::{Config, ManagedRepo},
         diff_review::{remember_pull_requests, PullRequestRef, PullRequestState},
@@ -302,6 +303,29 @@ mod tests {
         let ids: Vec<&str> = options.iter().map(|option| option.id.as_str()).collect();
         assert_eq!(ids, vec![CREATE_PR]);
         assert_eq!(options[0].label, "Create PR");
+    }
+
+    #[test]
+    fn probe_home_leftover_alone_does_not_offer_create_pr_but_real_untracked_file_does() {
+        let mut task = task_fixture("chat");
+        task.set_skip_interactive_agent(true);
+        task.git_status = Some(GitAdapter::parse_status(
+            "## ajax/chat...origin/main\n?? .pi-lens-probe-home/\n",
+            false,
+        ));
+
+        assert!(remediations_for_task(&task)
+            .iter()
+            .all(|option| option.id != CREATE_PR));
+
+        task.git_status = Some(GitAdapter::parse_status(
+            "## ajax/chat...origin/main\n?? src/new.rs\n",
+            false,
+        ));
+
+        assert!(remediations_for_task(&task)
+            .iter()
+            .any(|option| option.id == CREATE_PR));
     }
 
     #[test]
@@ -632,5 +656,29 @@ mod tests {
             error,
             super::RemediationError::UnsupportedCapability(_)
         ));
+    }
+
+    #[test]
+    fn reopened_chat_task_with_unpushed_work_offers_create_pr() {
+        let mut task = task_fixture("chat");
+        task.set_skip_interactive_agent(true);
+        task.lifecycle_status = LifecycleStatus::Merged;
+        task.git_status = Some(git_status(false, 1));
+        remember_pull_requests(
+            &mut task,
+            &[PullRequestRef {
+                number: 7,
+                title: "feat(web): chat".to_string(),
+                url: "https://github.com/mossipcams/ajax-cli/pull/7".to_string(),
+                state: PullRequestState::Merged,
+                head_ref: "ajax/chat".to_string(),
+                head_sha: None,
+            }],
+        );
+        crate::lifecycle::reopen_for_new_work(&mut task).unwrap();
+        assert_eq!(task.lifecycle_status, LifecycleStatus::Active);
+        assert!(remediations_for_task(&task)
+            .iter()
+            .any(|option| option.id == CREATE_PR));
     }
 }

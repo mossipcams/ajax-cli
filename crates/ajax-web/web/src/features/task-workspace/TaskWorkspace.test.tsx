@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, waitFor, fireEvent, within } from "@testing-library/react";
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import TaskWorkspace from "./TaskWorkspace";
 import taskDetail from "@/fixtures/task-detail.json";
 import { writeOrchestrationChatEnabled } from "@/features/settings/public";
@@ -42,6 +42,14 @@ vi.mock("@/features/chat/public", async (importOriginal) => {
 
 function readyDetail(data: BrowserTaskDetail): RemoteResource<BrowserTaskDetail> {
   return { status: "ready", data, error: null };
+}
+
+function headAction(action: string, label: string, destructive = false) {
+  return { action, label, destructive } as unknown as BrowserTaskDetail["actions"][number];
+}
+
+function capturedHeadActions(): ReactNode {
+  return (chatSurfaceCapture.latest as unknown as { headActions?: ReactNode } | null)?.headActions;
 }
 
 function stubSessionModelsFetch() {
@@ -370,6 +378,52 @@ describe("TaskWorkspace", () => {
         status: "queued",
         text: "keep queue",
       });
+    });
+  });
+
+  describe("chat head actions (#1888)", () => {
+    beforeEach(() => {
+      chatSurfaceCapture.stubSurface = true;
+      stubSessionModelsFetch();
+    });
+
+    function renderWithActions(status: BrowserTaskDetail["status"], actions: ReturnType<typeof headAction>[]) {
+      renderWorkspace({
+        detail: readyDetail({ ...taskDetail, session_capable: true, status, actions }),
+      });
+      return screen.getByTestId("session-chat");
+    }
+
+    function renderCapturedHeadActions() {
+      const headActions = capturedHeadActions();
+      return render(<>{headActions}</>);
+    }
+
+    it("shows Create PR but not Resume or Drop when idle", async () => {
+      renderWithActions("idle", [
+        headAction("create-pr", "Create PR"),
+        headAction("resume", "Resume"),
+        headAction("drop", "Drop", true),
+      ]);
+      await screen.findByTestId("session-chat");
+      renderCapturedHeadActions();
+      expect(screen.getByRole("button", { name: "Create PR" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Resume" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Drop" })).not.toBeInTheDocument();
+    });
+
+    it("passes no head actions when idle and only resume and drop remain", async () => {
+      renderWithActions("idle", [headAction("resume", "Resume"), headAction("drop", "Drop", true)]);
+      await screen.findByTestId("session-chat");
+      expect(capturedHeadActions()).toBeNull();
+    });
+
+    it("shows Create PR but not Resume when waiting", async () => {
+      renderWithActions("waiting", [headAction("create-pr", "Create PR"), headAction("resume", "Resume")]);
+      await screen.findByTestId("session-chat");
+      renderCapturedHeadActions();
+      expect(screen.getByRole("button", { name: "Create PR" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Resume" })).not.toBeInTheDocument();
     });
   });
 });

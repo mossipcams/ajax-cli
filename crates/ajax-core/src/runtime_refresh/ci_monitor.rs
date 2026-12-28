@@ -455,7 +455,7 @@ fn reconcile_lifecycle_from_prs(task: &mut Task) {
     use crate::models::LifecycleStatus;
 
     let prs = stored_pull_requests(task);
-    let has_merged = prs.iter().any(|pr| pr.state == PullRequestState::Merged);
+    let has_merged = crate::lifecycle::current_merged_pull_request(task).is_some();
     let has_open = prs.iter().any(|pr| pr.state == PullRequestState::Open);
 
     if has_merged

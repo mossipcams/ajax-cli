@@ -156,6 +156,9 @@ export default function LiveHead({
           ) : null}
         </div>
       ) : null}
+      {view.state === "idle" && view.connected && actions ? (
+        <div className="session-attention">{actions}</div>
+      ) : null}
 
       {!view.showHeadLine && view.usage ? <ContextUsageMeter usage={view.usage} /> : null}
     </section>

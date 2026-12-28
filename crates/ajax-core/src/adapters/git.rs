@@ -32,6 +32,13 @@ impl GitAdapter {
         self.repo_command(worktree_path, &["status", "--porcelain=v1", "--branch"])
     }
 
+    pub fn tracked_changes(&self, worktree_path: &str) -> CommandSpec {
+        self.repo_command(
+            worktree_path,
+            &["status", "--porcelain=v1", "--untracked-files=no"],
+        )
+    }
+
     pub fn count_local_only_commits(
         &self,
         worktree_path: &str,
@@ -46,6 +53,26 @@ impl GitAdapter {
                 "--not",
                 "--remotes",
                 default_branch,
+            ],
+        )
+    }
+
+    pub fn count_commits_beyond_merge(
+        &self,
+        worktree_path: &str,
+        merged_head_sha: &str,
+        default_branch: &str,
+    ) -> CommandSpec {
+        let origin_branch = format!("origin/{default_branch}");
+        self.repo_command(
+            worktree_path,
+            &[
+                "rev-list",
+                "--count",
+                "HEAD",
+                "--not",
+                merged_head_sha,
+                &origin_branch,
             ],
         )
     }
@@ -138,6 +165,7 @@ impl GitAdapter {
     }
 
     pub fn parse_status(porcelain_branch_output: &str, merged: bool) -> GitStatus {
+        const AGENT_TOOL_LEFTOVER: &str = ".pi-lens-probe-home/";
         let mut status = GitStatus {
             worktree_exists: true,
             branch_exists: false,
@@ -159,8 +187,11 @@ impl GitAdapter {
                     !branch_line.starts_with("No commits yet") && status.current_branch.is_some();
                 apply_branch_divergence(&mut status, branch_line);
             } else if line.starts_with("??") {
-                status.dirty = true;
                 status.untracked_files += 1;
+                let path = line.strip_prefix("?? ").unwrap_or("");
+                if !path.starts_with(AGENT_TOOL_LEFTOVER) {
+                    status.dirty = true;
+                }
             } else if line.len() >= 2 {
                 status.dirty = true;
                 let code = &line[..2];
@@ -260,6 +291,47 @@ mod tests {
             adapter.fetch_origin_branch("/repos/web", "main"),
             CommandSpec::new("git", ["-C", "/repos/web", "fetch", "origin", "main"])
                 .with_timeout(GIT_FETCH_TIMEOUT)
+        );
+    }
+
+    #[test]
+    fn count_commits_beyond_merge_counts_head_not_in_merged_head_or_default_branch() {
+        let adapter = GitAdapter::new("git");
+
+        assert_eq!(
+            adapter.count_commits_beyond_merge("/repos/web", "abc123", "main"),
+            CommandSpec::new(
+                "git",
+                [
+                    "-C",
+                    "/repos/web",
+                    "rev-list",
+                    "--count",
+                    "HEAD",
+                    "--not",
+                    "abc123",
+                    "origin/main"
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn tracked_changes_uses_porcelain_without_untracked_files() {
+        let adapter = GitAdapter::new("git");
+
+        assert_eq!(
+            adapter.tracked_changes("/repos/web"),
+            CommandSpec::new(
+                "git",
+                [
+                    "-C",
+                    "/repos/web",
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=no"
+                ]
+            )
         );
     }
 
@@ -469,5 +541,37 @@ origin/HEAD -> origin/main
         assert!(!still_there.success(), "fix/present should be gone");
 
         std::fs::remove_dir_all(&root).expect("temp repo dir should be removed");
+    }
+
+    #[test]
+    fn parse_status_probe_home_leftover_alone_is_not_dirty() {
+        let status = GitAdapter::parse_status(
+            "## ajax/chat...origin/main\n?? .pi-lens-probe-home/\n",
+            false,
+        );
+
+        assert!(!status.dirty);
+        assert_eq!(status.untracked_files, 1);
+    }
+
+    #[test]
+    fn parse_status_probe_home_leftover_with_other_untracked_file_is_dirty() {
+        let status = GitAdapter::parse_status(
+            "## ajax/chat...origin/main\n?? .pi-lens-probe-home/\n?? src/new.rs\n",
+            false,
+        );
+
+        assert!(status.dirty);
+        assert_eq!(status.untracked_files, 2);
+    }
+
+    #[test]
+    fn parse_status_probe_home_leftover_with_modified_tracked_file_is_dirty() {
+        let status = GitAdapter::parse_status(
+            "## ajax/chat...origin/main\n?? .pi-lens-probe-home/\n M src/lib.rs\n",
+            false,
+        );
+
+        assert!(status.dirty);
     }
 }
