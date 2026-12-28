@@ -12,7 +12,10 @@ use crate::{
         AgentNotificationDeliveryStatus, CiFailedCheck, CI_MONITOR_STATE_KEY,
     },
     commands::CommandContext,
-    diff_review::{PullRequestRef, PullRequestState},
+    diff_review::{
+        remember_pull_requests, PullRequestRef, PullRequestState, AJAX_PULL_REQUESTS_KEY,
+    },
+    lifecycle::reopen_for_new_work,
     live::{apply_observation, LiveObservation, LiveStatusKind},
     models::{AgentRuntimeStatus, LifecycleStatus, OperatorAction, SideFlag, Task, TaskId},
     recommended::available_operator_actions,
@@ -729,4 +732,62 @@ fn passed_and_mergeable_probe_resets_streak() {
     store_state(task, &state);
     refresh_ci(&mut ctx, &mut runner, 1300);
     assert_eq!(ci_state(&ctx).prompt_streak, 0);
+}
+
+fn merged_pr(number: u64) -> PullRequestRef {
+    PullRequestRef {
+        number,
+        title: "Fix login".to_string(),
+        url: format!("https://github.test/pull/{number}"),
+        state: PullRequestState::Merged,
+        head_ref: "ajax/fix-login".to_string(),
+        head_sha: None,
+    }
+}
+
+fn reopened_ctx() -> CommandContext<InMemoryRegistry> {
+    let mut ctx = active_ctx();
+    let task = set_task(&mut ctx);
+    task.metadata.insert(
+        AJAX_PULL_REQUESTS_KEY.to_string(),
+        serde_json::to_string(&[merged_pr(7)]).unwrap(),
+    );
+    task.lifecycle_status = LifecycleStatus::Merged;
+    reopen_for_new_work(task).unwrap();
+    store_state(
+        task,
+        &super::CiMonitorState {
+            last_pr_discovery_at: Some(1000),
+            ..Default::default()
+        },
+    );
+    ctx
+}
+
+#[test]
+fn reopened_task_stays_active_when_refreshed_with_the_same_merged_pr() {
+    let mut ctx = reopened_ctx();
+    assert_eq!(
+        task0(&ctx.registry).lifecycle_status,
+        LifecycleStatus::Active
+    );
+    let mut runner = ci_runner("", SUCCESS_CHECKS);
+    refresh_ci(&mut ctx, &mut runner, 1000);
+    assert_eq!(
+        task0(&ctx.registry).lifecycle_status,
+        LifecycleStatus::Active
+    );
+    assert_eq!(runner.commands.len(), 0);
+}
+
+#[test]
+fn reopened_task_becomes_merged_when_a_newer_pr_merges() {
+    let mut ctx = reopened_ctx();
+    remember_pull_requests(set_task(&mut ctx), &[merged_pr(9)]);
+    let mut runner = ci_runner("", SUCCESS_CHECKS);
+    refresh_ci(&mut ctx, &mut runner, 1000);
+    assert_eq!(
+        task0(&ctx.registry).lifecycle_status,
+        LifecycleStatus::Merged
+    );
 }

@@ -130,7 +130,10 @@ pass), the task reads its open PR from one repo-wide batch:
 number,title,url,state,headRefName,headRefOid,mergeable,statusCheckRollup`.
 The batch runs at most once per repo per refresh and is shared by every due
 task in that repo; a failed batch is not cached, so the next due task retries
-from its own worktree. `statusCheckRollup` CheckRun and StatusContext entries
+from its own worktree. When a Merged task reopens for new work, the
+reopened-after PR number recorded on the task makes the earlier merged PR
+no longer current, so branch PR discovery and attempt tracking start again
+from the new head. `statusCheckRollup` CheckRun and StatusContext entries
 reduce through the same check classifier. Probes run on
 `RefreshTier::Full` only; web `/api/cockpit` never probes. The web background tick
 runs Full refresh (including CI probes) and attention delivery every 30 seconds

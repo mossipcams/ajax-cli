@@ -171,6 +171,7 @@ explanation is shown as the detail line under it only when the stream is idle (f
 "Background work running"); a busy stream shows live activity instead. The quiet `No recent
 activity` state applies only to a busy stream, so a server-running head with an idle stream
 never shows it.
+An idle head keeps the PR and repair actions the server offers, without Resume.
 
 Cockpit and task-detail reads overlay the live chat status. While a chat task's
 `TaskSession` has published activity whose registry report is still pending or

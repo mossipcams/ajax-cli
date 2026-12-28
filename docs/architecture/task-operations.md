@@ -55,7 +55,13 @@ The task operation boundary now owns the main mutable task actions:
   task operation). Core observes GitHub PRs associated with a task branch,
   merges live `gh` results with durable `PullRequestRef` metadata on the task
   (so a merged PR remains visible after a later PR is opened for the same
-  task), and projects structured file/hunk diffs for a selected PR or a local
+  task). A Merged task reopens to Active when a chat turn ends with new work:
+  uncommitted changes to tracked files, or commits beyond the merged PR's
+  head SHA and the default branch. Untracked files alone do not reopen it.
+  The reopened PR number is recorded so that merged PR is not mistaken for
+  the current one. The check runs only for Merged tasks with a stored merged
+  PR, and an unobserved count leaves the task Merged. Core also
+  projects structured file/hunk diffs for a selected PR or a local
   `base...HEAD` fallback, plus a deterministic vibe-judgment block (totals,
   signal reading order, and path/hunk heuristic flags). The browser only
   renders that projection; it must not invent PR association, parse `gh`
