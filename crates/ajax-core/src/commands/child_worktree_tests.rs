@@ -165,6 +165,21 @@ fn base_commit_is_head_when_only_untracked_files_differ() {
 }
 
 #[test]
+fn base_commit_is_head_when_only_modified_time_differs() {
+    let fixture = Fixture::new("base-mtime-only");
+    let repo = fixture.repo();
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    let tracked = repo.join("tracked.txt");
+    let file = OpenOptions::new().write(true).open(&tracked).unwrap();
+    file.set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+        .unwrap();
+    drop(file);
+    assert_eq!(base_commit(&repo).unwrap().as_str(), head.trim());
+    fs::write(&tracked, "alpha\nEDITED\ngamma\n").unwrap();
+    assert_ne!(base_commit(&repo).unwrap().as_str(), head.trim());
+}
+
+#[test]
 fn create_and_diff_capture_a_modified_and_a_new_file() {
     let fixture = Fixture::new("create-diff");
     let repo = fixture.repo();
