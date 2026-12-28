@@ -121,6 +121,7 @@ impl Drop for ScratchFile {
 pub fn base_commit(parent_worktree: &Path) -> Result<TrackedOnlyBaseCommit, ChildWorktreeError> {
     let index = ScratchFile::empty("child-worktree-base-index");
     populate_scratch_index_from_parent(parent_worktree, index.path())?;
+    refresh_scratch_index(parent_worktree, index.path())?;
     let stashed = run_staged(
         parent_worktree,
         ["stash".into(), "create".into()],
@@ -431,6 +432,16 @@ fn run_staged(
     let mut command = git(worktree, args);
     command.env("GIT_INDEX_FILE", index);
     run_successful(command, worktree)
+}
+
+fn refresh_scratch_index(worktree: &Path, index: &Path) -> Result<(), ChildWorktreeError> {
+    let mut command = git(
+        worktree,
+        ["update-index".into(), "-q".into(), "--refresh".into()],
+    );
+    command.env("GIT_INDEX_FILE", index);
+    let _ = run(command)?;
+    Ok(())
 }
 
 fn apply_command(worktree: &Path, index: &Path, patch: &Path, check: bool) -> Command {
