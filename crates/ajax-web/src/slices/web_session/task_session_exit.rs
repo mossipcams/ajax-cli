@@ -229,10 +229,14 @@ pub(super) fn try_finalize_active_prompt(state: &mut TaskSessionState) {
     };
     let client_message_id = active.client_message_id.clone();
     let outcome = terminal.outcome;
+    let cut_off = active.was_cut_off();
 
     if let Some(client_message_id) = client_message_id {
         let result = state.commit_ledger_with_events(
             |ledger| match outcome {
+                PromptTerminalOutcome::Success | PromptTerminalOutcome::Cancelled if cut_off => {
+                    ledger.mark_interrupted(&client_message_id);
+                }
                 PromptTerminalOutcome::Success | PromptTerminalOutcome::Cancelled => {
                     ledger.mark_completed(&client_message_id);
                 }

@@ -478,7 +478,7 @@ fn release_child(
     state.prompts.suppress_exit_evidence = true;
     let result = (|| {
         if let Some(active) = state.prompts.active_prompt.as_mut() {
-            active.mark_cancel_requested();
+            active.mark_released();
         }
         let awaiting_cancel_terminal = state
             .prompts
