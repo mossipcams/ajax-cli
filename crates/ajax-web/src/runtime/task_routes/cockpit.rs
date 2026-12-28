@@ -214,6 +214,7 @@ fn cockpit_response(
         .map_err(|error| WebError::JsonSerialization(error.to_string()))?;
     let storage = crate::slices::web_session::SessionStorage::under(state_dir.to_path_buf());
     crate::slices::web_session::attach_delegates_to_cockpit(&storage, &mut value);
+    crate::slices::web_session::attach_last_replies_to_cockpit(&storage, &mut value);
     json_response(200, value)
 }
 

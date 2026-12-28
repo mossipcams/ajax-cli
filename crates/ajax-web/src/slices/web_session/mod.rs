@@ -11,7 +11,9 @@ mod ci_agent_delivery;
 mod delegate_runs;
 mod execution_ownership;
 mod headless_dispatch;
+mod last_reply;
 pub(crate) use headless_dispatch::{run_all as run_headless_dispatch, HeadlessTarget};
+pub(crate) use last_reply::attach_last_replies_to_cockpit;
 pub(crate) mod model_change;
 
 pub mod native_map;

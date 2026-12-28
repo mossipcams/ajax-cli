@@ -422,6 +422,25 @@ describe("TaskList", () => {
     expect(rowB).toHaveClass("tone-running");
   });
 
+  it("shows last_reply under the status line when present and omits it when absent", () => {
+    const withReply: BrowserCockpitView = {
+      ...cockpit,
+      cards: [
+        { ...cockpit.cards[0], last_reply: "Fixed the failing test and updated the docs." },
+        cockpit.cards[2],
+      ],
+    };
+    render(<TaskList cockpit={withReply} />);
+    const rowA = screen.getByRole("button", { name: /web\/a/ });
+    const reply = within(rowA).getByText("Fixed the failing test and updated the docs.");
+    expect(reply).toHaveClass("task-row-reply");
+    expect(within(rowA).getByText("CI failed")).toHaveClass("task-row-status");
+    const rowC = screen.getByRole("button", { name: /api\/c/ });
+    expect(within(rowC).queryByText("Fixed the failing test and updated the docs.")).toBeNull();
+    const replyRule = stylesSource.match(/\.task-row-reply\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(replyRule).toMatch(/-webkit-line-clamp:\s*2/);
+  });
+
   it("falls back to Working/Waiting/Error labels and hides the label for idle rows", () => {
     const noExplain: BrowserCockpitView = {
       ...cockpit,

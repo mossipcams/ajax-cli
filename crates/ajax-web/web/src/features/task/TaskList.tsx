@@ -293,6 +293,7 @@ const TaskRow = memo(function TaskRow({
             </div>
           ) : null}
         </div>
+        {card.last_reply ? <p className="task-row-reply">{card.last_reply}</p> : null}
       </div>
       {delegates.length > 0 ? (
         <ul

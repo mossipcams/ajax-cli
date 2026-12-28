@@ -315,6 +315,7 @@ A task looks the same on every screen: the dashboard row, the chat head, the ter
 - One unlabelled list: no group or section headings. Rows in core's `needs-you` and `review` attention bands list first, then the rest.
 - Ordering reads each row's `attention` band, not its status tone. Order inside each band is the task list's own order; the browser adds no ranking policy.
 - Row timestamps use Ink Muted.
+- A row may show the agent's last reply under the status line, in Ink Soft at --text-body-sm, clamped to two lines.
 
 ### Signature: Task chat
 Ajax Chat is the default task surface. Opening a task lands on the conversation, and the composer is the work surface for talking to the agent. Chat is on by default and can be turned off in Settings.

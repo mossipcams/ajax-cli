@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 
 use super::execution_store::parse_state;
@@ -144,6 +146,39 @@ impl SqliteRegistryStore {
             .query_row(&sql, [task_id], run_record_from_row)
             .optional()
             .map_err(database_error)
+    }
+
+    pub fn latest_chat_messages(
+        &self,
+        handles: &[String],
+    ) -> Result<HashMap<String, (String, String)>, RegistrySnapshotError> {
+        if handles.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let connection = self.open()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT json_extract(payload_json, '$.role'), json_extract(payload_json, '$.text') \
+                 FROM execution_events \
+                 WHERE run_id = (SELECT run_id FROM agent_runs WHERE task_id = ?1 ORDER BY rowid DESC LIMIT 1) \
+                 AND json_valid(payload_json) \
+                 AND json_extract(payload_json, '$.type') = 'message' \
+                 AND json_extract(payload_json, '$.role') IN ('user', 'assistant', 'agent') \
+                 AND trim(json_extract(payload_json, '$.text')) <> '' \
+                 ORDER BY seq DESC LIMIT 1",
+            )
+            .map_err(database_error)?;
+        let mut messages = HashMap::new();
+        for handle in handles {
+            let row: Option<(String, String)> = statement
+                .query_row([handle], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+                .map_err(database_error)?;
+            if let Some(message) = row {
+                messages.insert(handle.clone(), message);
+            }
+        }
+        Ok(messages)
     }
 
     pub fn runs_with_children(&self) -> Result<Vec<RunRecord>, RegistrySnapshotError> {
@@ -348,5 +383,139 @@ impl SqliteRegistryStore {
             )
             .map_err(database_error)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::ExecutionCommit;
+    use super::*;
+
+    fn scratch_store(label: &str) -> SqliteRegistryStore {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/execution-recovery-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{label}-{}.sqlite", std::process::id()));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        SqliteRegistryStore::new(path)
+    }
+
+    fn add_run(store: &SqliteRegistryStore, run_id: &str, task_id: &str, events: Vec<String>) {
+        store
+            .create_run(&NewRun {
+                run_id: run_id.into(),
+                task_id: task_id.into(),
+                harness: "codex".into(),
+                model: "model".into(),
+                created_unix_ms: 1234,
+            })
+            .unwrap();
+        store
+            .commit_execution(&ExecutionCommit {
+                run_id: run_id.into(),
+                events,
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    fn message(role: &str, text: &str) -> String {
+        format!("{{\"type\":\"message\",\"role\":\"{role}\",\"text\":\"{text}\"}}")
+    }
+
+    #[test]
+    fn latest_chat_messages_returns_newest_assistant_message() {
+        let store = scratch_store("latest-assistant");
+        add_run(
+            &store,
+            "run-1",
+            "task-a",
+            vec![message("user", "hello"), message("assistant", "answer")],
+        );
+        let messages = store.latest_chat_messages(&["task-a".into()]).unwrap();
+        assert_eq!(
+            messages
+                .get("task-a")
+                .map(|(role, text)| (role.as_str(), text.as_str())),
+            Some(("assistant", "answer"))
+        );
+    }
+
+    #[test]
+    fn latest_chat_messages_returns_user_message_after_reply() {
+        let store = scratch_store("latest-user-after-reply");
+        add_run(
+            &store,
+            "run-1",
+            "task-a",
+            vec![message("assistant", "answer"), message("user", "follow-up")],
+        );
+        let messages = store.latest_chat_messages(&["task-a".into()]).unwrap();
+        assert_eq!(
+            messages
+                .get("task-a")
+                .map(|(role, text)| (role.as_str(), text.as_str())),
+            Some(("user", "follow-up"))
+        );
+    }
+
+    #[test]
+    fn latest_chat_messages_skips_trailing_note_and_tool_call() {
+        let store = scratch_store("latest-skips-non-messages");
+        add_run(
+            &store,
+            "run-1",
+            "task-a",
+            vec![
+                message("assistant", "answer"),
+                message("note", "MCP servers need attention"),
+                r#"{"type":"tool_call","name":"read"}"#.into(),
+                message("assistant", "   "),
+            ],
+        );
+        let messages = store.latest_chat_messages(&["task-a".into()]).unwrap();
+        assert_eq!(
+            messages
+                .get("task-a")
+                .map(|(role, text)| (role.as_str(), text.as_str())),
+            Some(("assistant", "answer"))
+        );
+    }
+
+    #[test]
+    fn latest_chat_messages_omits_handles_without_run_or_message() {
+        let store = scratch_store("latest-missing-handles");
+        add_run(
+            &store,
+            "run-1",
+            "task-a",
+            vec![r#"{"type":"note","text":"working"}"#.into()],
+        );
+        let messages = store
+            .latest_chat_messages(&["task-a".into(), "no-run".into()])
+            .unwrap();
+        assert!(messages.is_empty());
+        assert!(store.latest_chat_messages(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn latest_chat_messages_ignores_older_run() {
+        let store = scratch_store("latest-older-run-ignored");
+        add_run(
+            &store,
+            "run-old",
+            "task-a",
+            vec![message("assistant", "old")],
+        );
+        add_run(&store, "run-new", "task-a", vec![message("user", "new")]);
+        let messages = store.latest_chat_messages(&["task-a".into()]).unwrap();
+        assert_eq!(
+            messages
+                .get("task-a")
+                .map(|(role, text)| (role.as_str(), text.as_str())),
+            Some(("user", "new"))
+        );
     }
 }
