@@ -39,6 +39,21 @@ fn run_visible(run: &DelegateRun, now_unix_ms: i64) -> bool {
         DelegateRunState::Queued | DelegateRunState::Running
     ) || now_unix_ms.saturating_sub(run.updated_unix_ms) <= FINISH_WINDOW_MS
 }
+fn listed_in_details(run: &DelegateRun, now_unix_ms: i64) -> bool {
+    run_visible(run, now_unix_ms)
+        || run.apply_state.as_deref() == Some("conflict")
+        || (run.state == DelegateRunState::Completed
+            && run.isolation == "worktree"
+            && run.base_commit.is_some()
+            && matches!(run.apply_state.as_deref(), None | Some("pending")))
+}
+
+pub(crate) fn runs_for_details(runs: Vec<DelegateRun>) -> Vec<DelegateRun> {
+    let now_unix_ms = cockpit_now_unix_ms();
+    runs.into_iter()
+        .filter(|run| listed_in_details(run, now_unix_ms))
+        .collect()
+}
 
 fn cockpit_delegate(run: &DelegateRun) -> CockpitDelegate {
     CockpitDelegate {

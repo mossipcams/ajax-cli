@@ -466,6 +466,7 @@ where
         &task_handle,
     ) {
         Ok(runs) => {
+            let runs = crate::slices::web_session::runs_for_details(runs);
             let titles = state.task_session_directory.group_titles(&task_handle);
             crate::adapters::http::json_value_response(
                 200,
