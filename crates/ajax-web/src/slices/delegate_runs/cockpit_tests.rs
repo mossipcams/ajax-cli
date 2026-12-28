@@ -1,7 +1,7 @@
 use ajax_core::registry::{DelegateRun, DelegateRunState};
 
 use super::super::fixtures::delegate_run;
-use super::cockpit_delegates_from_runs;
+use super::{cockpit_delegates_from_runs, listed_in_details};
 
 const NOW: i64 = 1_700_000_000_000;
 
@@ -116,6 +116,72 @@ fn cockpit_delegates_label_ungrouped_from_prompt_line() {
     )];
     let delegates = cockpit_delegates_from_runs(&runs, NOW);
     assert_eq!(delegates[0].label, "polish dashboard");
+}
+
+#[test]
+fn listed_in_details_keeps_unapplied_and_recent_runs() {
+    let old = NOW - FINISH_WINDOW_MS - 1;
+    let mut conflict = run_with(
+        "conflict",
+        DelegateRunState::Completed,
+        old,
+        None,
+        "conflict",
+    );
+    conflict.apply_state = Some("conflict".to_string());
+    let mut unapplied = run_with(
+        "unapplied",
+        DelegateRunState::Completed,
+        old,
+        None,
+        "unapplied",
+    );
+    unapplied.isolation = "worktree".to_string();
+    unapplied.base_commit = Some("abc".to_string());
+    let mut applied = unapplied.clone();
+    applied.run_id = "applied".to_string();
+    applied.apply_state = Some("applied".to_string());
+    assert!(!listed_in_details(
+        &run_with(
+            "completed",
+            DelegateRunState::Completed,
+            old,
+            None,
+            "completed"
+        ),
+        NOW
+    ));
+    assert!(!listed_in_details(
+        &run_with("failed", DelegateRunState::Failed, old, None, "failed"),
+        NOW
+    ));
+    assert!(!listed_in_details(
+        &run_with(
+            "cancelled",
+            DelegateRunState::Cancelled,
+            old,
+            None,
+            "cancelled"
+        ),
+        NOW
+    ));
+    assert!(listed_in_details(
+        &run_with(
+            "recent",
+            DelegateRunState::Completed,
+            NOW - 60_000,
+            None,
+            "recent"
+        ),
+        NOW
+    ));
+    assert!(listed_in_details(
+        &run_with("queued", DelegateRunState::Queued, old, None, "queued"),
+        NOW
+    ));
+    assert!(listed_in_details(&conflict, NOW));
+    assert!(listed_in_details(&unapplied, NOW));
+    assert!(!listed_in_details(&applied, NOW));
 }
 
 const FINISH_WINDOW_MS: i64 = 10 * 60 * 1000;
