@@ -167,7 +167,7 @@ pub fn derive_operator_status(task: &Task) -> OperatorStatus {
         return status(TaskStatus::Error, true, "Agent blocked");
     }
     if !live_acknowledged && task.agent_status == AgentRuntimeStatus::Done {
-        return status(TaskStatus::Waiting, false, "Response ready");
+        return status(TaskStatus::Waiting, false, SUMMARY_RESPONSE_READY);
     }
 
     if matches!(
@@ -217,6 +217,8 @@ fn workflow_boundary_is_acknowledged(task: &Task) -> bool {
 }
 
 pub const SUMMARY_BACKGROUND_WORK_RUNNING: &str = "Background work running";
+pub const SUMMARY_RESPONSE_READY: &str = "Response ready";
+pub const SUMMARY_ASKED_QUESTION: &str = "Asked you a question";
 
 fn live_running_explanation(live: &LiveObservation) -> Option<&'static str> {
     if live.kind == LiveStatusKind::AgentRunning
@@ -244,7 +246,7 @@ fn canonical_waiting_explanation(kind: LiveStatusKind) -> Option<(&'static str, 
         LiveStatusKind::AuthRequired => Some(("Authentication required", false)),
         LiveStatusKind::RateLimited => Some(("Rate limited", false)),
         LiveStatusKind::ContextLimit => Some(("Context limit reached", false)),
-        LiveStatusKind::Done => Some(("Response ready", false)),
+        LiveStatusKind::Done => Some((SUMMARY_RESPONSE_READY, false)),
         _ => None,
     }
 }

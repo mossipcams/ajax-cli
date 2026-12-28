@@ -1644,6 +1644,15 @@ null), `state` (`queued`|`running`|`completed`|`failed`|`cancelled`), and
 store read failure for a task yields an empty `delegates` array without failing
 `GET /api/cockpit`.
 
+Chat cards that are not running carry `last_reply` when the newest
+chat message is the agent's: the last line of that message outside code
+fences, with Markdown removed and at most 160 characters, or only its
+last sentence when it is a question. When that line ends with a question
+mark and the status explanation is `Response ready`, the server sends
+`Asked you a question` instead. This is read from the text, so it can be
+wrong; it does not change `attention` or ordering. A store read failure
+omits the field without failing `GET /api/cockpit`.
+
 Cards additionally carry `attention`, the operator attention band
 (`needs-you`, `review`, `active`, `idle`) derived by
 `ajax_core::ui_state::attention_band` from the operator status and lifecycle.
@@ -1667,8 +1676,9 @@ row (with `Repair` excluded from Web Cockpit actions); left swipe exposes `Drop`
 `useSwipeReveal` on `.task-row-wrap` (touchstart inside `.task-row-reveal` is
 ignored). Swipe right on the wrap closes a revealed row (offset returns to 0);
 only one row may be revealed at a time; a settled reveal auto-hides after 10s
-unless that row has a pending confirmation (Drop confirm). The resting row shows
-status, attention, and relative time only — not Fix CI/Drop/Repair chips.
+unless that row has a pending confirmation (Drop confirm). The resting row
+shows status, attention, relative time and the last reply only — not Fix
+CI/Drop/Repair chips.
 Confirmation taps use `.task-row.is-revealed { pointer-events: none }` so the
 revealed `ActionBar` receives the hit. Close animations honor
 `prefers-reduced-motion` via the global motion stylesheet. Drop and other

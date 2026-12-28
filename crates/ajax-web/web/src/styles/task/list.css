@@ -197,6 +197,18 @@
   font-weight: 400;
 }
 
+.task-row-reply {
+  margin: 0;
+  font-size: var(--text-body-sm);
+  line-height: 1.4;
+  color: var(--ink-soft);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
 /* Inline row actions are soft outlined chips; the row body stays the main tap target. */
 .task-row-actions {
   flex: none;

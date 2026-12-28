@@ -136,6 +136,7 @@ export interface BrowserTaskCard {
   title: string;
   status: TaskStatus;
   status_explanation?: string | null;
+  last_reply?: string | null;
   attention?: AttentionBand;
   last_activity_unix_secs: number;
   actions: WebAction[];
