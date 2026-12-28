@@ -95,7 +95,32 @@ pub fn classify_diff_path(path: &str) -> DiffFileRole {
         basename,
         "Cargo.lock" | "package-lock.json" | "yarn.lock" | "pnpm-lock.yaml"
     );
+    let top_level_dot_dir = path
+        .split_once('/')
+        .and_then(|(first, _)| (first.starts_with('.') && first.len() > 1).then_some(first));
+    let tool_dot_dir = matches!(top_level_dot_dir, Some(dir) if !matches!(
+        dir,
+        ".github"
+            | ".gitlab"
+            | ".circleci"
+            | ".husky"
+            | ".vscode"
+            | ".cargo"
+            | ".config"
+            | ".claude"
+            | ".cursor"
+            | ".storybook"
+            | ".agents"
+            | ".codex"
+            | ".planning"
+            | ".devcontainer"
+            | ".changeset"
+            | ".githooks"
+            | ".impeccable"
+    ));
     let noise = lockfile
+        || basename.ends_with(".log")
+        || tool_dot_dir
         || [".lock", ".min.js", ".map"]
             .iter()
             .any(|suffix| basename.ends_with(suffix))

@@ -178,6 +178,84 @@ fn classify_diff_path_marks_lockfiles_and_generated_paths_as_noise() {
 }
 
 #[test]
+fn classify_diff_path_marks_logs_and_tool_dot_dirs_as_noise() {
+    assert_eq!(
+        classify_diff_path(".pi-lens-probe-home/latency.log"),
+        DiffFileRole::Noise
+    );
+    assert_eq!(
+        classify_diff_path(".pi-lens-probe-home/state.json"),
+        DiffFileRole::Noise
+    );
+    assert_eq!(classify_diff_path("logs/app.log"), DiffFileRole::Noise);
+    assert_eq!(classify_diff_path("app.log"), DiffFileRole::Noise);
+    assert_eq!(classify_diff_path(".git/HEAD"), DiffFileRole::Noise);
+    assert_eq!(classify_diff_path(".cache/file.bin"), DiffFileRole::Noise);
+    assert_eq!(
+        classify_diff_path(".github/workflows/ci.yml"),
+        DiffFileRole::Signal
+    );
+    assert_eq!(classify_diff_path(".gitlab/ci.yml"), DiffFileRole::Signal);
+    assert_eq!(
+        classify_diff_path(".circleci/config.yml"),
+        DiffFileRole::Signal
+    );
+    assert_eq!(
+        classify_diff_path(".husky/pre-commit"),
+        DiffFileRole::Signal
+    );
+    assert_eq!(
+        classify_diff_path(".vscode/settings.json"),
+        DiffFileRole::Signal
+    );
+    assert_eq!(
+        classify_diff_path(".cargo/config.toml"),
+        DiffFileRole::Signal
+    );
+    assert_eq!(classify_diff_path(".config/app.toml"), DiffFileRole::Signal);
+    assert_eq!(
+        classify_diff_path(".claude/settings.json"),
+        DiffFileRole::Signal
+    );
+    assert_eq!(classify_diff_path(".cursor/rules.md"), DiffFileRole::Signal);
+    assert_eq!(
+        classify_diff_path(".storybook/main.ts"),
+        DiffFileRole::Signal
+    );
+    assert_eq!(classify_diff_path(".agents/rules.md"), DiffFileRole::Signal);
+    assert_eq!(
+        classify_diff_path(".codex/config.toml"),
+        DiffFileRole::Signal
+    );
+    assert_eq!(
+        classify_diff_path(".planning/agent-plans/x.md"),
+        DiffFileRole::Signal
+    );
+    assert_eq!(
+        classify_diff_path(".devcontainer/devcontainer.json"),
+        DiffFileRole::Signal
+    );
+    assert_eq!(
+        classify_diff_path(".changeset/config.json"),
+        DiffFileRole::Signal
+    );
+    assert_eq!(
+        classify_diff_path(".githooks/pre-commit"),
+        DiffFileRole::Signal
+    );
+    assert_eq!(
+        classify_diff_path(".impeccable/config.json"),
+        DiffFileRole::Signal
+    );
+    assert_eq!(
+        classify_diff_path("src/.hidden/file.rs"),
+        DiffFileRole::Signal
+    );
+    assert_eq!(classify_diff_path("cart.py"), DiffFileRole::Signal);
+    assert_eq!(classify_diff_path("test_cart.py"), DiffFileRole::Signal);
+}
+
+#[test]
 fn parse_unified_diff_preserves_file_order_while_annotating_roles() {
     let patch = "\
 diff --git a/Cargo.lock b/Cargo.lock
