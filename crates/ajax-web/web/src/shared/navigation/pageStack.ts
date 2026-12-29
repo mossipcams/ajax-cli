@@ -282,8 +282,9 @@ export function createPageStack(): PageStack {
     }
   };
 
-  const point = (event: TouchEvent): { x: number; y: number } => {
+  const point = (event: TouchEvent): { x: number; y: number } | null => {
     const touch = event.changedTouches[0] ?? event.touches[0];
+    if (!touch) return null;
     return { x: touch.clientX, y: touch.clientY };
   };
 
@@ -291,6 +292,7 @@ export function createPageStack(): PageStack {
 
   const onTouchStart = (page: HTMLElement, options: () => PageOptions, event: TouchEvent): void => {
     const p = point(event);
+    if (!p) return;
     if (state.kind === "land") return;
     if (state.kind === "settle" && state.commit) return;
     if (state.kind === "settle" && !state.commit) finishSettle();
@@ -323,6 +325,7 @@ export function createPageStack(): PageStack {
       return;
     }
     const p = point(event);
+    if (!p) return;
     const t = timeOf(event);
     if (state.kind === "peek") {
       const offset = state.gesture.move(p.x, p.y, t);

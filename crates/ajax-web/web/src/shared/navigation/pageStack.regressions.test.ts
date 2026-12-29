@@ -264,4 +264,28 @@ describe("pageStack regressions", () => {
     expect(page.style.transform).toBe("");
     expect(gestureBusyGate.isBusy()).toBe(false);
   });
+  it("ignores touch events without touch points", () => {
+    const { page, onForward } = setup();
+    const errors: unknown[] = [];
+    const onError = (event: Event): void => {
+      errors.push(event);
+      event.preventDefault();
+    };
+    window.addEventListener("error", onError);
+    try {
+      page.dispatchEvent(touch("touchstart", 200, 1000, 0));
+      page.dispatchEvent(touch("touchmove", 200, 1005, 0));
+      expect(errors).toEqual([]);
+      page.dispatchEvent(touch("touchstart", 200, 2000));
+      page.dispatchEvent(touch("touchmove", 152, 2005));
+      page.dispatchEvent(touch("touchmove", 100, 2008, 0));
+      page.dispatchEvent(touch("touchmove", 100, 2010));
+      page.dispatchEvent(touch("touchend", 100, 2010));
+      transitionEnd(page);
+      expect(onForward).toHaveBeenCalledTimes(1);
+      expect(errors).toEqual([]);
+    } finally {
+      window.removeEventListener("error", onError);
+    }
+  });
 });
