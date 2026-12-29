@@ -324,7 +324,7 @@ function scanTurnTail(conversation: ConversationItem[]): {
     if (item.kind === "prose" && item.role === "user") {
       return { userPromptText: item.text, errorNoteId, hasAgentProse: false };
     }
-    if (item.kind === "note" && item.tone === "error") errorNoteId = item.id;
+    if (item.kind === "note" && item.tone === "error" && !item.text.endsWith("Your message is saved and will be sent when it starts.")) errorNoteId = item.id;
     if (item.kind === "prose" && item.role === "agent" && item.text.trim()) {
       return { userPromptText: null, errorNoteId, hasAgentProse: true };
     }

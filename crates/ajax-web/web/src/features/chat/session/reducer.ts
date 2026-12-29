@@ -102,6 +102,15 @@ export function reduceChatSession(
       return initialChatSessionReducerState;
     case "prompt":
       return applyOptimisticPrompt(state, action.text, action.clientMessageId);
+    case "withdraw_prompt": {
+      const conversation = state.view.conversation.filter(
+        (item) =>
+          !(item.kind === "prose" && item.role === "user" &&
+            (item.clientMessageId === action.clientMessageId || item.id === `u:${action.clientMessageId}`)),
+      );
+      if (conversation.length === state.view.conversation.length) return state;
+      return { ...state, view: { ...state.view, conversation, revision: state.view.revision + 1 } };
+    }
     case "decided":
       return applyDecided(state);
     case "elicitation_answered":

@@ -466,3 +466,25 @@ fn cancel_finalizes_active_prompt_once_and_advances_queue_in_order() {
         );
     });
 }
+
+#[test]
+fn hold_unsent_prompt_persists_before_acquire_and_dispatches_on_start() {
+    Session::with_acp("unsent-hold", &[], |session| {
+        session
+            .directory
+            .hold_unsent_prompt(&session.handle, "req-1", "hello", "agent failed")
+            .expect("hold unsent prompt");
+        assert_phase(session, "req-1", Phase::Queued);
+        let events = session.read();
+        assert!(has_message(&events, "user", "hello"));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            SessionServerEvent::Error { message }
+                if message
+                    == "The agent couldn't start: agent failed. Your message is saved and will be sent when it starts."
+        )));
+        session.acquire();
+        session.pump(|events| has_message(events, "agent", "pong"));
+        assert_eq!(agent_pong_count(&session.read()), 1);
+    });
+}

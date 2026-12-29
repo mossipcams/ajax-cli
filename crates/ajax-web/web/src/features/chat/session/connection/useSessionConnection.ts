@@ -52,6 +52,8 @@ interface Options {
   onSessionModelRejected?: () => void;
   onConfigError?: (message: string) => void;
   onRestoreFailure?: () => void;
+  onStartFailure?: (message: string | undefined) => void;
+  startRetryRef?: MutableRefObject<(() => void) | undefined>;
   onRestoreResolved?: () => void;
 }
 
@@ -74,6 +76,8 @@ export function useSessionConnection({
   onConfigError,
   onRestoreFailure,
   onRestoreResolved,
+  onStartFailure,
+  startRetryRef,
 }: Options): void {
   useEffect(() => {
     if (!handle) return;
@@ -89,6 +93,7 @@ export function useSessionConnection({
     let buffer: MessageBuffer | undefined;
     let nextToReadCursor: number | undefined;
     let forwardedTranscript: ForwardedTranscriptState = { promptsBlocked: false };
+    let pendingStartError: string | undefined;
     everOpenedRef.current = false;
     setEverOpened(false);
 
@@ -142,32 +147,44 @@ export function useSessionConnection({
       reconnecting = false;
       setState("failed");
       onSessionInvalidated?.();
+      if (pendingStartError !== undefined) {
+        onStartFailure?.(pendingStartError);
+        return;
+      }
       if (openFailed) {
         dispatchWireEvent(dispatch, {
           type: "error",
           message: explainOpenFailure(detailRef.current),
         });
-        return;
+      } else {
+        dispatchWireEvent(dispatch, {
+          type: "error",
+          message: "Lost the session connection. Reopen the task to try again.",
+        });
       }
-      dispatchWireEvent(dispatch, {
-        type: "error",
-        message: "Lost the session connection. Reopen the task to try again.",
-      });
+      onStartFailure?.(undefined);
     };
 
-    const normalizeEvent = (event: WebSessionServerEvent): WebSessionServerEvent | undefined => {
+    const normalizeEvent = (event: WebSessionServerEvent, live = false): WebSessionServerEvent | undefined => {
       onActivity();
       if (event.type !== "error") return event;
       if (/ACP restore unavailable/i.test(event.message)) onRestoreFailure?.();
       if (isSessionModelChangeFailure(event.message)) onSessionModelRejected?.();
       if (isSessionConfigChangeFailure(event.message)) onConfigError?.(event.message);
-      if (event.message !== OPEN_FAILURE) return event;
+      if (event.message !== OPEN_FAILURE) {
+        if (live && !everOpenedRef.current) {
+          pendingStartError ??= event.message;
+          return undefined;
+        }
+        return event;
+      }
       openFailed = true;
       return undefined;
     };
 
     const applySnapshot = (snapshot: SessionSnapshot) => {
       openFailed = false;
+      pendingStartError = undefined;
       onSessionModel?.(snapshot.model);
       onSessionConfigOptions?.(snapshot.sessionConfigOptions);
       onSessionAvailableCommands?.(snapshot.availableCommands);
@@ -231,6 +248,7 @@ export function useSessionConnection({
           },
           onReady: (nextModel) => {
             openFailed = false;
+            pendingStartError = undefined;
             signalOpen();
             buffer?.flushAll();
             handshakeAttempts = 0;
@@ -252,7 +270,7 @@ export function useSessionConnection({
           },
           onEvent: (event) => {
             signalOpen();
-            const normalized = normalizeEvent(event);
+            const normalized = normalizeEvent(event, true);
             if (normalized) buffer?.push(normalized);
           },
           onClosed: () => {
@@ -295,8 +313,21 @@ export function useSessionConnection({
     };
 
     document.addEventListener("visibilitychange", onVisibility);
+    const retryStart = () => {
+      if (disposed) return;
+      pendingStartError = undefined;
+      openFailed = false;
+      handshakeAttempts = 0;
+      reconnectAttempts = 0;
+      reconnecting = false;
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = undefined;
+      open();
+    };
+    if (startRetryRef) startRetryRef.current = retryStart;
     open();
     return () => {
+      if (startRetryRef && startRetryRef.current === retryStart) startRetryRef.current = undefined;
       disposed = true;
       reconnecting = false;
       document.removeEventListener("visibilitychange", onVisibility);

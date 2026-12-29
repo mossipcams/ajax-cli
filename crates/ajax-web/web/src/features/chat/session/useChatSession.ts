@@ -49,6 +49,7 @@ export function useChatSession({ handle, detail, onMutated, onConfigError }: Opt
   const [everOpened, setEverOpened] = useState(false);
   const [activityAgeMs, setActivityAgeMs] = useState(0);
   const [restoreUnavailable, setRestoreUnavailable] = useState(false);
+  const [startFailure, setStartFailure] = useState<string | null>(null);
   const [modelState, setModelState] = useState<ChatModelState>({
     confirmedModel: DEFAULT_SESSION_MODEL,
   });
@@ -63,6 +64,7 @@ export function useChatSession({ handle, detail, onMutated, onConfigError }: Opt
   const detailRef = useRef(detail);
   const lastActivityAtRef = useRef(Date.now());
   const onConfigErrorRef = useRef(onConfigError);
+  const startRetryRef = useRef<(() => void) | undefined>(undefined);
   onConfigErrorRef.current = onConfigError;
 
   const connected = connectionStateAllowsSend(connectionState);
@@ -130,6 +132,8 @@ export function useChatSession({ handle, detail, onMutated, onConfigError }: Opt
     onConfigError: (message) => onConfigErrorRef.current?.(message),
     onRestoreFailure: () => setRestoreUnavailable(true),
     onRestoreResolved: () => setRestoreUnavailable(false),
+    onStartFailure: (message) => setStartFailure(message ?? null),
+    startRetryRef,
   });
 
   useEffect(() => {
@@ -163,6 +167,7 @@ export function useChatSession({ handle, detail, onMutated, onConfigError }: Opt
   const withdrawQueuedPrompt = useCallback((clientMessageId: string) => {
     if (!clientMessageId || !connected) return;
     transportRef.current?.withdrawQueuedPrompt(clientMessageId);
+    dispatch({ type: "withdraw_prompt", clientMessageId });
   }, [connected]);
 
   const showQueuedPrompt = useCallback((text: string, clientMessageId: string) => {
@@ -182,6 +187,10 @@ export function useChatSession({ handle, detail, onMutated, onConfigError }: Opt
 
   const retryRestore = useCallback(() => transportRef.current?.retryRestore(), []);
   const startFresh = useCallback(() => transportRef.current?.startFresh(), []);
+  const retryStart = useCallback(() => {
+    setStartFailure(null);
+    startRetryRef.current?.();
+  }, []);
 
   const restartAgent = useCallback(() => {
     if (!connected) return false;
@@ -243,6 +252,8 @@ export function useChatSession({ handle, detail, onMutated, onConfigError }: Opt
     startFresh,
     restartAgent,
     restoreUnavailable,
+    startFailure,
+    retryStart,
     applyConfigOption,
     respondPermission,
     respondElicitation,

@@ -555,6 +555,28 @@ impl TaskSessionDirectory {
         .await
     }
 
+    pub async fn hold_unsent_prompt(
+        self: &Arc<Self>,
+        handle: &str,
+        client_message_id: String,
+        text: String,
+        error: String,
+    ) -> Result<(), SessionError> {
+        let tx = Arc::clone(self)
+            .ensure_entry_for_acquire(handle)
+            .await
+            .map_err(SessionError::protocol)?;
+        send_command(&tx, |reply| TaskSessionCommand::HoldUnsentPrompt {
+            client_message_id,
+            text,
+            content_blocks: Vec::new(),
+            error,
+            reply,
+        })
+        .await??;
+        Ok(())
+    }
+
     pub async fn cancel(&self, handle: &str, keep_queue: bool) -> Result<(), String> {
         self.dispatch(handle, |reply| TaskSessionCommand::Cancel {
             keep_queue,

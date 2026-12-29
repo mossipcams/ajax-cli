@@ -8,6 +8,7 @@ use crate::adapters::web_session_acp::{
     descriptors_from_neutral, persisted_model_id, SessionClient, SessionSpawnReport,
 };
 use crate::adapters::web_session_store;
+use crate::adapters::web_session_store::prompt_ledger::PromptPhase;
 use ajax_core::models::AgentClient;
 
 pub(super) fn meta_model_for_persist(report: &SessionSpawnReport, operator_model: &str) -> String {
@@ -48,6 +49,22 @@ fn discard_unsaved_client(state: &mut TaskSessionState) {
     }
 }
 
+fn nothing_reached_agent(state: &TaskSessionState) -> bool {
+    state.log.events.iter().all(|event| match event {
+        SessionServerEvent::Error { .. } => true,
+        SessionServerEvent::Message { role, item_id, .. } if role == "user" => {
+            item_id.strip_prefix("u:").is_some_and(|id| {
+                state
+                    .prompts
+                    .prompt_ledger
+                    .entry(id)
+                    .is_some_and(|entry| entry.phase == PromptPhase::Queued)
+            })
+        }
+        _ => false,
+    })
+}
+
 fn finalize_client_metadata(
     state: &mut TaskSessionState,
     session_id: &str,
@@ -67,7 +84,10 @@ fn finalize_client_metadata(
     .map_err(|error| SessionError::persist(format!("session id could not be saved: {error}")))?;
     state.acp.session_id_unsaved = defer_session_id;
     let note = context_reset_note();
-    if context_reset_needed(report.resumed, &state.log) && !already_noted(&state.log, &note) {
+    if context_reset_needed(report.resumed, &state.log)
+        && !nothing_reached_agent(state)
+        && !already_noted(&state.log, &note)
+    {
         let _ = state.append_to_log(vec![note]);
     }
     state.acp.model = model.to_string();

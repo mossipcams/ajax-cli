@@ -35,6 +35,7 @@ use axum::{
 use std::sync::Arc;
 
 use super::sandbox::axum_task_sandbox_post;
+use super::warm_start::warm_task_session;
 
 fn websocket_upgrade_guard(req: &AxumRequest) -> Option<AxumResponse> {
     if !req
@@ -325,12 +326,32 @@ fn from_hex(byte: u8) -> Option<u8> {
 pub(crate) async fn axum_task_post<C, B>(
     State(state): State<WebAppState<C, B>>,
     AxumPath(handle): AxumPath<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> AxumResponse
 where
     C: CommandRunner + Clone + Send + Sync + 'static,
     B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
 {
+    if let Some((task_handle, run_id, verb)) =
+        handle.split_once("/runs/").and_then(|(task_handle, rest)| {
+            let (run_id, verb) = rest.split_once('/')?;
+            (!run_id.is_empty() && !verb.is_empty() && !verb.contains('/')).then_some((
+                task_handle,
+                run_id,
+                verb,
+            ))
+        })
+    {
+        return crate::runtime::delegate_routes::axum_task_run_action(
+            state,
+            percent_decode_model(task_handle),
+            run_id.to_string(),
+            verb.to_string(),
+            headers,
+        )
+        .await;
+    }
     if let Some(task_handle) = handle.strip_suffix("/sandbox") {
         return axum_task_sandbox_post(State(state), percent_decode_model(task_handle), body).await;
     }
@@ -660,70 +681,6 @@ where
         );
     }
     response.into_axum_response()
-}
-
-fn warm_task_session<C, B>(
-    state: WebAppState<C, B>,
-    handle: String,
-    prompt: Option<String>,
-    request_id: String,
-) where
-    C: CommandRunner + Clone + Send + 'static,
-    B: RuntimeBridge<C> + Clone + Send + 'static,
-{
-    let directory = Arc::clone(&state.task_session_directory);
-    tokio::spawn(async move {
-        let started = std::time::Instant::now();
-        let prepare_handle = handle.clone();
-        let plan = tokio::task::spawn_blocking(move || {
-            state.prepare_task_session_attach(&prepare_handle, "auto")
-        })
-        .await;
-        let Ok(Ok(plan)) = plan else {
-            tracing::debug!(target: "ajax_web", %handle, "warm start: no session plan");
-            return;
-        };
-        let result = directory
-            .acquire(
-                &plan.qualified_handle,
-                &plan.worktree_path,
-                &plan.model,
-                plan.agent,
-            )
-            .await;
-        crate::adapters::health::record_stage(
-            crate::adapters::health::Stage::AgentStart,
-            Some(&handle),
-            started.elapsed(),
-            result.is_ok(),
-        );
-        match result {
-            Ok(()) => {
-                if let Some(prompt) = prompt {
-                    if let Err(error) = directory
-                        .submit_prompt_with_id(
-                            &plan.qualified_handle,
-                            request_id,
-                            prompt,
-                            Vec::new(),
-                        )
-                        .await
-                    {
-                        tracing::warn!(
-                            target: "ajax_web",
-                            %handle,
-                            %error,
-                            "warm start prompt submit failed"
-                        );
-                    }
-                }
-                directory.release(&plan.qualified_handle).await
-            }
-            Err(error) => {
-                tracing::warn!(target: "ajax_web", %handle, %error, "warm start failed")
-            }
-        }
-    });
 }
 
 fn gate_rejection_response(

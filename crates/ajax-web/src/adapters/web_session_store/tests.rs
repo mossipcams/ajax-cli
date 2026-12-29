@@ -122,6 +122,19 @@ fn append_events_caps_at_max_and_reports_dropped_count() {
     );
     rm(dir);
 }
+#[test]
+fn chat_of_7500_events_loads_with_first_event_present() {
+    let dir = scratch("long-chat");
+    let handle = "web/fix-login";
+    let events: Vec<_> = (0..7_500).map(|i| note(&i.to_string())).collect();
+    append_events(&dir, handle, &events);
+    let loaded: StoredSession<serde_json::Value> = load(&dir, handle);
+    assert_eq!(loaded.events.len(), 7_500);
+    assert_eq!(loaded.dropped, 0);
+    assert_eq!(loaded.events[0], note("0"));
+    assert_eq!(loaded.events[7_499], note("7499"));
+    rm(dir);
+}
 
 #[test]
 fn incremental_appends_keep_earlier_events_in_order() {

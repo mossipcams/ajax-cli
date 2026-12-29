@@ -249,6 +249,23 @@
   margin: 0;
 }
 
+.session-restore-recovery.is-stacked {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  text-align: left;
+}
+
+.session-restore-recovery .session-start-failed-title {
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+.session-restore-recovery .session-start-failed-error {
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
 .session-restore-actions {
   display: flex;
   gap: 8px;

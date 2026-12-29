@@ -153,6 +153,7 @@ export type ChatSessionAction =
   | { type: "event"; event: ChatSessionEvent }
   | { type: "events"; events: ChatSessionEvent[] }
   | { type: "prompt"; text: string; clientMessageId?: string }
+  | { type: "withdraw_prompt"; clientMessageId: string }
   | { type: "decided" }
   | { type: "elicitation_answered" }
   | { type: "reset" };

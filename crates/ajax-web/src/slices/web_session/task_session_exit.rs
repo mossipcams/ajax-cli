@@ -590,7 +590,7 @@ fn retain_begin_failure(
     try_finalize_active_prompt(state);
 }
 
-fn wire_blocks_to_json(
+pub(super) fn wire_blocks_to_json(
     blocks: &[prompt_content::PromptContentBlockWire],
 ) -> Vec<serde_json::Value> {
     blocks
@@ -669,18 +669,43 @@ fn withdraw_queued_prompt(
         state.append_to_log(vec![accepted_event(client_message_id)])?;
         return Ok(());
     }
-    persist_ledger_update(state, |ledger| ledger.remove_entry(&client_message_id))?;
+    state.commit_ledger_with_events(
+        |ledger| {
+            ledger.remove_entry(&client_message_id);
+        },
+        vec![
+            withdrawal_marker(&client_message_id),
+            accepted_event(client_message_id.clone()),
+        ],
+    )?;
     state
         .prompts
         .queued
         .retain(|entry| entry.client_message_id != client_message_id);
-    state.append_to_log(vec![accepted_event(client_message_id)])?;
     Ok(())
+}
+
+fn withdrawal_marker(client_message_id: &str) -> SessionServerEvent {
+    SessionServerEvent::Message {
+        role: "user".to_string(),
+        text: String::new(),
+        content_blocks: Vec::new(),
+        item_id: format!("u:{client_message_id}"),
+        message_id: None,
+        at_ms: None,
+    }
 }
 
 pub(super) fn cancel(state: &mut TaskSessionState, keep_queue: bool) -> Result<(), SessionError> {
     if !keep_queue {
-        persist_ledger_update(state, PromptLedger::remove_queued)?;
+        let markers: Vec<SessionServerEvent> = state
+            .prompts
+            .queued
+            .iter()
+            .filter(|entry| !entry.client_message_id.is_empty())
+            .map(|entry| withdrawal_marker(&entry.client_message_id))
+            .collect();
+        state.commit_ledger_with_events(|ledger| ledger.remove_queued(), markers)?;
     }
     apply_cancel_to_queue(&mut state.prompts.queued, keep_queue);
     let Some(client) = state.acp.agent.client_mut() else {

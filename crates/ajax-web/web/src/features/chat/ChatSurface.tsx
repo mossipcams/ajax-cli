@@ -17,16 +17,32 @@ import {
   ChatTranscriptTail,
   ComposerProvider,
 } from "./composer/public";
-import { useComposerStopping } from "./composer/useComposer";
+import { useComposerContext, useComposerStopping } from "./composer/useComposer";
 import type { LiveSessionConfigOption } from "@/shared/lib/liveSessionConfig";
 import type { ChatTaskAttention } from "./status/public";
 
 const CHAT_TRANSCRIPT_TEXT_SELECTOR =
   ".session-said, .session-reply, .session-note-text, .session-thread-empty";
 
-function SessionLiveHead(props: ComponentProps<typeof ChatLiveHead>) {
+function SessionLiveHead(props: Omit<ComponentProps<typeof ChatLiveHead>, "onStop">) {
   const stopping = useComposerStopping();
-  return <ChatLiveHead {...props} stopping={stopping} />;
+  const { handleHeadStop } = useComposerContext();
+  return <ChatLiveHead {...props} stopping={stopping} onStop={handleHeadStop} />;
+}
+
+function FilteredTranscript({ items, busy, handle }: { items: ConversationItem[]; busy: boolean; handle: string }) {
+  const { queuedClientMessageId } = useComposerContext();
+  const visible = queuedClientMessageId
+    ? items.filter(
+        (item) =>
+          !(
+            item.kind === "prose" &&
+            item.role === "user" &&
+            (item.clientMessageId === queuedClientMessageId || item.id === `u:${queuedClientMessageId}`)
+          ),
+      )
+    : items;
+  return <Conversation items={visible} busy={busy} handle={handle} />;
 }
 
 function isChatTranscriptTextTarget(target: EventTarget | null): boolean {
@@ -88,6 +104,8 @@ function ChatSessionBody({
   retryRestore,
   startFresh,
   restoreUnavailable,
+  startFailure,
+  retryStart,
   applyConfigOption,
   respondPermission,
   respondElicitation,
@@ -118,6 +136,8 @@ function ChatSessionBody({
   retryRestore: ReturnType<typeof useChatSession>["retryRestore"];
   startFresh: ReturnType<typeof useChatSession>["startFresh"];
   restoreUnavailable: boolean;
+  startFailure: string | null;
+  retryStart: ReturnType<typeof useChatSession>["retryStart"];
   applyConfigOption: ReturnType<typeof useChatSession>["applyConfigOption"];
   respondPermission: ReturnType<typeof useChatSession>["respondPermission"];
   respondElicitation: ReturnType<typeof useChatSession>["respondElicitation"];
@@ -189,7 +209,6 @@ function ChatSessionBody({
               ) : null
             }
             actions={headActions}
-            onStop={sendCancel}
           />
 
           {restoreUnavailable ? (
@@ -202,10 +221,24 @@ function ChatSessionBody({
             </div>
           ) : null}
 
+          {failed ? (
+            <div className="session-restore-recovery is-stacked" role="alert">
+              {startFailure ? (
+                <>
+                  <p className="session-start-failed-title">The agent couldn&apos;t start.</p>
+                  <p className="session-start-failed-error">{startFailure}</p>
+                </>
+              ) : null}
+              <div className="session-restore-actions">
+                <button type="button" className="action" onClick={retryStart}>Retry</button>
+              </div>
+            </div>
+          ) : null}
+
           <ChatScrollThread>
             <ChatTranscriptTail
               itemCount={view.conversation.length}
-              conversation={<Conversation items={visibleItems} busy={view.turn.busy} handle={handle} />}
+              conversation={<FilteredTranscript items={visibleItems} busy={view.turn.busy} handle={handle} />}
             />
           </ChatScrollThread>
 
@@ -318,6 +351,8 @@ export default function ChatSurface({
     startFresh,
     restartAgent,
     restoreUnavailable,
+    startFailure,
+    retryStart,
     applyConfigOption,
     respondPermission,
     respondElicitation,
@@ -373,6 +408,8 @@ export default function ChatSurface({
         retryRestore={retryRestore}
         startFresh={startFresh}
         restoreUnavailable={restoreUnavailable}
+        startFailure={startFailure}
+        retryStart={retryStart}
         applyConfigOption={applyConfigOption}
         respondPermission={respondPermission}
         respondElicitation={respondElicitation}
