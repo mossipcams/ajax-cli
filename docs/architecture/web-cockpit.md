@@ -728,41 +728,40 @@ handlers exist.
 From a selected task's terminal view, swipe-left navigation opens Diff Review
 (`#/t/<handle>/diff`), a read-only PR/file/hunk viewer with core-projected
 orientation, judgment flags, and reading-order guide chips, fed by
-`GET /api/tasks/.../pull-requests` and `GET /api/tasks/.../diff`. Swipe
-navigation finger-follows: while the finger is down, the page root's `transform` is written
-directly to the DOM once per animation frame, with no React render per `touchmove`; React state
-changes only when the swipe engages and when it releases. On commit the shell keeps the outgoing workspace
-surface mounted (React `Activity`) while the destination slides in beside it as
-one continuous transform over roughly `SWIPE_PAGE_COMMIT_MS` (≈220ms),
-shortened by the release velocity. The swipe rule lives in
-`shared/gestures/navigateSwipe.ts`. A swipe arms after 48px of horizontal
-travel, except a back swipe that starts within 50px of the swipe root's left
-edge and moves within 300ms of touchstart, which arms after 10px. The
-direction is locked when the swipe arms. Surfaces without a left destination
-(Chat, Diff Review) never arm a left page swipe. On release it commits when the
-release velocity (the last 100ms of touch samples, by event time) is above
-0.2px/ms toward that direction, or the page has travelled more than half its
-width; a backward flick faster than 0.2px/ms cancels, and anything else
-springs back. Button Back
-uses the same cross-slide commit path; list-to-task opens still use the
-one-shot CSS enter class when no swipe gesture is in flight; other chrome
-navigations may stay instant.
-Stack navigation between the list route and a task or chat workspace moves both
-pages in that one movement. `app/routes/PageStackBelow.tsx` renders an inert,
-`aria-hidden` copy of the list route behind `route-scroll`, offset by its saved
-scroll position. During a back swipe it sits at `translateX(-30% + 30% *
-progress)` under a black scrim fading from 0.1 to 0, and the moving page carries
-a leading-edge shadow; on release both finish with the top page's settle
-duration and easing. A tap Back pop slides the copy in from -30% the same way. On a
-committed back swipe from a task or chat to the list, the dragged page keeps
-sliding to the right edge directly from the release — no React render or layout
-change in the release frame — and the shell's cross-slide hand-off and
-history-back navigation run only once it is off-screen (#1794). The cross-slide
-ends only on its own pane's `transitionend`, not one bubbled from a descendant.
-A list-to-task push (row tap) keeps the copy mounted under the incoming page
-while it slides to -30% and dims over `--dur-sheet`, then unmounts on its own
-`animationend`. Under reduced motion the global transition and animation
-override makes every release and push instant; drags still track the finger.
+`GET /api/tasks/.../pull-requests` and `GET /api/tasks/.../diff`. A swipe
+arms after 48px of horizontal travel, except a back swipe that starts within
+50px of the swipe root's left edge and moves within 300ms of touchstart,
+which arms after 10px. The direction is locked when the swipe arms. On
+release it commits when the release velocity (the last 100ms of touch
+samples, by event time) is above 0.2px/ms toward that direction, or the page
+has travelled more than half its width; a backward flick faster than
+0.2px/ms cancels, and anything else springs back.
+
+`shared/navigation/pageStack.ts` is the only owner of page movement and the
+only writer of page transforms. It moves through rest, peek, drag, settle,
+and land. React decides only which pages are mounted. `pageGesture.ts`
+holds the swipe rule, `hashHistory.ts` holds hash navigation, and
+`usePageStack.tsx` is the React binding. Transforms are written at most once
+per animation frame, with no React render per `touchmove`. The release frame
+renders nothing when the destination is already mounted (#1794).
+
+The destination is mounted under the moving page for a back move, or beside
+it for a forward move. For the list, the destination starts at -30% under a
+black scrim fading from 0.1 to 0. Lists and Diff mount during the drag. Chat
+and Terminal mount only after a committed release and a painted frame, so a
+cancelled swipe never opens a session. One movement of up to
+`PAGE_SETTLE_MS` (220ms) follows, shortened by release velocity. The route
+changes once, after the page is off-screen, and the moved pages stay put
+until the app has rendered the new route. `PAGE_LAND_CAP_MS` (1000ms)
+returns the page if it never lands.
+
+Back uses `history.back()` when the previous entry is the destination, and
+replaces the current entry if that did not navigate within 400ms.
+`app/routes/PageUnderlay.tsx` is the inert, `aria-hidden` list copy at its
+saved scroll offset; a row tap keeps it under the incoming page until its own
+`animationend`. `app/routes/WorkspaceStack.tsx` holds the task, chat, and
+diff panes. Button Back runs the same movement. Reduced motion makes
+releases and pushes instant; drags still follow the finger.
 Diff Review must not steal terminal horizontal pans. The browser submits only an
 Ajax task handle; `ajax-web` resolves that handle to the registered
 `tmux_session` and attaches to the fixed ` task window` target. The browser

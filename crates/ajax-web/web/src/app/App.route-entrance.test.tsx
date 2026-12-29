@@ -3,7 +3,7 @@ import { render, screen, fireEvent, act, waitFor } from "@testing-library/react"
 import App from "./App";
 import cockpit from "@/fixtures/cockpit.json";
 import taskDetail from "@/fixtures/task-detail.json";
-import { SWIPE_PAGE_COMMIT_MS } from "@/shared/hooks/useSwipePageTransition";
+import { PAGE_SETTLE_MS } from "@/shared/navigation/pageStack";
 import { taskHash } from "@/shared/lib/routes";
 function setHash(hash: string) {
   window.location.hash = hash;
@@ -55,7 +55,7 @@ describe("App route entrance (#1600)", () => {
       fireEvent.touchStart(task, { changedTouches: [{ clientX: 200, clientY: 80 }] });
       fireEvent.touchMove(task, { changedTouches: [{ clientX: 120, clientY: 82 }] });
       fireEvent.touchEnd(task, { changedTouches: [{ clientX: 120, clientY: 82 }] });
-      await act(() => vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 1000));
+      await act(() => vi.advanceTimersByTimeAsync(PAGE_SETTLE_MS + 1000));
       const diff = screen.getByTestId("outlet-diff");
       expect(diff).toHaveClass("ajax-swipe-enter-none");
       expect(diff).not.toHaveClass("ajax-swipe-enter-left");

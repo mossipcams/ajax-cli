@@ -4,9 +4,9 @@ import RouteScroll, { readRouteScrollOffset } from "./RouteScroll";
 import { parseRoute } from "@/shared/lib/routes";
 import { useHashRoute } from "@/shared/hooks/useHashRoute";
 
-function Harness({ restoreKey }: { restoreKey?: string | null }) {
+function Harness() {
   useHashRoute();
-  return <RouteScroll restoreKey={restoreKey}><div>{window.location.hash}</div></RouteScroll>;
+  return <RouteScroll><div>{window.location.hash}</div></RouteScroll>;
 }
 
 function setScrollTop(node: HTMLElement, value: number) {
@@ -71,7 +71,7 @@ describe("RouteScroll", () => {
     expect(scroll.scrollTop).toBe(1200);
   });
 
-  it("restores offset before paint and exposes readRouteScrollOffset until unmount", () => {
+  it("restores offset before paint and exposes readRouteScrollOffset until unmount", async () => {
     let max = 5000;
     const { rerender, unmount } = render(<Harness />);
     const scroll = screen.getByTestId("route-scroll");
@@ -83,7 +83,8 @@ describe("RouteScroll", () => {
     changeHash("#/");
     expect(scroll.scrollTop).toBe(0);
     max = 5000;
-    rerender(<Harness restoreKey="stack" />);
+    rerender(<Harness />);
+    await new Promise((resolve) => setTimeout(resolve, 600));
     expect(scroll.scrollTop).toBe(300);
     setScrollTop(scroll, 1200);
     fireEvent.scroll(scroll);

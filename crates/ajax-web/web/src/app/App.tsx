@@ -3,6 +3,7 @@ import {
   dashboardHash,
   parseRoute,
   projectHash,
+  sessionHash,
   settingsHash,
   taskDiffHash,
   taskHash,
@@ -39,9 +40,9 @@ import TrainingPage from "@/features/training/TrainingPage";
 import Skeleton from "@/shared/ui/Skeleton";
 import AppViewport from "./AppViewport";
 import AppShell from "./AppShell";
-import RouteScroll from "./RouteScroll";
+import RouteScroll, { readRouteScrollOffset } from "./RouteScroll";
+import PageUnderlay from "./routes/PageUnderlay";
 import WorkspaceStack from "./routes/WorkspaceStack";
-import { usePageStackBelow, usePageStackBelowChrome } from "./routes/usePageStackBelow";
 import TaskWorkspaceRoute from "./routes/TaskWorkspaceRoute";
 import { PULL_THRESHOLD } from "@/shared/gestures/pullToRefresh";
 import { useHashRoute } from "@/shared/hooks/useHashRoute";
@@ -50,19 +51,9 @@ import { usePullToRefresh } from "@/shared/hooks/usePullToRefresh";
 import { useVersionMonitor } from "@/shared/hooks/useVersionMonitor";
 import { useCockpitResource } from "@/shared/hooks/useCockpitResource";
 import { useHealthQuery } from "@/shared/hooks/useHealthQuery";
-import {
-  consumeSwipeEnterDirection,
-  navigateHash,
-  navigateHashBack,
-  navigateHashWithEnter,
-  swipeEnterClassName,
-  type SwipeEnterDirection,
-} from "@/shared/lib/swipeEnter";
+import { navigateHash, navigateBack } from "@/shared/navigation/hashHistory";
+import { PageStackProvider, usePageStack, usePageStackView } from "@/shared/navigation/usePageStack";
 import type { Route } from "@/shared/lib/routes";
-import {
-  PageCrossSlideProvider,
-  usePageCrossSlide,
-} from "@/shared/hooks/useSwipePageTransition";
 import type { BrowserCockpitView, WebAction } from "@/shared/lib/types";
 import {
   beginInteraction,
@@ -107,11 +98,11 @@ function routeStillOnDroppedTask(
   );
 }
 
-function swipeOutletClassName(entrance: SwipeEnterDirection | "none" | null): string {
-  return entrance === "none" ? "ajax-swipe-enter-none" : swipeEnterClassName(entrance);
+function isListRoute(route: Route): boolean {
+  return route.kind === "dashboard" || route.kind === "project";
 }
 
-function crossSlideSurfaceKey(activeRoute: Route): string {
+function surfaceKey(activeRoute: Route): string {
   if (activeRoute.kind === "task" && activeRoute.handle) {
     return `surface-task-${activeRoute.handle}`;
   }
@@ -129,9 +120,9 @@ function crossSlideSurfaceKey(activeRoute: Route): string {
 
 export default function App() {
   return (
-    <PageCrossSlideProvider>
+    <PageStackProvider>
       <AppContent />
-    </PageCrossSlideProvider>
+    </PageStackProvider>
   );
 }
 
@@ -153,22 +144,16 @@ function AppContent() {
   const listRouteRef = useRef(dashboardHash());
   if (route.kind === "dashboard") listRouteRef.current = dashboardHash();
   if (selectedProject) listRouteRef.current = projectHash(selectedProject);
-  const crossSlide = usePageCrossSlide();
-  useRouteFocus(route, crossSlide?.active ?? false);
-  const crossSlideActive = crossSlide?.active ?? false;
-  const leavingRoute = crossSlide?.leavingRoute ?? null;
-  const [swipeEnter, setSwipeEnter] = useState<SwipeEnterDirection | "none" | null>(null);
-  const [pushDone, setPushDone] = useState(true);
-  const pushing =
-    !crossSlideActive && !pushDone && swipeEnter === "left" && (route.kind === "task" || route.kind === "session");
-  const { belowRoute, leavingStackHandle } = usePageStackBelow({ route, listRouteRef, crossSlide, pushing });
-  const taskOpenHandle = (() => {
-    if (leavingStackHandle) return leavingStackHandle;
-    if (route.kind === "task" || route.kind === "diff" || route.kind === "session") {
-      return route.handle ?? null;
-    }
-    return null;
-  })();
+  const stack = usePageStack();
+  const motion = usePageStackView();
+  const reveal = motion.reveal ? parseRoute(motion.reveal.hash) : null;
+  const onWorkspace = (route.kind === "task" || route.kind === "session") && Boolean(route.handle);
+  const underRoute = !onWorkspace ? null : motion.pushing ? parseRoute(listRouteRef.current) : reveal && isListRoute(reveal) ? reveal : null;
+  useRouteFocus(route, motion.reveal !== null);
+  const taskOpenHandle =
+    route.kind === "task" || route.kind === "diff" || route.kind === "session" ? route.handle ?? null : null;
+  const entranceClass =
+    motion.entrance === "push" ? "ajax-swipe-enter-left" : motion.entrance === "slid" ? "ajax-swipe-enter-none" : undefined;
   const { detail, reload } = useTaskDetailResource(taskOpenHandle, {
     applyCockpit,
     applyConnectionError,
@@ -205,8 +190,6 @@ function AppContent() {
   const [documentVisibility, setDocumentVisibility] = useState<DocumentVisibilityState>(
     typeof document !== "undefined" ? document.visibilityState : "visible",
   );
-  const crossSlideRef = useRef(crossSlide);
-  crossSlideRef.current = crossSlide;
   const cockpitRef = useRef(cockpit);
   cockpitRef.current = cockpit;
   const resumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -371,8 +354,15 @@ function AppContent() {
     navigate(hash);
   }
 
+  function diffBackHash(handle: string): string {
+    return resolveTaskWorkspaceHash(handle, {
+      orchestrationChat,
+      sessionCapable: detailSessionCapable(detail.data, handle, cockpitRef.current.data),
+    });
+  }
+
   function goBack(hash: string) {
-    go(hash, navigateHashBack);
+    go(hash, navigateBack);
   }
 
   function openTask(handle: string, latestCockpit?: BrowserCockpitView) {
@@ -387,7 +377,7 @@ function AppContent() {
         sessionCapable: Boolean(sessionCapable),
       });
       markNavigationStart(undefined, "open_task");
-      navigateHashWithEnter(hash, "left");
+      stack.push(hash);
       endTapToOperationComplete(interactionId, { ok: true, op: "open_task" });
     }, 0);
   }
@@ -586,35 +576,28 @@ function AppContent() {
   }, [route, detail.status, detail.data, cockpit.data]);
 
   useLayoutEffect(() => {
-    const direction = consumeSwipeEnterDirection();
-    // The page cross-slide already animates the workspace surfaces it enters; replaying the
-    // swipe-enter on their outlet plays the same motion again once the slide finishes (#1601).
-    // "none" stays set after the slide settles so the base fade never starts on that outlet (#1600).
-    const crossSlideOwnsOutlet =
-      crossSlideRef.current?.active === true &&
-      (route.kind === "task" || route.kind === "session" || route.kind === "diff");
-    const popOwnsOutlet =
-      crossSlideRef.current?.active === true &&
-      (route.kind === "dashboard" || route.kind === "project") &&
-      (crossSlideRef.current.leavingRoute?.kind === "task" || crossSlideRef.current.leavingRoute?.kind === "session");
-    setSwipeEnter(crossSlideOwnsOutlet || popOwnsOutlet ? "none" : direction);
-    setPushDone(direction !== "left");
-  }, [route]);
+    stack.routeShown();
+  }, [route, stack]);
 
-  const swipeOutletClass = crossSlideActive ? "" : swipeOutletClassName(swipeEnter);
+  useLayoutEffect(() => {
+    stack.setDestinations((direction) => {
+      if (direction === "forward") {
+        return route.kind === "task" && route.handle ? taskDiffHash(route.handle) : null;
+      }
+      if ((route.kind === "task" || route.kind === "session") && route.handle) return listRouteRef.current;
+      if (route.kind === "diff" && route.handle) return diffBackHash(route.handle);
+      return null;
+    });
+  });
 
   function renderWorkspaceStack(handle: string): ReactNode {
-    const diffSelectedPr =
-      route.kind === "diff" && route.handle === handle
-        ? route.pr
-        : leavingRoute?.kind === "diff" && leavingRoute.handle === handle
-          ? leavingRoute.pr
-          : undefined;
+    const diffSelectedPr = route.kind === "diff" && route.handle === handle ? route.pr : undefined;
 
     return (
       <WorkspaceStack
         handle={handle}
         route={route}
+        reveal={reveal && !isListRoute(reveal) ? reveal : null}
         surfaces={{
           task: (
             <TaskWorkspaceRoute
@@ -623,7 +606,7 @@ function AppContent() {
               orchestrationChat={orchestrationChat}
               detail={detail}
               reload={reload}
-              outletClassName={route.kind === "task" && !crossSlideActive ? swipeOutletClass || undefined : undefined}
+              outletClassName={route.kind === "task" ? entranceClass : "ajax-swipe-enter-none"}
               onGo={go}
               onBack={() => goBack(listRouteRef.current)}
               onOpenDiff={() => go(taskDiffHash(handle))}
@@ -641,9 +624,7 @@ function AppContent() {
               orchestrationChat={orchestrationChat}
               detail={detail}
               reload={reload}
-              outletClassName={
-                route.kind === "session" && !crossSlideActive ? swipeOutletClass || undefined : undefined
-              }
+              outletClassName={route.kind === "session" ? entranceClass : "ajax-swipe-enter-none"}
               onGo={go}
               onBack={() => goBack(listRouteRef.current)}
               onOpenDiff={() => go(taskDiffHash(handle))}
@@ -656,7 +637,7 @@ function AppContent() {
           ) : null,
           diff: (
             <section
-              className={route.kind === "diff" && !crossSlideActive ? swipeOutletClass || undefined : undefined}
+              className={route.kind === "diff" ? entranceClass : "ajax-swipe-enter-none"}
               data-outlet="diff"
               data-testid="outlet-diff"
               data-handle={handle}
@@ -668,18 +649,14 @@ function AppContent() {
                   handle={handle}
                   title={detail.data.title}
                   selectedPr={diffSelectedPr}
-                  onBack={() => {
+                  onBack={() =>
                     goBack(
                       resolveTaskWorkspaceHash(handle, {
                         orchestrationChat,
-                        sessionCapable: detailSessionCapable(
-                          detail.data,
-                          handle,
-                          cockpitRef.current.data,
-                        ),
+                        sessionCapable: detailSessionCapable(detail.data, handle, cockpitRef.current.data),
                       }),
-                    );
-                  }}
+                    )
+                  }
                   onSelectPr={(pr) => {
                     go(taskDiffHash(handle, pr));
                   }}
@@ -687,18 +664,7 @@ function AppContent() {
               ) : (
                 <TaskLoadError
                   message={detail.error?.message ?? "Request failed"}
-                  onBack={() => {
-                    goBack(
-                      resolveTaskWorkspaceHash(handle, {
-                        orchestrationChat,
-                        sessionCapable: detailSessionCapable(
-                          detail.data,
-                          handle,
-                          cockpitRef.current.data,
-                        ),
-                      }),
-                    );
-                  }}
+                  onBack={() => goBack(diffBackHash(handle))}
                   onRetry={reload}
                 />
               )}
@@ -718,12 +684,12 @@ function AppContent() {
   ): ReactNode {
     const attachOutletRef = options.attachOutletRef ?? false;
     const outletClassName = options.outletClassName;
-    const surfaceKey = crossSlideSurfaceKey(activeRoute);
+    const outletKey = surfaceKey(activeRoute);
 
     if (activeRoute.kind === "settings") {
       return (
         <section
-          key={surfaceKey}
+          key={outletKey}
           className={outletClassName || undefined}
           data-outlet="settings"
           data-testid="outlet-settings"
@@ -744,7 +710,7 @@ function AppContent() {
     if (activeRoute.kind === "training") {
       return (
         <section
-          key={surfaceKey}
+          key={outletKey}
           className={outletClassName || undefined}
           data-outlet="training"
           data-testid="outlet-training"
@@ -757,7 +723,7 @@ function AppContent() {
     if (activeRoute.kind === "session" && orchestrationChat && !activeRoute.handle) {
       return (
         <section
-          key={surfaceKey}
+          key={outletKey}
           className={outletClassName || undefined}
           data-outlet="session"
           data-testid="outlet-session"
@@ -777,7 +743,7 @@ function AppContent() {
 
     return (
       <section
-        key={surfaceKey}
+        key={outletKey}
         ref={attachOutletRef ? pullToRefreshRef : undefined}
         className={outletClassName || undefined}
         data-outlet={activeRoute.kind === "project" ? "project" : "dashboard"}
@@ -820,7 +786,7 @@ function AppContent() {
     ? renderWorkspaceStack(taskOpenHandle)
     : renderRouteOutlet(route, {
         attachOutletRef: true,
-        outletClassName: swipeOutletClassName(swipeEnter) || undefined,
+        outletClassName: entranceClass,
       });
 
   function releaseReloadLatchIfNavigationMissed() {
@@ -916,9 +882,6 @@ function AppContent() {
     </div>
   );
 
-  // Chat and the Diff that Back returns to Chat are one chrome-less workspace (#1604).
-  // Until the cockpit and this task's detail load, treat the task as session-capable so a cold
-  // Diff load never flashes chrome (#1606).
   const bottomNav = (
     <nav className="bottom-nav" aria-label="Mobile navigation">
       <button
@@ -937,10 +900,15 @@ function AppContent() {
       </button>
     </nav>
   );
-  const { isChatWorkspace, belowLayer } = usePageStackBelowChrome({
-    route, leavingRoute, leavingStackHandle, orchestrationChat, detail, cockpit,
-    belowRoute, chrome, bottomNav, renderRouteOutlet, pushing, onPushEnd: () => setPushDone(true),
-  });
+  const sessionKnown = detail.data?.qualified_handle === route.handle && (cockpit.data !== null || detail.data?.session_capable === false);
+  const isChatWorkspace =
+    (route.kind === "session" && orchestrationChat) ||
+    (route.kind === "diff" &&
+      route.handle != null &&
+      resolveTaskWorkspaceHash(route.handle, {
+        orchestrationChat,
+        sessionCapable: !sessionKnown || detailSessionCapable(detail.data, route.handle, cockpit.data),
+      }) === sessionHash(route.handle));
   const nav = isChatWorkspace ? null : bottomNav;
 
   return (
@@ -950,8 +918,18 @@ function AppContent() {
         nav={nav}
         className={isChatWorkspace ? "app-shell--session" : undefined}
       >
-        {belowLayer}
-        <RouteScroll restoreKey={leavingStackHandle}>{routeOutlet}</RouteScroll>
+        {underRoute ? (
+          <PageUnderlay
+            scrollOffset={readRouteScrollOffset(underRoute)}
+            chrome={isChatWorkspace ? chrome : null}
+            nav={isChatWorkspace ? bottomNav : null}
+            pushing={motion.pushing}
+            onPushEnd={stack.pushEnded}
+          >
+            {renderRouteOutlet(underRoute, { outletClassName: "ajax-swipe-enter-none" })}
+          </PageUnderlay>
+        ) : null}
+        <RouteScroll>{routeOutlet}</RouteScroll>
       </AppShell>
 
       {pendingConfirm ? (

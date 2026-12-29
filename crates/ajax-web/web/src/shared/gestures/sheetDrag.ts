@@ -1,4 +1,4 @@
-import { releaseVelocity } from "./navigateSwipe";
+import { releaseVelocity } from "./releaseVelocity";
 
 export const SHEET_DISMISS_THRESHOLD = 96;
 export const SHEET_FLICK_VELOCITY = 0.5;

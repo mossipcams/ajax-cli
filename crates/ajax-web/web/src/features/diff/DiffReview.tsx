@@ -4,8 +4,8 @@ import type {
   DiffFlagKind,
   DiffFlagView,
 } from "@/shared/lib/types";
-import { isDiffPanGestureTarget } from "@/shared/gestures/navigateSwipe";
-import { useSwipePageTransition } from "@/shared/hooks/useSwipePageTransition";
+import { isDiffPanTarget } from "@/shared/navigation/pageGesture";
+import { usePageSwipe } from "@/shared/navigation/usePageStack";
 import { useTaskDiffReviewQueries } from "./useTaskDiffReviewQueries";
 
 interface Props {
@@ -177,13 +177,7 @@ export default function DiffReview({
   const [noiseExpanded, setNoiseExpanded] = useState(false);
   const autoOpenedRef = useRef(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const onBackRef = useRef(onBack);
-  onBackRef.current = onBack;
-  const { swiping, style, commit } = useSwipePageTransition(rootRef, {
-    onRight: () => onBackRef.current?.(),
-    shouldIgnoreTarget: isDiffPanGestureTarget,
-    capture: false,
-  });
+  const { goBack } = usePageSwipe(rootRef, { onBack, ignore: isDiffPanTarget, capture: false });
 
   useEffect(() => {
     setSelectedPath(null);
@@ -223,12 +217,11 @@ export default function DiffReview({
   return (
     <div
       ref={rootRef}
-      className={`diff-review${swiping ? " is-diff-swiping" : ""}`}
+      className="diff-review"
       data-testid="diff-review"
-      style={style}
     >
       <div className="detail-header" data-testid="diff-review-header">
-        <button type="button" className="back" onClick={() => commit("right")}>
+        <button type="button" className="back" onClick={goBack}>
           ← Back
         </button>
         <h1 className="detail-title">{heading}</h1>

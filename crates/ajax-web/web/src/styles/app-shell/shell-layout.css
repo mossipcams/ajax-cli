@@ -106,23 +106,8 @@ html[data-session-viewport="owned"]:not(.keyboard-open) .app-viewport {
   transform: rotate(180deg);
 }
 
-.task-detail.is-diff-swiping {
-  will-change: transform;
-  touch-action: pan-y;
-}
-
-.session-page.is-diff-swiping,
-.session-chat.is-diff-swiping {
-  will-change: transform;
-  touch-action: pan-y;
-}
-
-.diff-review.is-diff-swiping {
-  will-change: transform;
-  touch-action: pan-y;
-}
-
-@keyframes swipe-enter-from-right {
+/* PAGE STACK: pageStack.ts writes the transforms; these rules only set layers and boxes. */
+@keyframes page-push-in {
   from {
     transform: translate3d(100%, 0, 0);
   }
@@ -131,12 +116,21 @@ html[data-session-viewport="owned"]:not(.keyboard-open) .app-viewport {
   }
 }
 
-@keyframes swipe-enter-from-left {
+@keyframes page-push-out {
   from {
-    transform: translate3d(-100%, 0, 0);
+    transform: translate3d(0, 0, 0);
   }
   to {
-    transform: translate3d(0, 0, 0);
+    transform: translate3d(-30%, 0, 0);
+  }
+}
+
+@keyframes page-push-dim {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 0.1;
   }
 }
 
@@ -153,58 +147,74 @@ html[data-session-viewport="owned"]:not(.keyboard-open) .app-viewport {
   animation: route-fade-in var(--dur-ui) var(--ease-spring);
 }
 
-.page-cross-slide-entering [data-outlet],
-.page-cross-slide-leaving [data-outlet],
 [data-outlet].ajax-swipe-enter-none {
   animation: none;
 }
 
 [data-outlet].ajax-swipe-enter-left {
-  animation: swipe-enter-from-right var(--dur-sheet) var(--ease-spring);
+  animation: page-push-in var(--dur-sheet) var(--ease-spring);
 }
 
-[data-outlet].ajax-swipe-enter-right {
-  animation: swipe-enter-from-left var(--dur-sheet) var(--ease-spring);
-}
-
-.page-cross-slide-host {
+[data-page-motion] {
   position: relative;
-  overflow: hidden;
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-/* Steady state: preserve React wrapper identity without breaking the flex chain. */
-.page-cross-slide-host.page-cross-slide-host-idle {
-  display: contents;
-}
-
-.page-cross-slide-pane.page-cross-slide-pane-idle {
-  display: contents;
-}
-
-.page-cross-slide-leaving {
-  will-change: transform;
-  position: absolute;
-  inset: 0;
   z-index: 1;
-  pointer-events: none;
-  overflow: hidden;
+  will-change: transform;
+  touch-action: pan-y;
 }
 
-.page-cross-slide-entering {
-  will-change: transform;
+[data-page-motion="back"],
+.page-stack-below ~ [data-testid="route-scroll"] [data-outlet].ajax-swipe-enter-left {
+  background: var(--paper);
+  box-shadow: -6px 0 20px rgba(0, 0, 0, 0.34);
+}
+
+.page-pane {
+  display: contents;
+}
+
+[data-testid="route-scroll"]:has(> .page-pane.is-revealed) {
   position: relative;
-  z-index: 2;
-  flex: 1;
-  min-height: 0;
+}
+
+.page-pane.is-revealed {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 0;
   display: flex;
   flex-direction: column;
+  box-sizing: border-box;
+  overflow: hidden;
+  pointer-events: none;
+  will-change: transform;
+  padding: 16px calc(20px + env(safe-area-inset-right)) 72px
+    calc(20px + env(safe-area-inset-left));
 }
 
-/* PAGE STACK BELOW — inert copy of the list route a back gesture reveals. */
+.app-shell--session .page-pane.is-revealed {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0
+    env(safe-area-inset-left);
+}
+
+@media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
+  .page-pane.is-revealed[data-surface="task"] {
+    padding-left: 0;
+    padding-right: 0;
+  }
+}
+
+[data-testid="route-scroll"]:has(
+    > .page-pane.is-revealed:is([data-surface="task"], [data-surface="session"])
+  ) {
+  display: block;
+  overflow-y: auto;
+}
+
+[data-testid="route-scroll"]:has(> .page-pane.is-revealed[data-surface="task"]) {
+  padding-left: calc(20px + env(safe-area-inset-left));
+  padding-right: calc(20px + env(safe-area-inset-right));
+}
+
 .app-main:has(> .page-stack-below) {
   position: relative;
 }
@@ -220,31 +230,17 @@ html[data-session-viewport="owned"]:not(.keyboard-open) .app-viewport {
   flex-direction: column;
 }
 
+.app-main:has([data-page-motion="back"]) > .page-stack-below,
 .page-stack-below.is-push {
   visibility: visible;
-  animation: page-stack-push-out var(--dur-sheet) var(--ease-spring) forwards;
+}
+
+.page-stack-below.is-push {
+  animation: page-push-out var(--dur-sheet) var(--ease-spring) forwards;
 }
 
 .page-stack-below.is-push > .page-stack-below-scrim {
-  animation: page-stack-push-dim var(--dur-sheet) var(--ease-spring) forwards;
-}
-
-@keyframes page-stack-push-out {
-  from {
-    transform: translate3d(0, 0, 0);
-  }
-  to {
-    transform: translate3d(-30%, 0, 0);
-  }
-}
-
-@keyframes page-stack-push-dim {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 0.1;
-  }
+  animation: page-push-dim var(--dur-sheet) var(--ease-spring) forwards;
 }
 
 .page-stack-below-scrim {
@@ -266,16 +262,7 @@ html[data-session-viewport="owned"]:not(.keyboard-open) .app-viewport {
     calc(20px + env(safe-area-inset-left));
 }
 
-.app-main:has(.is-diff-swiping, .page-cross-slide-leaving) > .page-stack-below {
-  visibility: visible;
-}
-
 .page-stack-below ~ [data-testid="route-scroll"] {
   position: relative;
   z-index: 1;
-}
-
-.page-stack-below ~ [data-testid="route-scroll"] :is(.is-diff-swiping, .page-cross-slide-leaving, [data-outlet].ajax-swipe-enter-left) {
-  background: var(--paper);
-  box-shadow: -6px 0 20px rgba(0, 0, 0, 0.34);
 }

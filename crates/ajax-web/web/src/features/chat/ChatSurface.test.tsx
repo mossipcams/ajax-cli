@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { fireEvent, screen, act } from "@testing-library/react";
-import { SWIPE_PAGE_COMMIT_MS } from "@/shared/hooks/useSwipePageTransition";
+import { PAGE_SETTLE_MS } from "@/shared/navigation/pageStack";
 import * as webSessionTransport from "./session/transport/public";
 import { ChatWithSheet, chatH, flushRaf, mountChat, prepareChatSurface, send, transport } from "./ChatSurface.testHarness";
 import { installTranscriptScrollIntoViewMock, scrollThreadToHistory, stubScrollMetrics } from "./scrolling/transcriptLayout.testHelpers";
@@ -14,6 +14,7 @@ afterEach(() => {
 
 async function swipeRightOnTranscript(onBack: ReturnType<typeof vi.fn>, select: "none" | "before" | "after") {
   send({ type: "message", role: "agent", text: "Selectable answer", itemId: "a1" });
+  window.location.hash = "#/session/web%2Ffix-login";
   send({ type: "turn_end", stopReason: "end_turn" });
   Object.defineProperty(screen.getByTestId("session-chat"), "clientWidth", { value: 390, configurable: true });
   const message = screen.getByTestId("session-message-agent");
@@ -29,7 +30,7 @@ async function swipeRightOnTranscript(onBack: ReturnType<typeof vi.fn>, select: 
   if (select === "after") selectContents();
   fireEvent.touchMove(message, { changedTouches: [{ clientX: 200, clientY: 42 }] });
   fireEvent.touchEnd(message, { changedTouches: [{ clientX: 200, clientY: 42 }] });
-  await act(async () => { await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 50); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(PAGE_SETTLE_MS + 50); });
   window.getSelection()?.removeAllRanges();
   return onBack;
 }
@@ -125,7 +126,7 @@ describe("ChatSurface smoke", () => {
     fireEvent.touchStart(root, { changedTouches: [{ clientX: 200, clientY: 40 }] });
     fireEvent.touchMove(root, { changedTouches: [{ clientX: 120, clientY: 42 }] });
     fireEvent.touchEnd(root, { changedTouches: [{ clientX: 120, clientY: 42 }] });
-    await act(async () => { await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 50); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(PAGE_SETTLE_MS + 50); });
     expect(onOpenDiff).not.toHaveBeenCalled();
     expect(onBack).not.toHaveBeenCalled();
     vi.useRealTimers();
