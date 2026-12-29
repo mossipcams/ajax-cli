@@ -30,6 +30,38 @@ describe("failedTurnPromptToRestore", () => {
       expected: null,
     },
     {
+      label: "returns null when the only error note is the saved-message start failure",
+      conversation: [
+        { kind: "prose", id: "u1", role: "user", text: "fix the test" },
+        {
+          kind: "note",
+          id: "e2",
+          tone: "error",
+          text: "The agent couldn't start: agent failed. Your message is saved and will be sent when it starts.",
+        },
+      ] as ConversationItem[],
+      expected: null,
+    },
+    {
+      label: "still returns the prompt when a different error note follows the saved-message note",
+      conversation: [
+        { kind: "prose", id: "u1", role: "user", text: "fix the test" },
+        {
+          kind: "note",
+          id: "e2",
+          tone: "error",
+          text: "The agent couldn't start: agent failed. Your message is saved and will be sent when it starts.",
+        },
+        {
+          kind: "note",
+          id: "e3",
+          tone: "error",
+          text: "The agent stopped without a response. Check the selected model or try again.",
+        },
+      ] as ConversationItem[],
+      expected: { promptText: "fix the test", failureKey: "e3" },
+    },
+    {
       label: "returns null when the turn did not fail",
       conversation: [
         { kind: "prose", id: "u1", role: "user", text: "hello" },

@@ -404,6 +404,94 @@ fn empty_text_withdraw_removes_queued_ledger_row() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+fn assert_no_user_message(events: &[SessionServerEvent], text: &str) {
+    assert!(
+        !events.iter().any(|event| {
+            matches!(
+                event,
+                SessionServerEvent::Message { role, text: actual, ..  }
+                    if role == "user" && actual == text
+            )
+        }),
+        "withdrawn user message {text:?} still visible: {events:?}"
+    );
+}
+
+fn assert_user_message_present(events: &[SessionServerEvent], text: &str) {
+    assert!(
+        events.iter().any(|event| {
+            matches!(
+                event,
+                SessionServerEvent::Message { role, text: actual, ..  }
+                    if role == "user" && actual == text
+            )
+        }),
+        "expected user message {text:?} in: {events:?}"
+    );
+}
+
+#[test]
+fn withdrawing_queued_prompt_removes_it_from_transcript() {
+    let dir = scratch_dir("queued-withdraw-transcript");
+    let handle = "web/queued-withdraw-transcript";
+    let directory = BlockingSessionDirectory::new(dir.clone());
+    let script = fake_acp_fixture();
+    with_test_acp_program(&script, || {
+        with_test_acp_extra_args(&["--hold-prompt"], || {
+            directory
+                .acquire(handle, &dir, "auto", AgentClient::Cursor)
+                .expect("acquire");
+            directory
+                .submit_prompt_with_id(handle, "active-1".to_string(), "first".to_string())
+                .expect("first");
+            directory
+                .submit_prompt_with_id(handle, "queued-1".to_string(), "second".to_string())
+                .expect("queued");
+            directory
+                .submit_prompt_with_id(handle, "queued-1".to_string(), String::new())
+                .expect("withdraw");
+            let (events, next) = directory.read_from(handle, 0);
+            assert_no_user_message(&events, "second");
+            assert_user_message_present(&events, "first");
+            let stored = web_session_store::load::<SessionServerEvent>(&dir, handle);
+            assert_no_user_message(&stored.events, "second");
+            assert_user_message_present(&stored.events, "first");
+            assert_eq!(next, stored.events.len(), "cursors must stay dense");
+        });
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cancel_without_queue_removes_queued_prompts_from_transcript() {
+    let dir = scratch_dir("cancel-drops-queue-transcript");
+    let handle = "web/cancel-drops-queue-transcript";
+    let directory = BlockingSessionDirectory::new(dir.clone());
+    let script = fake_acp_fixture();
+    with_test_acp_program(&script, || {
+        with_test_acp_extra_args(&["--hold-prompt"], || {
+            directory
+                .acquire(handle, &dir, "auto", AgentClient::Cursor)
+                .expect("acquire");
+            directory
+                .submit_prompt_with_id(handle, "active-1".to_string(), "first".to_string())
+                .expect("first");
+            directory
+                .submit_prompt_with_id(handle, "queued-1".to_string(), "second".to_string())
+                .expect("queued");
+            directory.cancel(handle, false).expect("cancel");
+            let (events, next) = directory.read_from(handle, 0);
+            assert_no_user_message(&events, "second");
+            assert_user_message_present(&events, "first");
+            let stored = web_session_store::load::<SessionServerEvent>(&dir, handle);
+            assert_no_user_message(&stored.events, "second");
+            assert_user_message_present(&stored.events, "first");
+            assert_eq!(next, stored.events.len(), "cursors must stay dense");
+        });
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[cfg(unix)]
 #[test]
 fn transcript_append_failure_backlog_recovers_in_order() {

@@ -366,6 +366,7 @@ append the same authentication error repeatedly.
 - Cancel with `keepQueue: false` cancels the in-flight turn.
 - Cancel with `keepQueue: true` cancels the in-flight turn but preserves queued
   prompts for the next flush.
+- Withdrawing or dropping a queued message turns its transcript event into an empty marker, so it is gone after a reload.
 - Claude SDK cancel uses a bounded interrupt deadline; when the harness does not
   answer interrupt in time, the sidecar finishes the in-flight turn as failed and
   exits so host-crash recovery can restart the sidecar and resume the session.
@@ -462,6 +463,7 @@ append the same authentication error repeatedly.
   - editing or removing the follow-up withdraws the host row (`session/prompt`
     with empty text and the same `clientMessageId`) so a stale FIFO entry cannot
     linger;
+  - the host's echo of a staged message is hidden from the conversation until it is dispatched;
   - a second submit while it is queued sends `session/cancel`, shows `Stopping…`,
     waits for the active prompt to resolve as cancelled, appends a `Stopped`
     divider, and only then lets the host dispatch the staged prompt. The cancelled
@@ -593,6 +595,13 @@ append the same authentication error repeatedly.
   so a handoff brief starts at once; a blank prompt is ignored. A prompt without
   `orchestration_chat` is rejected with 400 `prompt requires orchestration_chat`,
   and a failed submit is only logged.
+- When a new task's agent cannot start, the first message is kept as a
+  queued prompt with an `error` event saying so, and the task is reported
+  as failed. The next successful start sends it once; if the agent started
+  in the meantime it is sent at once. In the chat, errors that arrive
+  before the session first opens are held back. After the last attempt one
+  alert shows the first of them with Retry, which reconnects without
+  leaving the chat.
 - Idle eviction never evicts a session whose transcript backlog is unsaved or
   that has a transcript durability fault
   ([#1558](https://github.com/mossipcams/ajax-cli/issues/1558)).
@@ -728,7 +737,7 @@ whole transcript inside `session/load` before responding.
   note, in that order. See `docs/architecture/durable-execution.md`.
 - Transcript events are appended as database rows; the only in-place
   rewrite is a superseded streamed message version becoming an empty marker
-  (see `docs/architecture/durable-execution.md`). Bounded retention (2000
+  (see `docs/architecture/durable-execution.md`). Bounded retention (20,000
   events) never renumbers or reuses a sequence number, so absolute replay
   cursors stay valid. Streamed agent/thought text is normalized to full-content
   `message` updates with stable host `itemId` values
@@ -1137,11 +1146,14 @@ appends nothing.
   regions with a void between them. The head shows `Thinking…` only until the
   turn's first thought, plan or tool arrives — before that the transcript has
   nothing to show — and otherwise carries state, Stop, freshness and context
-  usage alone. Tapping Stop immediately shows a disabled `Stopping…` label and
-  sends one `session/cancel` with `keepQueue: true`; repeated taps are ignored.
-  The pending state clears when the turn is no longer working or the session
-  disconnects. The composer stop-and-send path surfaces the same `Stopping…`
-  state on the queued row and live-head Stop control.
+  usage alone. Tapping Stop immediately shows a disabled `Stopping…` label.
+  When a message is staged, Stop withdraws it, cancels with `keepQueue: false`,
+  and puts its text and attachments back in the input box unsent, above any
+  text already there. With nothing staged, Stop sends one `session/cancel`
+  with `keepQueue: true`; repeated taps are ignored. The pending state
+  clears when the turn is no longer working or the session disconnects. The
+  composer stop-and-send path surfaces the same `Stopping…` state on the
+  queued row and live-head Stop control; Stop & send is unchanged.
 
 ## ACP run-state as task evidence
 
@@ -1520,6 +1532,13 @@ acceptance).
   busy and once more when it ends. A child's sheet shows `Delegated by` and
   read-only details, with no task tools. Back from a child returns to the parent
   in its preferred view.
+- **Acting on a run.** Task details shows Cancel (a second tap confirms) on
+  queued and running runs, and Apply changes on completed `worktree` runs
+  with write access that are not applied yet; after a conflict it lists the
+  files and offers Try again. The buttons call
+  `POST /api/tasks/{handle}/runs/{run_id}/cancel` and `/apply`, which need
+  the browser session, reject a foreign `Origin` with 403, act only on that
+  task's runs, and otherwise answer like the agent-token routes.
 - **Attention.** Child session activity is remapped before it reaches the registry. A child
   awaiting approval or input marks the parent the same way, so the parent lists as needing
   you and the existing attention push fires. Child work in progress marks the parent

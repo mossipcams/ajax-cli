@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const MAX_LOG_EVENTS: usize = 2000;
+pub const MAX_LOG_EVENTS: usize = 20_000;
 pub(crate) const WEB_SESSION_DIR: &str = "web-session";
 mod images;
 mod legacy;

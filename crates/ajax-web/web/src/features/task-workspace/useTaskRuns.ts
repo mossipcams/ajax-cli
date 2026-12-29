@@ -119,3 +119,9 @@ export function useTaskRuns(handle: string, watch = false): TaskRunsState {
 
   return state;
 }
+
+export function refreshTaskRuns(handle: string): void {
+  const store = stores.get(handle);
+  if (!store) return;
+  void refresh(store);
+}

@@ -475,4 +475,85 @@ describe("useSessionConnection", () => {
       expect(callbacks).toHaveLength(expectedOpens);
       unmount();
   });
+
+  function exhaustStartFailure() {
+    vi.useFakeTimers();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const onStartFailure = vi.fn();
+    const states: SessionConnectionState[] = [];
+    const startRetryRef: { current: (() => void) | undefined } = { current: undefined };
+    const { callbacks, dispatched, unmount } = mountConnection({
+      onStartFailure,
+      startRetryRef,
+      setConnectionState: (s) => states.push(s),
+    });
+    const message = "The agent couldn't start: binary missing";
+    for (let attempt = 0; attempt < 10 && states[states.length - 1] !== "failed"; attempt++) {
+      const latest = callbacks[callbacks.length - 1];
+      act(() => {
+        latest?.onEvent({ type: "error", message });
+        latest?.onClosed();
+      });
+      expect(dispatched).toEqual([]);
+      act(() => vi.advanceTimersByTime(60_000));
+    }
+    return { callbacks, dispatched, onStartFailure, states, startRetryRef, unmount, message };
+  }
+
+  it("remembers a live pre-open error and reports it once after attempts run out", () => {
+    const h = exhaustStartFailure();
+    expect(h.states).toContain("failed");
+    expect(h.onStartFailure).toHaveBeenCalledTimes(1);
+    expect(h.onStartFailure).toHaveBeenCalledWith(h.message);
+    expect(h.dispatched).toEqual([]);
+    h.unmount();
+  });
+
+  it("retry opens a new transport and a later success clears the failure", () => {
+    const h = exhaustStartFailure();
+    const before = h.callbacks.length;
+    act(() => h.startRetryRef.current?.());
+    expect(h.callbacks).toHaveLength(before + 1);
+    expect(h.states[h.states.length - 1]).toBe("connecting");
+    act(() => h.callbacks[h.callbacks.length - 1]?.onReady("auto"));
+    expect(h.states[h.states.length - 1]).toBe("connected");
+    expect(h.onStartFailure).toHaveBeenCalledTimes(1);
+    h.unmount();
+  });
+
+  it("still dispatches an error that arrives after opening", () => {
+    const { callbacks, dispatched, unmount } = mountConnection();
+    act(() => {
+      callbacks[0]?.onReady("auto");
+      callbacks[0]?.onEvent({ type: "error", message: "post-open boom" });
+    });
+    expect(dispatched).toContainEqual({ type: "event", event: { type: "session_error", message: "post-open boom" } });
+    unmount();
+  });
+
+  it("still dispatches an error carried in a snapshot", () => {
+    const { callbacks, dispatched, unmount } = mountConnection();
+    act(() => {
+      callbacks[0]?.onSnapshot?.({
+        type: "snapshot",
+        protocolVersion: 2,
+        cursor: 1,
+        model: "auto",
+        turnState: "idle",
+        reset: true,
+        transcript: [{ cursor: 0, event: { type: "error", message: "snapshot boom" } }],
+      });
+    });
+    expect(dispatched).toEqual([
+      {
+        type: "events",
+        events: [
+          { type: "session_ready", busy: false, reset: true },
+          { type: "session_error", message: "snapshot boom" },
+          { type: "session_ready", busy: false, reset: false },
+        ],
+      },
+    ]);
+    unmount();
+  });
 });

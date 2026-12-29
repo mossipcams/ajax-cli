@@ -73,4 +73,116 @@ describe("ChatSurface interruption", () => {
     expect(nextTurns()).toHaveLength(1);
     expect(transport.sendPrompt).toHaveBeenCalledTimes(2);
   });
+
+  it("hides the host echo of a queued message until it is dispatched", () => {
+    mountChat();
+    queueDuringTurn();
+    const queuedId = transport.sendPrompt.mock.results[1]?.value;
+    expect(queuedId).toBe("cmid-1");
+    send({ type: "message", role: "user", itemId: `u:${queuedId}`, text: "next" });
+    expect(screen.getByTestId("session-queued")).toHaveTextContent("next");
+    expect(screen.getAllByTestId("session-message-user").filter((t) => t.textContent?.includes("next"))).toHaveLength(0);
+    act(() => { chatH.emit?.({ type: "turn_end", stopReason: "end_turn" }); });
+    flushRaf();
+    expect(screen.queryByTestId("session-queued")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("session-message-user").filter((t) => t.textContent?.includes("next"))).toHaveLength(1);
+    expect(transport.sendPrompt).toHaveBeenCalledTimes(2);
+  });
+
+  it("matches queued echoes by client message id, not text", () => {
+    mountChat();
+    typeComposer("same");
+    send(wireTool("t1"));
+    typeComposer("same");
+    send({ type: "message", role: "user", itemId: "u:cmid-1", text: "same" });
+    expect(screen.getAllByTestId("session-message-user").filter((t) => t.textContent?.includes("same"))).toHaveLength(1);
+    expect(screen.getByTestId("session-queued")).toHaveTextContent("same");
+    act(() => { chatH.emit?.({ type: "turn_end", stopReason: "end_turn" }); });
+    flushRaf();
+    expect(screen.getAllByTestId("session-message-user").filter((t) => t.textContent?.includes("same"))).toHaveLength(2);
+  });
+
+  it("head Stop withdraws a staged message, cancels, and restores it unsent", () => {
+    mountChat();
+    queueDuringTurn();
+    fireEvent.click(screen.getByTestId("session-cancel"));
+    expect(transport.withdrawQueuedPrompt).toHaveBeenCalledExactlyOnceWith("cmid-1");
+    expect(transport.sendCancel).toHaveBeenCalledExactlyOnceWith(false);
+    expect(transport.withdrawQueuedPrompt.mock.invocationCallOrder[0]).toBeLessThan(transport.sendCancel.mock.invocationCallOrder[0]);
+    expect(screen.queryByTestId("session-queued")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Message")).toHaveValue("next");
+    expect(transport.sendPrompt).toHaveBeenCalledTimes(2);
+  });
+
+  it("head Stop keeps existing draft text below the restored staged text", () => {
+    mountChat();
+    queueDuringTurn();
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "existing" } });
+    fireEvent.click(screen.getByTestId("session-cancel"));
+    expect(transport.withdrawQueuedPrompt).toHaveBeenCalledExactlyOnceWith("cmid-1");
+    expect(transport.sendCancel).toHaveBeenCalledExactlyOnceWith(false);
+    expect(screen.getByLabelText("Message")).toHaveValue("next\nexisting");
+    expect(transport.sendPrompt).toHaveBeenCalledTimes(2);
+  });
+
+  it("head Stop with nothing staged cancels with keepQueue as before", () => {
+    mountChat();
+    typeComposer("first");
+    send(wireTool("t1"));
+    fireEvent.click(screen.getByTestId("session-cancel"));
+    expect(transport.withdrawQueuedPrompt).not.toHaveBeenCalled();
+    expect(transport.sendCancel).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it("empty submit while queued still stops and sends without withdrawing", () => {
+    mountChat();
+    queueDuringTurn();
+    fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
+    expect(transport.withdrawQueuedPrompt).not.toHaveBeenCalled();
+    expect(transport.sendCancel).toHaveBeenCalledExactlyOnceWith(true);
+    expect(screen.getByTestId("session-queued")).toHaveTextContent("Stopping…");
+    expect(transport.sendPrompt).toHaveBeenCalledTimes(2);
+  });
+
+  it("head Stop removes the host echo of a withdrawn queued message", () => {
+    mountChat();
+    queueDuringTurn();
+    send({ type: "message", role: "agent", itemId: "a1", text: "working" });
+    send({ type: "message", role: "user", itemId: "u:cmid-1", text: "next" });
+    send({ type: "message", role: "agent", itemId: "a2", text: "still working" });
+    send({ type: "message", role: "user", itemId: "u:other", text: "next" });
+    expect(screen.getAllByTestId("session-message-user").filter((t) => t.textContent?.includes("next"))).toHaveLength(1);
+    fireEvent.click(screen.getByTestId("session-cancel"));
+    expect(transport.withdrawQueuedPrompt).toHaveBeenCalledExactlyOnceWith("cmid-1");
+    expect(screen.queryByTestId("session-queued")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("session-message-user").filter((t) => t.textContent?.includes("next"))).toHaveLength(1);
+  });
+
+  it("Edit removes the host echo of a withdrawn queued message", () => {
+    mountChat();
+    queueDuringTurn();
+    send({ type: "message", role: "agent", itemId: "a1", text: "working" });
+    send({ type: "message", role: "user", itemId: "u:cmid-1", text: "next" });
+    send({ type: "message", role: "agent", itemId: "a2", text: "still working" });
+    send({ type: "message", role: "user", itemId: "u:other", text: "next" });
+    expect(screen.getAllByTestId("session-message-user").filter((t) => t.textContent?.includes("next"))).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(transport.withdrawQueuedPrompt).toHaveBeenCalledExactlyOnceWith("cmid-1");
+    expect(screen.queryByTestId("session-queued")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("session-message-user").filter((t) => t.textContent?.includes("next"))).toHaveLength(1);
+  });
+
+  it("Remove removes the host echo of a withdrawn queued message", () => {
+    mountChat();
+    queueDuringTurn();
+    send({ type: "message", role: "agent", itemId: "a1", text: "working" });
+    send({ type: "message", role: "user", itemId: "u:cmid-1", text: "next" });
+    send({ type: "message", role: "agent", itemId: "a2", text: "still working" });
+    send({ type: "message", role: "user", itemId: "u:other", text: "next" });
+    expect(screen.getAllByTestId("session-message-user").filter((t) => t.textContent?.includes("next"))).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(transport.withdrawQueuedPrompt).toHaveBeenCalledExactlyOnceWith("cmid-1");
+    expect(screen.queryByTestId("session-queued")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("session-message-user").filter((t) => t.textContent?.includes("next"))).toHaveLength(1);
+  });
 });

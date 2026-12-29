@@ -95,7 +95,9 @@ type ComposerContextValue = {
   draft: string;
   composerRef: RefObject<HTMLTextAreaElement | null>;
   queued: string | null;
+  queuedClientMessageId: string | undefined;
   stopping: boolean;
+  handleHeadStop: (keepQueue?: boolean) => void;
   replacesQueued: boolean;
   submitLabel: string;
   speechModel: ReturnType<typeof useChatSpeech>["speechModel"];
@@ -501,6 +503,33 @@ export function ComposerProvider({
     setComposerState(state);
   }, [busy, connected, everOpened, restoreIdleCheck, showQueuedPrompt, turnEndRevision]);
 
+  const handleHeadStop = useCallback(
+    (keepQueue?: boolean) => {
+      const current = composerStateRef.current;
+      const restored = restoreQueuedDraft(current);
+      if (!restored) {
+        sendCancel(keepQueue);
+        return;
+      }
+      const priorId = composerQueuedClientMessageId(current);
+      if (priorId) withdrawQueuedPrompt(priorId);
+      const existing = draftRef.current;
+      const merged = restored.draft ? (existing ? `${restored.draft}\n${existing}` : restored.draft) : existing;
+      draftRef.current = merged;
+      persistDraft(merged);
+      setDraft(merged);
+      if (merged) setDraftRestoreGeneration((generation) => generation + 1);
+      if (restored.contentBlocks?.length) {
+        const restoredAttachments = attachmentsFromContentBlocks(restored.contentBlocks);
+        const restoredIds = new Set(restoredAttachments.map((attachment) => attachment.id));
+        setAttachments((previous) => [...restoredAttachments, ...previous.filter((attachment) => !restoredIds.has(attachment.id))]);
+      }
+      setComposerState(restored.state);
+      composerRef.current?.focus();
+      sendCancel(false);
+    },
+    [composerRef, persistDraft, sendCancel, withdrawQueuedPrompt],
+  );
   const editQueued = useCallback(() => {
     const priorId = composerQueuedClientMessageId(composerState);
     const restored = restoreQueuedDraft(composerState);
@@ -644,7 +673,9 @@ export function ComposerProvider({
     draft,
     composerRef,
     queued,
+    queuedClientMessageId: composerQueuedClientMessageId(composerState),
     stopping,
+    handleHeadStop,
     replacesQueued,
     submitLabel,
     speechModel,

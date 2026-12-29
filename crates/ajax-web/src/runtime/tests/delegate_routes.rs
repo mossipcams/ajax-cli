@@ -498,3 +498,150 @@ async fn delegate_apply_lands_the_child_patch_in_the_parent_worktree() {
         serde_json::json!(["tracked.txt"])
     );
 }
+
+async fn post_task_run(
+    app: &axum::Router,
+    cookie: Option<&str>,
+    task_handle: &str,
+    run_id: &str,
+    verb: &str,
+    origin: Option<&str>,
+) -> axum::response::Response {
+    let path = format!(
+        "/api/tasks/{}/runs/{}/{}",
+        task_handle.replace('/', "%2F"),
+        run_id,
+        verb
+    );
+    let mut request = AxumRequest::builder()
+        .uri(path)
+        .method("POST")
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    if let Some(cookie) = cookie {
+        request
+            .headers_mut()
+            .insert("cookie", axum::http::HeaderValue::from_str(cookie).unwrap());
+    }
+    if let Some(origin) = origin {
+        request
+            .headers_mut()
+            .insert("origin", axum::http::HeaderValue::from_str(origin).unwrap());
+    }
+    app.clone().oneshot(request).await.unwrap()
+}
+
+#[tokio::test]
+async fn browser_task_run_cancel_succeeds() {
+    let (state, cookie, app) = app_with(
+        context_with_task(),
+        TestBridge::default(),
+        "browser-task-run-cancel",
+    );
+    let task_handle = state.shared().context.registry.list_tasks()[0].qualified_handle();
+    let run_id = "ab12cd34";
+    insert_delegate_run(
+        &state,
+        &task_handle,
+        &format!("{task_handle}~{run_id}"),
+        run_id,
+        "ping",
+    );
+    let response = post_task_run(&app, Some(&cookie), &task_handle, run_id, "cancel", None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_of(response).await;
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["run"]["run_id"], run_id);
+    assert_eq!(body["run"]["state"], "cancelled");
+}
+
+#[tokio::test]
+async fn browser_task_run_apply_unknown_run_is_client_error() {
+    let (_state, cookie, app) = app_with(
+        context_with_task(),
+        TestBridge::default(),
+        "browser-task-run-apply-unknown",
+    );
+    let task_handle = _state.shared().context.registry.list_tasks()[0].qualified_handle();
+    let response =
+        post_task_run(&app, Some(&cookie), &task_handle, "zzzz9999", "apply", None).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = json_of(response).await;
+    assert_eq!(body["ok"], false);
+}
+
+#[tokio::test]
+async fn browser_task_run_cancel_of_another_tasks_run_is_not_found() {
+    let (state, cookie, app) = app_with(
+        context_with_task(),
+        TestBridge::default(),
+        "browser-task-run-other-task",
+    );
+    let task_handle = state.shared().context.registry.list_tasks()[0].qualified_handle();
+    let run_id = "ab12cd34";
+    let row = delegate_row(
+        "other/task",
+        &format!("other/task~{run_id}"),
+        run_id,
+        DelegateRunState::Running,
+    );
+    store(&state).create_delegate_run(&row).unwrap();
+    let response = post_task_run(&app, Some(&cookie), &task_handle, run_id, "cancel", None).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = json_of(response).await;
+    assert_eq!(body["ok"], false);
+}
+
+#[tokio::test]
+async fn browser_task_run_foreign_origin_is_forbidden() {
+    let (state, cookie, app) = app_with(
+        context_with_task(),
+        TestBridge::default(),
+        "browser-task-run-foreign-origin",
+    );
+    let task_handle = state.shared().context.registry.list_tasks()[0].qualified_handle();
+    let response = post_task_run(
+        &app,
+        Some(&cookie),
+        &task_handle,
+        "ab12cd34",
+        "cancel",
+        Some("https://evil.example"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn browser_task_run_without_cookie_is_unauthorized() {
+    let (state, _cookie, app) = app_with(
+        context_with_task(),
+        TestBridge::default(),
+        "browser-task-run-no-cookie",
+    );
+    let task_handle = state.shared().context.registry.list_tasks()[0].qualified_handle();
+    let response = post_task_run(&app, None, &task_handle, "ab12cd34", "cancel", None).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn browser_task_run_unknown_verb_is_not_found() {
+    let (state, cookie, app) = app_with(
+        context_with_task(),
+        TestBridge::default(),
+        "browser-task-run-unknown-verb",
+    );
+    let task_handle = state.shared().context.registry.list_tasks()[0].qualified_handle();
+    let response = post_task_run(
+        &app,
+        Some(&cookie),
+        &task_handle,
+        "ab12cd34",
+        "explode",
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}

@@ -493,6 +493,25 @@ export async function fetchFinishedTaskRuns(handle: string): Promise<TaskRunView
   return fetchTaskRunsWithQuery(handle, "?finished=1");
 }
 
+async function mutateTaskRun(handle: string, runId: string, action: "apply" | "cancel"): Promise<TaskRunView> {
+  const payload = requireObject(
+    await postJsonOk(`/api/tasks/${encodeURIComponent(handle)}/runs/${encodeURIComponent(runId)}/${action}`, {}),
+    "invalid task run payload",
+  );
+  if (payload.ok === false) {
+    throw new ApiError("http", typeof payload.error === "string" && payload.error ? payload.error : "task run action failed");
+  }
+  return payload.run as TaskRunView;
+}
+
+export async function applyTaskRun(handle: string, runId: string): Promise<TaskRunView> {
+  return mutateTaskRun(handle, runId, "apply");
+}
+
+export async function cancelTaskRun(handle: string, runId: string): Promise<TaskRunView> {
+  return mutateTaskRun(handle, runId, "cancel");
+}
+
 export async function setTaskSandbox(handle: string, enabled: boolean): Promise<TaskSandboxState> {
   const payload = await postJsonOk(`/api/tasks/${encodeURIComponent(handle)}/sandbox`, { enabled });
   return parseTaskSandbox(payload);

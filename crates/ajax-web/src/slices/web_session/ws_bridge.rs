@@ -91,6 +91,13 @@ pub(crate) async fn bridge_task_session_socket(
     );
 
     if let Err(error) = acquire_result {
+        if tail_snapshot && early_cursor.is_none() {
+            let early = directory.detached_attach_snapshot(&handle, model.clone(), client_cursor);
+            early_cursor = resume_cursor_after_early(&early.snapshot, client_cursor);
+            if !send_json(&mut socket, &early.snapshot.with_agent_pending(true)).await {
+                return;
+            }
+        }
         let sent = send_error(&mut socket, &error.to_string()).await;
         if !error.is_restore_unavailable() || !sent {
             return;

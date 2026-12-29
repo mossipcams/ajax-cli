@@ -4,6 +4,7 @@ use ajax_core::registry::{DelegateGroup, DelegateRun, DelegateRunState, Registry
 use axum::{
     body::Bytes,
     extract::{Path, State},
+    http::HeaderMap,
     response::Response as AxumResponse,
 };
 use std::collections::HashMap;
@@ -55,6 +56,96 @@ where
     delegate_request(state, format!("group/{verb}"), headers, body).await
 }
 
+fn lookup_parent<C, B>(
+    state: &WebAppState<C, B>,
+    handle: &str,
+) -> Option<crate::slices::web_session::ParentTask>
+where
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
+{
+    let guard = state.shared();
+    guard
+        .context
+        .registry
+        .list_tasks()
+        .into_iter()
+        .find(|task| {
+            task.qualified_handle() == handle && task.lifecycle_status != LifecycleStatus::Removed
+        })
+        .map(|task| crate::slices::web_session::ParentTask {
+            handle: handle.to_string(),
+            worktree_path: task.worktree_path.clone(),
+        })
+}
+
+async fn apply_cancel_run(
+    directory: &std::sync::Arc<crate::slices::web_session::TaskSessionDirectory>,
+    parent: &crate::slices::web_session::ParentTask,
+    verb: &str,
+    run_id: &str,
+) -> AxumResponse {
+    match verb {
+        "apply" => {
+            match crate::slices::web_session::apply_delegate_run(directory, parent, run_id).await {
+                Ok(run) => crate::adapters::http::json_value_response(
+                    200,
+                    serde_json::json!({ "ok": true, "run": run_json(&run) }),
+                ),
+                Err(error) => crate::adapters::http::json_value_response(
+                    400,
+                    serde_json::json!({ "ok": false, "error": error }),
+                ),
+            }
+        }
+        "cancel" => {
+            match crate::slices::web_session::cancel_delegate_run(directory, &parent.handle, run_id)
+                .await
+            {
+                Ok(Some(run)) => crate::adapters::http::json_value_response(
+                    200,
+                    serde_json::json!({ "ok": true, "run": run_json(&run) }),
+                ),
+                Ok(None) => crate::adapters::http::json_value_response(
+                    404,
+                    serde_json::json!({ "ok": false, "error": "run not found" }),
+                ),
+                Err(error) => crate::adapters::http::json_value_response(
+                    409,
+                    serde_json::json!({ "ok": false, "error": error }),
+                ),
+            }
+        }
+        _ => crate::adapters::http::json_value_response(
+            404,
+            serde_json::json!({ "ok": false, "error": "unknown delegate verb" }),
+        ),
+    }
+}
+
+pub(crate) async fn axum_task_run_action<C, B>(
+    state: WebAppState<C, B>,
+    task_handle: String,
+    run_id: String,
+    verb: String,
+    headers: HeaderMap,
+) -> AxumResponse
+where
+    C: CommandRunner + Clone + Send + Sync + 'static,
+    B: RuntimeBridge<C> + Clone + Send + Sync + 'static,
+{
+    if let Some(response) = super::task_routes::task_run_origin_guard(&headers) {
+        return response;
+    }
+    let Some(parent) = lookup_parent(&state, &task_handle) else {
+        return crate::adapters::http::json_value_response(
+            404,
+            serde_json::json!({ "ok": false, "error": "task not found" }),
+        );
+    };
+    apply_cancel_run(&state.task_session_directory, &parent, &verb, &run_id).await
+}
+
 async fn delegate_request<C, B>(
     state: WebAppState<C, B>,
     verb: String,
@@ -88,22 +179,7 @@ where
             );
         }
     };
-    let parent = {
-        let guard = state.shared();
-        guard
-            .context
-            .registry
-            .list_tasks()
-            .into_iter()
-            .find(|task| {
-                task.qualified_handle() == handle
-                    && task.lifecycle_status != LifecycleStatus::Removed
-            })
-            .map(|task| crate::slices::web_session::ParentTask {
-                handle: handle.clone(),
-                worktree_path: task.worktree_path.clone(),
-            })
-    };
+    let parent = lookup_parent(&state, &handle);
     let Some(parent) = parent else {
         return crate::adapters::http::json_value_response(
             404,
@@ -169,16 +245,7 @@ where
                     serde_json::json!({ "ok": false, "error": "run_id required" }),
                 );
             };
-            match crate::slices::web_session::apply_delegate_run(directory, &parent, run_id).await {
-                Ok(run) => crate::adapters::http::json_value_response(
-                    200,
-                    serde_json::json!({ "ok": true, "run": run_json(&run) }),
-                ),
-                Err(error) => crate::adapters::http::json_value_response(
-                    400,
-                    serde_json::json!({ "ok": false, "error": error }),
-                ),
-            }
+            apply_cancel_run(directory, &parent, "apply", run_id).await
         }
         "wait" => {
             let Some(run_id) = payload.get("run_id").and_then(serde_json::Value::as_str) else {
@@ -252,22 +319,7 @@ where
                     serde_json::json!({ "ok": false, "error": "run_id required" }),
                 );
             };
-            match crate::slices::web_session::cancel_delegate_run(directory, &parent.handle, run_id)
-                .await
-            {
-                Ok(Some(run)) => crate::adapters::http::json_value_response(
-                    200,
-                    serde_json::json!({ "ok": true, "run": run_json(&run) }),
-                ),
-                Ok(None) => crate::adapters::http::json_value_response(
-                    404,
-                    serde_json::json!({ "ok": false, "error": "run not found" }),
-                ),
-                Err(error) => crate::adapters::http::json_value_response(
-                    409,
-                    serde_json::json!({ "ok": false, "error": error }),
-                ),
-            }
+            apply_cancel_run(directory, &parent, "cancel", run_id).await
         }
         "list" => match crate::slices::web_session::list_delegate_runs(directory, &parent.handle) {
             Ok(runs) => crate::adapters::http::json_value_response(

@@ -462,6 +462,10 @@ where
         .then(|| error_response(404, "task not found"))
 }
 
+pub(crate) fn task_run_origin_guard(headers: &HeaderMap) -> Option<AxumResponse> {
+    (!transcript_origin_allowed(headers)).then(|| error_response(403, "origin forbidden"))
+}
+
 fn diff_review_route_error(error: DiffReviewRouteError) -> (Result<Response, WebError>, bool) {
     let (status, message) = match error {
         DiffReviewRouteError::TaskNotFound => (404, "task not found".to_string()),

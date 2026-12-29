@@ -105,10 +105,10 @@ impl TranscriptLog {
     pub(crate) fn superseded_cursors_for(&self, batch: &[SessionServerEvent]) -> Vec<usize> {
         let mut cursors = Vec::new();
         for event in batch {
-            let SessionServerEvent::Message { item_id, .. } = event else {
+            let SessionServerEvent::Message { role, item_id, .. } = event else {
                 continue;
             };
-            if item_id.is_empty() || is_superseded_marker(event) {
+            if item_id.is_empty() || (is_superseded_marker(event) && role != "user") {
                 continue;
             }
             for (index, stored) in self.events.iter().rev().enumerate() {

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen, act, within } from "@testing-library/react";
+import { render, screen, act, within, fireEvent, waitFor } from "@testing-library/react";
 import DelegatedRuns from "./DelegatedRuns";
 import { sessionHash } from "@/shared/lib/routes";
 import type { TaskRunView } from "@/shared/lib/api";
@@ -264,5 +264,108 @@ describe("DelegatedRuns", () => {
       await vi.advanceTimersByTimeAsync(5000);
     });
     await vi.waitFor(() => expect(finishedSpy.mock.calls.length).toBeGreaterThan(callsBeforeDrop));
+  });
+
+  it("confirms before cancelling a running run and refreshes on success", async () => {
+    const fetchSpy = vi.spyOn(api, "fetchTaskRuns").mockResolvedValue([
+      run({ run_id: "run-live", state: "running", artifacts: { prompt: "Live work" }, created_unix_ms: 100 }),
+    ]);
+    vi.spyOn(api, "fetchFinishedTaskRuns").mockResolvedValue([]);
+    const cancelSpy = vi.spyOn(api, "cancelTaskRun").mockResolvedValue(run({ run_id: "run-live", state: "cancelled" }));
+    render(<DelegatedRuns handle="web/fix-login" />);
+    const button = await screen.findByRole("button", { name: /Cancel.*Live work/ });
+    expect(button).toHaveClass("action");
+    expect(button).not.toBeDisabled();
+    fireEvent.click(button);
+    expect(button).toHaveTextContent("Cancel run?");
+    expect(cancelSpy).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(cancelSpy).toHaveBeenCalledWith("web/fix-login", "run-live"));
+    await waitFor(() => expect(fetchSpy.mock.calls.length).toBeGreaterThan(1));
+  });
+
+  it("shows Cancel for a queued run and disables it while cancelling", async () => {
+    vi.spyOn(api, "fetchTaskRuns").mockResolvedValue([
+      run({ run_id: "run-q", state: "queued", artifacts: { prompt: "Queued work" }, created_unix_ms: 100 }),
+    ]);
+    vi.spyOn(api, "fetchFinishedTaskRuns").mockResolvedValue([]);
+    vi.spyOn(api, "cancelTaskRun").mockReturnValue(new Promise(() => {}));
+    render(<DelegatedRuns handle="web/fix-login" />);
+    const button = await screen.findByRole("button", { name: /Cancel.*Queued work/ });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+  });
+
+  it("shows the server error under the row and re-enables Cancel on failure", async () => {
+    vi.spyOn(api, "fetchTaskRuns").mockResolvedValue([
+      run({ run_id: "run-live", state: "running", artifacts: { prompt: "Live work" }, created_unix_ms: 100 }),
+    ]);
+    vi.spyOn(api, "fetchFinishedTaskRuns").mockResolvedValue([]);
+    const cancelSpy = vi.spyOn(api, "cancelTaskRun").mockRejectedValue(new Error("cannot cancel now"));
+    render(<DelegatedRuns handle="web/fix-login" />);
+    const button = await screen.findByRole("button", { name: /Cancel.*Live work/ });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent("cannot cancel now");
+    expect(button).not.toBeDisabled();
+    fireEvent.click(button);
+    expect(button).toHaveTextContent("Cancel run?");
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("applies a completed worktree run with a pending apply state", async () => {
+    const fetchSpy = vi.spyOn(api, "fetchTaskRuns").mockResolvedValue([
+      run({ run_id: "run-done", state: "completed", isolation: "worktree", apply_state: "pending", artifacts: { prompt: "Done work" }, created_unix_ms: 100 }),
+    ]);
+    vi.spyOn(api, "fetchFinishedTaskRuns").mockResolvedValue([]);
+    const applySpy = vi.spyOn(api, "applyTaskRun").mockResolvedValue(run({ run_id: "run-done", state: "completed", isolation: "worktree", apply_state: "applied" }));
+    render(<DelegatedRuns handle="web/fix-login" />);
+    const button = await screen.findByRole("button", { name: /Apply changes.*Done work/ });
+    expect(button).toHaveClass("action");
+    fireEvent.click(button);
+    await waitFor(() => expect(applySpy).toHaveBeenCalledWith("web/fix-login", "run-done"));
+    await waitFor(() => expect(fetchSpy.mock.calls.length).toBeGreaterThan(1));
+  });
+
+  it("shows Try again and the conflict files for a conflicted worktree run", async () => {
+    vi.spyOn(api, "fetchTaskRuns").mockResolvedValue([
+      run({ run_id: "run-conflict", state: "completed", isolation: "worktree", apply_state: "conflict", artifacts: { prompt: "Conflict work", apply: { conflict_files: ["a.ts", "b.ts"] } }, created_unix_ms: 100 }),
+    ]);
+    vi.spyOn(api, "fetchFinishedTaskRuns").mockResolvedValue([]);
+    const applySpy = vi.spyOn(api, "applyTaskRun").mockResolvedValue(run({ run_id: "run-conflict", apply_state: "applied" }));
+    render(<DelegatedRuns handle="web/fix-login" />);
+    expect(await screen.findByRole("button", { name: /Try again.*Conflict work/ })).toBeInTheDocument();
+    expect(screen.getByText("These files conflict: a.ts, b.ts")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Try again.*Conflict work/ }));
+    await waitFor(() => expect(applySpy).toHaveBeenCalledWith("web/fix-login", "run-conflict"));
+  });
+
+  it("hides Apply for shared, read-only, applied and non-completed runs", async () => {
+    vi.spyOn(api, "fetchTaskRuns").mockResolvedValue([
+      run({ run_id: "run-shared", state: "completed", isolation: "shared", apply_state: null, artifacts: { prompt: "Shared work" }, created_unix_ms: 100 }),
+      run({ run_id: "run-readonly", state: "completed", isolation: "worktree", apply_state: null, access: "read-only", artifacts: { prompt: "Read-only work" }, created_unix_ms: 200 }),
+      run({ run_id: "run-applied", state: "completed", isolation: "worktree", apply_state: "applied", artifacts: { prompt: "Applied work" }, created_unix_ms: 300 }),
+      run({ run_id: "run-failed", state: "failed", isolation: "worktree", apply_state: "pending", artifacts: { prompt: "Failed work" }, created_unix_ms: 400 }),
+    ]);
+    vi.spyOn(api, "fetchFinishedTaskRuns").mockResolvedValue([]);
+    render(<DelegatedRuns handle="web/fix-login" />);
+    await screen.findByTestId("delegated-runs");
+    expect(screen.queryByRole("button", { name: /Apply changes/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Try again/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Cancel/ })).not.toBeInTheDocument();
+  });
+
+  it("shows the server error under the row and re-enables Apply on failure", async () => {
+    vi.spyOn(api, "fetchTaskRuns").mockResolvedValue([
+      run({ run_id: "run-done", state: "completed", isolation: "worktree", apply_state: "pending", artifacts: { prompt: "Done work" }, created_unix_ms: 100 }),
+    ]);
+    vi.spyOn(api, "fetchFinishedTaskRuns").mockResolvedValue([]);
+    vi.spyOn(api, "applyTaskRun").mockRejectedValue(new Error("apply failed badly"));
+    render(<DelegatedRuns handle="web/fix-login" />);
+    const button = await screen.findByRole("button", { name: /Apply changes.*Done work/ });
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent("apply failed badly");
+    expect(button).not.toBeDisabled();
   });
 });

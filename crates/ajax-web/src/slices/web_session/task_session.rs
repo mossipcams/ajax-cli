@@ -61,6 +61,13 @@ pub(crate) enum TaskSessionCommand {
         content_blocks: Vec<super::prompt_content::PromptContentBlockWire>,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
+    HoldUnsentPrompt {
+        client_message_id: String,
+        text: String,
+        content_blocks: Vec<super::prompt_content::PromptContentBlockWire>,
+        error: String,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
     Cancel {
         keep_queue: bool,
         reply: oneshot::Sender<Result<(), SessionError>>,
@@ -600,6 +607,26 @@ async fn handle_command(state: &mut TaskSessionState, command: TaskSessionComman
         } => {
             let result =
                 submit_prompt_after_release(state, client_message_id, text, content_blocks).await;
+            let _ = reply.send(result);
+        }
+        TaskSessionCommand::HoldUnsentPrompt {
+            client_message_id,
+            text,
+            content_blocks,
+            error,
+            reply,
+        } => {
+            let result = if state.acp.agent.client().is_some() {
+                submit_prompt_after_release(state, client_message_id, text, content_blocks).await
+            } else {
+                super::unsent_prompt::hold_unsent_prompt(
+                    state,
+                    client_message_id,
+                    text,
+                    content_blocks,
+                    error,
+                )
+            };
             let _ = reply.send(result);
         }
         TaskSessionCommand::Cancel { keep_queue, reply } => {

@@ -261,8 +261,24 @@
   border-top: 1px solid var(--rule);
 }
 
-.delegated-run-group-nodes > .delegated-run-row:first-child,
-.delegated-run-others > .delegated-run-row:first-child {
+.delegated-run-entry:has(> :not(.delegated-run-row)) {
+  padding-bottom: 10px;
+}
+
+.delegated-run-entry > button {
+  margin-left: 19px;
+}
+
+.delegated-run-entry > p {
+  margin: 6px 0 0 19px;
+}
+
+.delegated-run-entry > p[role="alert"] {
+  color: var(--danger);
+}
+
+.delegated-run-group-nodes > .delegated-run-entry:first-child > .delegated-run-row,
+.delegated-run-others > .delegated-run-entry:first-child > .delegated-run-row {
   padding-top: 0;
   border-top: none;
 }

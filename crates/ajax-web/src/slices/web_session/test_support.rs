@@ -88,6 +88,21 @@ impl BlockingSessionDirectory {
         ))
     }
 
+    pub fn hold_unsent_prompt(
+        &self,
+        handle: &str,
+        client_message_id: &str,
+        text: &str,
+        error: &str,
+    ) -> Result<(), SessionError> {
+        self.rt.block_on(self.inner.hold_unsent_prompt(
+            handle,
+            client_message_id.to_string(),
+            text.to_string(),
+            error.to_string(),
+        ))
+    }
+
     pub fn cancel(&self, handle: &str, keep_queue: bool) -> Result<(), String> {
         self.rt.block_on(self.inner.cancel(handle, keep_queue))
     }

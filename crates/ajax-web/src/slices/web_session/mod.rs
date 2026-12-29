@@ -48,6 +48,7 @@ mod task_session_replacement;
 mod task_session_restart;
 mod task_session_spawn;
 mod transcript;
+mod unsent_prompt;
 mod ws_bridge;
 
 pub use prepare_session::prepare_task_session;
