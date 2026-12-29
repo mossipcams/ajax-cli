@@ -9,6 +9,7 @@ export default function UserTurn({ item }: { item: ConversationItem }) {
     <article
       className="session-said"
       data-testid="session-message-user"
+      data-row-id={item.id}
       data-pending={item.pending ? "true" : undefined}
     >
       {item.text ? <span>{item.text}</span> : null}

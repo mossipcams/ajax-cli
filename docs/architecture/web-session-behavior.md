@@ -1327,13 +1327,32 @@ dividers for cancellations, reconnects, harness switches and context resets.
   projecting the page independently, and reveals at most one batch of the
   prepended rows. A page is discarded if its bounds changed while in flight or
   it makes no progress, and a failed fetch shows a retry label until the next
-  attempt; a reset ready clears the history bounds. Prepend growth preserves the operator's
-  distance from the live edge by applying the `scrollHeight` delta in reversed
-  coordinates (negative `scrollTop`) even when the pre-reveal window fit the
-  viewport (pinned); stale no-op reveals drop the anchor so a later live append
-  while scrolled up cannot jump. Layout observers skip stick-to-bottom while a
-  prepend restore is pending; after restore, pin intent is resampled from
-  scrollTop.
+  attempt; a reset ready clears the history bounds. Prepend growth and other
+  layout shifts are settled by the anchor-based scroller:
+  `scrolling/readingAnchor.ts` picks the first block that
+  starts on screen (or the block that fills the screen) and its row's
+  `data-row-id` (a message's item id, or `work:<first item id>` for a work
+  group), and the framework-free `scrolling/chatScroll.ts` controller — bound
+  to React only by `ChatScroller.tsx` — runs one `settle()` for
+  `MutationObserver`, `ResizeObserver` on the thread and its inner column,
+  keyboard changes and React commits. If the reader is at the latest (16px
+  slop), `settle()` sets `scrollTop = 0`; otherwise it measures how far the
+  anchor block moved on screen, subtracts the reader's own scrolling, and
+  scrolls by the remainder, so the text being read stays at the same place on
+  screen. There is no polling, no `scrollHeight` delta and no ignore flag.
+  This holds for content growing or collapsing above or below, late images,
+  width changes, head resize
+  ([#1636](https://github.com/mossipcams/ajax-cli/issues/1636)), new output
+  ([#1716](https://github.com/mossipcams/ajax-cli/issues/1716)) and revealed
+  earlier history, with one fill per window generation when the content does
+  not overflow. Leaving a session saves the anchor's row id and its offset
+  from the thread top in memory per session; returning puts that row back at
+  that offset even if output arrived meanwhile
+  ([#1629](https://github.com/mossipcams/ajax-cli/issues/1629),
+  [#1708](https://github.com/mossipcams/ajax-cli/issues/1708)). If that row
+  is not rendered yet the chat opens at the latest and moves when the row
+  appears, unless the reader scrolls first. Known limit: opening a block
+  while at the latest still pushes it up, because the latest stays pinned.
 - Conversation text and tool labels are proportional; monospace is reserved for
   code, commands, paths and output.
 
@@ -1602,30 +1621,22 @@ acceptance).
   applied twice.
 - No nested `position: fixed` pin on `.session-page.session-chat` inside the
   global band — double-applying `--app-top` strands the composer ([#877](https://github.com/mossipcams/ajax-cli/issues/877)).
-- Keyboard or composer resize is a layout change, not user scroll-up. Pin intent
-  is sampled on every user scroll into `pinnedRef` (16px slop from the live
-  edge: `-scrollTop <= 16`, with zero at Bottom). Before a keyboard transition,
-  capture transcript geometry (pinned vs history `scrollTop` / `scrollHeight`).
-  Poll until flex layout settles (stable `scrollHeight` / `clientHeight`, no
-  animation). While settling after keyboard close, if the operator was pinned,
-  keep assigning `scrollTop = 0` each frame so growing `clientHeight`
-  does not paint a keyboard-sized gap; history mode leaves scroll untouched
-  until settle completes. Then restore once: pinned → stick-to-bottom (`scrollTop = 0`);
-  reading history → if the operator scrolled the transcript while the keyboard
-  was open (touch, wheel, or momentum after touchend), the position they reached
-  wins; otherwise same distance from the live edge plus any growth above the
-  viewport (scrollTop minus the `scrollHeight` delta, staying negative). Scroll
-  drift without a user gesture still restores the pre-keyboard geometry
-  ([#930](https://github.com/mossipcams/ajax-cli/issues/930)). Ignore Safari
-  resize-generated scroll events as user scrolling during the transition.
-  Live-edge intent comes from the reversed scrollTop metrics (zero at Bottom,
+- Keyboard or composer resize is a layout change, not user scroll-up. The
+  same `settle()` handles it: at the latest (16px slop) it sets
+  `scrollTop = 0`; otherwise it keeps the anchor block at the same place on
+  screen. While the keyboard is open, or within 300ms of it opening or
+  closing, a scroll without a touch, wheel, pointer or key gesture (plus
+  300ms of momentum) is treated as Safari's and undone
+  ([#930](https://github.com/mossipcams/ajax-cli/issues/930)); a scroll with
+  a gesture is the reader's and is kept
+  ([#1705](https://github.com/mossipcams/ajax-cli/issues/1705)). Live-edge
+  intent comes from the reversed scrollTop metrics (zero at Bottom,
   negative away), not layout rects.
-- Composer height changes re-pin with stick-to-bottom only when the pre-resize
-  scroll sample was pinned (`pinnedRef`). Thread `ResizeObserver` and
-  `MutationObserver` do the same while pinned. Jump to latest always re-pins.
-  Scroll-up clears `pinned`; unpinned readers are not yanked when transcript
-  grows at the bottom. Prepend-style growth above the viewport (when added)
-  restores read position via `scrollTop + scrollHeight` delta.
+- Composer height changes go through the same `settle()`: at the latest
+  (16px slop) it sets `scrollTop = 0`; otherwise it keeps the anchor block
+  at the same place on screen, so a reader above the live edge is not yanked
+  when transcript grows at the bottom. Jump to latest returns the reader to
+  the live edge.
   `useMobileKeyboard` clears keyboard geometry immediately on composer blur
   (focusout with no form control focused) and ignores stale visualViewport
   shrinks until a field is focused again, catching up when the viewport grows.

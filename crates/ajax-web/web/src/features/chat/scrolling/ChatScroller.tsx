@@ -2,23 +2,37 @@ import {
   createContext,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
+  useState,
+  useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
   type RefObject,
 } from "react";
-import { useChatScroll, type HistoryScrollControl } from "./useChatScroll";
-import { useChatViewport } from "./useChatViewport";
+import { useMobileKeyboard } from "@/shared/hooks/useMobileKeyboard";
+import {
+  claimSessionViewportOwnership,
+  releaseSessionViewportOwnership,
+  sessionSurfaceStyle,
+} from "@/shared/lib/sessionViewport";
+import { createChatScroll } from "./chatScroll";
+
+interface HistoryScrollControl {
+  hasEarlier: boolean;
+  revealEarlier: () => number;
+  windowGeneration: number;
+}
 
 interface ChatScrollerContextValue {
   surfaceStyle: CSSProperties | undefined;
   scrollToLatest: () => void;
   threadRef: RefObject<HTMLDivElement | null>;
-  onThreadScroll: ReturnType<typeof useChatScroll>["onThreadScroll"];
+  innerRef: RefObject<HTMLDivElement | null>;
   behind: boolean;
   hasEarlier: boolean;
   earlierError: boolean;
-  loadEarlier: () => number;
+  loadEarlier: () => void;
 }
 
 const ChatScrollerContext = createContext<ChatScrollerContextValue | null>(null);
@@ -34,7 +48,6 @@ export function useChatScroller(): ChatScrollerContextValue {
 interface Props {
   revision: number;
   sessionKey: string;
-  composerRef: RefObject<HTMLTextAreaElement | null>;
   activityCount?: number;
   historyScroll?: HistoryScrollControl;
   earlierError?: boolean;
@@ -44,43 +57,65 @@ interface Props {
 export default function ChatScroller({
   revision,
   sessionKey,
-  composerRef,
   activityCount = 0,
   historyScroll,
   earlierError = false,
   children,
 }: Props) {
   const threadRef = useRef<HTMLDivElement | null>(null);
-  const layoutTransitionRef = useRef(false);
-  const seenActivityCountRef = useRef(0);
-  const { pinnedRef, ignoreScrollIntentRef, behind, scrollToLatest, restoreLiveEdge, onThreadScroll, loadEarlier, hasEarlier } =
-    useChatScroll({
-      threadRef,
-      revision,
-      sessionKey,
-      layoutTransitionRef,
-      historyScroll,
-    });
-  const { surfaceStyle } = useChatViewport({
-    threadRef,
-    composerRef,
-    pinnedRef,
-    ignoreScrollIntentRef,
-    layoutTransitionRef,
-    onRestoreLiveEdge: restoreLiveEdge,
-  });
+  const innerRef = useRef<HTMLDivElement | null>(null);
+  const [chatScroll] = useState(createChatScroll);
+  const behind = !useSyncExternalStore(chatScroll.subscribe, chatScroll.atLatest);
+  const { keyboardOpen, innerHeight, visualViewportHeight } = useMobileKeyboard();
 
   useEffect(() => {
-    if (!behind) seenActivityCountRef.current = activityCount;
-  }, [activityCount, behind]);
+    claimSessionViewportOwnership();
+    return releaseSessionViewportOwnership;
+  }, []);
 
-  const unseenSteps = behind
-    ? Math.max(0, activityCount - seenActivityCountRef.current)
-    : 0;
+  useLayoutEffect(() => {
+    chatScroll.setHistory(
+      historyScroll
+        ? {
+            hasEarlier: historyScroll.hasEarlier,
+            loadEarlier: () => {
+              historyScroll.revealEarlier();
+            },
+            generation: historyScroll.windowGeneration,
+          }
+        : null,
+    );
+  });
+
+  useLayoutEffect(() => {
+    const thread = threadRef.current;
+    const inner = innerRef.current;
+    if (!thread || !inner) return;
+    return chatScroll.attach(thread, inner, sessionKey);
+  }, [chatScroll, sessionKey]);
+
+  useLayoutEffect(() => {
+    chatScroll.setKeyboardOpen(keyboardOpen);
+  }, [chatScroll, keyboardOpen]);
+
+  useLayoutEffect(() => {
+    chatScroll.settle();
+  }, [chatScroll, revision, historyScroll?.windowGeneration]);
+
+  const [seenSteps, setSeenSteps] = useState(activityCount);
+  if (!behind && seenSteps !== activityCount) setSeenSteps(activityCount);
+  const unseenSteps = behind ? Math.max(0, activityCount - seenSteps) : 0;
+
+  const surfaceStyle = sessionSurfaceStyle(innerHeight, visualViewportHeight, keyboardOpen);
+  const scrollToLatest = chatScroll.toLatest;
+  const loadEarlier = () => {
+    historyScroll?.revealEarlier();
+  };
+  const hasEarlier = historyScroll?.hasEarlier ?? false;
 
   return (
     <ChatScrollerContext.Provider
-      value={{ surfaceStyle, scrollToLatest, threadRef, onThreadScroll, behind, hasEarlier, earlierError, loadEarlier }}
+      value={{ surfaceStyle, scrollToLatest, threadRef, innerRef, behind, hasEarlier, earlierError, loadEarlier }}
     >
       {children}
       <ChatScrollJump unseenSteps={unseenSteps} />
@@ -89,15 +124,10 @@ export default function ChatScroller({
 }
 
 export function ChatScrollThread({ children }: { children: ReactNode }) {
-  const { threadRef, onThreadScroll, hasEarlier, earlierError, loadEarlier } = useChatScroller();
+  const { threadRef, innerRef, hasEarlier, earlierError, loadEarlier } = useChatScroller();
   return (
-    <div
-      className="session-thread"
-      ref={threadRef}
-      data-testid="session-thread"
-      onScroll={onThreadScroll}
-    >
-      <div className="session-thread-inner" data-testid="session-thread-inner" role="log" aria-label="Conversation">
+    <div className="session-thread" ref={threadRef} data-testid="session-thread">
+      <div className="session-thread-inner" ref={innerRef} data-testid="session-thread-inner" role="log" aria-label="Conversation">
         {hasEarlier ? (
           <button
             type="button"
@@ -118,12 +148,7 @@ function ChatScrollJump({ unseenSteps = 0 }: { unseenSteps?: number }) {
   const { behind, scrollToLatest } = useChatScroller();
   if (!behind) return null;
   return (
-    <button
-      type="button"
-      className="session-jump"
-      data-testid="session-jump"
-      onClick={scrollToLatest}
-    >
+    <button type="button" className="session-jump" data-testid="session-jump" onClick={scrollToLatest}>
       Jump to latest
       {unseenSteps ? ` · ${unseenSteps} new ${unseenSteps === 1 ? "step" : "steps"}` : ""}
     </button>

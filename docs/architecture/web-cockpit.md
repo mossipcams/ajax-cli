@@ -82,10 +82,13 @@ shrinks with the keyboard omit that padding
 ([#877](https://github.com/mossipcams/ajax-cli/issues/877)). With the keyboard
 closed, the session overflow chain uses `100lvh` minus
 `env(safe-area-inset-bottom)`, not `100dvh`. Transcript stick-to-live-edge vs
-history restore on keyboard open/close stays in `useChatViewport` /
-`sessionViewport.ts`. Falsifiable layout rules live in
+history restore on keyboard open/close stays in
+`scrolling/chatScroll.ts` (bound by `ChatScroller.tsx`);
+`sessionViewport.ts` remains only for the keyboard padding and the
+live-edge check. Falsifiable layout rules live in
 `styles/app-shell/shell-layout.css` and `keyboardBandPin.test.ts`; scroll
-restore behavior in `useChatViewport.test.tsx` and `sessionViewport.test.ts`.
+restore behavior in `scrolling/chatScroll.test.ts`,
+`scrolling/chatScroll.layout.test.ts` and `sessionViewport.test.ts`.
 
 Interactive tasks whose tmux pane is still running the harness agent, and tasks
 whose projection is not `session_capable` with no ACP entry point, open

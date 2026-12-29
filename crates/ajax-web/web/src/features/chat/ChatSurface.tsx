@@ -295,7 +295,6 @@ function ChatSessionScroll({
     <ChatScroller
       revision={view.revision}
       sessionKey={sessionKey}
-      composerRef={composerRef}
       activityCount={toolCount(view.conversation)}
       historyScroll={{
         hasEarlier: earlierHistory.hasEarlier,

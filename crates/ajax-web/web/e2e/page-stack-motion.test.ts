@@ -105,6 +105,22 @@ async function stopRectSampler(page: Page, key: string): Promise<RectSample[]> {
   }, key);
 }
 
+async function waitForRectSamples(page: Page, key: string, spanMs = 800): Promise<void> {
+  await page.waitForFunction(
+    (args) => {
+      const store = (globalThis as unknown as { __pageStackMotion?: PageMotionStore })
+        .__pageStackMotion;
+      const measured = (store?.rect?.[args.key]?.samples ?? []).filter(
+        (sample) => sample.rect !== null,
+      );
+      if (measured.length < 2) return false;
+      return measured[measured.length - 1].t - measured[0].t >= args.spanMs;
+    },
+    { key, spanMs },
+    { timeout: 8_000 },
+  );
+}
+
 async function dispatchTouch(
   locator: Locator,
   type: string,
@@ -327,7 +343,8 @@ test("swipe left from task to diff lands without a jump", async ({ page }) => {
   const samplerKey = await startRectSampler(page, "diff-review");
   await releaseTouch(header, 60, y);
   await expect.poll(() => new URL(page.url()).hash).toMatch(/\/diff$/);
-  await page.waitForTimeout(500);
+  await expect(page.getByTestId("diff-review")).toBeVisible({ timeout: 8_000 });
+  await waitForRectSamples(page, samplerKey);
   const samples = await stopRectSampler(page, samplerKey);
   assertNoJump(samples, "forward");
 });
@@ -348,7 +365,8 @@ test("back swipe from diff to task lands without a jump", async ({ page }) => {
   const samplerKey = await startRectSampler(page, "task-detail");
   await releaseTouch(dragTarget, 340, y);
   await expect.poll(() => new URL(page.url()).hash).toBe("#/t/web%2Ffix-login");
-  await page.waitForTimeout(500);
+  await expect(page.getByTestId("task-detail")).toBeVisible({ timeout: 8_000 });
+  await waitForRectSamples(page, samplerKey);
   const samples = await stopRectSampler(page, samplerKey);
   assertNoJump(samples, "back");
 });

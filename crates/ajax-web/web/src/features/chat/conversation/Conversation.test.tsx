@@ -176,4 +176,31 @@ describe("Conversation — transcript, activity, prompts, and history", () => {
     expect(screen.getByTestId("session-note-error")).toHaveTextContent("The agent stopped.");
     expect(screen.getByTestId("session-note-info")).toHaveClass("session-divider");
   });
+  it("gives every message and work group a stable, unique row id", () => {
+    const collectRows = () => [
+      screen.getByTestId("session-message-user"),
+      screen.getByTestId("session-turn-work"),
+      ...screen.getAllByTestId("session-message-agent"),
+    ];
+    const { rerender } = render(
+      <Conversation items={[user("u1", "Go"), readTool("x1", "completed"), agent("a1", "Done.")]} busy={false} />,
+    );
+    const firstRows = collectRows();
+    expect(firstRows).toHaveLength(3);
+    expect(firstRows.map((row) => row.getAttribute("data-row-id"))).toEqual(["u1", "work:x1", "a1"]);
+    expect(firstRows[0].compareDocumentPosition(firstRows[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(firstRows[1].compareDocumentPosition(firstRows[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    rerender(
+      <Conversation
+        items={[user("u1", "Go"), readTool("x1", "completed"), agent("a1", "Done."), agent("a2", "More.")]}
+        busy={false}
+      />,
+    );
+    const nextRows = collectRows();
+    expect(nextRows).toHaveLength(4);
+    expect(nextRows[0]).toBe(firstRows[0]);
+    expect(nextRows[1]).toBe(firstRows[1]);
+    expect(nextRows[2]).toBe(firstRows[2]);
+    expect(nextRows[3]).toHaveAttribute("data-row-id", "a2");
+  });
 });

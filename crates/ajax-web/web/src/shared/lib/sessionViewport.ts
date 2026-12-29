@@ -2,16 +2,9 @@ const SESSION_KEYBOARD_OPEN_PX = 100;
 const MIN_USABLE_VIEWPORT_PX = 50;
 export const SESSION_PIN_THRESHOLD_PX = 16;
 export const SESSION_VIEWPORT_ATTR = "data-session-viewport";
-const LAYOUT_STABLE_FRAMES = 2;
 export const LIVE_EDGE_PIN_BAND_PX = 2;
-const LIVE_EDGE_PIN_MAX_ATTEMPTS = 3;
-const LAYOUT_POLL_MAX_FRAMES = 20;
 
-function layoutKey(node: HTMLDivElement): string {
-  return `${node.scrollHeight}:${node.clientHeight}`;
-}
-
-export function transcriptScrollBottom(
+function transcriptScrollBottom(
   scrollTop: number,
   scrollHeight: number,
   clientHeight: number,
@@ -30,94 +23,10 @@ export function transcriptAtBottom(
 }
 
 export function transcriptAtLiveEdge(
-  thread: HTMLDivElement,
+  thread: HTMLElement,
   threshold = SESSION_PIN_THRESHOLD_PX,
 ): boolean {
   return transcriptAtBottom(thread.scrollTop, thread.scrollHeight, thread.clientHeight, threshold);
-}
-
-export function pinTranscriptToLiveEdge(thread: HTMLDivElement): void {
-  for (let attempt = 0; attempt < LIVE_EDGE_PIN_MAX_ATTEMPTS; attempt += 1) {
-    thread.scrollTop = 0;
-    if (thread.scrollTop === 0) return;
-    if (Math.abs(thread.scrollTop) > LIVE_EDGE_PIN_BAND_PX) break;
-  }
-}
-
-export interface TranscriptGeometry {
-  atBottom: boolean;
-  scrollTop?: number;
-  scrollHeight?: number;
-}
-
-export function captureTranscriptGeometry(node: HTMLDivElement): TranscriptGeometry {
-  const atBottom = transcriptAtLiveEdge(node);
-  if (atBottom) return { atBottom: true };
-  return {
-    atBottom: false,
-    scrollTop: node.scrollTop,
-    scrollHeight: node.scrollHeight,
-  };
-}
-
-export function restoreTranscriptGeometry(
-  node: HTMLDivElement,
-  before: TranscriptGeometry,
-): void {
-  if (before.atBottom) {
-    pinTranscriptToLiveEdge(node);
-    return;
-  }
-  if (before.scrollTop === undefined || before.scrollHeight === undefined) return;
-  const heightDelta = node.scrollHeight - before.scrollHeight;
-  node.scrollTop = before.scrollTop - heightDelta;
-}
-
-export function afterTranscriptLayoutSettles(
-  node: HTMLDivElement,
-  restoreTarget: TranscriptGeometry,
-  restore: () => void,
-  options?: {
-    ignoreProgrammaticScroll?: { current: boolean };
-    pinnedRef?: { current: boolean };
-  },
-): () => void {
-  const ignore = options?.ignoreProgrammaticScroll;
-  const pinnedRef = options?.pinnedRef;
-
-  const scrollProgrammatically = (fn: () => void) => {
-    if (ignore) ignore.current = true;
-    fn();
-    if (ignore) ignore.current = false;
-  };
-
-  let raf = 0;
-  let stableFrames = 0;
-  let lastKey = layoutKey(node);
-  let frameCount = 0;
-
-  const poll = () => {
-    frameCount++;
-    if (restoreTarget.atBottom && (!pinnedRef || pinnedRef.current)) {
-      scrollProgrammatically(() => pinTranscriptToLiveEdge(node));
-    }
-    const key = layoutKey(node);
-    if (key === lastKey) {
-      stableFrames++;
-    } else {
-      stableFrames = 0;
-      lastKey = key;
-    }
-
-    if (stableFrames >= LAYOUT_STABLE_FRAMES || frameCount >= LAYOUT_POLL_MAX_FRAMES) {
-      restore();
-      return;
-    }
-    raf = requestAnimationFrame(poll);
-  };
-
-  raf = requestAnimationFrame(poll);
-  return () => cancelAnimationFrame(raf);
 }
 
 export function claimSessionViewportOwnership(): void {

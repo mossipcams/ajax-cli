@@ -91,6 +91,7 @@ export default function TurnActivity({
     <div
       className={`session-turn-work${failed ? " has-failure" : ""}`}
       data-testid="session-turn-work"
+      data-row-id={`work:${items[0].id}`}
       data-expanded={expanded ? "true" : "false"}
       data-live={live ? "true" : undefined}
     >
