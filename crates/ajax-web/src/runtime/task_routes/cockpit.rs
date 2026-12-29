@@ -420,8 +420,12 @@ where
         return axum_task_diff(State(state), task_handle.to_string(), req).await;
     }
     if let Some(task_handle) = handle.strip_suffix("/runs") {
-        return crate::runtime::delegate_routes::axum_task_runs(state, task_handle.to_string())
-            .await;
+        return crate::runtime::delegate_routes::axum_task_runs(
+            state,
+            task_handle.to_string(),
+            req.uri().query().map(str::to_string),
+        )
+        .await;
     }
     axum_task_detail::<C, B>(State(state), handle).await
 }

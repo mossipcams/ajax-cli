@@ -173,4 +173,96 @@ describe("DelegatedRuns", () => {
       "1 running · 1 queued · 1 failed · 1 done",
     );
   });
+
+  it("shows finished runs collapsed when there are no current runs", async () => {
+    vi.spyOn(api, "fetchTaskRuns").mockResolvedValue([]);
+    vi.spyOn(api, "fetchFinishedTaskRuns").mockResolvedValue([
+      run({
+        run_id: "old-1",
+        session_handle: "web/fix-login~old-1",
+        state: "completed",
+        artifacts: { prompt: "Old finished work" },
+        created_unix_ms: 100,
+      }),
+      run({
+        run_id: "old-2",
+        session_handle: "web/fix-login~old-2",
+        state: "failed",
+        artifacts: { prompt: "Older finished work" },
+        created_unix_ms: 200,
+      }),
+    ]);
+
+    render(<DelegatedRuns handle="web/fix-login" />);
+
+    const finishedDetails = await screen.findByTestId("delegated-runs-finished");
+    expect(screen.getByText("Finished (2)")).toBeInTheDocument();
+    expect(finishedDetails).not.toHaveAttribute("open");
+    const rows = within(finishedDetails).getAllByTestId("delegated-run-row");
+    expect(rows).toHaveLength(2);
+    const rowFor = (prompt: string) => rows.find((row) => within(row).queryByText(prompt));
+    expect(rowFor("Old finished work")).toHaveAttribute("href", sessionHash("web/fix-login~old-1"));
+    expect(rowFor("Older finished work")).toHaveAttribute("href", sessionHash("web/fix-login~old-2"));
+  });
+
+  it("keeps finished runs inside the collapsed row and the summary on current runs", async () => {
+    vi.spyOn(api, "fetchTaskRuns").mockResolvedValue([
+      run({ run_id: "live-1", state: "running", artifacts: { prompt: "Live work" }, created_unix_ms: 100 }),
+    ]);
+    vi.spyOn(api, "fetchFinishedTaskRuns").mockResolvedValue([
+      run({
+        run_id: "old-1",
+        session_handle: "web/fix-login~old-1",
+        state: "completed",
+        artifacts: { prompt: "Finished work" },
+        created_unix_ms: 200,
+      }),
+    ]);
+
+    render(<DelegatedRuns handle="web/fix-login" />);
+
+    const finishedDetails = await screen.findByTestId("delegated-runs-finished");
+    expect(screen.getByTestId("delegated-runs-summary")).toHaveTextContent("1 running");
+    expect(within(finishedDetails).getByText("Finished work")).toBeInTheDocument();
+    expect(within(finishedDetails).queryByText("Live work")).not.toBeInTheDocument();
+    expect(screen.getByText("Live work")).toBeInTheDocument();
+  });
+
+  it("still shows finished runs when the current fetch fails", async () => {
+    vi.spyOn(api, "fetchTaskRuns").mockRejectedValue(new Error("boom"));
+    vi.spyOn(api, "fetchFinishedTaskRuns").mockResolvedValue([
+      run({
+        run_id: "old-1",
+        session_handle: "web/fix-login~old-1",
+        state: "completed",
+        artifacts: { prompt: "Surviving finished work" },
+        created_unix_ms: 100,
+      }),
+    ]);
+
+    render(<DelegatedRuns handle="web/fix-login" />);
+
+    const finishedDetails = await screen.findByTestId("delegated-runs-finished");
+    expect(screen.getByText("Finished (1)")).toBeInTheDocument();
+    expect(within(finishedDetails).getByText("Surviving finished work")).toBeInTheDocument();
+  });
+
+  it("refetches finished runs when a current run drops out", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.spyOn(api, "fetchTaskRuns")
+      .mockResolvedValueOnce([run({ run_id: "run-1", state: "running", created_unix_ms: 2 })])
+      .mockResolvedValue([]);
+    const finishedSpy = vi.spyOn(api, "fetchFinishedTaskRuns").mockResolvedValue([]);
+
+    render(<DelegatedRuns handle="web/fix-login" />);
+
+    await vi.waitFor(() => expect(finishedSpy).toHaveBeenCalled());
+    const callsBeforeDrop = finishedSpy.mock.calls.length;
+    await screen.findByTestId("delegated-runs");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    await vi.waitFor(() => expect(finishedSpy.mock.calls.length).toBeGreaterThan(callsBeforeDrop));
+  });
 });

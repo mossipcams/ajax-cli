@@ -17,6 +17,7 @@ interface RunsStore {
   interval: ReturnType<typeof setInterval> | null;
   detach: (() => void) | null;
   refs: number;
+  watchers: number;
 }
 
 const stores = new Map<string, RunsStore>();
@@ -47,13 +48,15 @@ async function refresh(store: RunsStore): Promise<void> {
     next = await fetchTaskRuns(store.handle);
   } catch {
     if (store.refs === 0) return;
-    publish(store, { runs: store.state.runs, errored: true });
-    stopPolling(store);
+    const lastRuns = store.state.runs;
+    publish(store, { runs: lastRuns, errored: true });
+    if (store.watchers > 0 || (lastRuns !== null && hasActiveRun(lastRuns))) startPolling(store);
+    else stopPolling(store);
     return;
   }
   if (store.refs === 0) return;
   publish(store, { runs: next, errored: false });
-  if (hasActiveRun(next)) startPolling(store);
+  if (hasActiveRun(next) || store.watchers > 0) startPolling(store);
   else stopPolling(store);
 }
 
@@ -73,7 +76,7 @@ function watchFocus(store: RunsStore): () => void {
 function subscribe(handle: string, listener: () => void): () => void {
   let store = stores.get(handle);
   if (!store) {
-    store = { handle, state: EMPTY, listeners: new Set(), interval: null, detach: null, refs: 0 };
+    store = { handle, state: EMPTY, listeners: new Set(), interval: null, detach: null, refs: 0, watchers: 0 };
     stores.set(handle, store);
   }
   const active = store;
@@ -94,13 +97,25 @@ function subscribe(handle: string, listener: () => void): () => void {
   };
 }
 
-export function useTaskRuns(handle: string): TaskRunsState {
+export function useTaskRuns(handle: string, watch = false): TaskRunsState {
   const [state, setState] = useState<TaskRunsState>(() => stores.get(handle)?.state ?? EMPTY);
 
   useEffect(() => {
     setState(stores.get(handle)?.state ?? EMPTY);
     return subscribe(handle, () => setState(stores.get(handle)?.state ?? EMPTY));
   }, [handle]);
+
+  useEffect(() => {
+    if (!watch) return;
+    const store = stores.get(handle);
+    if (!store) return;
+    store.watchers += 1;
+    void refresh(store);
+    return () => {
+      store.watchers -= 1;
+      if (store.refs > 0) void refresh(store);
+    };
+  }, [handle, watch]);
 
   return state;
 }

@@ -7,6 +7,8 @@ import {
   type SwarmNodeView,
 } from "./swarmView";
 import { useTaskRuns } from "./useTaskRuns";
+import { useEffect, useState } from "react";
+import { fetchFinishedTaskRuns, type TaskRunView } from "@/shared/lib/api";
 
 function RunRow({ node }: { node: SwarmNodeView }) {
   const failure = failureDetailIndex(node.detail);
@@ -51,12 +53,49 @@ function GroupBlock({ group }: { group: SwarmGroupView }) {
   );
 }
 
+function RunsList({ view }: { view: ReturnType<typeof buildSwarmView> }) {
+  return (
+    <div className="delegated-runs-list">
+      {view.groups.map((group) => (
+        <GroupBlock key={group.id} group={group} />
+      ))}
+      {view.others.length > 0 ? (
+        <div className="delegated-run-others" data-testid="delegated-run-others">
+          <div className="delegated-run-others-header">Other delegates</div>
+          {view.others.map((node) => (
+            <RunRow key={node.key} node={node} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export default function DelegatedRuns({ handle }: { handle: string }) {
   const { runs, errored } = useTaskRuns(handle);
+  const [finished, setFinished] = useState<TaskRunView[]>([]);
+  const currentRuns = errored ? [] : (runs ?? []);
+  const currentIdsKey = currentRuns.map((run) => run.run_id).join(",");
 
-  if (errored || !runs || runs.length === 0) return null;
+  useEffect(() => {
+    setFinished([]);
+  }, [handle]);
 
-  const view = buildSwarmView(runs);
+  useEffect(() => {
+    let cancelled = false;
+    fetchFinishedTaskRuns(handle)
+      .then((value) => {
+        if (!cancelled) setFinished(value);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [handle, currentIdsKey]);
+
+  if (currentRuns.length === 0 && finished.length === 0) return null;
+
+  const view = buildSwarmView(currentRuns);
 
   return (
     <section className="delegated-runs-panel" data-testid="delegated-runs">
@@ -66,19 +105,13 @@ export default function DelegatedRuns({ handle }: { handle: string }) {
           {swarmSummaryLine(view.summary)}
         </p>
       </div>
-      <div className="delegated-runs-list">
-        {view.groups.map((group) => (
-          <GroupBlock key={group.id} group={group} />
-        ))}
-        {view.others.length > 0 ? (
-          <div className="delegated-run-others" data-testid="delegated-run-others">
-            <div className="delegated-run-others-header">Other delegates</div>
-            {view.others.map((node) => (
-              <RunRow key={node.key} node={node} />
-            ))}
-          </div>
-        ) : null}
-      </div>
+      {currentRuns.length > 0 ? <RunsList view={view} /> : null}
+      {finished.length > 0 ? (
+        <details className="meta-details" data-testid="delegated-runs-finished">
+          <summary>{`Finished (${finished.length})`}</summary>
+          <RunsList view={buildSwarmView(finished)} />
+        </details>
+      ) : null}
     </section>
   );
 }

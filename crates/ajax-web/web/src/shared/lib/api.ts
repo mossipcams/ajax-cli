@@ -475,14 +475,22 @@ export type TaskRunView = Omit<DelegateRunView, "artifacts"> & {
   artifacts?: DelegateRunArtifacts | null;
 };
 
-export async function fetchTaskRuns(handle: string): Promise<TaskRunView[]> {
+async function fetchTaskRunsWithQuery(handle: string, query: string): Promise<TaskRunView[]> {
   const value = await getJsonPreferringErrorBody(
-    `/api/tasks/${encodeURIComponent(handle)}/runs`,
+    `/api/tasks/${encodeURIComponent(handle)}/runs${query}`,
     GET_REQUEST_TIMEOUT_MS,
   );
   if (typeof value !== "object" || value === null) return [];
   const runs = (value as { runs?: unknown }).runs;
   return Array.isArray(runs) ? (runs as TaskRunView[]) : [];
+}
+
+export async function fetchTaskRuns(handle: string): Promise<TaskRunView[]> {
+  return fetchTaskRunsWithQuery(handle, "");
+}
+
+export async function fetchFinishedTaskRuns(handle: string): Promise<TaskRunView[]> {
+  return fetchTaskRunsWithQuery(handle, "?finished=1");
 }
 
 export async function setTaskSandbox(handle: string, enabled: boolean): Promise<TaskSandboxState> {

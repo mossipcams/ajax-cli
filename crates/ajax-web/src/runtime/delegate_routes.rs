@@ -443,6 +443,7 @@ where
 pub(crate) async fn axum_task_runs<C, B>(
     state: WebAppState<C, B>,
     task_handle: String,
+    query: Option<String>,
 ) -> AxumResponse
 where
     C: CommandRunner + Clone + Send + Sync + 'static,
@@ -466,7 +467,7 @@ where
         &task_handle,
     ) {
         Ok(runs) => {
-            let runs = crate::slices::web_session::runs_for_details(runs);
+            let runs = crate::slices::web_session::runs_for_details(runs, query.as_deref());
             let titles = state.task_session_directory.group_titles(&task_handle);
             crate::adapters::http::json_value_response(
                 200,

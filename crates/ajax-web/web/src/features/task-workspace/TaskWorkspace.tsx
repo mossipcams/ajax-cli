@@ -233,7 +233,7 @@ export default function TaskWorkspace({
                 detailsPanelId={detailsPanelId}
                 detailsTestId="session-details"
               />
-              <SwarmStrip handle={taskDetail?.qualified_handle ?? handle} onOpen={openDelegates} />
+              <SwarmStrip handle={taskDetail?.qualified_handle ?? handle} onOpen={openDelegates} watch={sessionBusy} />
             </>
           }
           onSessionActivity={({ busy, clearSession, restartAgent }) => {
