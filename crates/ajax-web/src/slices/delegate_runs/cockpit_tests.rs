@@ -1,7 +1,7 @@
 use ajax_core::registry::{DelegateRun, DelegateRunState};
 
 use super::super::fixtures::delegate_run;
-use super::{cockpit_delegates_from_runs, listed_in_details};
+use super::{cockpit_delegates_from_runs, listed_in_details, runs_for_details};
 
 const NOW: i64 = 1_700_000_000_000;
 
@@ -182,6 +182,39 @@ fn listed_in_details_keeps_unapplied_and_recent_runs() {
     assert!(listed_in_details(&conflict, NOW));
     assert!(listed_in_details(&unapplied, NOW));
     assert!(!listed_in_details(&applied, NOW));
+}
+
+#[test]
+fn runs_for_details_finished_returns_complement() {
+    let runs = || {
+        vec![
+            run_with("running", DelegateRunState::Running, NOW, None, "running"),
+            run_with(
+                "old",
+                DelegateRunState::Completed,
+                NOW - FINISH_WINDOW_MS - 1,
+                None,
+                "old done",
+            ),
+        ]
+    };
+    let ids = |runs: Vec<DelegateRun>| {
+        runs.iter()
+            .map(|run| run.run_id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(runs_for_details(runs(), None)),
+        vec!["running".to_string()]
+    );
+    assert_eq!(
+        ids(runs_for_details(runs(), Some("finished=1"))),
+        vec!["old".to_string()]
+    );
+    assert_eq!(
+        ids(runs_for_details(runs(), Some("finished=0"))),
+        vec!["running".to_string()]
+    );
 }
 
 const FINISH_WINDOW_MS: i64 = 10 * 60 * 1000;

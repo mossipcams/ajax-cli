@@ -48,10 +48,11 @@ fn listed_in_details(run: &DelegateRun, now_unix_ms: i64) -> bool {
             && matches!(run.apply_state.as_deref(), None | Some("pending")))
 }
 
-pub(crate) fn runs_for_details(runs: Vec<DelegateRun>) -> Vec<DelegateRun> {
+pub(crate) fn runs_for_details(runs: Vec<DelegateRun>, query: Option<&str>) -> Vec<DelegateRun> {
+    let finished = query.is_some_and(|query| query.split('&').any(|pair| pair == "finished=1"));
     let now_unix_ms = cockpit_now_unix_ms();
     runs.into_iter()
-        .filter(|run| listed_in_details(run, now_unix_ms))
+        .filter(|run| listed_in_details(run, now_unix_ms) != finished)
         .collect()
 }
 

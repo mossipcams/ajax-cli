@@ -1507,12 +1507,19 @@ acceptance).
   `GET /api/tasks/<child>` returns the parent's detail rewritten for the child: title from
   the work order, the child's harness, no actions, `parent_handle` and `run`. The session
   WebSocket, transcript and image routes resolve the child handle through `delegate_runs`
-  to the parent's worktree and the child's harness and model. `GET /api/tasks/<task>/runs`
-  lists a task's children; each run object includes `group_title` when its `group_id` has a
-  stored title (`null` when the run is ungrouped or the group has no title).
-- **Phone.** The parent's Task details sheet has a `Delegated runs` panel (status dot, title,
-  harness; each row opens the child chat). A child's sheet shows `Delegated by` and read-only
-  details, with no task tools. Back from a child returns to the parent in its preferred view.
+  to the parent's worktree and the child's harness and model. The default
+  `GET /api/tasks/<task>/runs` lists queued and running children, children that
+  finished in the last ten minutes, conflicts and unapplied worktree results,
+  and `?finished=1` returns the rest. Each run object includes `group_title`
+  when its `group_id` has a stored title (`null` when the run is ungrouped or
+  the group has no title).
+- **Phone.** The parent's Task details sheet has a `Delegated runs` panel (status
+  dot, title, harness; each row opens the child chat), with a collapsed
+  `Finished (N)` row at the bottom listing older finished runs, each linking to
+  its chat. The strip above the chat checks for runs while the agent's turn is
+  busy and once more when it ends. A child's sheet shows `Delegated by` and
+  read-only details, with no task tools. Back from a child returns to the parent
+  in its preferred view.
 - **Attention.** Child session activity is remapped before it reaches the registry. A child
   awaiting approval or input marks the parent the same way, so the parent lists as needing
   you and the existing attention push fires. Child work in progress marks the parent

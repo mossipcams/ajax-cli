@@ -25,8 +25,8 @@ export function SwarmNodeBar({ nodes }: { nodes: SwarmNodeView[] }) {
   );
 }
 
-export default function SwarmStrip({ handle, onOpen }: { handle: string; onOpen: () => void }) {
-  const { runs } = useTaskRuns(handle);
+export default function SwarmStrip({ handle, onOpen, watch = false }: { handle: string; onOpen: () => void; watch?: boolean }) {
+  const { runs } = useTaskRuns(handle, watch);
   const [now, setNow] = useState(() => Date.now());
   const view = runs && runs.length > 0 ? buildSwarmView(runs) : null;
   const visible = view !== null && swarmStripVisible(view, now);
