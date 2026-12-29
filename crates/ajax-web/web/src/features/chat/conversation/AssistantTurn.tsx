@@ -19,6 +19,7 @@ export default function AssistantTurn({
     <article
       className="session-reply"
       data-testid="session-message-agent"
+      data-row-id={item.id}
       {...(live ? { "data-live": "true" } : {})}
     >
       {shown ? <Markdown source={shown} /> : null}
