@@ -408,8 +408,9 @@ no mapping keeps the tmux send-keys launch, and when no candidate program can be
 spawned the host reports an install hint rather than a spawn error.
 
 A session with no operator-chosen model runs the harness default: Cursor spawns
-its `@cursor/sdk` sidecar on the catalog's default model. Bridge harnesses are
-left to pick for themselves.
+its `@cursor/sdk` sidecar on the catalog's default model. Pi uses
+`PI_DEFAULT_MODEL` (`local/current`), and New Task preselects it when Pi lists
+it. Codex and Claude pick for themselves.
 
 A provisioned start (`orchestration_chat: true`, no send-keys) is therefore
 offered for every mapped harness, and session attach admits any task whose agent

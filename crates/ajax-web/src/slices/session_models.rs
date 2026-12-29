@@ -139,6 +139,23 @@ fn cached_versions() -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+fn catalog_default(
+    client: AgentClient,
+    harness_default: Option<String>,
+    models: &[SessionModelOption],
+) -> String {
+    if let Some(default) =
+        ajax_core::adapters::acp_launch_for_agent(client).and_then(|launch| launch.default_model)
+    {
+        if models.iter().any(|model| model.id == default) {
+            return default.to_string();
+        }
+    }
+    harness_default
+        .or_else(|| models.first().map(|model| model.id.clone()))
+        .unwrap_or_default()
+}
+
 fn fetch_catalog(agent: &str) -> SessionModelsResponse {
     let client = agent_client_from_name(agent);
     let probe_dir = crate::adapters::program::probe_dir().unwrap_or_else(|_| std::env::temp_dir());
@@ -198,10 +215,7 @@ fn fetch_catalog(agent: &str) -> SessionModelsResponse {
             has_fast: None,
         })
         .collect::<Vec<_>>();
-    let default = catalog
-        .default_model
-        .or_else(|| models.first().map(|model| model.id.clone()))
-        .unwrap_or_default();
+    let default = catalog_default(client, catalog.default_model, &models);
     SessionModelsResponse {
         error: models
             .is_empty()
@@ -693,5 +707,53 @@ mod tests {
             Some(vec!["low".to_string(), "high".to_string()])
         );
         assert_eq!(options[1].has_fast, Some(true));
+    }
+
+    fn model_option(id: &str) -> SessionModelOption {
+        SessionModelOption {
+            id: id.to_string(),
+            label: id.to_string(),
+            efforts: None,
+            has_fast: None,
+        }
+    }
+
+    #[test]
+    fn pi_catalog_defaults_to_the_ajax_model_when_listed_issue_1901() {
+        let models = vec![model_option("glm-5.2"), model_option("local/current")];
+        assert_eq!(
+            catalog_default(
+                AgentClient::Pi,
+                Some("opencode-go/glm-5.2".to_string()),
+                &models
+            ),
+            "local/current"
+        );
+    }
+
+    #[test]
+    fn catalog_keeps_the_harness_default_when_the_ajax_model_is_not_listed() {
+        let pi_models = vec![model_option("glm-5.2"), model_option("other")];
+        assert_eq!(
+            catalog_default(
+                AgentClient::Pi,
+                Some("opencode-go/glm-5.2".to_string()),
+                &pi_models
+            ),
+            "opencode-go/glm-5.2"
+        );
+        let codex_models = vec![model_option("gpt-5"), model_option("gpt-5.6")];
+        assert_eq!(
+            catalog_default(
+                AgentClient::Codex,
+                Some("gpt-5.6".to_string()),
+                &codex_models
+            ),
+            "gpt-5.6"
+        );
+        assert_eq!(
+            catalog_default(AgentClient::Pi, None, &pi_models),
+            "glm-5.2"
+        );
     }
 }
