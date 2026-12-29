@@ -140,14 +140,14 @@ describe("App shell", () => {
       /\.live-dot\s*\{[^}]*background:\s*var\(--ink-faint\)/,
       /\.live-dot\.is-live\s*\{[^}]*background:\s*var\(--accent\)/,
       /\[data-testid="route-scroll"\]::-webkit-scrollbar\s*\{[^}]*(?:display:\s*none|width:\s*0)/,
-      /\.page-cross-slide-host\.page-cross-slide-host-idle\s*\{[^}]*display:\s*contents/,
-      /\.page-cross-slide-pane\.page-cross-slide-pane-idle\s*\{[^}]*display:\s*contents/,
-      /\.page-cross-slide-leaving\s*\{[^}]*will-change:\s*transform/,
-      /\.page-cross-slide-entering\s*\{[^}]*will-change:\s*transform/,
+      /\.page-pane\s*\{[^}]*display:\s*contents/,
+      /\.page-pane\.is-revealed\s*\{[^}]*will-change:\s*transform/,
+      /\[data-page-motion\]\s*\{[^}]*will-change:\s*transform/,
+      /\.page-pane\.is-revealed\s*\{[^}]*pointer-events:\s*none/,
       /\.terminal-host\s+\.xterm-scrollable-element\s*>\s*\.scrollbar\s*\{[^}]*display:\s*none\s*!important/,
     ]) expect(stylesSource).toMatch(re);
     expect(stylesSource).not.toMatch(/\.live-dot\.is-live\s*\{[^}]*animation:[^}]*pulse[^}]*infinite/);
-    expect(stylesSource).not.toMatch(/\.page-cross-slide-pane\s*\{[^}]*will-change:\s*transform/);
+    expect(stylesSource).not.toMatch(/\.page-pane\s*\{[^}]*will-change:\s*transform/);
     const keyboardRule =
       stylesSource.match(/html\.keyboard-open\s+\.app-viewport\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(keyboardRule).toMatch(/position:\s*fixed/);
@@ -156,8 +156,8 @@ describe("App shell", () => {
     expect(keyboardRule).toMatch(/max-height:\s*var\(--app-height,\s*var\(--app-band-height,\s*100dvh\)\)/);
     expect(keyboardRule).not.toMatch(/bottom:\s*max/);
     expect(keyboardRule).not.toMatch(/bottom:\s*calc/);
-    expect(workspaceStackSource).toMatch(/page-cross-slide-host-idle/);
-    expect(workspaceStackSource).toMatch(/page-cross-slide-pane-idle/);
+    expect(workspaceStackSource).toMatch(/className=\{revealed \? "page-pane is-revealed" : "page-pane"\}/);
+    expect(workspaceStackSource).toMatch(/inert=\{revealed\}/);
     const mobileBlock = mobileMediaBlock(stylesSource);
     for (const re of [
       /\[data-testid="route-scroll"\]:has\(\[data-outlet="task"\]\)\s*\{[^}]*padding-left:\s*0/,

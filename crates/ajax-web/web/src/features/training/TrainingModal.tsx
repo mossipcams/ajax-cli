@@ -3,7 +3,7 @@ import FullscreenLayer from "@/shared/ui/FullscreenLayer";
 import { useSheetExit } from "@/shared/hooks/useSheetExit";
 import { trainingHash } from "@/shared/lib/routes";
 import { markNavigationStart } from "@/shared/lib/telemetry";
-import { navigateHash } from "@/shared/lib/swipeEnter";
+import { navigateHash } from "@/shared/navigation/hashHistory";
 import { Button } from "@/shared/ui/button";
 import Skeleton from "@/shared/ui/Skeleton";
 import { Sheet, SheetContent, SheetTitle } from "@/shared/ui/sheet";

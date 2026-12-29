@@ -1,6 +1,6 @@
 import { lazy, Suspense, useRef } from "react";
 import type { BrowserCockpitView, BrowserTaskDetail } from "@/shared/lib/types";
-import { useSwipePageTransition } from "@/shared/hooks/useSwipePageTransition";
+import { usePageSwipe } from "@/shared/navigation/usePageStack";
 import { reloadCockpitDocument } from "@/shared/lib/reloadCockpitDocument";
 import { ActionBar, visibleTaskActions } from "@/features/task/public";
 import TaskWorkspaceHeader from "./TaskWorkspaceHeader";
@@ -43,14 +43,7 @@ export default function TaskTerminalView({
 }: Props) {
   const actions = visibleTaskActions(detail.actions);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const onOpenDiffRef = useRef(onOpenDiff);
-  onOpenDiffRef.current = onOpenDiff;
-  const onBackRef = useRef(onBack);
-  onBackRef.current = onBack;
-  const { swiping, style, commit } = useSwipePageTransition(rootRef, {
-    onLeft: () => onOpenDiffRef.current?.(),
-    onRight: () => onBackRef.current?.(),
-  });
+  const { goBack } = usePageSwipe(rootRef, { onBack, onForward: onOpenDiff });
 
   const activityLine = (() => {
     const line = detail.agent_activity ?? detail.live_status_summary;
@@ -60,14 +53,13 @@ export default function TaskTerminalView({
   return (
     <div
       ref={rootRef}
-      className={`task-detail${swiping ? " is-diff-swiping" : ""}`}
+      className="task-detail"
       data-testid="task-detail"
       {...(detailsOpen ? { "data-task-details-open": "" } : {})}
-      style={style}
     >
       <TaskWorkspaceHeader
         detail={detail}
-        onBack={() => commit("right")}
+        onBack={goBack}
         onOpenDetails={onOpenDetails}
         detailsOpen={detailsOpen}
         detailsPanelId={detailsPanelId}

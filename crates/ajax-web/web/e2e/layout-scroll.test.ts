@@ -177,7 +177,7 @@ test("dashboard has exactly one normal route scroll owner", async ({ page }) => 
   expect(rogueOwners, "unexpected extra scroll owners").toEqual([]);
 });
 
-test("task workspace cross-slide wrappers are display:contents at rest", async ({ page }) => {
+test("task workspace page pane is display:contents at rest", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 700 });
   await mockFetch(page);
   await mockTerminalWebSocket(page);
@@ -188,29 +188,28 @@ test("task workspace cross-slide wrappers are display:contents at rest", async (
   });
 
   const layout = await page.evaluate(() => {
-    const host = document.querySelector(".page-cross-slide-host");
-    const pane = document.querySelector(".page-cross-slide-pane");
-    const outlet = document.querySelector('[data-outlet="task"]');
-    if (!host || !pane || !outlet) return { ok: false as const };
+    const panes = document.querySelectorAll(".page-pane");
+    const pane = document.querySelector(".page-pane");
+    if (!pane) return { ok: false as const };
 
     return {
       ok: true as const,
-      hostDisplay: getComputedStyle(host).display,
+      paneCount: panes.length,
       paneDisplay: getComputedStyle(pane).display,
-      hostIdle: host.classList.contains("page-cross-slide-host-idle"),
-      paneIdle: pane.classList.contains("page-cross-slide-pane-idle"),
+      paneRevealed: pane.classList.contains("is-revealed"),
+      pageMotionCount: document.querySelectorAll("[data-page-motion]").length,
     };
   });
 
   expect(layout.ok).toBe(true);
   if (!layout.ok) return;
-  expect(layout.hostIdle).toBe(true);
-  expect(layout.paneIdle).toBe(true);
-  expect(layout.hostDisplay).toBe("contents");
+  expect(layout.paneCount).toBe(1);
   expect(layout.paneDisplay).toBe("contents");
+  expect(layout.paneRevealed).toBe(false);
+  expect(layout.pageMotionCount).toBe(0);
 });
 
-test("task outlet fills route-scroll despite cross-slide wrappers", async ({ page }) => {
+test("task outlet fills route-scroll despite page panes", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 700 });
   await mockFetch(page);
   await mockTerminalWebSocket(page);

@@ -9,7 +9,7 @@ import ChatModelPresentation from "./model/ChatModelPresentation";
 import { useSessionModelNotice, useSessionModelSheet } from "./model/notice";
 import { PermissionPanel } from "./permissions/public";
 import { ElicitationPanel } from "./elicitation/public";
-import { useSwipePageTransition } from "@/shared/hooks/useSwipePageTransition";
+import { usePageSwipe } from "@/shared/navigation/usePageStack";
 import { ChatScroller, ChatScrollThread, useChatScroller } from "./scrolling/public";
 import { attachComposerKeyboardDismiss } from "./scrolling/composerBlur";
 import {
@@ -321,12 +321,7 @@ export default function ChatSurface({
   onSessionActivity,
 }: Props) {
   const rootRef = useRef<HTMLElement | null>(null);
-  const onBackRef = useRef(onBack);
-  onBackRef.current = onBack;
-  const { swiping, style } = useSwipePageTransition(rootRef, {
-    onRight: () => onBackRef.current?.(),
-    shouldIgnoreTarget: shouldIgnoreChatTranscriptSwipeTarget,
-  });
+  usePageSwipe(rootRef, { onBack, ignore: shouldIgnoreChatTranscriptSwipeTarget });
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const composerClearRef = useRef<(() => boolean) | null>(null);
   const { notice, showNotice, dismissNotice } = useSessionModelNotice();
@@ -381,10 +376,9 @@ export default function ChatSurface({
   return (
     <section
       ref={rootRef}
-      className={`session-page session-chat${swiping ? " is-diff-swiping" : ""}`}
+      className="session-page session-chat"
       data-testid="session-chat"
       data-handle={handle}
-      style={style}
     >
       <ChatSessionScroll
         handle={handle}

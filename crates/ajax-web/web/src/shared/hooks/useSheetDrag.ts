@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
-import { RELEASE_VELOCITY_WINDOW_MS } from "@/shared/gestures/navigateSwipe";
+import { RELEASE_VELOCITY_WINDOW_MS } from "@/shared/gestures/releaseVelocity";
 import {
   sheetDismisses,
   sheetOffset,

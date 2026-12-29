@@ -10,19 +10,9 @@ import taskTerminalSource from "@/features/terminal/TaskTerminal?raw";
 import routeScrollSource from "@/app/RouteScroll.tsx?raw";
 import appSource from "@/app/App.tsx?raw";
 import type { BrowserTaskDetail } from "@/shared/lib/types";
-import { SWIPE_PAGE_COMMIT_MS } from "@/shared/hooks/useSwipePageTransition";
-import { setSwipeEnterDirection } from "@/shared/lib/swipeEnter";
+import { PAGE_SETTLE_MS } from "@/shared/navigation/pageStack";
 import { readOrderedStylesSource } from "@/shared/lib/styleSources";
 
-vi.mock("@/shared/lib/swipeEnter", async () => {
-  const actual = await vi.importActual<typeof import("@/shared/lib/swipeEnter")>(
-    "@/shared/lib/swipeEnter",
-  );
-  return {
-    ...actual,
-    setSwipeEnterDirection: vi.fn(actual.setSwipeEnterDirection),
-  };
-});
 
 const stylesSource = readOrderedStylesSource(
   join(dirname(fileURLToPath(import.meta.url)), "../.."),
@@ -36,7 +26,6 @@ beforeEach(() => {
       disconnect = vi.fn();
     },
   );
-  vi.mocked(setSwipeEnterDirection).mockClear();
 });
 
 afterEach(() => {
@@ -125,7 +114,7 @@ async function swipeCommit(
   fireEvent.touchMove(target, { changedTouches: [{ clientX: endX, clientY: 42 }] });
   fireEvent.touchEnd(target, { changedTouches: [{ clientX: endX, clientY: 42 }] });
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 50);
+    await vi.advanceTimersByTimeAsync(PAGE_SETTLE_MS + 50);
   });
   vi.useRealTimers();
 }
@@ -248,14 +237,15 @@ describe("TaskTerminalView", () => {
     vi.useFakeTimers();
     const onBack = vi.fn();
     render(<TaskTerminalView detail={detail()} onBack={onBack} />);
+    window.location.hash = "#/t/web%2Ffix-login";
     const root = screen.getByTestId("task-detail");
     Object.defineProperty(root, "clientWidth", { value: 390, configurable: true });
     fireEvent.click(screen.getByText("← Back"));
     expect(onBack).not.toHaveBeenCalled();
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 50);
+      await vi.advanceTimersByTimeAsync(PAGE_SETTLE_MS + 50);
     });
-    expect(setSwipeEnterDirection).toHaveBeenCalledWith("right");
+    expect(root.style.transform).toMatch(/^translate3d\(\d+px, 0px, 0px\)$/);
     expect(onBack).toHaveBeenCalledOnce();
     vi.useRealTimers();
   });
@@ -264,12 +254,13 @@ describe("TaskTerminalView", () => {
     vi.useFakeTimers();
     const onBack = vi.fn();
     render(<TaskTerminalView detail={detail()} onBack={onBack} />);
+    window.location.hash = "#/t/web%2Ffix-login";
     const root = screen.getByTestId("task-detail");
     Object.defineProperty(root, "clientWidth", { value: 390, configurable: true });
     fireEvent.click(screen.getByText("← Back"));
     fireEvent.click(screen.getByText("← Back"));
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 50);
+      await vi.advanceTimersByTimeAsync(PAGE_SETTLE_MS + 50);
     });
     expect(onBack).toHaveBeenCalledOnce();
     vi.useRealTimers();
@@ -297,6 +288,7 @@ describe("TaskTerminalView", () => {
     const onOpenDiff = vi.fn();
     const onBack = vi.fn();
     render(<TaskTerminalView detail={detail()} onOpenDiff={onOpenDiff} onBack={onBack} />);
+    window.location.hash = "#/t/web%2Ffix-login";
     const root = screen.getByTestId("task-detail");
     await swipeCommit(root, 40, 120);
     expect(onBack).toHaveBeenCalledOnce();
@@ -316,7 +308,7 @@ describe("TaskTerminalView", () => {
     fireEvent.touchMove(root, { changedTouches: [{ clientX: 120, clientY: 40 }] });
     fireEvent.touchEnd(root, { changedTouches: [{ clientX: 120, clientY: 40 }] });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 50);
+      await vi.advanceTimersByTimeAsync(PAGE_SETTLE_MS + 50);
     });
     expect(second).toHaveBeenCalledOnce();
     expect(first).not.toHaveBeenCalled();

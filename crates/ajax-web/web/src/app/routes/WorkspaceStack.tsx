@@ -1,86 +1,70 @@
-import { Activity, type CSSProperties, type ReactNode } from "react";
+import { useCallback, type ReactNode } from "react";
 import type { Route } from "@/shared/lib/routes";
-import { usePageCrossSlide } from "@/shared/hooks/useSwipePageTransition";
+import { usePageStack } from "@/shared/navigation/usePageStack";
 
-function workspaceSurfaceVisible(
-  surface: "task" | "session" | "diff",
-  activeRoute: Route,
-  leaving: Route | null,
-): boolean {
-  const routeMatches = (candidate: Route) => {
-    if (surface === "task") return candidate.kind === "task";
-    if (surface === "session") return candidate.kind === "session" && Boolean(candidate.handle);
-    return candidate.kind === "diff";
-  };
-  return routeMatches(activeRoute) || (leaving ? routeMatches(leaving) : false);
-}
-
-function workspaceSurfaceKind(surface: "task" | "session" | "diff"): Route["kind"] {
-  if (surface === "session") return "session";
-  if (surface === "diff") return "diff";
-  return "task";
-}
+type SurfaceName = "task" | "session" | "diff";
 
 export default function WorkspaceStack({
   handle,
   route,
+  reveal,
   surfaces,
 }: {
   handle: string;
   route: Route;
+  reveal: Route | null;
   surfaces: { task: ReactNode; session: ReactNode | null; diff: ReactNode };
 }) {
-  const crossSlide = usePageCrossSlide();
-  const crossSlideActive = crossSlide?.active ?? false;
-  const leavingRoute = crossSlide?.leavingRoute ?? null;
+  const stack = usePageStack();
 
-  function workspacePaneStyle(surface: "task" | "session" | "diff"): CSSProperties | undefined {
-    if (!crossSlideActive || !crossSlide || !leavingRoute) return undefined;
-    if (workspaceSurfaceKind(surface) === leavingRoute.kind) {
-      return crossSlide.paneStyle("leaving");
-    }
-    if (workspaceSurfaceKind(surface) === route.kind) {
-      return crossSlide.paneStyle("entering");
-    }
-    return undefined;
-  }
+  const placeRevealed = useCallback(
+    (element: HTMLElement | null) => {
+      if (!element) return undefined;
+      const parent = element.parentElement;
+      if (parent) {
+        element.style.top = `${parent.scrollTop}px`;
+        element.style.height = `${parent.clientHeight}px`;
+      }
+      stack.setUnderlay(element);
+      return () => {
+        stack.setUnderlay(null);
+        element.style.top = "";
+        element.style.height = "";
+      };
+    },
+    [stack],
+  );
 
-  const surfaceShell = (surface: "task" | "session" | "diff", content: ReactNode) => {
-    const visible = workspaceSurfaceVisible(surface, route, leavingRoute);
-    const leavingSurface = leavingRoute?.kind === workspaceSurfaceKind(surface);
-    const mountContent = visible || (crossSlideActive && leavingSurface);
-    const motionStyle = workspacePaneStyle(surface);
-    const paneAnimating = motionStyle !== undefined;
-    const isLeaving = leavingSurface;
-    const isEntering = crossSlideActive && route.kind === workspaceSurfaceKind(surface);
-    return (
-      <Activity key={`activity-${surface}-${handle}`} mode={visible ? "visible" : "hidden"}>
-        {mountContent ? (
+  const entries: { name: SurfaceName; content: ReactNode }[] = [
+    { name: "task", content: surfaces.task },
+    ...(surfaces.session !== null ? [{ name: "session" as const, content: surfaces.session }] : []),
+    { name: "diff", content: surfaces.diff },
+  ];
+
+  return (
+    <>
+      {entries.map(({ name, content }) => {
+        const current =
+          route.kind === name && (name !== "session" || Boolean(route.handle));
+        const revealed =
+          !current &&
+          reveal !== null &&
+          reveal.kind === name &&
+          reveal.handle === handle;
+        if (!current && !revealed) return null;
+        return (
           <div
-            className={[
-              "page-cross-slide-pane",
-              paneAnimating
-                ? isLeaving
-                  ? "page-cross-slide-leaving"
-                  : "page-cross-slide-entering"
-                : "page-cross-slide-pane-idle",
-            ].join(" ")}
-            style={motionStyle}
-            onTransitionEnd={isEntering ? crossSlide?.onEnteringTransitionEnd : undefined}
-            aria-hidden={isLeaving ? true : undefined}
+            key={`${name}-${handle}`}
+            className={revealed ? "page-pane is-revealed" : "page-pane"}
+            data-surface={name}
+            ref={revealed ? placeRevealed : undefined}
+            inert={revealed}
+            aria-hidden={revealed || undefined}
           >
             {content}
           </div>
-        ) : null}
-      </Activity>
-    );
-  };
-
-  return (
-    <div className={`page-cross-slide-host${crossSlideActive ? "" : " page-cross-slide-host-idle"}`}>
-      {surfaceShell("task", surfaces.task)}
-      {surfaces.session !== null ? surfaceShell("session", surfaces.session) : null}
-      {surfaceShell("diff", surfaces.diff)}
-    </div>
+        );
+      })}
+    </>
   );
 }

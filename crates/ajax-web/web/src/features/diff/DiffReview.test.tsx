@@ -4,18 +4,8 @@ import DiffReview from "./DiffReview";
 import diffReviewSource from "./DiffReview?raw";
 import * as api from "@/shared/lib/api";
 import type { DiffFileView, DiffJudgmentView, TaskDiffView } from "@/shared/lib/types";
-import { SWIPE_PAGE_COMMIT_MS } from "@/shared/hooks/useSwipePageTransition";
-import { setSwipeEnterDirection } from "@/shared/lib/swipeEnter";
+import { PAGE_SETTLE_MS } from "@/shared/navigation/pageStack";
 
-vi.mock("@/shared/lib/swipeEnter", async () => {
-  const actual = await vi.importActual<typeof import("@/shared/lib/swipeEnter")>(
-    "@/shared/lib/swipeEnter",
-  );
-  return {
-    ...actual,
-    setSwipeEnterDirection: vi.fn(actual.setSwipeEnterDirection),
-  };
-});
 
 vi.mock("@/shared/lib/api", async () => {
   const actual = await vi.importActual<typeof import("@/shared/lib/api")>("@/shared/lib/api");
@@ -85,7 +75,6 @@ async function mountDiffReview(props: Parameters<typeof DiffReview>[0] = { handl
 }
 
 beforeEach(() => {
-  vi.mocked(setSwipeEnterDirection).mockClear();
   vi.mocked(api.fetchTaskPullRequests).mockResolvedValue([
     {
       number: 12,
@@ -345,6 +334,7 @@ describe("DiffReview", () => {
   it("swipe-backs on a right swipe", async () => {
     const onBack = vi.fn();
     const root = await mountDiffReview({ handle: "web/fix-login", onBack });
+    window.location.hash = "#/t/web%2Ffix-login/diff";
     vi.useFakeTimers();
     try {
       Object.defineProperty(root, "clientWidth", { value: 390, configurable: true });
@@ -352,7 +342,7 @@ describe("DiffReview", () => {
       fireEvent.touchMove(root, { changedTouches: [{ clientX: 140, clientY: 82 }] });
       fireEvent.touchEnd(root, { changedTouches: [{ clientX: 140, clientY: 82 }] });
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 50);
+        await vi.advanceTimersByTimeAsync(PAGE_SETTLE_MS + 50);
       });
       expect(onBack).toHaveBeenCalledOnce();
     } finally {
@@ -362,16 +352,17 @@ describe("DiffReview", () => {
 
   it("backs via the button after the commit animation", async () => {
     const onBack = vi.fn();
-    await mountDiffReview({ handle: "web/fix-login", onBack });
+    const root = await mountDiffReview({ handle: "web/fix-login", onBack });
+    window.location.hash = "#/t/web%2Ffix-login/diff";
     await screen.findByTestId("diff-hunk");
     vi.useFakeTimers();
     try {
       fireEvent.click(screen.getByText("← Back"));
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 50);
+        await vi.advanceTimersByTimeAsync(PAGE_SETTLE_MS + 50);
       });
       expect(onBack).toHaveBeenCalledOnce();
-      expect(setSwipeEnterDirection).toHaveBeenCalledWith("right");
+      expect(root.style.transform).toMatch(/^translate3d\(\d+px, 0px, 0px\)$/);
     } finally {
       vi.useRealTimers();
     }
@@ -380,6 +371,7 @@ describe("DiffReview", () => {
   it("does not double-navigate when Back is clicked during settle", async () => {
     const onBack = vi.fn();
     const root = await mountDiffReview({ handle: "web/fix-login", onBack });
+    window.location.hash = "#/t/web%2Ffix-login/diff";
     await screen.findByTestId("diff-hunk");
     vi.useFakeTimers();
     try {
@@ -387,7 +379,7 @@ describe("DiffReview", () => {
       fireEvent.click(screen.getByText("← Back"));
       fireEvent.click(screen.getByText("← Back"));
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(SWIPE_PAGE_COMMIT_MS + 50);
+        await vi.advanceTimersByTimeAsync(PAGE_SETTLE_MS + 50);
       });
       expect(onBack).toHaveBeenCalledOnce();
     } finally {
