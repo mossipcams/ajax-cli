@@ -210,6 +210,16 @@ fn pump_elicitation(client: &AcpStdioClient, needle: &str, timeout: Duration) {
     }
 }
 
+fn wait_prompt_idle(client: &AcpStdioClient, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while client.prompt_in_flight() {
+        if Instant::now() >= deadline {
+            panic!("timed out waiting for the prompt to finish");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn client_capabilities_and_protocol_shapes_issue_979() {
     trusted_permission_config_selects_advertised_full_access_values();
@@ -672,6 +682,7 @@ fn fake_acp_elicitation_form_accept_decline_and_cancel() {
             )
             .expect("accept elicitation");
         pump_elicitation(&client, "elicitation:accept", Duration::from_secs(5));
+        wait_prompt_idle(&client, Duration::from_secs(5));
         client
             .begin_prompt(&prompt_blocks("elicitation-2"))
             .expect("second prompt");
@@ -680,6 +691,7 @@ fn fake_acp_elicitation_form_accept_decline_and_cancel() {
             .respond_elicitation(&request_id, ElicitationAction::Decline)
             .expect("decline elicitation");
         pump_elicitation(&client, "elicitation:decline", Duration::from_secs(5));
+        wait_prompt_idle(&client, Duration::from_secs(5));
         client
             .begin_prompt(&prompt_blocks("elicitation-3"))
             .expect("third prompt");

@@ -159,10 +159,6 @@ impl TaskSessionState {
         self.holders += 1;
     }
 
-    pub(super) fn reset_holders_to_one(&mut self) {
-        self.holders = 1;
-    }
-
     pub(super) fn release_holder(&mut self) {
         self.holders = self.holders.saturating_sub(1);
     }

@@ -40,13 +40,8 @@ pub(super) async fn acquire(
     model: &str,
     agent: AgentClient,
 ) -> Result<(), SessionError> {
-    let had_agent = state.acp.agent.client().is_some();
     ensure_agent(state, worktree_path, model, agent).await?;
-    if had_agent {
-        state.acquire_holder();
-    } else {
-        state.reset_holders_to_one();
-    }
+    state.acquire_holder();
     Ok(())
 }
 
