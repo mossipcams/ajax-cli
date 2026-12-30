@@ -109,7 +109,7 @@ fn finalize_client_metadata(
         }]);
     }
     if bump_generation {
-        state.generation = state.generation.saturating_add(1);
+        state.advance_generation();
     }
     state.mark_agent_live();
     Ok(())
@@ -161,7 +161,6 @@ pub(super) fn finish_first_acquire(
         discard_slot_client(state);
         return Err(error);
     }
-    state.reset_holders_to_one();
     try_dispatch_next_if_idle(state);
     debug_assert!(has_healthy_client(state));
     Ok(())

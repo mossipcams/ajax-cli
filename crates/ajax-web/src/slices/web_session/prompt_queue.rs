@@ -2,7 +2,6 @@ use super::acp_drain::{PromptTerminal, PromptTerminalOutcome};
 use super::{QueuedPrompt, SessionServerEvent};
 use crate::adapters::web_session_store::prompt_ledger::PromptLedger;
 use std::collections::VecDeque;
-use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub(super) struct PendingExitInterruption {
@@ -94,9 +93,6 @@ pub(super) struct PromptQueue {
     pub queue_persist_error_reported: bool,
     pub ledger_unusable: Option<String>,
     pub pending_exit_interruption: Option<PendingExitInterruption>,
-    pub suppress_exit_evidence: bool,
-    pub child_exit_reconciled: bool,
-    pub stop_deadline: Option<Instant>,
 }
 
 impl PromptQueue {

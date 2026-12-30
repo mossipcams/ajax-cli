@@ -52,7 +52,7 @@ pub(super) fn pump(state: &mut TaskSessionState) {
     }
     let host_gone = state.acp.host_gone(outcome.host_exited);
     events.extend(orphan_events);
-    if state.prompts.suppress_exit_evidence || state.prompts.child_exit_reconciled {
+    if state.lifecycle.is_releasing() || state.lifecycle.exit_reconciled() {
         events.retain(|event| !is_acp_exit_error(event));
     }
     if !events.is_empty() {
@@ -63,9 +63,9 @@ pub(super) fn pump(state: &mut TaskSessionState) {
     }
     if turn_ended {
         state.stream_normalizer.close_reply_lanes();
-        state.prompts.stop_deadline = None;
+        state.lifecycle.turn_ended();
     }
-    if host_gone && !state.prompts.child_exit_reconciled {
+    if host_gone && !state.lifecycle.exit_reconciled() {
         reconcile_unexpected_child_exit(state, outcome.host_exited);
     } else {
         try_finalize_active_prompt(state);

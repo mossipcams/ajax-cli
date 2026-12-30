@@ -26,7 +26,7 @@ pub(super) fn attach_snapshot(
     snapshot.transcript_error = state.evidence.transcript_error();
     snapshot.prompts_blocked = state.evidence.prompts_blocked();
     AttachSnapshot {
-        generation: state.generation,
+        generation: state.generation(),
         snapshot,
         replayed,
     }
@@ -40,7 +40,7 @@ pub(super) fn collect_outbound(
     state
         .evidence
         .retry_pending_activity_report(&state.qualified_handle, Instant::now());
-    let current_generation = state.generation;
+    let current_generation = state.generation();
     let generation_changed = current_generation != generation;
     let read_from = if generation_changed {
         state.log.dropped

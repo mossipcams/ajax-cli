@@ -115,13 +115,12 @@ pub(super) fn reconcile_unexpected_child_exit(
     state: &mut TaskSessionState,
     host_exit_from_drain: bool,
 ) {
-    if state.prompts.child_exit_reconciled {
+    if !state.lifecycle.reconcile_exit() {
         return;
     }
-    state.prompts.child_exit_reconciled = true;
     state.acp.agent.mark_exited();
 
-    if !state.prompts.suppress_exit_evidence && !host_exit_from_drain {
+    if !state.lifecycle.is_releasing() && !host_exit_from_drain {
         let _ = state.append_to_log(vec![error_event(ACP_PROCESS_EXITED)]);
     }
 
@@ -721,9 +720,8 @@ pub(super) fn cancel(state: &mut TaskSessionState, keep_queue: bool) -> Result<(
     }
     if running {
         state
-            .prompts
-            .stop_deadline
-            .get_or_insert(std::time::Instant::now() + STOP_GRACE);
+            .lifecycle
+            .request_stop(std::time::Instant::now() + STOP_GRACE);
     }
     let mut resolved = Vec::new();
     for request_id in cancelled.permissions {
