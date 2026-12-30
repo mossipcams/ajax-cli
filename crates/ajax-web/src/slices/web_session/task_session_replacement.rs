@@ -27,7 +27,7 @@ pub(super) fn meta_model_from_config_options(
     operator_model.trim().to_string()
 }
 
-fn apply_spawn_capabilities(state: &mut TaskSessionState, report: &SessionSpawnReport) {
+pub(super) fn apply_spawn_capabilities(state: &mut TaskSessionState, report: &SessionSpawnReport) {
     state.acp.clear_available_commands();
     state.acp.restore_advertised = report.restore_advertised;
     if let Some(options) = report.config_options.as_deref() {
@@ -43,10 +43,20 @@ pub(super) fn discard_staged_client(mut client: SessionClient) {
     let _ = client.shutdown();
 }
 
-fn discard_unsaved_client(state: &mut TaskSessionState) {
+pub(super) fn discard_slot_client(state: &mut TaskSessionState) {
     if let Some(client) = state.acp.agent.take_client() {
         discard_staged_client(client);
     }
+}
+
+pub(super) fn install_client(
+    state: &mut TaskSessionState,
+    client: SessionClient,
+) -> Result<(), SessionError> {
+    state.acp.agent.install(client);
+    state
+        .record_child_identity()
+        .inspect_err(|_| discard_slot_client(state))
 }
 
 fn nothing_reached_agent(state: &TaskSessionState) -> bool {
@@ -101,8 +111,7 @@ fn finalize_client_metadata(
     if bump_generation {
         state.generation = state.generation.saturating_add(1);
     }
-    state.acp.agent.mark_live();
-    state.prompts.child_exit_reconciled = false;
+    state.mark_agent_live();
     Ok(())
 }
 
@@ -112,13 +121,7 @@ pub(super) fn install_replaced_client(
     report: &SessionSpawnReport,
     model: &str,
 ) -> Result<(), SessionError> {
-    state.acp.agent.install(new_client);
-    if let Err(error) = state.record_child_identity() {
-        if let Some(client) = state.acp.agent.take_client() {
-            discard_staged_client(client);
-        }
-        return Err(error);
-    }
+    install_client(state, new_client)?;
     match recover_prompt_ledger(state) {
         Ok(()) => {
             let session_id = state
@@ -129,16 +132,14 @@ pub(super) fn install_replaced_client(
                 .session_id()
                 .to_string();
             if let Err(error) = finalize_client_metadata(state, &session_id, report, model, true) {
-                discard_unsaved_client(state);
+                discard_slot_client(state);
                 return Err(error);
             }
             try_dispatch_next_if_idle(state);
             Ok(())
         }
         Err(error) => {
-            if let Some(client) = state.acp.agent.take_client() {
-                discard_staged_client(client);
-            }
+            discard_slot_client(state);
             Err(error)
         }
     }
@@ -157,7 +158,7 @@ pub(super) fn finish_first_acquire(
         .session_id()
         .to_string();
     if let Err(error) = finalize_client_metadata(state, &session_id, report, model, false) {
-        discard_unsaved_client(state);
+        discard_slot_client(state);
         return Err(error);
     }
     state.reset_holders_to_one();

@@ -150,7 +150,7 @@ fn adopt(state: &mut TaskSessionState, adoptable: &Adoptable) -> Result<(), Sess
         Some(adoptable.client_message_id.clone()),
     ));
     state.stored_loaded = true;
-    state.acp.agent.mark_live();
+    state.mark_agent_live();
     Ok(())
 }
 

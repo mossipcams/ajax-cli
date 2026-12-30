@@ -6,7 +6,8 @@ use super::task_session_exit::{
     interrupt_active_prompt, recover_prompt_ledger, retry_pending_exit_interruption,
 };
 use super::task_session_replacement::{
-    discard_staged_client, finish_first_acquire, install_replaced_client, meta_model_for_persist,
+    apply_spawn_capabilities, discard_slot_client, discard_staged_client, finish_first_acquire,
+    install_client, install_replaced_client, meta_model_for_persist,
     meta_model_from_config_options,
 };
 use super::transcript::{context_cleared_note, harness_switch_note, slot_must_replace};
@@ -19,28 +20,6 @@ use crate::adapters::web_session_store::{self, StoredSession};
 use ajax_core::adapters::{parse_model_selection, ModelSelection};
 use ajax_core::models::AgentClient;
 use std::path::Path;
-
-fn apply_spawn_capabilities(state: &mut TaskSessionState, report: &SessionSpawnReport) {
-    state.acp.clear_available_commands();
-    state.acp.restore_advertised = report.restore_advertised;
-    if let Some(options) = report.config_options.as_deref() {
-        state.acp.session_config_options = Some(descriptors_from_neutral(options));
-    }
-    state.acp.session_prompt_capabilities = Some(report.prompt_capabilities.clone());
-}
-
-fn discard_slot_client(state: &mut TaskSessionState) {
-    if let Some(client) = state.acp.agent.take_client() {
-        discard_staged_client(client);
-    }
-}
-
-fn install_client(state: &mut TaskSessionState, client: SessionClient) -> Result<(), SessionError> {
-    state.acp.agent.install(client);
-    state
-        .record_child_identity()
-        .inspect_err(|_| discard_slot_client(state))
-}
 
 fn mark_spawned_live(state: &mut TaskSessionState, report: &SessionSpawnReport) {
     state.acp.applied_model = report.applied_model.clone();
@@ -331,7 +310,7 @@ pub(super) async fn reset_harness_context(
     state.acp.model = model.to_string();
     state.agent = agent;
     state.generation = state.generation.saturating_add(1);
-    state.acp.agent.mark_live();
+    state.mark_agent_live();
     mark_spawned_live(state, &report);
     Ok(state.generation)
 }
@@ -439,7 +418,7 @@ pub(super) async fn clear_session_context(
 
     install_client(state, new_client)?;
     state.generation = state.generation.saturating_add(1);
-    state.acp.agent.mark_live();
+    state.mark_agent_live();
     mark_spawned_live(state, &report);
     if take_holder {
         state.acquire_holder();
