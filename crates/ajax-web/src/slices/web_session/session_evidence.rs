@@ -25,7 +25,7 @@ impl LiveActivitySlot {
         Self { entries, owner }
     }
 
-    pub(super) fn publish(&self, handle: &str, activity: SessionActivity) {
+    fn publish(&self, handle: &str, activity: SessionActivity) {
         self.entries
             .lock()
             .unwrap()

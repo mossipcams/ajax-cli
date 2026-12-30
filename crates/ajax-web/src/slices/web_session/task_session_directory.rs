@@ -822,7 +822,7 @@ impl TaskSessionDirectory {
             .map(|entry| entry.last_released.is_some())
     }
 
-    pub(super) fn command_tx(&self, handle: &str) -> Result<TaskSessionSender, String> {
+    fn command_tx(&self, handle: &str) -> Result<TaskSessionSender, String> {
         let sessions = self.sessions.lock().unwrap();
         sessions
             .get(handle)

@@ -49,7 +49,7 @@ pub(crate) struct TaskSessionState {
     pub(super) log: TranscriptLog,
     pub(super) stored_loaded: bool,
     pub(super) unpersisted: Vec<SessionServerEvent>,
-    pub(super) backlog_retry: BacklogRetryBackoff,
+    backlog_retry: BacklogRetryBackoff,
     pub(super) stream_normalizer: StreamNormalizer,
     pub(super) last_released: Option<Instant>,
     pub(super) agent: AgentClient,
@@ -180,7 +180,7 @@ impl TaskSessionState {
             .collect()
     }
 
-    pub(super) fn report_committed_events(&mut self, events: &[SessionServerEvent]) {
+    fn report_committed_events(&mut self, events: &[SessionServerEvent]) {
         self.evidence
             .flush_pending_activity_report(&self.qualified_handle);
         let root = self

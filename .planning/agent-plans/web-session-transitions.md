@@ -148,8 +148,9 @@ PR 2 results (2026-12-30):
 - Line comparison with `main`: only imports, visibility, wrapping, and `self`
   to `state` in `pump` and `poll_background_jobs` changed.
 - Independent read-only review (Cursor): no findings.
-- Not run locally: `npm run rust:fallow`, `npm run web:smoke`, the full
-  workspace suite.
+- `npm run rust:fallow` first failed in CI: four items no longer needed
+  `pub(super)` after the moves. Now private, and the gate passes locally.
+- Not run locally: `npm run web:smoke`, the full workspace suite.
 
 ## Open work that touches the same code
 
