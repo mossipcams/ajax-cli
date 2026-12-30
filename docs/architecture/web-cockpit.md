@@ -662,7 +662,10 @@ enforce the forbidden-import table below.
 | `session_cleanup` | registry-owned session retention |
 | `execution_ownership` | single-host lease for chat agents |
 | `model_change` | harness-switch reset via directory |
-| `task_session*` / `acp_drain` | command loop, spawn, ACP poll (may call adapters) |
+| `task_session*` / `acp_drain` | session state, spawn and ACP poll (may call adapters) |
+| `task_session_actor` | command loop and command dispatch |
+| `task_session_pump` | drains agent events into the transcript and finishes turns |
+| `delegate_run_store` | delegate run lookups and child worktree cleanup that need only storage |
 | `adapters::web_session_acp` | ACP stdio only |
 | `adapters::web_session_store` | transcript, session meta and prompt ledger in the registry database |
 | `runtime` production | cookie/origin, attach plan, delegate to `ws_bridge` |
@@ -686,6 +689,8 @@ substring/path):
 | `adapters::web_session_acp` | `SessionClientMessage`, `SessionServerEvent`, `TaskSessionDirectory`, `bridge_task_session` |
 | `adapters::web_session_store` | `AcpStdioClient`, `AcpClientEvent`, `SessionClientMessage`, `SessionServerEvent`, `TaskSessionDirectory` |
 | `runtime` production | `web_session_store`, `AcpStdioClient`, `web_session::task_session::`, `web_session::acp_drain`, `web_session::acp_map` |
+
+Production modules of `web_session` must not import each other in a loop; `#[path]` modules and `mod.rs` re-exports count, and `architecture_web_session.rs` enforces it.
 
 ### Task-session wire protocol (v2)
 

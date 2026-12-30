@@ -1,7 +1,7 @@
 # Untangle the web_session core
 
-Approval: PR 1 **approved** by Matt on 2026-12-30. PR 2 and PR 3 are **not**
-approved yet.
+Approval: PR 1 approved and merged as #1910 on 2026-12-30. PR 2 **approved** by
+Matt on 2026-12-30. PR 3 is **not** approved yet.
 
 Baseline: `ec7defdd` (same as `origin/main` on 2026-12-30).
 
@@ -79,30 +79,34 @@ separately from the fix.
 
 ## PR 2: break the loop, no behavior change (medium risk)
 
+Correction: the loop is 18 modules, not 13. `delegate_runs` and
+`ci_agent_delivery` are `web_session` modules declared with `#[path]`, so the
+first count missed them. Through them the loop also takes in
+`headless_dispatch`, `model_change` and `session_cleanup`.
+
 Code moves only. `TaskSessionState` stays in `task_session.rs`, so existing test
-imports keep working.
+imports keep working. One packet per line, each compiled and tested alone.
 
-- [ ] 2a. `LiveActivitySlot` to `session_evidence`. `restart_agent` to
-      `task_session_directory`. `STOP_GRACE` to `task_session_exit`.
-- [ ] 2b. Commands, `spawn_task_session`, `handle_command`,
-      `poll_background_jobs` and `DeferredActivityPending` to a new
-      `task_session_actor.rs`.
-- [ ] 2c. The ledger/log commit methods from `_commit` to `task_session.rs`;
-      `flush_unpersisted_backlog` to `_exit`.
-- [ ] 2d. `pump` and `release_finished_adopted_client` to a new
-      `task_session_pump.rs`. `revive_child`, `resume_queued_after_release`,
+- [x] 2a. The storage-only delegate helpers (`has_active_runs`,
+      `read_only_child`, child worktree cleanup) to a new
+      `delegate_run_store.rs`.
+- [x] 2b. `LiveActivitySlot` to `session_evidence`, `restart_agent` to
+      `task_session_directory`, `STOP_GRACE` to `task_session_exit`.
+- [x] 2c. Commands, `spawn_task_session`, `handle_command` and
+      `DeferredActivityPending` to a new `task_session_actor.rs`.
+- [x] 2d. `pump` and `release_finished_adopted_client` to a new
+      `task_session_pump.rs`; then `pump` becomes a plain function so the
+      import graph can see its callers.
+- [x] 2e. `revive_child`, `resume_queued_after_release`,
       `submit_prompt_after_release` and `adds_new_prompt` from `_adopt` to
-      `_restart`.
-- [ ] 2e. Test in `architecture_web_session.rs` that builds the import graph,
-      including names re-exported through `mod.rs`, and fails on any loop. A
-      second test feeds it a small fake loop to prove it can fail.
-- [ ] 2f. Update the module table in `docs/architecture/web-cockpit.md`.
-
-Resulting order, each importing only from earlier ones: `_commit`,
-`session_evidence`, `background_jobs` → `task_session` → `_child`, `_exit` →
-`_pump`, `unsent_prompt`, `_answers` → `_outbound`, `_replacement`, `_adopt` →
-`_spawn` → `_restart` → `_actor` → `_directory`. Checked by hand against today's
-import list, not compiled.
+      `_restart`; `poll_background_jobs` to `_actor`.
+- [x] 2f. The ledger/log commit methods from `_commit` to `task_session.rs`;
+      `flush_unpersisted_backlog` to `_exit`.
+- [x] 2g. Point the session core at `delegate_run_store` directly.
+- [x] 2h. Test in `architecture_web_session.rs` that builds the import graph,
+      including `#[path]` modules and names re-exported through `mod.rs`, and
+      fails on any loop, plus a check that it does fail on a loop. Update the
+      module table in `docs/architecture/web-cockpit.md`.
 
 ## PR 3: hide the lifecycle fields (medium risk)
 
@@ -133,6 +137,20 @@ PR 1 results (2026-12-30):
 - Independent read-only review (Cursor): no findings.
 - Not run locally: `npm run rust:fallow` (`cargo-fallow` not installed),
   `npm run web:smoke` (no browser code changed), the full workspace suite.
+
+PR 2 results (2026-12-30):
+
+- Every packet: clippy clean and all `ajax-web` tests passed before the next
+  one started. One stop: an unused import between 2f and 2g, fixed by 2g.
+- Final: `ajax-web` 1640 passed, 1 skipped.
+- The new loop test fails on the source before this change and names all 18
+  modules; it passes now.
+- Line comparison with `main`: only imports, visibility, wrapping, and `self`
+  to `state` in `pump` and `poll_background_jobs` changed.
+- Independent read-only review (Cursor): no findings.
+- `npm run rust:fallow` first failed in CI: four items no longer needed
+  `pub(super)` after the moves. Now private, and the gate passes locally.
+- Not run locally: `npm run web:smoke`, the full workspace suite.
 
 ## Open work that touches the same code
 

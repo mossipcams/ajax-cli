@@ -11,7 +11,10 @@ use crate::adapters::web_session_store::prompt_ledger::{
     PromptLedger, PromptLedgerEntry, PromptPhase,
 };
 
+use std::time::Duration;
+
 pub(super) const ACP_PROCESS_EXITED: &str = "ACP process exited";
+const STOP_GRACE: Duration = Duration::from_secs(3);
 const AGENT_PROCESS_EXITED: &str = "Agent process exited";
 
 fn accepted_event(client_message_id: impl Into<String>) -> SessionServerEvent {
@@ -720,7 +723,7 @@ pub(super) fn cancel(state: &mut TaskSessionState, keep_queue: bool) -> Result<(
         state
             .prompts
             .stop_deadline
-            .get_or_insert(std::time::Instant::now() + super::task_session_restart::STOP_GRACE);
+            .get_or_insert(std::time::Instant::now() + STOP_GRACE);
     }
     let mut resolved = Vec::new();
     for request_id in cancelled.permissions {
@@ -779,6 +782,18 @@ pub(super) fn ledger_phase(
         .ok()?
         .entry(id)
         .map(|entry| entry.phase)
+}
+impl TaskSessionState {
+    pub(super) fn flush_unpersisted_backlog(&mut self) {
+        if self.unpersisted.is_empty() {
+            return;
+        }
+        if self.terminal_commit_pending() {
+            try_finalize_active_prompt(self);
+        } else {
+            let _ = self.persist_log_batch(Vec::new());
+        }
+    }
 }
 
 #[cfg(test)]

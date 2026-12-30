@@ -7,6 +7,7 @@ mod agent_slot;
 mod background_jobs;
 #[path = "../ci_agent_delivery.rs"]
 mod ci_agent_delivery;
+mod delegate_run_store;
 #[path = "../delegate_runs.rs"]
 mod delegate_runs;
 mod execution_ownership;
@@ -37,6 +38,7 @@ mod shim_adoption;
 mod startup_recovery;
 mod task_pane_agent;
 mod task_session;
+mod task_session_actor;
 mod task_session_adopt;
 mod task_session_answers;
 mod task_session_child;
@@ -44,6 +46,7 @@ mod task_session_commit;
 mod task_session_directory;
 mod task_session_exit;
 mod task_session_outbound;
+mod task_session_pump;
 mod task_session_replacement;
 mod task_session_restart;
 mod task_session_spawn;

@@ -1,33 +1,11 @@
 use super::prompt_content::PromptContentBlockWire;
-use super::task_session::{TaskSessionCommand, TaskSessionState};
-use super::task_session_directory::send_command;
-use super::task_session_exit::{submit_prompt, try_dispatch_next_if_idle};
+use super::task_session::TaskSessionState;
+use super::task_session_exit::{has_healthy_client, submit_prompt, try_dispatch_next_if_idle};
 use super::task_session_spawn;
-use super::{SessionActivity, SessionError, SessionServerEvent, TaskSessionDirectory};
+use super::{SessionActivity, SessionError, SessionServerEvent};
 use crate::adapters::web_session_store::prompt_ledger::PromptPhase;
 use std::path::Path;
-use std::time::{Duration, Instant};
-
-pub(super) const STOP_GRACE: Duration = Duration::from_secs(3);
-
-impl TaskSessionDirectory {
-    pub(super) async fn restart_agent(
-        &self,
-        handle: &str,
-        worktree_path: &Path,
-    ) -> Result<bool, String> {
-        if !worktree_path.exists() {
-            return Err("worktree missing".to_string());
-        }
-        let tx = self.command_tx(handle)?;
-        send_command(&tx, |reply| TaskSessionCommand::Restart {
-            worktree_path: worktree_path.to_path_buf(),
-            reply,
-        })
-        .await?
-        .map_err(Into::into)
-    }
-}
+use std::time::Instant;
 
 struct InFlightPrompt {
     client_message_id: String,
@@ -173,4 +151,56 @@ fn host_note(text: &str, state: &mut TaskSessionState) -> SessionServerEvent {
         message_id: None,
         at_ms: None,
     }
+}
+
+pub(super) async fn resume_queued_after_release(state: &mut TaskSessionState) {
+    if state.prompts.queued.is_empty() || state.acp.agent.client().is_some() || state.holders.0 == 0
+    {
+        return;
+    }
+    if let Err(error) = revive_child(state).await {
+        state.prompts.queued.clear();
+        let _ = state.append_to_log(vec![SessionServerEvent::Error {
+            message: error.to_string(),
+        }]);
+    }
+}
+
+pub(super) async fn submit_prompt_after_release(
+    state: &mut TaskSessionState,
+    client_message_id: String,
+    text: String,
+    content_blocks: Vec<PromptContentBlockWire>,
+) -> Result<(), SessionError> {
+    if !has_healthy_client(state)
+        && adds_new_prompt(state, &client_message_id, &text, &content_blocks)
+    {
+        revive_child(state).await?;
+        try_dispatch_next_if_idle(state);
+    }
+    submit_prompt(state, client_message_id, text, content_blocks)
+}
+
+fn adds_new_prompt(
+    state: &TaskSessionState,
+    client_message_id: &str,
+    text: &str,
+    content_blocks: &[PromptContentBlockWire],
+) -> bool {
+    let entry = state.prompts.prompt_ledger.entry(client_message_id);
+    let queued = entry.is_some_and(|entry| entry.phase == PromptPhase::Queued);
+    client_message_id.is_empty()
+        || (!queued && !(text.trim().is_empty() && content_blocks.is_empty()))
+}
+
+async fn revive_child(state: &mut TaskSessionState) -> Result<(), SessionError> {
+    let Some(worktree) = state.worktree_path.clone() else {
+        return Ok(());
+    };
+    let holders = state.holders.0;
+    let model = state.acp.model.clone();
+    let agent = state.agent;
+    let resumed = task_session_spawn::acquire(state, &worktree, &model, agent).await;
+    state.holders.0 = holders;
+    resumed
 }
