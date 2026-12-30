@@ -553,6 +553,9 @@ append the same authentication error repeatedly.
   `Absent` (never spawned or released), `Spawning` (staged client not yet confirmed),
   `Live`, and `Exited` (host gone; the dead client stays until replaced).
   `slot_must_replace` replaces any slot that is not `Live` or whose host has exited.
+  `AgentLifecycle`, in the same file, records whether a release is under way,
+  whether the exit was already handled, and the Stop deadline; its fields are
+  private, so they change only through its methods.
 
 ## Shutdown and slot retention
 

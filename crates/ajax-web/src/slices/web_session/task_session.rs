@@ -1,5 +1,5 @@
 use super::acp_slot::AcpSlot;
-use super::agent_slot::AgentSlot;
+use super::agent_slot::{AgentLifecycle, AgentSlot};
 use super::background_jobs::{
     hold_with_active_runs, read_background, BackgroundLevel, PROBE_MAX_AGE,
 };
@@ -35,23 +35,21 @@ pub(crate) struct EvictionSnapshot {
     pub holders: usize,
 }
 
-pub(super) struct HolderCount(pub(super) usize);
-
 pub(crate) struct TaskSessionState {
     pub(super) qualified_handle: String,
     pub(super) storage: SessionStorage,
     pub(super) acp: AcpSlot,
+    pub(super) lifecycle: AgentLifecycle,
     pub(super) prompts: PromptQueue,
     pub(super) evidence: SessionEvidence,
     pub(super) background: BackgroundLevel,
-    pub(super) generation: u64,
-    pub(super) holders: HolderCount,
+    generation: u64,
+    holders: usize,
     pub(super) log: TranscriptLog,
-    pub(super) stored_loaded: bool,
+    stored_loaded: bool,
     pub(super) unpersisted: Vec<SessionServerEvent>,
     backlog_retry: BacklogRetryBackoff,
     pub(super) stream_normalizer: StreamNormalizer,
-    pub(super) last_released: Option<Instant>,
     pub(super) agent: AgentClient,
     pub(super) worktree_path: Option<PathBuf>,
     pub(super) ownership: std::sync::Arc<ExecutionOwnership>,
@@ -69,8 +67,27 @@ pub(super) fn agent_client_name(agent: AgentClient) -> &'static str {
 impl TaskSessionState {
     pub(super) fn mark_agent_live(&mut self) {
         self.acp.agent.mark_live();
-        self.prompts.child_exit_reconciled = false;
-        self.prompts.stop_deadline = None;
+        self.lifecycle.installed();
+    }
+
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(super) fn reset_generation(&mut self) {
+        self.generation = 0;
+    }
+
+    pub(super) fn advance_generation(&mut self) {
+        self.generation = self.generation.saturating_add(1);
+    }
+
+    pub(super) fn stored_loaded(&self) -> bool {
+        self.stored_loaded
+    }
+
+    pub(super) fn mark_stored_loaded(&mut self) {
+        self.stored_loaded = true;
     }
 
     pub(super) fn new(
@@ -109,10 +126,8 @@ impl TaskSessionState {
                 queue_persist_error_reported: false,
                 ledger_unusable,
                 pending_exit_interruption: None,
-                suppress_exit_evidence: false,
-                child_exit_reconciled: false,
-                stop_deadline: None,
             },
+            lifecycle: AgentLifecycle::default(),
             evidence: SessionEvidence {
                 activity_reporter: super::SessionActivityReporter::default(),
                 pending_activity_report: None,
@@ -128,13 +143,12 @@ impl TaskSessionState {
             },
             background: BackgroundLevel::default(),
             generation: 0,
-            holders: HolderCount(0),
+            holders: 0,
             log: TranscriptLog::default(),
             stored_loaded: false,
             unpersisted: Vec::new(),
             backlog_retry: BacklogRetryBackoff::default(),
             stream_normalizer: StreamNormalizer::default(),
-            last_released: None,
             agent: AgentClient::Cursor,
             worktree_path: None,
             ownership,
@@ -142,11 +156,19 @@ impl TaskSessionState {
     }
 
     pub(super) fn acquire_holder(&mut self) {
-        self.holders.0 += 1;
+        self.holders += 1;
     }
 
     pub(super) fn reset_holders_to_one(&mut self) {
-        self.holders.0 = 1;
+        self.holders = 1;
+    }
+
+    pub(super) fn release_holder(&mut self) {
+        self.holders = self.holders.saturating_sub(1);
+    }
+
+    pub(super) fn holders(&self) -> usize {
+        self.holders
     }
 
     pub(super) fn filter_events_for_log(

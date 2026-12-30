@@ -212,7 +212,7 @@ pub(super) fn spawn_task_session(
             let _ = task_session_exit::persist_prompt_ledger(&state);
         }
         if let Some(mut client) = state.acp.agent.take_client() {
-            state.prompts.suppress_exit_evidence = true;
+            state.lifecycle.begin_release();
             if !client.host_exited() {
                 if let Some(active) = state.prompts.active_prompt.as_mut() {
                     active.mark_cancel_requested();
@@ -224,11 +224,10 @@ pub(super) fn spawn_task_session(
             } else {
                 client.detach()
             };
-            state.prompts.suppress_exit_evidence = false;
+            state.lifecycle.end_release(true);
             if let Some(message) = message {
                 let _ = state.append_to_log(vec![SessionServerEvent::Error { message }]);
             }
-            state.prompts.child_exit_reconciled = true;
         }
         if !close_on_exit {
             settle_running_activity_on_end(&mut state);
@@ -253,10 +252,7 @@ async fn handle_command(state: &mut TaskSessionState, command: TaskSessionComman
             let _ = reply.send(result);
         }
         TaskSessionCommand::Release { reply } => {
-            state.holders.0 = state.holders.0.saturating_sub(1);
-            if state.holders.0 == 0 {
-                state.last_released = Some(Instant::now());
-            }
+            state.release_holder();
             let _ = reply.send(());
         }
         TaskSessionCommand::SubmitPrompt {
@@ -410,14 +406,14 @@ async fn handle_command(state: &mut TaskSessionState, command: TaskSessionComman
             )
             .is_ok_and(|stored| stored.acp_session_id.is_some());
             let _ = reply.send(EvictionSnapshot {
-                evictable: state.holders.0 == 0
+                evictable: state.holders() == 0
                     && !state.busy()
                     && !state.evidence.activity_reporter.background_held()
                     && state.acp.restore_advertised
                     && persisted_session_id
                     && state.unpersisted.is_empty()
                     && state.evidence.transcript_durability_fault.is_none(),
-                holders: state.holders.0,
+                holders: state.holders(),
             });
         }
         TaskSessionCommand::Flush { reply } => {

@@ -23,10 +23,7 @@ pub(super) async fn restart_child(
         task_session_spawn::respawn(state, worktree_path, &model, true).await?;
     } else {
         let agent = state.agent;
-        let holders = state.holders.0;
-        let acquired = task_session_spawn::acquire(state, worktree_path, &model, agent).await;
-        state.holders.0 = holders;
-        acquired?;
+        task_session_spawn::ensure_agent(state, worktree_path, &model, agent).await?;
     }
 
     if let Some(prompt) = &in_flight {
@@ -71,14 +68,9 @@ pub(super) async fn restart_child(
 }
 
 pub(super) async fn force_stop_overdue_turn(state: &mut TaskSessionState) {
-    if state
-        .prompts
-        .stop_deadline
-        .is_none_or(|deadline| Instant::now() < deadline)
-    {
+    if !state.lifecycle.take_overdue_stop(Instant::now()) {
         return;
     }
-    state.prompts.stop_deadline = None;
     let prompted = state
         .prompts
         .active_prompt
@@ -124,7 +116,7 @@ fn in_flight_prompt(state: &TaskSessionState) -> Option<InFlightPrompt> {
         .prompt_ledger
         .entries
         .iter()
-        .find(|entry| state.holders.0 != 0 && entry.phase == PromptPhase::Dispatching)?;
+        .find(|entry| state.holders() != 0 && entry.phase == PromptPhase::Dispatching)?;
     let content_blocks: Vec<PromptContentBlockWire> =
         serde_json::from_value(serde_json::Value::Array(entry.content_blocks.clone())).ok()?;
     Some(InFlightPrompt {
@@ -154,7 +146,7 @@ fn host_note(text: &str, state: &mut TaskSessionState) -> SessionServerEvent {
 }
 
 pub(super) async fn resume_queued_after_release(state: &mut TaskSessionState) {
-    if state.prompts.queued.is_empty() || state.acp.agent.client().is_some() || state.holders.0 == 0
+    if state.prompts.queued.is_empty() || state.acp.agent.client().is_some() || state.holders() == 0
     {
         return;
     }
@@ -197,10 +189,7 @@ async fn revive_child(state: &mut TaskSessionState) -> Result<(), SessionError> 
     let Some(worktree) = state.worktree_path.clone() else {
         return Ok(());
     };
-    let holders = state.holders.0;
     let model = state.acp.model.clone();
     let agent = state.agent;
-    let resumed = task_session_spawn::acquire(state, &worktree, &model, agent).await;
-    state.holders.0 = holders;
-    resumed
+    task_session_spawn::ensure_agent(state, &worktree, &model, agent).await
 }

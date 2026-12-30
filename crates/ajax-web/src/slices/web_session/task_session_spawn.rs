@@ -40,13 +40,28 @@ pub(super) async fn acquire(
     model: &str,
     agent: AgentClient,
 ) -> Result<(), SessionError> {
+    let had_agent = state.acp.agent.client().is_some();
+    ensure_agent(state, worktree_path, model, agent).await?;
+    if had_agent {
+        state.acquire_holder();
+    } else {
+        state.reset_holders_to_one();
+    }
+    Ok(())
+}
+
+pub(super) async fn ensure_agent(
+    state: &mut TaskSessionState,
+    worktree_path: &Path,
+    model: &str,
+    agent: AgentClient,
+) -> Result<(), SessionError> {
     if let Err(message) = state.ownership.check() {
         return Err(SessionError::operator(message));
     }
     state.worktree_path = Some(worktree_path.to_path_buf());
     if state.acp.agent.client().is_some() && state.agent != agent {
         reset_harness_context(state, worktree_path, model, agent).await?;
-        state.acquire_holder();
         return Ok(());
     }
     state.agent = agent;
@@ -54,7 +69,6 @@ pub(super) async fn acquire(
     if let Some(client) = state.acp.agent.client_mut() {
         let host_exited = client.host_exited();
         if !slot_must_replace(state.acp.agent.is_live(), host_exited) {
-            state.acquire_holder();
             return Ok(());
         }
         let resume_id = replace_resume_id(
@@ -76,13 +90,11 @@ pub(super) async fn acquire(
             .await?;
             install_replaced_client(state, new_client, &report, model)?;
         }
-        state.acquire_holder();
         return Ok(());
     }
 
     state.acp.model = model.to_string();
     if try_adopt(state)? {
-        state.reset_holders_to_one();
         return Ok(());
     }
     let stored = load_stored_session(state, agent)?;
@@ -104,8 +116,7 @@ pub(super) async fn acquire(
     install_client(state, client)?;
     state.acp.applied_model = report.applied_model.clone();
     apply_spawn_capabilities(state, &report);
-    state.generation = 0;
-    state.last_released = None;
+    state.reset_generation();
     if let Err(error) = adopt_stored_session(state, stored.events, stored.dropped) {
         discard_slot_client(state);
         return Err(error);
@@ -141,7 +152,7 @@ fn adopt_stored_session(
         state.stream_normalizer = super::normalize::StreamNormalizer::seeded_from(&[]);
         return Err(error);
     }
-    state.stored_loaded = true;
+    state.mark_stored_loaded();
     Ok(())
 }
 
@@ -161,6 +172,7 @@ pub(super) async fn apply_config_option(
     config_id: &str,
     value: SessionConfigValue,
 ) -> Result<ApplyConfigOptionResult, SessionError> {
+    let generation_before = state.generation();
     let Some(client) = state.acp.agent.client_mut() else {
         return Err(SessionError::protocol("session slot missing"));
     };
@@ -180,7 +192,6 @@ pub(super) async fn apply_config_option(
         });
     }
 
-    let generation_before = state.generation;
     match tokio::task::block_in_place(|| client.apply_config_option(config_id, value)) {
         Ok(outcome) if outcome.error.is_none() => {
             state.acp.applied_model = outcome.applied_model.clone();
@@ -254,7 +265,7 @@ pub(super) async fn respawn(
         return Err(SessionError::protocol("session slot missing"));
     };
     if !force && !slot_must_replace(state.acp.agent.is_live(), host_exited) {
-        return Ok(state.generation);
+        return Ok(state.generation());
     }
     let resume_id = replace_resume_id(
         &state.storage,
@@ -274,7 +285,7 @@ pub(super) async fn respawn(
     )
     .await?;
     install_replaced_client(state, new_client, &report, model)?;
-    Ok(state.generation)
+    Ok(state.generation())
 }
 
 pub(super) async fn reset_harness_context(
@@ -310,10 +321,10 @@ pub(super) async fn reset_harness_context(
     install_client(state, new_client)?;
     state.acp.model = model.to_string();
     state.agent = agent;
-    state.generation = state.generation.saturating_add(1);
+    state.advance_generation();
     state.mark_agent_live();
     mark_spawned_live(state, &report);
-    Ok(state.generation)
+    Ok(state.generation())
 }
 
 fn switch_spawn_failed(
@@ -394,7 +405,7 @@ pub(super) async fn clear_session_context(
 ) -> Result<u64, SessionError> {
     let model = state.acp.model.clone();
     let agent = state.agent;
-    if !state.stored_loaded {
+    if !state.stored_loaded() {
         load_cold_session(state, agent)?;
     }
     retire_client(state, "clear context")?;
@@ -418,13 +429,13 @@ pub(super) async fn clear_session_context(
     state.append_to_log(vec![note, SessionServerEvent::UsageReset])?;
 
     install_client(state, new_client)?;
-    state.generation = state.generation.saturating_add(1);
+    state.advance_generation();
     state.mark_agent_live();
     mark_spawned_live(state, &report);
     if take_holder {
         state.acquire_holder();
     }
-    Ok(state.generation)
+    Ok(state.generation())
 }
 
 fn release_live_client(
@@ -446,7 +457,7 @@ fn release_child(
     if state.prompts.active_prompt.is_some() {
         tracing::warn!(
             handle = %state.qualified_handle,
-            generation = state.generation,
+            generation = state.generation(),
             reason,
             "releasing the ACP child while a turn is in flight; the turn will be cancelled"
         );
@@ -455,7 +466,7 @@ fn release_child(
     if state.prompts.pending_exit_interruption.is_some() {
         return Err(SessionError::persist("prompt ownership recovery pending"));
     }
-    state.prompts.suppress_exit_evidence = true;
+    state.lifecycle.begin_release();
     let result = (|| {
         if let Some(active) = state.prompts.active_prompt.as_mut() {
             active.mark_released();
@@ -519,8 +530,7 @@ fn release_child(
         }
         Ok(())
     })();
-    state.prompts.suppress_exit_evidence = false;
-    state.prompts.child_exit_reconciled |= result.is_ok();
+    state.lifecycle.end_release(result.is_ok());
     result
 }
 
