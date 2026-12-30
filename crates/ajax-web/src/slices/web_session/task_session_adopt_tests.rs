@@ -769,3 +769,27 @@ fn adopted_turn_end_then_submit_resumes_attached_session() {
         assert!(live.child_id().is_some());
     });
 }
+
+#[test]
+fn second_viewer_after_adopted_agent_release_is_counted_1912() {
+    let live = Live::new("adopt-second-viewer").with_child();
+    live.seed_turn();
+    live.shim().seed_outbound(&[chunk_line(), stop_line()]);
+    let holders = || {
+        live.directory
+            .eviction_snapshot(&live.handle)
+            .unwrap()
+            .holders
+    };
+
+    with_fake_acp(|| live.acquire(AgentClient::Codex)).expect("first viewer adopts the agent");
+    live.pump_until_turn_end();
+    assert_eq!(live.child_id(), None);
+    assert_eq!(holders(), 1);
+
+    with_fake_acp(|| live.acquire(AgentClient::Codex)).expect("second viewer attaches");
+    assert_eq!(holders(), 2);
+
+    live.directory.release(&live.handle);
+    assert_eq!(holders(), 1, "one viewer is still attached");
+}
