@@ -376,7 +376,8 @@ append the same authentication error repeatedly.
   process tree and resuming the session), ends the turn as `cancelled`, marks
   any prompt interrupted, and adds a "restarted" note. It never re-sends the
   prompt. Any turn end clears the deadline, so a Stop & send follow-up is never
-  killed by it.
+  killed by it. Installing a replacement agent also clears it, so an old Stop
+  never kills the new agent.
 - Native harnesses (Claude SDK, Pi, Cursor) forward cancel during turns the
   harness started itself (for example Claude wake-ups), not only during
   host-dispatched prompts.

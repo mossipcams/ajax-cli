@@ -530,6 +530,9 @@ mod session_cleanup_tests;
 mod session_close_tests;
 
 #[cfg(test)]
+mod agent_install_reset_tests;
+
+#[cfg(test)]
 mod startup_recovery_tests;
 
 #[cfg(test)]

@@ -183,6 +183,12 @@ pub(super) fn agent_client_name(agent: AgentClient) -> &'static str {
     }
 }
 impl TaskSessionState {
+    pub(super) fn mark_agent_live(&mut self) {
+        self.acp.agent.mark_live();
+        self.prompts.child_exit_reconciled = false;
+        self.prompts.stop_deadline = None;
+    }
+
     pub(super) fn new(
         qualified_handle: String,
         storage: SessionStorage,
