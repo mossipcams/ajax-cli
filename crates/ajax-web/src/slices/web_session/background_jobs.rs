@@ -1,10 +1,8 @@
-use super::delegate_runs::has_active_runs;
 use super::process_tree::{self, container_table, has_container_background_shell};
-use super::task_session::TaskSessionState;
 use crate::adapters::program;
 use ajax_core::adapters::docker_sandbox::task_key;
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 pub(super) const END_DEBOUNCE: Duration = Duration::from_secs(5);
 
@@ -109,43 +107,4 @@ pub(super) fn read_background(
         return probe(Some(pid), max_age);
     };
     probe_containers(&server, &worktree.map(task_key)?)
-}
-
-impl TaskSessionState {
-    pub(super) async fn poll_background_jobs(&mut self) {
-        let root = self
-            .acp
-            .agent
-            .client()
-            .and_then(|client| client.child_pid());
-        let now = Instant::now();
-        let turn_finished = self.evidence.activity_reporter.turn_finished();
-        let held = self.evidence.activity_reporter.background_held();
-        let (level, at) = match self.background.step(root, turn_finished, held, now) {
-            Step::Skip => return,
-            Step::Clear => (false, SystemTime::now()),
-            Step::Poll(pid) => {
-                let max_age = if held { POLL_MAX_AGE } else { IDLE_POLL_EVERY };
-                let worktree = self.worktree_path.clone();
-                let read = tokio::task::spawn_blocking(move || {
-                    read_background(Some(pid), worktree.as_deref(), max_age)
-                })
-                .await
-                .ok()
-                .flatten();
-                let read = hold_with_active_runs(
-                    read,
-                    has_active_runs(&self.storage, &self.qualified_handle),
-                );
-                let next = self.background.record_poll(read, held, now);
-                if next == held {
-                    return;
-                }
-                (next, SystemTime::now())
-            }
-        };
-        if let Some(activity) = self.evidence.activity_reporter.set_background(level, at) {
-            self.evidence.report(&self.qualified_handle, activity);
-        }
-    }
 }

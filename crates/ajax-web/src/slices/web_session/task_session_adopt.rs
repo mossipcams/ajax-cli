@@ -9,15 +9,11 @@ use crate::adapters::web_session_store::prompt_ledger::{self as ledger_module, P
 use ajax_core::registry::{Registry, SqliteRegistryStore};
 
 use super::normalize::StreamNormalizer;
-use super::prompt_content::PromptContentBlockWire;
 use super::prompt_queue::ActivePrompt;
 use super::shim_adoption::{adoptable, Adoptable};
 use super::startup_recovery::interrupted_by_restart_events;
 use super::task_session::{agent_client_name, TaskSessionState};
-use super::task_session_exit::{
-    has_healthy_client, restore_queued_prompts, submit_prompt, try_dispatch_next_if_idle,
-};
-use super::task_session_spawn;
+use super::task_session_exit::restore_queued_prompts;
 use super::transcript::TranscriptLog;
 use super::{SessionError, SessionServerEvent};
 
@@ -190,70 +186,6 @@ fn attach_stream(
         .write_all(format!("REPLAY {shim_offset}\n").as_bytes())
         .map_err(|error| SessionError::protocol(format!("session shim replay failed: {error}")))?;
     Ok(stream)
-}
-
-pub(super) fn release_finished_adopted_client(state: &mut TaskSessionState) {
-    let client = state.acp.agent.client();
-    let finished = state.prompts.active_prompt.is_none()
-        && client.is_some_and(|client| client.is_adopted() && !client.prompt_in_flight());
-    if !finished {
-        return;
-    }
-    if let Some(mut client) = state.acp.agent.take_client() {
-        let _ = client.shutdown();
-    }
-}
-
-pub(super) async fn resume_queued_after_release(state: &mut TaskSessionState) {
-    if state.prompts.queued.is_empty() || state.acp.agent.client().is_some() || state.holders.0 == 0
-    {
-        return;
-    }
-    if let Err(error) = revive_child(state).await {
-        state.prompts.queued.clear();
-        let _ = state.append_to_log(vec![SessionServerEvent::Error {
-            message: error.to_string(),
-        }]);
-    }
-}
-
-pub(super) async fn submit_prompt_after_release(
-    state: &mut TaskSessionState,
-    client_message_id: String,
-    text: String,
-    content_blocks: Vec<PromptContentBlockWire>,
-) -> Result<(), SessionError> {
-    if !has_healthy_client(state)
-        && adds_new_prompt(state, &client_message_id, &text, &content_blocks)
-    {
-        revive_child(state).await?;
-        try_dispatch_next_if_idle(state);
-    }
-    submit_prompt(state, client_message_id, text, content_blocks)
-}
-
-fn adds_new_prompt(
-    state: &TaskSessionState,
-    client_message_id: &str,
-    text: &str,
-    content_blocks: &[PromptContentBlockWire],
-) -> bool {
-    let entry = state.prompts.prompt_ledger.entry(client_message_id);
-    let queued = entry.is_some_and(|entry| entry.phase == PromptPhase::Queued);
-    client_message_id.is_empty()
-        || (!queued && !(text.trim().is_empty() && content_blocks.is_empty()))
-}
-
-async fn revive_child(state: &mut TaskSessionState) -> Result<(), SessionError> {
-    let Some(worktree) = state.worktree_path.clone() else {
-        return Ok(());
-    };
-    let holders = state.holders.0;
-    let model = state.acp.model.clone();
-    let agent = state.agent;
-    let resumed = task_session_spawn::acquire(state, &worktree, &model, agent).await;
-    state.holders.0 = holders;
-    resumed
 }
 
 fn send_shutdown(state_dir: &Path, worktree: &Path) {

@@ -1,9 +1,11 @@
+use super::session_evidence::LiveActivityMap;
+use super::session_evidence::LiveActivitySlot;
 use super::{
     execution_ownership::ExecutionOwnership,
     protocol::SessionChrome,
-    task_session::{
-        spawn_task_session, AttachSnapshot, EvictionSnapshot, OutboundBatch, TaskSessionCommand,
-        TaskSessionSender,
+    task_session::{AttachSnapshot, EvictionSnapshot, OutboundBatch},
+    task_session_actor::{
+        spawn_task_session, DeferredActivityPending, TaskSessionCommand, TaskSessionSender,
     },
     task_session_spawn,
     transcript::MAX_IDLE_SESSIONS,
@@ -13,40 +15,9 @@ use super::{
 
 mod shutdown;
 
-pub(crate) type DeferredActivityPending = Arc<dyn Fn(&str) -> bool + Send + Sync>;
-
-type LiveActivityMap = Mutex<HashMap<String, (u64, SessionActivity)>>;
 type ReplySender<T> = tokio::sync::oneshot::Sender<Result<T, SessionError>>;
 
-#[derive(Clone)]
-pub(super) struct LiveActivitySlot {
-    entries: Arc<LiveActivityMap>,
-    owner: u64,
-}
-
-impl LiveActivitySlot {
-    fn new(entries: Arc<LiveActivityMap>) -> Self {
-        static NEXT_OWNER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let owner = NEXT_OWNER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self { entries, owner }
-    }
-
-    pub(super) fn publish(&self, handle: &str, activity: SessionActivity) {
-        self.entries
-            .lock()
-            .unwrap()
-            .insert(handle.to_string(), (self.owner, activity));
-    }
-
-    pub(super) fn retire(&self, handle: &str) {
-        self.entries
-            .lock()
-            .unwrap()
-            .retain(|key, (current, _)| key != handle || *current != self.owner);
-    }
-}
-
-pub(super) async fn send_command<T>(
+async fn send_command<T>(
     tx: &TaskSessionSender,
     build: impl FnOnce(tokio::sync::oneshot::Sender<T>) -> TaskSessionCommand,
 ) -> Result<T, SessionError> {
@@ -490,7 +461,7 @@ impl TaskSessionDirectory {
 
     pub async fn cleanup_session(&self, handle: &str) {
         self.drop_session(handle).await;
-        super::delegate_runs::cleanup_task_worktrees(&self.storage, handle).await;
+        super::delegate_run_store::cleanup_task_worktrees(&self.storage, handle).await;
         web_session_store::delete_session(
             &self.storage.registry_store(),
             &self.storage.state_dir,
@@ -661,6 +632,23 @@ impl TaskSessionDirectory {
         self.clear_context_with_holder(handle, worktree_path, true)
             .await
             .map(|_| ())
+    }
+
+    pub(super) async fn restart_agent(
+        &self,
+        handle: &str,
+        worktree_path: &Path,
+    ) -> Result<bool, String> {
+        if !worktree_path.exists() {
+            return Err("worktree missing".to_string());
+        }
+        let tx = self.command_tx(handle)?;
+        send_command(&tx, |reply| TaskSessionCommand::Restart {
+            worktree_path: worktree_path.to_path_buf(),
+            reply,
+        })
+        .await?
+        .map_err(Into::into)
     }
 
     async fn clear_context_with_holder(

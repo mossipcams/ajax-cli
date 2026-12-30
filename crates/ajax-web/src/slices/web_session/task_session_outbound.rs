@@ -1,4 +1,5 @@
 use super::task_session::{AttachSnapshot, OutboundBatch, TaskSessionState};
+use super::task_session_pump::pump;
 use super::{
     protocol::{SessionChrome, SessionSnapshot},
     replay::{attach_inline_tail, build_attach, pending_elicitation, pending_permission},
@@ -9,7 +10,7 @@ pub(super) fn attach_snapshot(
     state: &mut TaskSessionState,
     client_cursor: Option<usize>,
 ) -> AttachSnapshot {
-    state.pump();
+    pump(state);
     let (mut snapshot, replayed) = build_attach(
         &state.log,
         state.acp.applied_model.clone(),
@@ -81,7 +82,7 @@ pub(super) fn collect_outbound(
     } else {
         None
     };
-    state.pump();
+    pump(state);
     let (events, next) = state.log.read_from_enveloped(read_from);
     let snapshot = if generation_changed {
         snapshot.map(|base| attach_inline_tail(base, &events, next, state.log.dropped))

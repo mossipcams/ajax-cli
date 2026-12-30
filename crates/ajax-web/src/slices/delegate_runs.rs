@@ -1,6 +1,6 @@
 use ajax_core::{
     models::AgentClient,
-    registry::{DelegateAccess, DelegateRun, DelegateRunState},
+    registry::{DelegateRun, DelegateRunState},
 };
 use std::{
     path::PathBuf,
@@ -43,7 +43,8 @@ pub(crate) use apply_work::apply;
 mod groups;
 #[path = "delegate_runs/isolation.rs"]
 pub(crate) mod isolation;
-pub(crate) use isolation::{cleanup_handle_worktrees, cleanup_task_worktrees};
+#[cfg(test)]
+pub(super) use super::delegate_run_store::{has_active_runs, read_only_child};
 
 #[path = "delegate_runs/cockpit.rs"]
 pub(crate) mod cockpit;
@@ -146,33 +147,6 @@ pub(crate) fn status(
 
 fn artifacts_json(prompt: &str) -> String {
     serde_json::json!({ "prompt": prompt }).to_string()
-}
-
-pub(crate) fn read_only_child(
-    storage: &super::SessionStorage,
-    handle: &str,
-) -> Result<bool, String> {
-    let (_, run_id) = match handle.split_once(CHILD_SEPARATOR) {
-        Some(pair) if !pair.0.is_empty() => pair,
-        _ => return Ok(false),
-    };
-    let run = match storage.registry_store().delegate_run(run_id) {
-        Ok(run) => run,
-        Err(error) => return Err(format!("delegate run access unreadable: {error}")),
-    };
-    Ok(run
-        .is_some_and(|run| run.session_handle == handle && run.access == DelegateAccess::ReadOnly))
-}
-
-pub(crate) fn has_active_runs(storage: &super::SessionStorage, parent_handle: &str) -> bool {
-    storage
-        .registry_store()
-        .delegate_runs_for_task(parent_handle)
-        .is_ok_and(|runs| {
-            runs.iter().any(|run| {
-                run.state == DelegateRunState::Queued || run.state == DelegateRunState::Running
-            })
-        })
 }
 
 pub(crate) fn list(

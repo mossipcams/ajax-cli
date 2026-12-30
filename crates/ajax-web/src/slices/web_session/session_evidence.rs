@@ -1,13 +1,44 @@
 use super::session_activity::{activity_report_transcript_error, try_report_session_activity};
-use super::task_session_directory::LiveActivitySlot;
 use super::{
     ReportSessionActivity, SessionActivity, SessionActivityReporter, SessionError,
     SessionServerEvent,
 };
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const ACTIVITY_RETRY_INITIAL_DELAY: Duration = Duration::from_millis(50);
 const ACTIVITY_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
+
+pub(super) type LiveActivityMap = Mutex<HashMap<String, (u64, SessionActivity)>>;
+
+#[derive(Clone)]
+pub(super) struct LiveActivitySlot {
+    entries: Arc<LiveActivityMap>,
+    owner: u64,
+}
+
+impl LiveActivitySlot {
+    pub(super) fn new(entries: Arc<LiveActivityMap>) -> Self {
+        static NEXT_OWNER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let owner = NEXT_OWNER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self { entries, owner }
+    }
+
+    pub(super) fn publish(&self, handle: &str, activity: SessionActivity) {
+        self.entries
+            .lock()
+            .unwrap()
+            .insert(handle.to_string(), (self.owner, activity));
+    }
+
+    pub(super) fn retire(&self, handle: &str) {
+        self.entries
+            .lock()
+            .unwrap()
+            .retain(|key, (current, _)| key != handle || *current != self.owner);
+    }
+}
 
 pub(super) struct SessionEvidence {
     pub activity_reporter: SessionActivityReporter,

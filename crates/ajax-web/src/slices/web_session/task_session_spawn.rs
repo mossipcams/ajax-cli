@@ -5,13 +5,14 @@ use super::task_session_adopt::try_adopt;
 use super::task_session_exit::{
     interrupt_active_prompt, recover_prompt_ledger, retry_pending_exit_interruption,
 };
+use super::task_session_pump::pump;
 use super::task_session_replacement::{
     apply_spawn_capabilities, discard_slot_client, discard_staged_client, finish_first_acquire,
     install_client, install_replaced_client, meta_model_for_persist,
     meta_model_from_config_options,
 };
 use super::transcript::{context_cleared_note, harness_switch_note, slot_must_replace};
-use super::{apply_cancel_to_queue, delegate_runs, SessionError, SessionServerEvent};
+use super::{apply_cancel_to_queue, SessionError, SessionServerEvent};
 use crate::adapters::web_session_acp::{
     descriptors_from_neutral, persisted_model_id, triggers_model_persist, LaunchPolicy,
     SessionClient, SessionConfigValue, SessionSpawnReport,
@@ -494,7 +495,7 @@ fn release_child(
             }
         }
         if awaiting_cancel_terminal {
-            state.pump();
+            pump(state);
             if let Some(active) = state.prompts.active_prompt.as_ref() {
                 let needs_turn_end = active.terminal.is_none();
                 interrupt_active_prompt(state)?;
@@ -573,7 +574,8 @@ async fn spawn_acp(
     model: &str,
     resume_id: Option<&str>,
 ) -> Result<(SessionClient, SessionSpawnReport), SessionError> {
-    let read_only = delegate_runs::read_only_child(storage, handle).map_err(SessionError::spawn)?;
+    let read_only =
+        super::delegate_run_store::read_only_child(storage, handle).map_err(SessionError::spawn)?;
     let policy = LaunchPolicy::new(read_only);
     tokio::task::block_in_place(|| {
         crate::adapters::delegate_channel::with_launch_context(handle, policy.env(), || {
