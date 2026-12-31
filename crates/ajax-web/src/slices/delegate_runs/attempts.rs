@@ -189,11 +189,31 @@ mod tests {
             "connection reset",
             false,
         ));
-        assert_eq!(moved.key, "cursor");
+        assert_eq!(moved.key, "deepseek");
         assert_eq!(native.attempts.len(), 2);
 
+        let deepseek_run = run_for(route("deepseek"));
+        let (retried, native) = requeue(next(
+            &deepseek_run,
+            &native,
+            RouteFailure::Provider,
+            "connection reset",
+            false,
+        ));
+        assert_eq!(retried.key, "deepseek");
+        assert_eq!(native.attempts.len(), 3);
+
+        let (moved, mut native) = requeue(next(
+            &deepseek_run,
+            &native,
+            RouteFailure::Provider,
+            "connection reset",
+            false,
+        ));
+        assert_eq!(moved.key, "cursor");
+        assert_eq!(native.attempts.len(), 4);
+
         let cursor_run = run_for(route("cursor"));
-        let mut native = native;
         native.attempts.push(Attempt {
             route: "cursor/composer-2.5".to_string(),
             key: "cursor".to_string(),
@@ -251,7 +271,7 @@ mod tests {
             "quota",
             false,
         ));
-        assert_eq!(moved.key, "cursor");
+        assert_eq!(moved.key, "deepseek");
         assert_eq!(
             route_health::down_reason(&routes::route_id("pi", route("local").model)).as_deref(),
             Some("quota")
@@ -298,7 +318,7 @@ mod tests {
             "server_down",
             true,
         ));
-        assert_eq!(moved.key, "cursor");
+        assert_eq!(moved.key, "deepseek");
         assert_eq!(native.attempts[0].reason, "server_down");
         assert_eq!(
             route_health::down_reason(&routes::route_id("pi", route("local").model)),
@@ -351,6 +371,25 @@ mod tests {
     }
 
     #[test]
+    fn cooled_down_route_is_skipped() {
+        let _guard = lock();
+        route_health::mark_down(&routes::route_id("pi", route("deepseek").model), "quota");
+        let run = run_for(route("local"));
+        let native = Native {
+            auto: true,
+            ..Native::default()
+        };
+        let (moved, _) = requeue(next(
+            &run,
+            &native,
+            RouteFailure::Unavailable,
+            "quota",
+            false,
+        ));
+        assert_eq!(moved.key, "cursor");
+    }
+
+    #[test]
     fn no_route_left_fails_with_the_detail() {
         let _guard = lock();
         let mut run = run_for(route("cursor"));
@@ -361,6 +400,12 @@ mod tests {
                 Attempt {
                     route: "pi/local/current".to_string(),
                     key: "local".to_string(),
+                    reason: "unavailable".to_string(),
+                    detail: "quota".to_string(),
+                },
+                Attempt {
+                    route: "pi/opencode-go/deepseek-v4.1-flash".to_string(),
+                    key: "deepseek".to_string(),
                     reason: "unavailable".to_string(),
                     detail: "quota".to_string(),
                 },

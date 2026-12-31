@@ -129,7 +129,7 @@ fn native(run: &DelegateRun) -> Native {
 }
 
 #[test]
-fn local_server_down_moves_an_auto_run_to_cursor() {
+fn local_server_down_moves_an_auto_run_to_deepseek() {
     let dir = scratch_dir("delegate-runs-local-down-auto");
     let script = fake_acp_fixture();
     with_test_acp_program(&script, || {
@@ -137,6 +137,37 @@ fn local_server_down_moves_an_auto_run_to_cursor() {
             "local model server is down (503)".to_string()
         ));
         route_health::reset_cooldowns();
+        let directory = BlockingSessionDirectory::new(dir.clone());
+        let spawned = directory
+            .runtime_handle()
+            .block_on(super::super::spawn(
+                directory.inner(),
+                &parent("web/swarm", dir.clone()),
+                local_request(true, None),
+            ))
+            .unwrap();
+        let final_run = wait_for(&directory, "web/swarm", &spawned.run_id);
+        assert_eq!(final_run.state, DelegateRunState::Completed);
+        assert_eq!(final_run.harness, "pi");
+        assert_eq!(final_run.model, "opencode-go/deepseek-v4.1-flash");
+        let native = native(&final_run);
+        assert_eq!(native.attempts.len(), 1);
+        assert_eq!(native.attempts[0].reason, "server_down");
+        assert_eq!(native.attempts[0].key, "local");
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn deepseek_down_moves_an_auto_run_to_cursor() {
+    let dir = scratch_dir("delegate-runs-deepseek-down-auto");
+    let script = fake_acp_fixture();
+    with_test_acp_program(&script, || {
+        let _guard = route_health::set_local_server_result(Err(
+            "local model server is down (503)".to_string()
+        ));
+        route_health::reset_cooldowns();
+        route_health::mark_down("pi/opencode-go/deepseek-v4.1-flash", "quota");
         let directory = BlockingSessionDirectory::new(dir.clone());
         let spawned = directory
             .runtime_handle()
@@ -225,8 +256,8 @@ fn server_loss_mid_run_resumes_on_the_next_route() {
         ));
         let final_run = wait_for(&directory, "web/swarm", &spawned.run_id);
         assert_eq!(final_run.state, DelegateRunState::Completed);
-        assert_eq!(final_run.harness, "cursor");
-        assert_eq!(final_run.model, "composer-2.5");
+        assert_eq!(final_run.harness, "pi");
+        assert_eq!(final_run.model, "opencode-go/deepseek-v4.1-flash");
         let native = native(&final_run);
         assert_eq!(native.attempts.len(), 1);
         assert_eq!(native.attempts[0].reason, "server_down");
@@ -494,8 +525,8 @@ fn auto_shared_writer_moves_when_its_route_is_cooling_down() {
             .unwrap();
         let final_run = wait_for(&directory, "web/swarm", &spawned.run_id);
         assert_eq!(final_run.state, DelegateRunState::Completed);
-        assert_eq!(final_run.harness, "cursor");
-        assert_eq!(final_run.model, "composer-2.5");
+        assert_eq!(final_run.harness, "pi");
+        assert_eq!(final_run.model, "opencode-go/deepseek-v4.1-flash");
     });
     let _ = std::fs::remove_dir_all(dir);
 }

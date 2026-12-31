@@ -40,9 +40,27 @@ pub(super) fn parse(message: &str) -> Option<Report> {
             }
             let (command, result) = match value.rsplit_once("->") {
                 Some((before, after)) => {
-                    let word = after.split_whitespace().next().unwrap_or("").to_lowercase();
-                    let result = if matches!(word.as_str(), "pass" | "fail" | "skipped") {
-                        word
+                    let after = after.trim();
+                    let (word, rest) = after
+                        .split_once(|c: char| c == ':' || c.is_whitespace())
+                        .unwrap_or((after, ""));
+                    let word = word.to_lowercase();
+                    let colon = after.as_bytes().get(word.len()) == Some(&b':');
+                    let result = if word == "known_fail" && colon {
+                        let reason = rest.trim();
+                        if reason.is_empty() {
+                            "fail".to_string()
+                        } else {
+                            format!("known_fail: {reason}")
+                        }
+                    } else if word == "known_fail"
+                        || (!colon && matches!(word.as_str(), "pass" | "fail" | "skipped"))
+                    {
+                        if word == "known_fail" {
+                            "fail".to_string()
+                        } else {
+                            word
+                        }
                     } else {
                         "unknown".to_string()
                     };
@@ -120,6 +138,13 @@ pub(super) struct Outcome<'a> {
     pub history_kept: bool,
 }
 
+fn is_known_fail(check: &Check) -> bool {
+    match check.result.strip_prefix("known_fail:") {
+        Some(reason) => !reason.trim().is_empty(),
+        None => false,
+    }
+}
+
 pub(super) fn problems(outcome: &Outcome<'_>) -> Vec<String> {
     let mut problems: Vec<String> = Vec::new();
     if let Some(report) = outcome.report {
@@ -128,10 +153,9 @@ pub(super) fn problems(outcome: &Outcome<'_>) -> Vec<String> {
         }
         if outcome.kind.writes()
             && report.status == "COMPLETE"
-            && !report
-                .verified
-                .iter()
-                .any(|check| check.result == "pass" || check.result == "fail")
+            && !report.verified.iter().any(|check| {
+                check.result == "pass" || check.result == "fail" || is_known_fail(check)
+            })
         {
             problems.push("claims complete without verification".to_string());
         }
@@ -139,6 +163,12 @@ pub(super) fn problems(outcome: &Outcome<'_>) -> Vec<String> {
             if check.result == "fail" {
                 problems.push(format!("verification failed: {}", check.command));
             }
+        }
+        if report.status == "COMPLETE"
+            && report.verified.iter().any(is_known_fail)
+            && !report.verified.iter().any(|check| check.result == "pass")
+        {
+            problems.push("known failure without a passing check".to_string());
         }
         if outcome.kind == Kind::Implement
             && report.status == "COMPLETE"
@@ -424,6 +454,69 @@ mod tests {
                 "history was rewritten during the run"
             ]
         );
+    }
+
+    #[test]
+    fn parse_known_fail_keeps_reason_and_without_reason_is_fail() {
+        let parsed = parse(
+            "AJAX REPORT\nSTATUS: COMPLETE\nVERIFIED: cargo test -> known_fail: pre-existing failure\nVERIFIED: make check -> known_fail:\nVERIFIED: make other -> known_fail\ntext",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.verified[0].result,
+            "known_fail: pre-existing failure"
+        );
+        assert_eq!(parsed.verified[1].result, "fail");
+        assert_eq!(parsed.verified[2].result, "fail");
+    }
+
+    #[test]
+    fn parse_result_with_wide_character_does_not_panic() {
+        let parsed = parse(
+            "AJAX REPORT\nSTATUS: COMPLETE\nVERIFIED: cargo test -> pass (12 — ok)\nVERIFIED: make -> KNOWN_FAIL: outil absent é\ntext",
+        )
+        .unwrap();
+        assert_eq!(parsed.verified[0].result, "pass");
+        assert_eq!(parsed.verified[1].result, "known_fail: outil absent é");
+    }
+
+    #[test]
+    fn problems_known_fail_without_pass() {
+        let r = report(
+            "COMPLETE",
+            vec![Check {
+                command: "cargo test".to_string(),
+                result: "known_fail: pre-existing failure".to_string(),
+            }],
+            "done",
+        );
+        let files = vec!["src/a.rs".to_string()];
+        let scope = vec!["src".to_string()];
+        assert_eq!(
+            problems(&outcome(Kind::Implement, Some(&r), &files, &scope)),
+            vec!["known failure without a passing check"]
+        );
+    }
+
+    #[test]
+    fn problems_known_fail_with_pass_is_clean() {
+        let r = report(
+            "COMPLETE",
+            vec![
+                Check {
+                    command: "cargo test".to_string(),
+                    result: "known_fail: pre-existing failure".to_string(),
+                },
+                Check {
+                    command: "cargo clippy".to_string(),
+                    result: "pass".to_string(),
+                },
+            ],
+            "done",
+        );
+        let files = vec!["src/a.rs".to_string()];
+        let scope = vec!["src".to_string()];
+        assert!(problems(&outcome(Kind::Implement, Some(&r), &files, &scope)).is_empty());
     }
 
     #[test]
