@@ -282,6 +282,62 @@ impl SqliteRegistryStore {
         Ok(changed > 0)
     }
 
+    pub fn requeue_delegate_run(
+        &self,
+        run_id: &str,
+        harness: &str,
+        model: &str,
+        routing_json: &str,
+        updated_unix_ms: i64,
+    ) -> Result<bool, RegistrySnapshotError> {
+        let connection = self.open()?;
+        let changed = connection
+            .execute(
+                "UPDATE delegate_runs SET state = 'queued', harness = ?1, model = ?2, \
+                 routing_json = ?3, deadline_unix_ms = NULL, updated_unix_ms = ?4 \
+                 WHERE run_id = ?5 AND state = 'running'",
+                params![harness, model, routing_json, updated_unix_ms, run_id],
+            )
+            .map_err(database_error)?;
+        Ok(changed > 0)
+    }
+
+    pub fn set_delegate_run_base(
+        &self,
+        run_id: &str,
+        base_commit: &str,
+        routing_json: &str,
+        updated_unix_ms: i64,
+    ) -> Result<bool, RegistrySnapshotError> {
+        let connection = self.open()?;
+        let changed = connection
+            .execute(
+                "UPDATE delegate_runs SET base_commit = ?1, routing_json = ?2, updated_unix_ms = ?3 \
+                 WHERE run_id = ?4",
+                params![base_commit, routing_json, updated_unix_ms, run_id],
+            )
+            .map_err(database_error)?;
+        Ok(changed > 0)
+    }
+
+    pub fn close_delegate_run_result(
+        &self,
+        run_id: &str,
+        apply_state: &str,
+        updated_unix_ms: i64,
+    ) -> Result<bool, RegistrySnapshotError> {
+        let connection = self.open()?;
+        let changed = connection
+            .execute(
+                "UPDATE delegate_runs SET apply_state = ?1, updated_unix_ms = ?2 \
+                 WHERE run_id = ?3 AND state IN ('completed', 'failed', 'cancelled') \
+                 AND (apply_state IS NULL OR apply_state IN ('pending', 'conflict'))",
+                params![apply_state, updated_unix_ms, run_id],
+            )
+            .map_err(database_error)?;
+        Ok(changed > 0)
+    }
+
     pub fn set_delegate_run_worktree(
         &self,
         run_id: &str,
@@ -670,6 +726,80 @@ mod tests {
         let store = store();
         let loaded = store.delegate_run("nope").expect("read");
         assert!(loaded.is_none());
+    }
+
+    #[test]
+    fn requeue_moves_running_to_queued_with_new_route_and_null_deadline() {
+        let store = store();
+        let mut running = sample_run("run-1", "task-alpha", 100);
+        running.state = DelegateRunState::Running;
+        running.deadline_unix_ms = Some(9_999);
+        store.create_delegate_run(&running).expect("create running");
+        let changed = store
+            .requeue_delegate_run("run-1", "codex", "gpt-6", r#"{"source":"requeue"}"#, 300)
+            .expect("requeue");
+        assert!(changed);
+        let queued = store.delegate_run("run-1").expect("read").expect("present");
+        assert_eq!(queued.state, DelegateRunState::Queued);
+        assert_eq!(queued.harness, "codex");
+        assert_eq!(queued.model, "gpt-6");
+        assert_eq!(queued.routing_json, r#"{"source":"requeue"}"#);
+        assert_eq!(queued.deadline_unix_ms, None);
+        assert_eq!(queued.updated_unix_ms, 300);
+
+        let mut cancelled = sample_run("run-2", "task-alpha", 100);
+        cancelled.state = DelegateRunState::Cancelled;
+        store
+            .create_delegate_run(&cancelled)
+            .expect("create cancelled");
+        assert!(!store
+            .requeue_delegate_run("run-2", "codex", "gpt-6", "{}", 400)
+            .expect("requeue cancelled"));
+        let still_cancelled = store.delegate_run("run-2").expect("read").expect("present");
+        assert_eq!(still_cancelled.state, DelegateRunState::Cancelled);
+        assert_eq!(still_cancelled.harness, "acpx");
+    }
+
+    #[test]
+    fn set_delegate_run_base_leaves_worktree_path_alone() {
+        let store = store();
+        let mut run = sample_run("run-1", "task-alpha", 100);
+        run.base_commit = None;
+        run.worktree_path = None;
+        store.create_delegate_run(&run).expect("create");
+        assert!(store
+            .set_delegate_run_base("run-1", "def456", r#"{"source":"shared"}"#, 175)
+            .expect("set base"));
+        let loaded = store.delegate_run("run-1").expect("read").expect("present");
+        assert_eq!(loaded.base_commit.as_deref(), Some("def456"));
+        assert_eq!(loaded.routing_json, r#"{"source":"shared"}"#);
+        assert_eq!(loaded.worktree_path, None);
+        assert_eq!(loaded.updated_unix_ms, 175);
+    }
+
+    #[test]
+    fn close_delegate_run_result_works_on_failed_and_refuses_applied() {
+        let store = store();
+        let mut failed = sample_run("run-1", "task-alpha", 100);
+        failed.state = DelegateRunState::Failed;
+        failed.apply_state = None;
+        store.create_delegate_run(&failed).expect("create failed");
+        assert!(store
+            .close_delegate_run_result("run-1", "conflict", 300)
+            .expect("close failed"));
+        let closed = store.delegate_run("run-1").expect("read").expect("present");
+        assert_eq!(closed.apply_state.as_deref(), Some("conflict"));
+        assert_eq!(closed.updated_unix_ms, 300);
+
+        let mut applied = sample_run("run-2", "task-alpha", 100);
+        applied.state = DelegateRunState::Completed;
+        applied.apply_state = Some("applied".to_string());
+        store.create_delegate_run(&applied).expect("create applied");
+        assert!(!store
+            .close_delegate_run_result("run-2", "conflict", 400)
+            .expect("close applied"));
+        let still_applied = store.delegate_run("run-2").expect("read").expect("present");
+        assert_eq!(still_applied.apply_state.as_deref(), Some("applied"));
     }
 
     #[test]
