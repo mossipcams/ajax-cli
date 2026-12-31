@@ -122,18 +122,258 @@ pub fn base_commit(parent_worktree: &Path) -> Result<TrackedOnlyBaseCommit, Chil
     let index = ScratchFile::empty("child-worktree-base-index");
     populate_scratch_index_from_parent(parent_worktree, index.path())?;
     refresh_scratch_index(parent_worktree, index.path())?;
-    let stashed = run_staged(
+    Ok(TrackedOnlyBaseCommit(stash_create_or_head(
         parent_worktree,
-        ["stash".into(), "create".into()],
+        index.path(),
+    )?))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SeededBase {
+    pub commit: String,
+    pub skipped: Vec<String>,
+}
+
+pub fn seeded_base_commit(worktree: &Path) -> Result<SeededBase, ChildWorktreeError> {
+    let index = ScratchFile::empty("child-worktree-seeded-base-index");
+    populate_scratch_index_from_parent(worktree, index.path())?;
+    refresh_scratch_index(worktree, index.path())?;
+    let (addable, skipped) = seedable_untracked(worktree, index.path())?;
+    add_paths_to_scratch_index(worktree, index.path(), &addable, false)?;
+    let commit = stash_create_or_head(worktree, index.path())?;
+    Ok(SeededBase { commit, skipped })
+}
+
+fn seedable_untracked(
+    worktree: &Path,
+    index: &Path,
+) -> Result<(Vec<String>, Vec<String>), ChildWorktreeError> {
+    let listed = run_staged(
+        worktree,
+        [
+            "ls-files".into(),
+            "--others".into(),
+            "--exclude-standard".into(),
+            "-z".into(),
+        ],
+        index,
+    )?;
+    let mut skipped = Vec::new();
+    let mut addable = Vec::new();
+    for path in String::from_utf8_lossy(&listed).split('\0') {
+        if path.is_empty() {
+            continue;
+        }
+        if is_likely_secret(path) {
+            skipped.push(path.to_string());
+            continue;
+        }
+        let metadata = fs::symlink_metadata(worktree.join(path));
+        match metadata {
+            Ok(metadata) if metadata.is_file() && metadata.len() <= 5 * 1024 * 1024 => {
+                addable.push(path.to_string());
+            }
+            _ => skipped.push(path.to_string()),
+        }
+    }
+    Ok((addable, skipped))
+}
+
+fn stash_create_or_head(worktree: &Path, index: &Path) -> Result<String, ChildWorktreeError> {
+    let stashed = run_staged(worktree, ["stash".into(), "create".into()], index)?;
+    let stashed = String::from_utf8_lossy(&stashed).trim().to_string();
+    if stashed.is_empty() {
+        let head = run_text(worktree, ["rev-parse".into(), "HEAD".into()])?;
+        return Ok(head.trim().to_string());
+    }
+    Ok(stashed)
+}
+
+fn is_likely_secret(path: &str) -> bool {
+    let Some(name) = Path::new(path)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+    else {
+        return false;
+    };
+    let name = name.to_ascii_lowercase();
+    if matches!(
+        name.as_str(),
+        ".env.example" | ".env.sample" | ".env.template"
+    ) {
+        return false;
+    }
+    if name == ".env" || name.ends_with(".env") {
+        return true;
+    }
+    if name.ends_with(".tfvars") {
+        return true;
+    }
+    if matches!(
+        name.as_str(),
+        "token.json" | "secrets.json" | "secrets.yaml" | "secrets.yml" | "secrets.toml"
+    ) {
+        return true;
+    }
+    if name.starts_with("service-account") && name.ends_with(".json") {
+        return true;
+    }
+    if name.starts_with(".env.") {
+        return true;
+    }
+    if matches!(
+        name.as_str(),
+        ".npmrc"
+            | ".netrc"
+            | ".pypirc"
+            | "credentials"
+            | "credentials.json"
+            | "auth.json"
+            | "id_rsa"
+            | "id_ed25519"
+            | "id_ecdsa"
+            | "id_dsa"
+    ) {
+        return true;
+    }
+    [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+}
+
+fn add_paths_to_scratch_index(
+    worktree: &Path,
+    index: &Path,
+    paths: &[String],
+    force: bool,
+) -> Result<(), ChildWorktreeError> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut joined = paths.join("\0");
+    joined.push('\0');
+    let scratch = ScratchFile::written("child-worktree-pathspecs", joined.as_bytes())?;
+    let mut args: Vec<OsString> = vec!["add".into()];
+    if force {
+        args.push("--force".into());
+    }
+    args.push(OsString::from(format!(
+        "--pathspec-from-file={}",
+        scratch.path().display()
+    )));
+    args.push("--pathspec-file-nul".into());
+    let mut command = git(worktree, args);
+    command.env("GIT_INDEX_FILE", index);
+    command.env("GIT_LITERAL_PATHSPECS", "1");
+    run_successful(command, worktree)?;
+    Ok(())
+}
+
+pub fn changed_files(worktree: &Path, base: &str) -> Result<Vec<String>, ChildWorktreeError> {
+    let index = ScratchFile::empty("child-worktree-changed-index");
+    run_staged(
+        worktree,
+        ["read-tree".into(), OsString::from(base)],
         index.path(),
     )?;
-    let stashed = String::from_utf8_lossy(&stashed);
-    let stashed = stashed.trim();
-    if stashed.is_empty() {
-        let head = run_text(parent_worktree, ["rev-parse".into(), "HEAD".into()])?;
-        return Ok(TrackedOnlyBaseCommit(head.trim().to_string()));
+    run_staged(worktree, ["add".into(), "--all".into()], index.path())?;
+    staged_changed_files(worktree, base, index.path())
+}
+
+pub fn shared_changed_files(
+    worktree: &Path,
+    base: &str,
+    skipped: &[String],
+) -> Result<Vec<String>, ChildWorktreeError> {
+    let index = ScratchFile::empty("child-worktree-changed-index");
+    stage_shared(worktree, base, skipped, index.path())?;
+    staged_changed_files(worktree, base, index.path())
+}
+
+fn staged_changed_files(
+    worktree: &Path,
+    base: &str,
+    index: &Path,
+) -> Result<Vec<String>, ChildWorktreeError> {
+    let listed = run_staged(
+        worktree,
+        [
+            "diff".into(),
+            "--cached".into(),
+            "--name-only".into(),
+            "--no-renames".into(),
+            "-z".into(),
+            OsString::from(base),
+        ],
+        index,
+    )?;
+    Ok(String::from_utf8_lossy(&listed)
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(ToString::to_string)
+        .collect())
+}
+
+fn stage_shared(
+    worktree: &Path,
+    base: &str,
+    skipped: &[String],
+    index: &Path,
+) -> Result<(), ChildWorktreeError> {
+    run_staged(worktree, ["read-tree".into(), OsString::from(base)], index)?;
+    run_staged(worktree, ["add".into(), "--update".into()], index)?;
+    let (addable, _) = seedable_untracked(worktree, index)?;
+    let addable: Vec<String> = addable
+        .into_iter()
+        .filter(|path| !skipped.iter().any(|candidate| candidate == path))
+        .collect();
+    add_paths_to_scratch_index(worktree, index, &addable, false)
+}
+
+pub fn revert(worktree: &Path, patch: &[u8]) -> Result<bool, ChildWorktreeError> {
+    if patch.is_empty() {
+        return Ok(true);
     }
-    Ok(TrackedOnlyBaseCommit(stashed.to_string()))
+    let scratch = ScratchFile::written("child-worktree-revert", patch)?;
+    let check = run(git(
+        worktree,
+        [
+            "apply".into(),
+            "--reverse".into(),
+            "--check".into(),
+            path_argument(scratch.path()),
+        ],
+    ))?;
+    if !check.status.success() {
+        return Ok(false);
+    }
+    let applied = run(git(
+        worktree,
+        [
+            "apply".into(),
+            "--reverse".into(),
+            path_argument(scratch.path()),
+        ],
+    ))?;
+    ensure_success(&applied, worktree)?;
+    Ok(true)
+}
+
+pub fn branch_base(worktree: &Path) -> String {
+    for refs in ["origin/HEAD", "origin/main"] {
+        if let Ok(output) = run(git(
+            worktree,
+            ["merge-base".into(), "HEAD".into(), OsString::from(refs)],
+        )) {
+            if output.status.success() {
+                let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !value.is_empty() {
+                    return value;
+                }
+            }
+        }
+    }
+    "HEAD".to_string()
 }
 
 pub fn create(
@@ -170,10 +410,28 @@ pub fn diff(child_path: &Path, base: &str) -> Result<Vec<u8>, ChildWorktreeError
         index.path(),
     )?;
     run_staged(child_path, ["add".into(), "--all".into()], index.path())?;
+    cached_diff_against_base(child_path, base, index.path())
+}
+
+pub fn shared_diff(
+    worktree: &Path,
+    base: &str,
+    skipped: &[String],
+) -> Result<Vec<u8>, ChildWorktreeError> {
+    let index = ScratchFile::empty("child-worktree-shared-diff-index");
+    stage_shared(worktree, base, skipped, index.path())?;
+    cached_diff_against_base(worktree, base, index.path())
+}
+
+fn cached_diff_against_base(
+    worktree: &Path,
+    base: &str,
+    index: &Path,
+) -> Result<Vec<u8>, ChildWorktreeError> {
     let mut args: Vec<OsString> = vec!["diff".into(), "--cached".into()];
     args.extend(diff_flags());
     args.push(OsString::from(base));
-    run_staged(child_path, args, index.path())
+    run_staged(worktree, args, index)
 }
 
 fn diff_flags() -> Vec<OsString> {
@@ -198,10 +456,30 @@ pub fn save_result(child_path: &Path, base: &str, run_id: &str) -> Result<(), Ch
         index.path(),
     )?;
     run_staged(child_path, ["add".into(), "--all".into()], index.path())?;
-    let tree = run_staged(child_path, ["write-tree".into()], index.path())?;
+    commit_staged_result(child_path, base, run_id, index.path())
+}
+
+pub fn save_shared_result(
+    worktree: &Path,
+    base: &str,
+    skipped: &[String],
+    run_id: &str,
+) -> Result<(), ChildWorktreeError> {
+    let index = ScratchFile::empty(&format!("child-worktree-save-{run_id}"));
+    stage_shared(worktree, base, skipped, index.path())?;
+    commit_staged_result(worktree, base, run_id, index.path())
+}
+
+fn commit_staged_result(
+    worktree: &Path,
+    base: &str,
+    run_id: &str,
+    index: &Path,
+) -> Result<(), ChildWorktreeError> {
+    let tree = run_staged(worktree, ["write-tree".into()], index)?;
     let tree = String::from_utf8_lossy(&tree).trim().to_string();
     let mut command = git(
-        child_path,
+        worktree,
         [
             "commit-tree".into(),
             OsString::from(tree),
@@ -215,18 +493,18 @@ pub fn save_result(child_path: &Path, base: &str, run_id: &str) -> Result<(), Ch
     command.env("GIT_AUTHOR_EMAIL", "ajax@localhost");
     command.env("GIT_COMMITTER_NAME", "ajax");
     command.env("GIT_COMMITTER_EMAIL", "ajax@localhost");
-    let commit = run_successful(command, child_path)?;
+    let commit = run_successful(command, worktree)?;
     let commit = String::from_utf8_lossy(&commit).trim().to_string();
     run_successful(
         git(
-            child_path,
+            worktree,
             [
                 "update-ref".into(),
                 OsString::from(result_ref(run_id)),
                 OsString::from(commit),
             ],
         ),
-        child_path,
+        worktree,
     )?;
     Ok(())
 }
@@ -249,6 +527,32 @@ pub fn diff_result(repo: &Path, base: &str, run_id: &str) -> Result<Vec<u8>, Chi
     args.push(OsString::from(base));
     args.push(OsString::from(result_ref(run_id)));
     run_successful(git(repo, args), repo)
+}
+
+pub fn result_files(
+    repo: &Path,
+    base: &str,
+    run_id: &str,
+) -> Result<Vec<String>, ChildWorktreeError> {
+    let listed = run_successful(
+        git(
+            repo,
+            [
+                "diff".into(),
+                "--name-only".into(),
+                "--no-renames".into(),
+                "-z".into(),
+                OsString::from(base),
+                OsString::from(result_ref(run_id)),
+            ],
+        ),
+        repo,
+    )?;
+    Ok(String::from_utf8_lossy(&listed)
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(ToString::to_string)
+        .collect())
 }
 
 pub fn delete_result(repo: &Path, run_id: &str) -> Result<(), ChildWorktreeError> {
@@ -293,6 +597,15 @@ pub fn apply(parent_worktree: &Path, patch: &[u8]) -> Result<ApplyOutcome, Child
         ["add".into(), "--update".into()],
         index.path(),
     )?;
+    let untracked_patched: Vec<String> = patched_files(patch)
+        .into_iter()
+        .filter(|path| {
+            fs::symlink_metadata(parent_worktree.join(path))
+                .map(|metadata| metadata.is_file())
+                .unwrap_or(false)
+        })
+        .collect();
+    add_paths_to_scratch_index(parent_worktree, index.path(), &untracked_patched, true)?;
     let scratch = ScratchFile::written("child-worktree-apply", patch)?;
     let check = run(apply_command(
         parent_worktree,
@@ -565,3 +878,7 @@ fn patched_files(patch: &[u8]) -> Vec<String> {
 #[cfg(test)]
 #[path = "child_worktree_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "child_worktree_seed_tests.rs"]
+mod seed_tests;

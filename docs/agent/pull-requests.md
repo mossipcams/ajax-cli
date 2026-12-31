@@ -113,7 +113,7 @@ Normal PR jobs:
 ## Who opens the PR
 
 Agents always create pull requests with `scripts/gh-pr-create`. Do not call
-raw `gh pr create`. The model-router-selected delegate runs the repository's
+raw `gh pr create`. A delegate runs the repository's
 local verification gate, then the script. After an explicit parent-local
 bypass, the active agent follows the same path.
 

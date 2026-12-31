@@ -1,6 +1,6 @@
 use super::super::fixtures::delegate_run;
 use super::super::{insert_for_test, ParentTask};
-use super::{apply, set_apply_probe};
+use super::{apply_checked, set_apply_probe};
 use crate::slices::web_session::test_support::BlockingSessionDirectory;
 use ajax_core::{
     commands::child_worktree::{base_commit, create, has_result, remove, save_result},
@@ -175,10 +175,11 @@ fn apply_lands_the_child_change_in_the_parent_working_tree() {
 
     let applied = directory
         .runtime_handle()
-        .block_on(apply(
+        .block_on(apply_checked(
             directory.inner(),
             &fixture.parent_task(),
             "run-applied",
+            false,
         ))
         .expect("apply should succeed");
 
@@ -221,10 +222,11 @@ fn conflict_records_the_files_and_leaves_the_parent_untouched() {
 
     let conflicted = directory
         .runtime_handle()
-        .block_on(apply(
+        .block_on(apply_checked(
             directory.inner(),
             &fixture.parent_task(),
             "run-conflict",
+            false,
         ))
         .expect("a conflict is a recorded outcome, not an error");
 
@@ -264,10 +266,11 @@ fn apply_conflict_pushes_one_phone_alert_listing_the_files() {
     let recorder = crate::slices::push::record_pushes();
     let conflicted = directory
         .runtime_handle()
-        .block_on(apply(
+        .block_on(apply_checked(
             directory.inner(),
             &fixture.parent_task(),
             "run-conflict-push",
+            false,
         ))
         .expect("a conflict is a recorded outcome, not an error");
 
@@ -305,10 +308,11 @@ fn clean_apply_pushes_nothing() {
     let recorder = crate::slices::push::record_pushes();
     let applied = directory
         .runtime_handle()
-        .block_on(apply(
+        .block_on(apply_checked(
             directory.inner(),
             &fixture.parent_task(),
             "run-clean-push",
+            false,
         ))
         .expect("a clean diff applies");
 
@@ -327,10 +331,11 @@ fn child_without_changes_records_applied_without_files() {
 
     let applied = directory
         .runtime_handle()
-        .block_on(apply(
+        .block_on(apply_checked(
             directory.inner(),
             &fixture.parent_task(),
             "run-empty",
+            false,
         ))
         .expect("an empty diff applies cleanly");
 
@@ -377,7 +382,7 @@ fn runs_that_cannot_be_applied_are_rejected() {
         ("run-missing", "delegate run not found"),
     ] {
         let error = runtime
-            .block_on(apply(directory.inner(), &parent, run_id))
+            .block_on(apply_checked(directory.inner(), &parent, run_id, false))
             .expect_err("apply should be rejected");
         assert!(error.contains(expected), "{run_id}: {error}");
     }
@@ -423,12 +428,12 @@ fn applies_for_one_parent_do_not_overlap() {
         let second_directory = Arc::clone(directory.inner());
         let first_parent = parent.clone();
         let second_parent = parent.clone();
-        let first_task =
-            tokio::spawn(async move { apply(&first_directory, &first_parent, "run-first").await });
-        let second_task =
-            tokio::spawn(
-                async move { apply(&second_directory, &second_parent, "run-second").await },
-            );
+        let first_task = tokio::spawn(async move {
+            apply_checked(&first_directory, &first_parent, "run-first", false).await
+        });
+        let second_task = tokio::spawn(async move {
+            apply_checked(&second_directory, &second_parent, "run-second", false).await
+        });
         (first_task.await.unwrap(), second_task.await.unwrap())
     });
     set_apply_probe(None);
@@ -474,10 +479,11 @@ fn apply_uses_the_saved_result_after_the_child_worktree_is_gone() {
     insert_for_test(directory.inner(), &fixture.run("run-saved", &child, &base));
     let applied = directory
         .runtime_handle()
-        .block_on(apply(
+        .block_on(apply_checked(
             directory.inner(),
             &fixture.parent_task(),
             "run-saved",
+            false,
         ))
         .expect("apply should succeed from the saved result");
     assert_eq!(applied.apply_state.as_deref(), Some("applied"));
@@ -516,10 +522,11 @@ fn conflict_keeps_the_saved_result() {
     );
     let conflicted = directory
         .runtime_handle()
-        .block_on(apply(
+        .block_on(apply_checked(
             directory.inner(),
             &fixture.parent_task(),
             "run-saved-conflict",
+            false,
         ))
         .expect("a conflict is a recorded outcome, not an error");
     assert_eq!(conflicted.apply_state.as_deref(), Some("conflict"));
@@ -532,4 +539,83 @@ fn conflict_keeps_the_saved_result() {
         fs::read_to_string(fixture.parent().join("tracked.txt")).unwrap(),
         "alpha\nPARENT\ngamma\n"
     );
+}
+
+fn scoped_run(
+    fixture: &Fixture,
+    run_id: &str,
+    child: &Path,
+    base: &str,
+    scope: Vec<String>,
+) -> DelegateRun {
+    let mut run = fixture.run(run_id, child, base);
+    run.routing_json =
+        serde_json::json!({ "ajax": { "kind": "implement", "auto": false } }).to_string();
+    run.scope_json = serde_json::to_string(&scope).expect("scope json");
+    run
+}
+
+#[test]
+fn scope_check_blocks_rename_from_outside_path() {
+    let _serial = serial();
+    let fixture = Fixture::new("rename-outside");
+    fs::write(fixture.parent().join("outside.txt"), "outside\n").unwrap();
+    fs::write(fixture.parent().join("scoped.txt"), "scoped\n").unwrap();
+    git(&fixture.parent(), &["add", "--all"]);
+    git(&fixture.parent(), &["commit", "-q", "-m", "layout"]);
+    let (child, base) = fixture.child_worktree("child");
+    git(&child, &["rm", "scoped.txt"]);
+    git(&child, &["mv", "outside.txt", "scoped.txt"]);
+    let directory = BlockingSessionDirectory::new(fixture.state());
+    insert_for_test(
+        directory.inner(),
+        &scoped_run(
+            &fixture,
+            "run-rename",
+            &child,
+            &base,
+            vec!["scoped.txt".to_string()],
+        ),
+    );
+    let error = directory
+        .runtime_handle()
+        .block_on(apply_checked(
+            directory.inner(),
+            &fixture.parent_task(),
+            "run-rename",
+            false,
+        ))
+        .unwrap_err();
+    assert!(error.contains("outside scope"));
+    assert!(error.contains("outside.txt"));
+}
+
+#[test]
+fn scope_check_lists_non_ascii_changed_paths() {
+    let _serial = serial();
+    let fixture = Fixture::new("unicode-outside");
+    let (child, base) = fixture.child_worktree("child");
+    fs::write(child.join("café.txt"), "unicode\n").unwrap();
+    let directory = BlockingSessionDirectory::new(fixture.state());
+    insert_for_test(
+        directory.inner(),
+        &scoped_run(
+            &fixture,
+            "run-unicode",
+            &child,
+            &base,
+            vec!["tracked.txt".to_string()],
+        ),
+    );
+    let error = directory
+        .runtime_handle()
+        .block_on(apply_checked(
+            directory.inner(),
+            &fixture.parent_task(),
+            "run-unicode",
+            false,
+        ))
+        .unwrap_err();
+    assert!(error.contains("outside scope"));
+    assert!(error.contains("café.txt"));
 }

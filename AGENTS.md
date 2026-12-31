@@ -124,52 +124,37 @@ land in an already over-limit file. Split only by cohesive responsibility; see
 
 ## Delegation
 
-Delegation is the default for substantive repository work, including read-only
-requests: discovery, source inspection, diagnosis, implementation, test authoring
-and execution, documentation, and review. Do not finish the investigation locally
-and delegate only the edits. Small scope, confidence, and delegate failure do not
-authorize parent-local work.
+Delegation is the default for substantive repository work: discovery, diagnosis,
+research, implementation, tests, documentation, and review. Small scope,
+confidence, and a failed delegate do not authorize doing it yourself.
 
-All subagent and delegate work goes through the Ajax Model Router: call the
-`model-router` skill, then dispatch via acpx (`scripts/run-delegate` from the
-Ajax repo). Never spawn native harness subagents (Cursor Task, best-of-n,
-Claude/Codex/Pi task children, or pstack explorers) for any reason, including
-missing `acpx`. Never use Composer 2.5 Fast (`composer-2.5-fast` or any Fast
-Composer variant) as a native Task or subagent model. If the required router
-skill or dispatch tooling is unavailable, stop and report the blocker; do not
-substitute native subagents or parent-local work. Do not duplicate model rankings
-or exact model IDs in this file.
+Delegate with `ajax delegate`; `docs/agent/routing.md` shows how. Ajax owns model
+choice, queueing, isolation, health, retries, and fallback. Never spawn native
+harness subagents (Cursor Task, best-of-n, Claude/Codex/Pi task children, or
+pstack explorers), and never move a queued child to another model yourself.
 
-The orchestrator frames the task, writes plans when required, emits one initial
-`EXECUTION` decision using the skill's format, dispatches work, resolves decisions,
-and accepts or rejects results. It does not perform broad tree exploration,
-diagnose the implementation itself, or write repository files. Commits, pushes,
-and pull requests, when part of the authorized task, also go through delegates.
+If `AJAX_DELEGATE_TOKEN` is not set, you are the delegate, or you are outside an
+Ajax task. A delegate does its work itself. Outside an Ajax task, report that
+delegation is unavailable and ask before working in-process.
+
+The orchestrator frames the task, writes plans when required, starts delegates,
+and accepts or rejects results. It does not explore the tree broadly, diagnose
+the implementation itself, or write repository files. Commits, pushes, and pull
+requests, when part of the authorized task, also go through delegates.
 Live-host operations (running benchmarks, deploying to the GPU host) are not
 repository writes and do not need delegation; host safety rules still apply.
 
-- **Dispatch early.** Before substantive investigation, delegate a bounded
-  discovery task if the affected files or cause are unknown. Use its evidence
-  to assign the next task. A plan or announced intention is not delegation;
-  actually dispatch the work.
-- **Separate independent work.** Delegate independent investigations and reviews
-  concurrently through the Ajax Model Router; up to three subagents (delegates)
-  may run at once. Do not equate more delegation with more simultaneous model
-  calls. Serialize dependent work, overlapping writes, and GPU jobs. Give each
-  writable path one owner at a time.
-- **Make assignments concrete.** Specify scope, read/write permissions, expected
-  deliverables, acceptance criteria, verification commands, and stop conditions.
-  Require file references, actual command results, and unresolved questions.
-  Give discovery tasks a bounded question when paths are not yet known.
-- **Handle failures through the router.** Check progress and results. Narrow or
-  split stalled work, then retry or reroute under the skill's policy. Do not
-  silently take over or repeat the same broad task indefinitely. If permitted
-  recovery is exhausted, report the blocker and request direction.
-- **Review independently.** For nontrivial changes, route review to a delegate
-  other than the implementer. The active agent must also inspect the actual
-  delta, confirm scope, and independently accept or reject the result using
-  focused source reads and practical checks. Delegate corrections. A delegate
-  report is evidence, not approval.
+- **Dispatch early.** When the files or cause are unknown, start with an
+  `investigate` child and use its evidence for the next one. A plan or an
+  announced intention is not delegation.
+- **Run independent work together.** Start independent children in one group.
+  Serialize dependent work, overlapping writes, and GPU jobs.
+- **Make assignments concrete.** State the outcome, scope, acceptance criteria,
+  and checks to run.
+- **Review independently.** Route review of a nontrivial change to a child that
+  did not write it, and also read the actual change yourself. A report is
+  evidence, not approval.
+- **Stop after two failed rounds.** Report the blocker and ask for direction.
 
 If the user explicitly approved bypassing delegation for this request, the
 active agent may investigate, implement, commit, push, and open pull requests
@@ -179,8 +164,8 @@ infer it from urgency, task size, or a failed delegate.
 Exception: when the orchestrator harness is pi, do not delegate — run the full
 loop in-process — unless explicitly told to delegate for that request.
 
-When the user asks to create a PR, the selected delegate runs the repository's
-local verification gate, then always runs `scripts/gh-pr-create` (never raw
+When the user asks to create a PR, a delegate runs the repository's local
+verification gate, then always runs `scripts/gh-pr-create` (never raw
 `gh pr create`). The script commits dirty worktrees, pushes the current branch,
 derives a CI-valid title from `type/scope/description` branch names, creates or
 reopens the PR, strips Cursor footer / co-author lines from the body, and
@@ -188,8 +173,7 @@ prints the URL; the orchestrator reports that URL after reviewing the delta.
 After an explicit bypass, the active agent follows that same PR path in-process.
 
 Harness-specific workflows are optional. They cannot override repository
-requirements or become dependencies for other harnesses. Detailed routing,
-work-order, and review rules live in `docs/agent/routing.md`.
+requirements or become dependencies for other harnesses.
 
 ## Verification and reporting
 

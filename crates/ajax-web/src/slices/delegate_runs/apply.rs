@@ -1,4 +1,6 @@
-use super::{status, store_error, unix_ms, ParentTask, TaskSessionDirectory};
+use super::{
+    native::Native, report, status, store_error, unix_ms, ParentTask, TaskSessionDirectory,
+};
 use crate::slices::push::{notify, PushMessage};
 use ajax_core::commands::child_worktree::{self, ApplyOutcome};
 use ajax_core::registry::{DelegateRun, DelegateRunState};
@@ -41,10 +43,11 @@ fn run_apply_probe() {
     }
 }
 
-pub(crate) async fn apply(
+pub(crate) async fn apply_checked(
     directory: &TaskSessionDirectory,
     parent: &ParentTask,
     run_id: &str,
+    allow_out_of_scope: bool,
 ) -> Result<DelegateRun, String> {
     eligible(&existing(directory, parent, run_id)?)?;
     let queue = queue_for(&parent.handle);
@@ -53,6 +56,30 @@ pub(crate) async fn apply(
     run_apply_probe();
     let run = existing(directory, parent, run_id)?;
     let (child_path, base) = eligible(&run)?;
+    if !allow_out_of_scope {
+        let native = Native::from_routing(&run.routing_json);
+        if native.kind().is_some_and(|kind| kind.writes()) {
+            let scope: Vec<String> = serde_json::from_str(&run.scope_json).unwrap_or_default();
+            let parent_worktree = parent.worktree_path.clone();
+            let child_path_owned = child_path.clone();
+            let base_owned = base.clone();
+            let run_id_owned = run_id.to_string();
+            let outside = tokio::task::spawn_blocking(move || {
+                scope_refusal(
+                    &parent_worktree,
+                    &child_path_owned,
+                    &base_owned,
+                    &run_id_owned,
+                    &scope,
+                )
+            })
+            .await
+            .map_err(|error| format!("delegate run {run_id} apply scope task failed: {error}"))??;
+            if let Some(outside) = outside {
+                return Err(outside);
+            }
+        }
+    }
     let parent_worktree = parent.worktree_path.clone();
     let run_id_owned = run_id.to_string();
     let applied = tokio::task::spawn_blocking(move || {
@@ -97,20 +124,52 @@ pub(crate) async fn apply(
     existing(directory, parent, run_id)
 }
 
+fn scope_refusal(
+    parent_worktree: &Path,
+    child_path: &Path,
+    base: &str,
+    run_id: &str,
+    scope: &[String],
+) -> Result<Option<String>, String> {
+    let files = if child_worktree::has_result(parent_worktree, run_id)
+        .map_err(|error| error.to_string())?
+    {
+        child_worktree::result_files(parent_worktree, base, run_id)
+    } else {
+        child_worktree::changed_files(child_path, base)
+    }
+    .map_err(|error| error.to_string())?;
+    let outside = report::out_of_scope(&files, scope);
+    if outside.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "outside scope: {}; apply again with --allow-out-of-scope to accept",
+        outside.join(", ")
+    )))
+}
+
+fn load_patch(
+    parent_worktree: &Path,
+    child_path: &Path,
+    base: &str,
+    run_id: &str,
+) -> Result<Vec<u8>, String> {
+    if child_worktree::has_result(parent_worktree, run_id).map_err(|error| error.to_string())? {
+        child_worktree::diff_result(parent_worktree, base, run_id)
+    } else {
+        child_worktree::diff(child_path, base)
+    }
+    .map_err(|error| error.to_string())
+}
+
 fn apply_in_parent(
     parent_worktree: &Path,
     child_path: &Path,
     base: &str,
     run_id: &str,
 ) -> Result<(&'static str, serde_json::Value), String> {
-    let patch = if child_worktree::has_result(parent_worktree, run_id)
-        .map_err(|error| error.to_string())?
-    {
-        child_worktree::diff_result(parent_worktree, base, run_id)
-    } else {
-        child_worktree::diff(child_path, base)
-    }
-    .map_err(|error| error.to_string())?;
+    let patch = load_patch(parent_worktree, child_path, base, run_id)?;
     let outcome =
         child_worktree::apply(parent_worktree, &patch).map_err(|error| error.to_string())?;
     match outcome {

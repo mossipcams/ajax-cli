@@ -28,10 +28,9 @@ The task operation boundary now owns the main mutable task actions:
   task-session launch shell folds husky/bootstrap setup into the agent launch
   line rather than serializing them as standalone critical-path commands.
   When the managed-repo bootstrap is `task-bootstrap.sh`, start also runs a
-  fast host-side ajax-model-router symlink seed immediately after worktree add
-  (including `analyze-task` and other dispatch helpers, and including
-  provisioned ACP starts that skip send-keys); npm/husky remain in-pane and
-  non-blocking.
+  fast host-side ajax-model-router skill symlink seed immediately after
+  worktree add (including provisioned ACP starts that skip send-keys);
+  npm/husky remain in-pane and non-blocking.
 - Start operation execution records the task, applies named provisioning steps,
   records step receipts for successful provisioning side effects, marks
   provisioning failure in core with failed-step metadata, and opens the task
