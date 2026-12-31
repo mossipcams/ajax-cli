@@ -45,7 +45,7 @@ test("dashboard chrome and cards carry the cockpit stylesheet", async ({ page })
   expect(await status.evaluate((el) => getComputedStyle(el).color)).toBe(SOFT_WARN);
 
   const row = page.locator(".task-row").first();
-  expect(await row.evaluate((el) => getComputedStyle(el).paddingTop)).toBe("10px");
+  expect(await row.locator(":scope > div.w-full").evaluate((el) => getComputedStyle(el).paddingTop)).toBe("12px");
 
   await expect(page.locator(".new-task-row")).toHaveCount(0);
   await expect(newButton).toBeVisible();

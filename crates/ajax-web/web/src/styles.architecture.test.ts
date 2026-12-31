@@ -28,7 +28,9 @@ const webRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const webSrcRoot = join(webRoot, "src");
 const builtAppCssPath = join(webRoot, "dist/app.css");
 const manifestImportRows = [
+  ['@import "./styles/konsta.css" layer(base);', "styles/konsta.css"],
   ['@import "tailwindcss/utilities" layer(utilities);', null],
+  ['@import "konsta/theme.css";', null],
   ['@import "./styles/foundation.css";', "styles/foundation.css"],
   ['@import "./styles/app-shell.css";', "styles/app-shell.css"],
   ['@import "./styles/settings.css";', "styles/settings.css"],

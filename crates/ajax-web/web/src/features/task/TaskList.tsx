@@ -9,6 +9,7 @@ import {
   type MouseEvent,
   type CSSProperties,
 } from "react";
+import { Block, List, ListItem } from "konsta/react";
 import type { BrowserCockpitView, BrowserCockpitDelegate, BrowserTaskCard } from "@/shared/lib/types";
 import { filterByProject, relativeTime, sortCards, statusMeta, taskRowStatus } from "@/shared/lib/state";
 import { sessionHash } from "@/shared/lib/routes";
@@ -72,27 +73,30 @@ function TaskDelegateRow({ delegate }: { delegate: BrowserCockpitDelegate }) {
   const stateTone = tone === "waiting" || tone === "error" ? ` tone-${tone}` : "";
 
   return (
-    <li className="task-delegate-item">
-      <a
-        className="delegated-run-row task-delegate-row"
-        data-testid={`task-delegate-row-${delegate.run_id}`}
-        href={sessionHash(delegate.session_handle)}
-        aria-label={`${label}, ${stateLabel}`}
-        onClick={(event) => event.stopPropagation()}
-      >
+    <ListItem
+      href={sessionHash(delegate.session_handle)}
+      chevron={false}
+      colors={{ primaryTextIos: "text-ink", primaryTextMaterial: "text-ink", secondaryTextIos: "text-ink-muted", secondaryTextMaterial: "text-ink-muted" }}
+      media={
         <span
           className={`status-dot tone-${tone}`}
           data-testid={`task-delegate-dot-${delegate.run_id}`}
           aria-hidden="true"
         />
-        <span className="delegated-run-main">
-          <span className="delegated-run-line">
-            <span className="delegated-run-title">{label}</span>
-            <span className={`delegated-run-state${stateTone}`}>{stateLabel}</span>
-          </span>
-        </span>
-      </a>
-    </li>
+      }
+      titleFontSizeIos="text-[15px]"
+      innerClassName="py-1"
+      contentClassName="task-delegate-row ps-8"
+      titleWrapClassName="gap-3 [&>:first-child]:min-w-0"
+      mediaClassName="py-1 me-2.5 items-center"
+      title={<span className="block truncate">{label}</span>}
+      after={<span className={`delegated-run-state${stateTone}`}>{stateLabel}</span>}
+      linkProps={{
+        "data-testid": `task-delegate-row-${delegate.run_id}`,
+        "aria-label": `${label}, ${stateLabel}`,
+        onClick: (event: MouseEvent<HTMLAnchorElement>) => event.stopPropagation(),
+      }}
+    />
   );
 }
 
@@ -127,8 +131,8 @@ const TaskRow = memo(function TaskRow({
   const rowGit = dropConfirmGitFromCard(card);
   const statusInfo = taskRowStatus(card);
   const tone = statusInfo.tone;
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const rowRef = useRef<HTMLDivElement>(null);
+  const wrapRef = useRef<HTMLElement>(null);
+  const rowRef = useRef<HTMLElement>(null);
   const visibleActions = visibleTaskActions(card.actions);
   const time = card.last_activity_unix_secs;
   const inlineActions = visibleActions.filter(
@@ -201,112 +205,75 @@ const TaskRow = memo(function TaskRow({
   const delegateListLabel = card.title || card.qualified_handle;
 
   return (
-    <div
+    <ListItem
       ref={wrapRef}
-      role="listitem"
-      className={[
-        "task-row-wrap",
-        `tone-${tone}`,
-        revealAction ? "has-reveal" : "",
-        offset > 0 ? "is-revealed-wrap" : "",
-        dragging ? "is-dragging" : "",
-        leaving ? "is-leaving" : "",
-      ]
-        .filter(Boolean)
-        .join(" ")}
+      className={["task-row-wrap", `tone-${tone}`, revealAction ? "has-reveal" : "", offset > 0 ? "is-revealed-wrap" : "", dragging ? "is-dragging" : "", leaving ? "is-leaving" : "", delegates.length > 0 ? "hairline-b [&::after]:left-4! [&::after]:w-[calc(100%-1rem)]!" : ""].filter(Boolean).join(" ")}
       data-handle={card.qualified_handle}
       inert={leaving ? true : undefined}
       aria-hidden={leaving ? true : undefined}
       data-testid={`task-row-wrap-${card.qualified_handle}`}
       style={wrapStyle}
       {...wrapRevealDismiss}
-    >
-      {revealAction ? (
-        <div
-          className="task-row-reveal"
-          aria-hidden={offset <= 0}
-          data-testid={`task-row-reveal-${card.qualified_handle}`}
-          style={dragging ? { visibility: "visible" } : undefined}
-        >
-          <ActionBar
-            actions={[revealAction]}
-            handle={card.qualified_handle}
-            onCockpit={onCockpit}
-            onResult={onResult}
-            onMutated={onMutated}
-            pendingConfirmAction={pendingConfirmAction}
-            onCancelPendingConfirm={onCancelPendingConfirm}
-            git={rowGit}
-          />
-        </div>
-      ) : null}
-      <div
-        ref={rowRef}
-        role="button"
-        tabIndex={0}
-        className={className}
-        data-ph-no-autocapture=""
-        data-handle={card.qualified_handle}
-        style={{
+      link
+      linkComponent="div"
+      chevron={false}
+      dividers={delegates.length === 0}
+      strongTitle={false}
+      colors={{ primaryTextIos: "text-ink", primaryTextMaterial: "text-ink", secondaryTextIos: "text-ink-muted", secondaryTextMaterial: "text-ink-muted" }}
+      contentClassName={className}
+      titleWrapClassName="gap-3 [&>:first-child]:min-w-0"
+      linkProps={{
+        ref: rowRef,
+        role: "button",
+        tabIndex: 0,
+        "data-handle": card.qualified_handle,
+        "data-ph-no-autocapture": "",
+        style: {
           transform: `translateX(-${offset}px)`,
           transition: dragging ? "background 120ms var(--ease)" : undefined,
-        }}
-        onClick={(event) => {
+        },
+        onClick: (event: MouseEvent<HTMLDivElement>) => {
           if (isInlineActionTarget(event)) return;
           handleTap();
-        }}
-        onKeyDown={(event) => {
+        },
+        onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
           if (event.key !== "Enter" && event.key !== " ") return;
           if (isInlineActionTarget(event)) return;
           event.preventDefault();
           handleTap();
-        }}
-      >
-        <div className="task-row-line">
-          <span className="task-row-title">{card.title || card.qualified_handle}</span>
-          {time ? (
-            <span className="task-row-time">{relativeTime(time, nowSecs)}</span>
-          ) : null}
-        </div>
-        <div className="task-row-line task-row-line-meta">
+        },
+      }}
+      title={<span className="task-row-title block truncate">{card.title || card.qualified_handle}</span>}
+      after={time ? <span className="task-row-time text-[13px] tabular-nums whitespace-nowrap">{relativeTime(time, nowSecs)}</span> : undefined}
+      subtitle={
+        <div className="flex w-full min-w-0 items-center gap-1.5 pb-1">
           <span className={`status-dot task-row-marker tone-${tone}`} aria-hidden="true" />
-          <span className="task-row-meta">
-            {statusInfo.label ? (
-              <span className="task-row-status">{statusInfo.label}</span>
-            ) : null}
-            {card.title ? (
-              <span className="task-row-handle">{card.qualified_handle}</span>
-            ) : null}
+          <span className="task-row-meta flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden whitespace-nowrap">
+            {statusInfo.label ? <span className="task-row-status flex-none whitespace-nowrap text-ink-muted">{statusInfo.label}</span> : null}
+            {card.title ? <span className="task-row-handle min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-ink-muted">{card.qualified_handle}</span> : null}
           </span>
           {inlineActions.length > 0 ? (
             <div className="task-row-actions">
-              <ActionBar
-                actions={inlineActions}
-                handle={card.qualified_handle}
-                onCockpit={onCockpit}
-                onResult={onResult}
-                onMutated={onMutated}
-                pendingConfirmAction={pendingConfirmAction}
-                onCancelPendingConfirm={onCancelPendingConfirm}
-                git={rowGit}
-              />
+              <ActionBar actions={inlineActions} handle={card.qualified_handle} onCockpit={onCockpit} onResult={onResult} onMutated={onMutated} pendingConfirmAction={pendingConfirmAction} onCancelPendingConfirm={onCancelPendingConfirm} git={rowGit} compact />
             </div>
           ) : null}
         </div>
-        {card.last_reply ? <p className="task-row-reply">{card.last_reply}</p> : null}
-      </div>
+      }
+      text={card.last_reply ? <span className="task-row-reply text-ink-soft">{card.last_reply}</span> : undefined}
+    >
+      {revealAction ? (
+        <div className="task-row-reveal" aria-hidden={offset <= 0} data-testid={`task-row-reveal-${card.qualified_handle}`} style={dragging ? { visibility: "visible" } : undefined}>
+          <ActionBar actions={[revealAction]} handle={card.qualified_handle} onCockpit={onCockpit} onResult={onResult} onMutated={onMutated} pendingConfirmAction={pendingConfirmAction} onCancelPendingConfirm={onCancelPendingConfirm} git={rowGit} />
+        </div>
+      ) : null}
       {delegates.length > 0 ? (
-        <ul
-          className="task-delegate-list"
-          data-testid={`task-delegate-list-${card.qualified_handle}`}
-          aria-label={`Delegates for ${delegateListLabel}`}
-        >
+        <List nested dividers={false} className="task-delegate-list my-0 pb-2" data-testid={`task-delegate-list-${card.qualified_handle}`} aria-label={`Delegates for ${delegateListLabel}`}>
           {delegates.map((delegate) => (
             <TaskDelegateRow key={delegate.run_id} delegate={delegate} />
           ))}
-        </ul>
+        </List>
       ) : null}
-    </div>
+    </ListItem>
   );
 });
 
@@ -321,7 +288,7 @@ export default function TaskList({
   onCancelPendingConfirm,
 }: Props) {
   const [offsets, setOffsets] = useState<Record<string, number>>({});
-  const listRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLElement>(null);
   const [pendingConfirmHandle, setPendingConfirmHandle] = useState<string | null>(null);
   const [nowSecs, setNowSecs] = useState(() => Math.floor(Date.now() / 1000));
   const [stableOrder, setStableOrder] = useState<string[]>([]);
@@ -602,26 +569,29 @@ export default function TaskList({
   return (
     <>
       {combined.length > 0 ? (
-        <section
-          className="tasks"
+        <List
+          component="section"
+          strong
+          inset
+          ref={listRef}
+          className="tasks task-list mx-0! mt-2 mb-0"
+          colors={{ strongBgIos: "bg-paper-tint", strongBgMaterial: "bg-paper-tint" }}
           aria-label="Tasks"
           onPointerDown={() => setPointerHeld(true)}
         >
-          <div className="task-list" ref={listRef} role="list">
-            {needsYou.map(renderRow)}
-            {otherTasks.map(renderRow)}
-          </div>
-        </section>
+          {needsYou.map(renderRow)}
+          {otherTasks.map(renderRow)}
+        </List>
       ) : null}
 
       {combined.length === 0 ? (
-        <p className="empty">
+        <Block className="empty">
           {selectedProject && !projectKnown
             ? `Project ${selectedProject} doesn't exist.`
             : selectedProject
               ? `No tasks in ${selectedProject} yet — start one below.`
               : "All quiet — start a new task below."}
-        </p>
+        </Block>
       ) : null}
     </>
   );

@@ -1,0 +1,26 @@
+/* KONSTA BASE RESET ------------------------------------------------------ */
+:where(.k-button, .k-link) {
+  border: 0 solid;
+  background: transparent;
+  margin: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-decoration: none;
+}
+
+:where(.k-list, .k-list ul) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+:where(.k-button, .k-link, .k-list, .k-list *, .k-navbar, .k-navbar *, .k-toolbar, .k-toolbar *) {
+  border-width: 0;
+  border-style: solid;
+}
+
+:where(.k-list a) {
+  color: inherit;
+  text-decoration: none;
+}

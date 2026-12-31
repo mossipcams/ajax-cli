@@ -133,6 +133,8 @@
 /* Settings sheet: Ship/Drop stay secondary chrome, not primary fill. */
 .session-sheet-actions-muted .action.primary {
   background: transparent;
+  border-width: 1px;
+  border-style: solid;
   border-color: var(--rule-strong);
   color: var(--ink);
 }

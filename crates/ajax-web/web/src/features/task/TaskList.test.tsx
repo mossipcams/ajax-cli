@@ -435,10 +435,12 @@ describe("TaskList", () => {
     const reply = within(rowA).getByText("Fixed the failing test and updated the docs.");
     expect(reply).toHaveClass("task-row-reply");
     expect(within(rowA).getByText("CI failed")).toHaveClass("task-row-status");
+    expect(within(rowA).getByText("CI failed")).not.toHaveClass("uppercase");
+    // eslint-disable-next-line testing-library/no-node-access
+    expect(reply.closest(".line-clamp-2")).not.toBeNull();
     const rowC = screen.getByRole("button", { name: /api\/c/ });
     expect(within(rowC).queryByText("Fixed the failing test and updated the docs.")).toBeNull();
-    const replyRule = stylesSource.match(/\.task-row-reply\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(replyRule).toMatch(/-webkit-line-clamp:\s*2/);
+    expect(reply).toHaveClass("task-row-reply", "text-ink-soft");
   });
 
   it("falls back to Working/Waiting/Error labels and hides the label for idle rows", () => {
@@ -598,20 +600,14 @@ describe("TaskList", () => {
   });
 
   it("styles rows, list shell, and swipe reveal layout from CSS", () => {
-    const statusRule = stylesSource.match(/\.task-row-status\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(statusRule).toMatch(/font-size:\s*var\(--text-label\)/);
-    expect(statusRule).toMatch(/font-weight:\s*500/);
-    expect(statusRule).toMatch(/color:\s*var\(--ink-muted\)/);
-    expect(statusRule).not.toMatch(/var\(--tone/);
-    expect(statusRule).not.toMatch(/text-transform/);
-
+    render(<TaskList cockpit={cockpit} />);
+    const status = within(screen.getByRole("button", { name: /web\/a/ })).getByText("CI failed");
+    expect(status).toHaveClass("task-row-status", "text-ink-muted");
+    expect(screen.getByRole("region", { name: "Tasks" })).toHaveClass("k-list");
+    expect(screen.getByRole("region", { name: "Tasks" })).toHaveClass("bg-paper-tint");
     const toneStatusRule =
       stylesSource.match(/\.task-row\.tone-waiting \.task-row-status,\s*\.task-row\.tone-error \.task-row-status\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(toneStatusRule).toMatch(/color:\s*var\(--tone\)/);
-
-    const listRule = stylesSource.match(/\.task-list\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(listRule).toMatch(/border-radius:\s*var\(--radius\)/);
-    expect(listRule).not.toMatch(/box-shadow/);
 
     const idleDotRule = stylesSource.match(/\.status-dot\.tone-idle\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(idleDotRule).toMatch(/background:\s*transparent/);
