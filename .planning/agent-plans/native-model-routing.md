@@ -57,18 +57,25 @@ ajax delegate routes
 ## Routing rules (unchanged unless noted)
 
 1. Local first. A busy local model means the child waits in the queue.
-2. Cursor only when the local server is down. Codex, Haiku and DeepSeek only by
-   name.
+2. DeepSeek when the local server is down or failing, then Cursor when both are
+   unavailable. Codex and Haiku only by name. Unclear or risky work uses the same
+   order; risky work gets a stronger review instead.
 3. Local health uses `/health`, checked when the child starts and every minute
    while it runs. Changed: the old one-token probe needs a free slot, so a busy
-   server looked like a dead one and work moved to Cursor.
+   server looked like a dead one and work moved to a remote model.
 4. Transient provider error: one retry on the same route with partial edits
    kept, then the next route.
 5. Quota, sign-in, rate limit or launch failure: next route, and skip the failed
    one for 15 minutes. A shared writer that already changed files stops instead.
 6. Local server lost mid-run: the next route resumes the partial edits.
-7. Budget exceeded: never rerun automatically.
-8. `retry` moves local to Cursor and Cursor to local, and refuses a third round.
+7. Budget exceeded: never rerun automatically. Automatic runs and runs with a
+   kind get at least 45 minutes on the local model.
+8. `retry` starts over in the same order (a named model stays named) and refuses
+   a third round.
+9. A check may be reported as `known_fail` with a reason. The parent checks that
+   claim, and a complete report with one also needs a passing check.
+10. A child may switch to a branch the task names, never to main, master or
+    `ajax/*`. The switch is still listed in `problems`.
 
 ## State
 
@@ -104,7 +111,7 @@ Each row needs a named regression test before step 8 closes.
 
 | Capability | Test |
 |---|---|
-| Local first, Cursor on local down | `local_server_down_moves_an_auto_run_to_cursor` |
+| Local, then DeepSeek, then Cursor | `local_server_down_moves_an_auto_run_to_deepseek`, `deepseek_down_moves_an_auto_run_to_cursor` |
 | Busy local model queues | `busy_local_model_queues_a_fourth_child`, `local_children_run_three_at_a_time` |
 | Named model never substituted | `named_route_is_never_switched`, `named_local_run_fails_when_the_server_is_down`, `provider_retry_respects_pinned_harness` |
 | Provider error retried once, then next route | `provider_error_is_retried_once_then_moves_on` |
@@ -122,6 +129,10 @@ Each row needs a named regression test before step 8 closes.
 
 ## Deviations
 
+- #1919 was built against a local router checkout that predated
+  ajax-model-router #17 (2026-12-27), so it shipped the older rules: Cursor as the
+  first fallback and retries that swapped models. A follow-up on
+  `fix/web/deepseek-before-cursor` restores the rules above.
 - Fixed a bug that was already on `main`: a run that waited in the queue started
   without its deadline, so its budget was never enforced. One child ran 3 hours
   on a 45 minute budget.

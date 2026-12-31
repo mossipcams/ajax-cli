@@ -1437,31 +1437,44 @@ agent decides what to delegate and whether to accept it.
   breaks a rule is skipped so later candidates can start, letting readers pass a blocked
   writer. A child spawned without a harness and model runs the automatic route, which starts at
   `PI_DEFAULT_MODEL` (`local/current`). Pi named without a model also uses `PI_DEFAULT_MODEL`.
-- **Routing.** `delegate_runs/routes.rs` holds the model list and the automatic order, local then
-  Cursor. A run is automatic only when the caller names neither harness nor model; a named route is
-  never replaced. Health checks, retries, and moves apply to automatic runs and runs with a kind. A
-  spawn that names its route and gives no kind behaves as it did before. `drive` checks the local
-  server's `/health` before starting and every minute while running. `/health` needs no free slot,
-  so a busy server queues work and only a dead one moves it. A provider error is retried once on the
-  same route. Quota, sign-in, rate-limit and launch failures move to the next route and put the
-  failed one on a 15 minute cooldown kept in memory. Losing the local server mid-run moves to the
-  next route with the partial edits. A shared writer that already changed files does not move on a
-  quota failure. A move closes the child session, puts the same row back in the queue with the new
-  harness and model, and prefixes the next prompt with `Ajax attempt <n>:`, so the run id, group and
-  chat stay the same. Exceeding the budget is final.
-- **Work orders.** `--kind` selects default access, isolation, budget, prompt rules and checks
-  (`work_order.rs`, `report.rs`). The composed prompt is sent to the child; `artifacts.prompt` keeps
-  the original text. When the run ends, Ajax stores the parsed report, the changed files and any
-  `problems` in the artifacts. A spawn without `--kind` sends its prompt unchanged and gets no
-  checks. Routing state is stored under `ajax` in `routing_json`, which clients cannot set.
+- **Routing.** `delegate_runs/routes.rs` holds the model list and the automatic order:
+  local, then `deepseek`, then `cursor`. Use `deepseek` when the local server is down
+  or failing. Use `cursor` only when both are unavailable. `codex` and `haiku` are
+  by name only. A run is automatic only when the caller names neither harness nor
+  model; a named route is never replaced. Health checks, retries, and moves apply
+  to automatic runs and runs with a kind. A spawn that names its route and gives
+  no kind behaves as it did before. `drive` checks the local server's `/health`
+  before starting and every minute while running. `/health` needs no free slot,
+  so a busy server queues work and only a dead one moves it. A provider error is
+  retried once, then moves to the next route with the partial edits. Quota,
+  sign-in, rate-limit and launch failures move to the next route and put the
+  failed one on a 15 minute cooldown kept in memory. Losing the local server
+  mid-run moves to the next route with the partial edits. A shared writer that
+  already changed files does not move on a quota failure. A move closes the child
+  session, puts the same row back in the queue with the new harness and model,
+  and prefixes the next prompt with `Ajax attempt <n>:`, so the run id, group and
+  chat stay the same. Managed runs that start on the local model have any smaller
+  `--budget` raised to 45 minutes. Exceeding the budget is final.
+- **Work orders.** `--kind` selects default access, isolation, budget, prompt rules
+  and checks (`work_order.rs`, `report.rs`). The composed prompt is sent to the child;
+  `artifacts.prompt` keeps the original text. When the run ends, Ajax stores the
+  parsed report, the changed files and any `problems` in the artifacts. A
+  verification line may be `known_fail: <reason>` for a check that already failed
+  before the change, needs a missing tool, or was meant to fail. The parent must
+  check that claim. A complete report with one also needs a pass. A child may
+  switch to a branch the task names. A child must never switch to `main`,
+  `master`, or `ajax/*`. Ajax still lists the switch in `problems`. A spawn
+  without `--kind` sends its prompt unchanged and gets no checks. Routing state
+  is stored under `ajax` in `routing_json`, which clients cannot set.
 - **Untracked files.** A run with a kind starts from the parent's tracked edits plus its untracked,
   non-ignored files. Likely secrets (`.env`, keys, credential files) and files over 5 MB are left
   out and listed as `not_seeded`.
-- **Retry and discard.** `retry` starts one new run linked by `parent_run_id`, seeded with the
-  rejected result, on the other automatic route unless the original route was named. The old run
-  becomes `superseded`. A retry cannot be retried. `discard` drops a worktree result, or reverses a
-  shared writer's edits when nothing else changed those lines since. It also refuses when files
-  outside the run's scope changed while a shared run was active.
+- **Retry and discard.** `retry` starts one new run linked by `parent_run_id`,
+  seeded with the rejected result, and starts over in the same order. A named
+  model stays named. One retry is allowed. The old run becomes `superseded`. A
+  retry cannot be retried. `discard` drops a worktree result, or reverses a shared
+  writer's edits when nothing else changed those lines since. It also refuses
+  when files outside the run's scope changed while a shared run was active.
 - **Worktree isolation.** A `worktree` run starts isolated: before acquiring the child
   session, `drive` reads the parent worktree's base commit; a run with a kind also includes the
   untracked files described under "Untracked files". It creates `<parent worktree dir>__delegate-<run_id>`
@@ -1519,7 +1532,8 @@ agent decides what to delegate and whether to accept it.
   repeatable `--scope`, `--routing` (JSON), `--report`,
   `--access {read-only,write}` (default write on the server when omitted),
   `--budget SECONDS` (1–86400, stored in the `budget_seconds` column and converted
-  to `deadline_unix_ms` at start), `--isolation {shared,worktree}` (anything else is
+  to `deadline_unix_ms` at start; a smaller value still gives at least 45 minutes for runs on the
+  local model with a kind, and for automatic runs), `--isolation {shared,worktree}` (anything else is
   HTTP 400 `invalid isolation`), and `--group G` (1–64 characters of `[A-Za-z0-9._-]`,
   HTTP 400 otherwise). `apply RUN` prints the run JSON. Output is compact and never
   repeats the prompt; waiting prints one line. Exit codes: 0 completed (apply: applied), 1 failed/cancelled,

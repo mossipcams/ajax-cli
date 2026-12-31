@@ -119,8 +119,8 @@ fn completed_run(id: &str, model: &str, auto: bool, isolation_mode: &str) -> Del
 }
 
 #[test]
-fn retry_escalates_local_to_cursor_and_keeps_the_scope() {
-    let repo = Repo::new("retry-escalate");
+fn retry_starts_over_at_local_and_keeps_the_scope() {
+    let repo = Repo::new("retry-starts-over");
     let directory = repo.directory();
     let base = base_commit(&repo.parent()).unwrap().as_str().to_string();
     let child = repo.root.join("child-a");
@@ -141,11 +141,14 @@ fn retry_escalates_local_to_cursor_and_keeps_the_scope() {
             None,
         ))
         .expect("retry should succeed");
-    assert_eq!(retried.model, "composer-2.5");
-    assert_eq!(retried.harness, "cursor");
+    assert_eq!(retried.model, PI_DEFAULT_MODEL);
+    assert_eq!(retried.harness, "pi");
     assert_eq!(retried.parent_run_id.as_deref(), Some("run-a"));
     let scope: Vec<String> = serde_json::from_str(&retried.scope_json).unwrap();
     assert_eq!(scope, vec!["scoped.txt".to_string()]);
+    let native = super::super::native::Native::from_routing(&retried.routing_json);
+    assert!(native.auto);
+    assert_eq!(native.reason, "retry starts over at local");
     let stored = directory
         .inner()
         .storage
@@ -154,6 +157,21 @@ fn retry_escalates_local_to_cursor_and_keeps_the_scope() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.apply_state.as_deref(), Some("superseded"));
+
+    let cursor_run = completed_run("run-a-cursor", "composer-2.5", true, isolation::SHARED);
+    insert_for_test(directory.inner(), &cursor_run);
+    let retried_cursor = directory
+        .runtime_handle()
+        .block_on(retry(
+            directory.inner(),
+            &repo.parent_task(),
+            "run-a-cursor",
+            "fix the findings",
+            None,
+        ))
+        .expect("retry should succeed");
+    assert_eq!(retried_cursor.model, PI_DEFAULT_MODEL);
+    assert_eq!(retried_cursor.harness, "pi");
 }
 
 #[test]

@@ -35,7 +35,7 @@ pub(super) const ROUTES: [Route; 5] = [
     },
 ];
 
-pub(super) const AUTO: [&str; 2] = ["local", "cursor"];
+pub(super) const AUTO: [&str; 3] = ["local", "deepseek", "cursor"];
 
 pub(super) fn named(name: &str) -> Option<Route> {
     let trimmed = name.trim();
@@ -75,23 +75,6 @@ pub(super) fn next_auto(tried: &[String], down: impl Fn(&Route) -> bool) -> Opti
             Some(route)
         }
     })
-}
-
-pub(super) fn escalate(model: &str) -> Route {
-    let cursor = ROUTES
-        .iter()
-        .copied()
-        .find(|route| route.key == "cursor")
-        .unwrap_or(ROUTES[0]);
-    if model == cursor.model {
-        ROUTES
-            .iter()
-            .copied()
-            .find(|route| route.key == "local")
-            .unwrap_or(ROUTES[0])
-    } else {
-        cursor
-    }
 }
 
 pub(super) fn route_id(harness: &str, model: &str) -> String {
@@ -195,15 +178,30 @@ mod tests {
         assert_eq!(next_auto(&[], |_| false), Some(route("local")));
         assert_eq!(
             next_auto(&["local".to_string()], |_| false),
+            Some(route("deepseek"))
+        );
+        assert_eq!(
+            next_auto(&["local".to_string(), "deepseek".to_string()], |_| false),
             Some(route("cursor"))
         );
         assert_eq!(
             next_auto(&[], |route| route.key == "local"),
+            Some(route("deepseek"))
+        );
+        assert_eq!(
+            next_auto(&["local".to_string()], |route| route.key == "deepseek"),
             Some(route("cursor"))
         );
         assert_eq!(next_auto(&["local".to_string()], |_| true), None);
         assert_eq!(
-            next_auto(&["local".to_string(), "cursor".to_string()], |_| false),
+            next_auto(
+                &[
+                    "local".to_string(),
+                    "deepseek".to_string(),
+                    "cursor".to_string()
+                ],
+                |_| false
+            ),
             None
         );
         assert_eq!(next_auto(&[], |_| true), None);
@@ -214,31 +212,33 @@ mod tests {
         let tried_sets: Vec<Vec<String>> = vec![
             vec![],
             vec!["local".to_string()],
-            vec!["cursor".to_string()],
-            vec!["local".to_string(), "cursor".to_string()],
             vec!["deepseek".to_string()],
+            vec!["cursor".to_string()],
+            vec!["local".to_string(), "deepseek".to_string()],
+            vec!["local".to_string(), "cursor".to_string()],
+            vec!["deepseek".to_string(), "cursor".to_string()],
+            vec![
+                "local".to_string(),
+                "deepseek".to_string(),
+                "cursor".to_string(),
+            ],
         ];
         for tried in &tried_sets {
             for down_local in [false, true] {
-                for down_cursor in [false, true] {
-                    let result = next_auto(tried, |route| {
-                        (route.key == "local" && down_local)
-                            || (route.key == "cursor" && down_cursor)
-                    });
-                    if let Some(route) = result {
-                        assert!(matches!(route.key, "local" | "cursor"));
+                for down_deepseek in [false, true] {
+                    for down_cursor in [false, true] {
+                        let result = next_auto(tried, |route| {
+                            (route.key == "local" && down_local)
+                                || (route.key == "deepseek" && down_deepseek)
+                                || (route.key == "cursor" && down_cursor)
+                        });
+                        if let Some(route) = result {
+                            assert!(matches!(route.key, "local" | "deepseek" | "cursor"));
+                        }
                     }
                 }
             }
         }
-    }
-
-    #[test]
-    fn escalate_both_ways() {
-        assert_eq!(escalate("composer-2.5"), route("local"));
-        assert_eq!(escalate("local/current"), route("cursor"));
-        assert_eq!(escalate("opencode-go/deepseek-v4.1-flash"), route("cursor"));
-        assert_eq!(escalate("gpt-6-astra"), route("cursor"));
     }
 
     #[test]

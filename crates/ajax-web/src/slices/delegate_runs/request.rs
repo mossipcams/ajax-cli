@@ -163,7 +163,7 @@ pub(crate) fn parse_spawn(body: &serde_json::Value) -> Result<SpawnRequest, Spaw
             None => return Err(SpawnError::new("invalid isolation")),
         }
     };
-    let budget_seconds = if body.budget_seconds.is_absent() {
+    let mut budget_seconds = if body.budget_seconds.is_absent() {
         kind.map(|_| Some(super::work_order::DEFAULT_BUDGET_SECONDS))
             .unwrap_or(None)
     } else {
@@ -212,6 +212,11 @@ pub(crate) fn parse_spawn(body: &serde_json::Value) -> Result<SpawnRequest, Spaw
         };
         (model, false, "named by the caller")
     };
+    if (kind.is_some() || auto) && model.starts_with("local/") {
+        if let Some(budget) = budget_seconds.as_mut() {
+            *budget = (*budget).max(super::work_order::DEFAULT_BUDGET_SECONDS);
+        }
+    }
     if kind.is_some() || auto {
         let native = super::native::Native {
             kind: kind.map(|kind| kind.as_str().to_string()),
@@ -484,7 +489,7 @@ mod native_tests {
         }));
         assert_eq!(request.access, DelegateAccess::ReadOnly);
         assert_eq!(request.isolation, "shared");
-        assert_eq!(request.budget_seconds, Some(42));
+        assert_eq!(request.budget_seconds, Some(2700));
     }
 
     #[test]
@@ -589,5 +594,38 @@ mod native_tests {
             "harness": "cursor", "prompt": "ping", "routing": { "agent": "cursor" }
         }));
         assert_eq!(request.routing, serde_json::json!({ "agent": "cursor" }));
+    }
+    #[test]
+    fn local_budget_floor_for_kind_and_auto() {
+        let request = parsed(serde_json::json!({
+            "kind": "implement", "prompt": "ping", "scope": ["src/a.rs"],
+            "model": "local/current", "budget_seconds": 90
+        }));
+        assert_eq!(request.model, "local/current");
+        assert_eq!(request.budget_seconds, Some(2700));
+        let request = parsed(serde_json::json!({
+            "prompt": "ping", "budget_seconds": 90
+        }));
+        assert_eq!(request.model, "local/current");
+        assert_eq!(request.budget_seconds, Some(2700));
+    }
+
+    #[test]
+    fn named_non_local_budget_is_kept() {
+        let request = parsed(serde_json::json!({
+            "kind": "implement", "prompt": "ping", "scope": ["src/a.rs"],
+            "model": "cursor", "budget_seconds": 90
+        }));
+        assert_eq!(request.model, "composer-2.5");
+        assert_eq!(request.budget_seconds, Some(90));
+    }
+
+    #[test]
+    fn harness_without_kind_keeps_given_budget() {
+        let request = parsed(serde_json::json!({
+            "harness": "pi", "prompt": "ping", "budget_seconds": 90
+        }));
+        assert_eq!(request.model, "local/current");
+        assert_eq!(request.budget_seconds, Some(90));
     }
 }

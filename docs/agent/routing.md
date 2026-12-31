@@ -30,17 +30,22 @@ ask for it in the prompt.
 
 ## What Ajax decides
 
-- **Model.** Local first. Cursor only when the local server is down or failing,
-  never because it is busy. `--model` accepts `local`, `cursor`, `deepseek`,
-  `codex`, `haiku`, or a model ID, and pins the route: Ajax never swaps a named
-  model. Use one only when the user asks, or `deepseek` for a specification
-  question nobody has settled. The list lives in
-  `crates/ajax-web/src/slices/delegate_runs/routes.rs`; do not copy it.
-- **Failures.** One retry on a provider error, then the next route, resuming
-  partial edits. A route that is out of quota or signed out is skipped for 15
-  minutes. A run that hits its time budget (45 minutes by default) is not repeated.
+- **Model.** Local first, then `deepseek` when the local server is down or failing,
+  then `cursor` when both are unavailable. A busy local server only queues work.
+  `--model` accepts `local`, `cursor`, `deepseek`, `codex`, `haiku`, or a model ID,
+  and pins the route: Ajax never swaps a named model. Name one only when the user
+  asks. Unclear or risky work uses the same order; give risky work a stronger review
+  instead. The list lives in `crates/ajax-web/src/slices/delegate_runs/routes.rs`;
+  do not copy it.
+- **Failures.** A provider error is tried once more on the same route, then on the
+  next one, resuming partial edits. A route that is out of quota or signed out is
+  skipped for 15 minutes. A run that hits its time budget is not repeated. The budget
+  is 45 minutes by default, and never less than that on the local model.
 - **Checks.** Each result carries `problems`: no report, no verification, failed
-  verification, edits outside the scope, no changes, or git rules broken.
+  verification, edits outside the scope, no changes, or git rules broken. A child may
+  report a check as `known_fail: <reason>` when it already failed before the change, a
+  tool is missing, or it was meant to fail. Check that claim yourself. A complete
+  report with one also needs a passing check.
 
 `ajax delegate routes` shows which models are available and how busy the local one is.
 
@@ -62,9 +67,9 @@ Read a worktree child's change with `git diff <base_commit> refs/ajax/delegate/<
 then accept it with `ajax delegate apply <run>`. Apply refuses edits outside the
 scope unless you pass `--allow-out-of-scope`. If the work is close, use
 `ajax delegate retry <run> --prompt "<each finding>"`; it starts from the rejected
-result and moves to the other model. One retry is allowed. After applying, run the
-full verification gate once. For risky changes, start a
-`--kind review --review <run>` child before accepting.
+result and starts over in the same order, or stays on the model you named. One
+retry is allowed. After applying, run the full verification gate once. For risky
+changes, start a `--kind review --review <run>` child before accepting.
 
 When the user asks to create a PR, a delegate runs the repository's
 local verification gate, then always runs `scripts/gh-pr-create` (never raw

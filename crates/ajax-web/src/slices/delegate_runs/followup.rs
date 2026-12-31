@@ -332,12 +332,12 @@ fn retry_route(
             original.reason.clone(),
         ));
     }
-    let route = routes::escalate(&run.model);
+    let route = routes::default_auto();
     Ok((
         routes::client(route),
         route.model.to_string(),
         true,
-        format!("retry moves to {}", route.key),
+        "retry starts over at local".to_string(),
     ))
 }
 

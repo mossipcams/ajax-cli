@@ -70,7 +70,7 @@ pub(super) struct WorkOrder<'a> {
 pub(super) fn compose(order: &WorkOrder<'_>) -> String {
     let mut sections: Vec<String> = Vec::new();
     sections.push(
-        "You are the selected worker for one delegated task. Do the work yourself in this session: never start subagents, native Task tools or `ajax delegate`, even if repository instructions say to delegate. Never merge, rebase, force-push, switch branches or touch the git stash. Commit, push or open a pull request only if the task below asks for it."
+        "You are the selected worker for one delegated task. Do the work yourself in this session: never start subagents, native Task tools or `ajax delegate`, even if repository instructions say to delegate. Never merge, rebase, force-push or touch the git stash. Never switch branches unless the task below names the branch, and never to main, master or ajax/*. Commit, push or open a pull request only if the task below asks for it."
             .to_string(),
     );
     sections.push(format!("Task:\n{}", order.task));
@@ -119,7 +119,7 @@ pub(super) fn compose(order: &WorkOrder<'_>) -> String {
         );
     }
     sections.push(
-        "End with one final message in exactly this shape:\nAJAX REPORT\nSTATUS: COMPLETE | BLOCKED | FAILED\nVERIFIED: <command> -> pass | fail | skipped\n<the result, in as few lines as it needs>\nUse one VERIFIED line per command you ran, or VERIFIED: NONE."
+        "End with one final message in exactly this shape:\nAJAX REPORT\nSTATUS: COMPLETE | BLOCKED | FAILED\nVERIFIED: <command> -> pass | fail | known_fail: <reason> | skipped\nUse known_fail only when the check already failed before your change, a tool is missing, or it was meant to fail.\n<the result, in as few lines as it needs>\nUse one VERIFIED line per command you ran, or VERIFIED: NONE."
             .to_string(),
     );
     sections.join("\n\n")
@@ -199,6 +199,11 @@ mod tests {
             .contains("Use one VERIFIED line per command you ran, or VERIFIED: NONE."));
         assert!(text.ends_with("or VERIFIED: NONE."));
         assert!(!text.contains("Change under review"));
+        assert!(text.contains("Never switch branches unless the task below names the branch, and never to main, master or ajax/*."));
+        assert!(
+            text.contains("VERIFIED: <command> -> pass | fail | known_fail: <reason> | skipped")
+        );
+        assert!(text.contains("Use known_fail only when the check already failed before your change, a tool is missing, or it was meant to fail."));
     }
 
     #[test]
