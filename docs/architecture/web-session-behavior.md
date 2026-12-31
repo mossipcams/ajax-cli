@@ -1395,21 +1395,23 @@ dividers for cancellations, reconnects, harness switches and context resets.
 
 ## Delegate child runs
 
-A task's chat agent can delegate bounded work to a **child run**. Ajax runs the
-child; the model router only decides policy (harness, model, scope, fallback,
-acceptance).
+A task's chat agent can delegate bounded work to a **child run**. Ajax picks the
+model, runs the child, and handles queueing, retries and fallback; the parent
+agent decides what to delegate and whether to accept it.
 
 - **Record.** `delegate_runs` (registry DB) holds one row per child: `run_id`, parent
-  `task_handle`, `session_handle`, harness, model, scope, routing JSON (opaque to
-  the server), `access` (`write` or `read-only`), `budget_seconds` (typed per-run
-  budget column), nullable `group_id` (the group the parent submitted the run
-  into), isolation (`shared|worktree`; default `shared`), `base_commit` and
-  `worktree_path` (the child worktree's base commit and path, nullable until a run starts in
-  isolation), `apply_state` (`pending|applied|conflict`, nullable until apply runs), state
-  `queued|running|completed|failed|cancelled`, `deadline_unix_ms` (written when the run
-  starts, derived from the `budget_seconds` column), and artifacts (`prompt`, then
-  `message` or `error`, plus `apply` once the parent applied the child). Only
-  `queued`/`running` rows change state.
+  `task_handle`, `session_handle`, harness, model, scope, routing JSON (client keys
+  are opaque; the `ajax` key belongs to the server), `access` (`write` or
+  `read-only`), `budget_seconds` (typed per-run budget column), nullable
+  `group_id` (the group the parent submitted the run into), isolation
+  (`shared|worktree`; default `shared`), `base_commit` and `worktree_path`
+  (the child worktree's base commit and path, nullable until a run starts in
+  isolation), `apply_state` (`pending|applied|conflict|superseded|discarded`,
+  nullable until apply runs), state `queued|running|completed|failed|cancelled`,
+  `deadline_unix_ms` (written when the run starts, derived from the
+  `budget_seconds` column), and artifacts (`prompt`, then `message` or `error`,
+  plus `apply` once the parent applied the child). Only `queued`/`running`
+  rows change state; a rerouted run goes from `running` back to `queued`.
 - **A child is a chat session.** Its session handle is `<task handle>~<run_id>`. The
   `ajax-web` `delegate_runs` slice acquires it through `TaskSessionDirectory` in the
   child's worktree (the parent's for a shared run), submits the prompt, waits for the turn
@@ -1433,19 +1435,45 @@ acceptance).
   writers of the same parent serialize only when their scopes overlap. `read-only` children
   run concurrently. Queued rows start FIFO (created time, then run id), and a candidate that
   breaks a rule is skipped so later candidates can start, letting readers pass a blocked
-  writer. Every run end re-plans. A Pi child spawned without a model, or with
-  `auto`, runs `PI_DEFAULT_MODEL` (`local/current`) instead of Pi's own default.
+  writer. A child spawned without a harness and model runs the automatic route, which starts at
+  `PI_DEFAULT_MODEL` (`local/current`). Pi named without a model also uses `PI_DEFAULT_MODEL`.
+- **Routing.** `delegate_runs/routes.rs` holds the model list and the automatic order, local then
+  Cursor. A run is automatic only when the caller names neither harness nor model; a named route is
+  never replaced. Health checks, retries, and moves apply to automatic runs and runs with a kind. A
+  spawn that names its route and gives no kind behaves as it did before. `drive` checks the local
+  server's `/health` before starting and every minute while running. `/health` needs no free slot,
+  so a busy server queues work and only a dead one moves it. A provider error is retried once on the
+  same route. Quota, sign-in, rate-limit and launch failures move to the next route and put the
+  failed one on a 15 minute cooldown kept in memory. Losing the local server mid-run moves to the
+  next route with the partial edits. A shared writer that already changed files does not move on a
+  quota failure. A move closes the child session, puts the same row back in the queue with the new
+  harness and model, and prefixes the next prompt with `Ajax attempt <n>:`, so the run id, group and
+  chat stay the same. Exceeding the budget is final.
+- **Work orders.** `--kind` selects default access, isolation, budget, prompt rules and checks
+  (`work_order.rs`, `report.rs`). The composed prompt is sent to the child; `artifacts.prompt` keeps
+  the original text. When the run ends, Ajax stores the parsed report, the changed files and any
+  `problems` in the artifacts. A spawn without `--kind` sends its prompt unchanged and gets no
+  checks. Routing state is stored under `ajax` in `routing_json`, which clients cannot set.
+- **Untracked files.** A run with a kind starts from the parent's tracked edits plus its untracked,
+  non-ignored files. Likely secrets (`.env`, keys, credential files) and files over 5 MB are left
+  out and listed as `not_seeded`.
+- **Retry and discard.** `retry` starts one new run linked by `parent_run_id`, seeded with the
+  rejected result, on the other automatic route unless the original route was named. The old run
+  becomes `superseded`. A retry cannot be retried. `discard` drops a worktree result, or reverses a
+  shared writer's edits when nothing else changed those lines since. It also refuses when files
+  outside the run's scope changed while a shared run was active.
 - **Worktree isolation.** A `worktree` run starts isolated: before acquiring the child
-  session, `drive` reads the parent worktree's tracked-only base commit, creates
-  `<parent worktree dir>__delegate-<run_id>` beside it on branch `ajax/delegate-<run_id>`,
-  stores `base_commit` and `worktree_path` on the row, and acquires the child session in
-  that directory. Any failure fails the run with the error and no session is acquired. The
-  parent's tree is untouched until the router applies the child's patch. When
-  the run ends, completed, failed or cancelled, `finish` closes the session,
-  starts the next queued child, commits the child's tree on top of `base_commit`
-  and stores it at `refs/ajax/delegate/<run_id>`, sends the group follow-up,
-  and then removes the worktree, its `ajax/delegate-<run_id>` branch and its
-  Docker volumes in a background task that holds the parent's apply lock. The
+  session, `drive` reads the parent worktree's base commit; a run with a kind also includes the
+  untracked files described under "Untracked files". It creates `<parent worktree dir>__delegate-<run_id>`
+  beside it on branch `ajax/delegate-<run_id>`, stores `base_commit` and `worktree_path` on the row,
+  and acquires the child session in that directory. Any failure fails the run with the error and no
+  session is acquired. The parent's tree is untouched until the parent applies the child's patch.
+  When the run ends, completed, failed or cancelled, `finish` closes the session. For a shared run
+  with a recorded base, it saves the result before the next queued child starts. For a worktree run
+  it starts the next queued child, commits the child's tree on top of `base_commit` and stores it at
+  `refs/ajax/delegate/<run_id>`, sends the group follow-up, and then removes the worktree, its
+  `ajax/delegate-<run_id>` branch and its Docker volumes in a background task that holds the parent's
+  apply lock. The
   parent can inspect a result with `git diff <base_commit>
   refs/ajax/delegate/<run_id>`. Gitignored files are not saved. If saving
   fails, the worktree is kept and the failure logged. An existing ref is never
@@ -1472,11 +1500,10 @@ acceptance).
   is attached around the single `spawn_acp` call site; harness transports receive a
   `LaunchPolicy` (read-only vs write) whose env vars and per-harness rules live in
   `crates/ajax-web/src/adapters/web_session_acp/launch_policy.rs`. Unsandboxed sidecar
-  transports that spawn without `harness_launch` don't get it; the router then falls
-  back to its own transport.
+  transports that spawn without `harness_launch` don't get it and cannot delegate.
 - **Routes.** The web port does not route `/api/delegate/*` and the browser
   middleware has no delegate exception; the dedicated listener serves
-  `POST /api/delegate/{spawn,status,wait,send,cancel,list,apply}` and
+  `POST /api/delegate/{spawn,status,wait,send,cancel,list,apply,retry,discard,routes}` and
   `POST /api/delegate/group/{open,status,cancel,close}`, requiring
   `Authorization: Bearer <token>`. The browser cookie and Cloudflare checks don't
   apply, and a failed token check is a 401. The server acts only on runs and
@@ -1487,17 +1514,18 @@ acceptance).
   `ajax-core/src/adapters/ajax_delegate.py`. It's installed as `/usr/local/bin/ajax` in
   the agent image (the image tag hashes it), and the host binary's hidden `delegate`
   subcommand runs the same script with `python3`. `spawn` requires `--prompt`
-  or `--prompt-file`, defaults `--harness` to `pi` (choices
-  `{claude,codex,cursor,pi}`), and accepts optional
-  `--model`, repeatable `--scope`, `--routing` (JSON), `--report`,
+  or `--prompt-file`, defaults to the automatic route (no `--harness` or
+  `--model`), and accepts optional `--kind`, `--review`, `--full`, `--model`,
+  repeatable `--scope`, `--routing` (JSON), `--report`,
   `--access {read-only,write}` (default write on the server when omitted),
   `--budget SECONDS` (1–86400, stored in the `budget_seconds` column and converted
   to `deadline_unix_ms` at start), `--isolation {shared,worktree}` (anything else is
   HTTP 400 `invalid isolation`), and `--group G` (1–64 characters of `[A-Za-z0-9._-]`,
-  HTTP 400 otherwise). `apply RUN` prints the run JSON. Exit codes: 0 completed (apply: applied), 1 failed/cancelled,
+  HTTP 400 otherwise). `apply RUN` prints the run JSON. Output is compact and never
+  repeats the prompt; waiting prints one line. Exit codes: 0 completed (apply: applied), 1 failed/cancelled,
   conflict or HTTP error,
-  3 not inside Ajax or channel unreachable before a run exists (callers fall back); while
-  waiting, an unreachable channel is retried until --timeout. 124 timeout.
+  3 delegation is unavailable (not inside Ajax or channel unreachable before a run
+  exists); while waiting, an unreachable channel is retried until --timeout. 124 timeout.
 - **Group verbs.** `group open [--title T] [--id G]` creates an `open`
   `delegate_groups` row (id generated when `--id` is absent) and returns it;
   `--id G` must be 1–64 characters, HTTP 400 otherwise. `group status G` returns
@@ -1526,9 +1554,10 @@ acceptance).
   same settle is dropped while a retry that adds runs settles as a new episode, and runs
   without a `group_id` never notify.
 - **Apply.** `POST /api/delegate/apply {run_id}` lands a completed child worktree's diff in
-  the parent worktree. The router calls it after accepting a child's result, only for runs of
+  the parent worktree. The parent agent calls it after accepting a child's result, only for runs of
   the token's task that are `completed`, `worktree` isolated, and carry `worktree_path` and
-  `base_commit`; anything else is a 400 with the reason. Applies take a per-parent async lock,
+  `base_commit`; anything else is a 400 with the reason. Edits outside the scope are a 400 unless
+  `allow_out_of_scope` is true. Applies take a per-parent async lock,
   so one parent's working tree is never patched twice at once (a merge queue). The slice
   diffs the saved ref (or the live worktree when no ref exists yet) against
   `base_commit`, runs `child_worktree::apply` (a `git apply --3way
