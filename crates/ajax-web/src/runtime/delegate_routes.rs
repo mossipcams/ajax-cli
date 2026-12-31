@@ -84,10 +84,18 @@ async fn apply_cancel_run(
     parent: &crate::slices::web_session::ParentTask,
     verb: &str,
     run_id: &str,
+    allow_out_of_scope: bool,
 ) -> AxumResponse {
     match verb {
         "apply" => {
-            match crate::slices::web_session::apply_delegate_run(directory, parent, run_id).await {
+            let applied = crate::slices::web_session::apply_delegate_run_checked(
+                directory,
+                parent,
+                run_id,
+                allow_out_of_scope,
+            )
+            .await;
+            match applied {
                 Ok(run) => crate::adapters::http::json_value_response(
                     200,
                     serde_json::json!({ "ok": true, "run": run_json(&run) }),
@@ -143,7 +151,14 @@ where
             serde_json::json!({ "ok": false, "error": "task not found" }),
         );
     };
-    apply_cancel_run(&state.task_session_directory, &parent, &verb, &run_id).await
+    apply_cancel_run(
+        &state.task_session_directory,
+        &parent,
+        &verb,
+        &run_id,
+        false,
+    )
+    .await
 }
 
 async fn delegate_request<C, B>(
@@ -245,7 +260,51 @@ where
                     serde_json::json!({ "ok": false, "error": "run_id required" }),
                 );
             };
-            apply_cancel_run(directory, &parent, "apply", run_id).await
+            let allow_out_of_scope = payload
+                .get("allow_out_of_scope")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            apply_cancel_run(directory, &parent, "apply", run_id, allow_out_of_scope).await
+        }
+        "retry" => {
+            let Some(run_id) = payload.get("run_id").and_then(serde_json::Value::as_str) else {
+                return delegate_error(400, "run_id required");
+            };
+            let Some(findings) = payload.get("prompt").and_then(serde_json::Value::as_str) else {
+                return delegate_error(400, "prompt required");
+            };
+            let model = payload.get("model").and_then(serde_json::Value::as_str);
+            match crate::slices::web_session::retry_delegate_run(
+                directory, &parent, run_id, findings, model,
+            )
+            .await
+            {
+                Ok(run) => crate::adapters::http::json_value_response(
+                    200,
+                    serde_json::json!({ "ok": true, "run": run_json(&run) }),
+                ),
+                Err(error) => delegate_error(400, &error),
+            }
+        }
+        "discard" => {
+            let Some(run_id) = payload.get("run_id").and_then(serde_json::Value::as_str) else {
+                return delegate_error(400, "run_id required");
+            };
+            match crate::slices::web_session::discard_delegate_run(directory, &parent, run_id).await
+            {
+                Ok(run) => crate::adapters::http::json_value_response(
+                    200,
+                    serde_json::json!({ "ok": true, "run": run_json(&run) }),
+                ),
+                Err(error) => delegate_error(400, &error),
+            }
+        }
+        "routes" => {
+            let mut body = crate::slices::web_session::delegate_routes(directory, &parent).await;
+            if let serde_json::Value::Object(ref mut map) = body {
+                map.insert("ok".to_string(), serde_json::json!(true));
+            }
+            crate::adapters::http::json_value_response(200, body)
         }
         "wait" => {
             let Some(run_id) = payload.get("run_id").and_then(serde_json::Value::as_str) else {
@@ -319,7 +378,7 @@ where
                     serde_json::json!({ "ok": false, "error": "run_id required" }),
                 );
             };
-            apply_cancel_run(directory, &parent, "cancel", run_id).await
+            apply_cancel_run(directory, &parent, "cancel", run_id, false).await
         }
         "list" => match crate::slices::web_session::list_delegate_runs(directory, &parent.handle) {
             Ok(runs) => crate::adapters::http::json_value_response(
@@ -556,7 +615,7 @@ fn run_json_with_group_title(
 }
 
 fn run_json(run: &DelegateRun) -> serde_json::Value {
-    serde_json::json!({
+    let mut value = serde_json::json!({
         "run_id": run.run_id,
         "task_handle": run.task_handle,
         "session_handle": run.session_handle,
@@ -575,7 +634,11 @@ fn run_json(run: &DelegateRun) -> serde_json::Value {
         "artifacts": serde_json::from_str::<serde_json::Value>(&run.artifacts_json).unwrap_or(serde_json::json!([])),
         "created_unix_ms": run.created_unix_ms,
         "updated_unix_ms": run.updated_unix_ms,
-    })
+    });
+    if let serde_json::Value::Object(ref mut map) = value {
+        map.extend(crate::slices::web_session::native_api_fields(run));
+    }
+    value
 }
 
 fn group_body(group: &DelegateGroup, runs: &[DelegateRun]) -> serde_json::Value {

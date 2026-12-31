@@ -25,9 +25,21 @@ pub(crate) use activity::activity_target;
 mod execute;
 use execute::{drive, running_deadline_unix_ms, start_next, stop_child};
 
+#[path = "delegate_runs/settle.rs"]
+mod settle;
+
 #[path = "delegate_runs/request.rs"]
 mod request;
 pub(crate) use request::{parse_spawn, SpawnRequest};
+
+#[path = "delegate_runs/native.rs"]
+mod native;
+
+#[path = "delegate_runs/route_health.rs"]
+mod route_health;
+
+#[path = "delegate_runs/attempts.rs"]
+mod attempts;
 
 #[cfg(test)]
 #[path = "delegate_runs/fixtures.rs"]
@@ -38,11 +50,22 @@ mod fan_in;
 
 #[path = "delegate_runs/apply.rs"]
 mod apply_work;
-pub(crate) use apply_work::apply;
+pub(crate) use apply_work::apply_checked;
+#[path = "delegate_runs/followup.rs"]
+mod followup;
+pub(crate) use followup::{discard, retry, routes as delegate_routes};
+#[path = "delegate_runs/deliver.rs"]
+mod deliver;
 #[path = "delegate_runs/groups.rs"]
 mod groups;
 #[path = "delegate_runs/isolation.rs"]
 pub(crate) mod isolation;
+#[path = "delegate_runs/report.rs"]
+mod report;
+#[path = "delegate_runs/routes.rs"]
+mod routes;
+#[path = "delegate_runs/work_order.rs"]
+mod work_order;
 #[cfg(test)]
 pub(super) use super::delegate_run_store::{has_active_runs, read_only_child};
 
@@ -88,7 +111,7 @@ pub(crate) async fn spawn(
     let mut run = DelegateRun {
         run_id: run_id.clone(),
         task_handle: parent.handle.clone(),
-        parent_run_id: None,
+        parent_run_id: native::Native::from_routing(&request.routing.to_string()).retry_of,
         session_handle: session_handle.clone(),
         harness: harness.to_string(),
         model: request.model.clone(),
@@ -318,6 +341,27 @@ fn unix_ms() -> i64 {
 
 fn store_error(error: impl std::fmt::Display) -> String {
     error.to_string()
+}
+
+pub(crate) fn native_api_fields(run: &DelegateRun) -> serde_json::Map<String, serde_json::Value> {
+    let native = native::Native::from_routing(&run.routing_json);
+    let mut map = serde_json::Map::new();
+    if let Some(kind) = native.kind.as_ref() {
+        map.insert("kind".to_string(), serde_json::json!(kind));
+    }
+    if !native.reason.is_empty() {
+        map.insert("route_reason".to_string(), serde_json::json!(native.reason));
+    }
+    if !native.attempts.is_empty() {
+        map.insert(
+            "attempts".to_string(),
+            serde_json::to_value(&native.attempts).unwrap_or(serde_json::json!([])),
+        );
+    }
+    if let Some(retry_of) = native.retry_of.as_ref() {
+        map.insert("retry_of".to_string(), serde_json::json!(retry_of));
+    }
+    map
 }
 
 #[cfg(test)]

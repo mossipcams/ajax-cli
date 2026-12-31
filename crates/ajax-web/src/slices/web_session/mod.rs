@@ -61,11 +61,12 @@ pub(crate) use ci_agent_delivery::{deliver as deliver_agent_notification, delive
 #[cfg(test)]
 pub(crate) use delegate_runs::fixtures as delegate_run_fixtures;
 pub(crate) use delegate_runs::{
-    activity_target as delegate_activity_target, apply as apply_delegate_run,
-    attach_delegates_to_cockpit, cancel as cancel_delegate_run, isolation::active_worktree_keys,
-    list as list_delegate_runs, parse_spawn, resume as resume_delegate_runs, runs_for_details,
-    send as send_delegate_run, spawn as spawn_delegate_run, status as delegate_run_status,
-    wait as wait_delegate_run, ParentTask,
+    activity_target as delegate_activity_target, apply_checked as apply_delegate_run_checked,
+    attach_delegates_to_cockpit, cancel as cancel_delegate_run, delegate_routes,
+    discard as discard_delegate_run, isolation::active_worktree_keys, list as list_delegate_runs,
+    native_api_fields, parse_spawn, resume as resume_delegate_runs, retry as retry_delegate_run,
+    runs_for_details, send as send_delegate_run, spawn as spawn_delegate_run,
+    status as delegate_run_status, wait as wait_delegate_run, ParentTask,
 };
 pub(crate) use execution_ownership::HEARTBEAT_EVERY;
 pub use protocol::{
