@@ -6,7 +6,10 @@ pub(crate) use super::super::delegate_run_store::WORKTREE;
 use super::super::delegate_run_store::{is_worktree, remove_all, worktree_paths};
 use super::super::SessionStorage;
 use super::{store_error, unix_ms, TaskSessionDirectory};
-use ajax_core::{commands::child_worktree, registry::DelegateRun};
+use ajax_core::{
+    commands::child_worktree::{self, ApplyOutcome},
+    registry::DelegateRun,
+};
 use std::path::{Path, PathBuf};
 
 pub(crate) const SHARED: &str = "shared";
@@ -34,8 +37,8 @@ pub(crate) async fn prepare(
     }
     let storage = directory.storage.clone();
     let parent_worktree = parent_worktree.to_path_buf();
-    let run_id = run.run_id.clone();
-    tokio::task::spawn_blocking(move || create_child_worktree(&storage, &parent_worktree, &run_id))
+    let run = run.clone();
+    tokio::task::spawn_blocking(move || create_child_worktree(&storage, &parent_worktree, &run))
         .await
         .map_err(|error| format!("delegate child worktree task failed: {error}"))?
 }
@@ -43,13 +46,37 @@ pub(crate) async fn prepare(
 fn create_child_worktree(
     storage: &SessionStorage,
     parent_worktree: &Path,
-    run_id: &str,
+    run: &DelegateRun,
 ) -> Result<PathBuf, String> {
+    let run = storage
+        .registry_store()
+        .delegate_run(&run.run_id)
+        .map_err(store_error)?
+        .ok_or_else(|| format!("delegate run {} not found", run.run_id))?;
+    let run_id = run.run_id.as_str();
     let child_path = child_path(parent_worktree, run_id)?;
     let branch = format!("{}{run_id}", child_worktree::BRANCH_PREFIX);
-    let base = child_worktree::base_commit(parent_worktree).map_err(|error| error.to_string())?;
-    child_worktree::create(parent_worktree, &child_path, &branch, base.as_str())
-        .map_err(|error| error.to_string())?;
+    let mut native = super::native::Native::from_routing(&run.routing_json);
+    let base = if native.kind().is_some() {
+        let seeded = child_worktree::seeded_base_commit(parent_worktree)
+            .map_err(|error| error.to_string())?;
+        native.not_seeded = seeded.skipped.clone();
+        seeded.commit
+    } else {
+        child_worktree::base_commit(parent_worktree)
+            .map_err(|error| error.to_string())?
+            .as_str()
+            .to_string()
+    };
+    let create_result =
+        child_worktree::create(parent_worktree, &child_path, &branch, base.as_str());
+    if let Err(error) = create_result {
+        return Err(error.to_string());
+    }
+    if let Err(error) = apply_previous_result(storage, parent_worktree, &child_path, &run) {
+        let _ = child_worktree::remove(&child_path);
+        return Err(error);
+    }
     let recorded = storage.registry_store().set_delegate_run_worktree(
         run_id,
         base.as_str(),
@@ -67,7 +94,62 @@ fn create_child_worktree(
         }
         return Err(store_error(error));
     }
+    if native.kind().is_some() {
+        let routing = native.store(&run.routing_json);
+        if let Err(error) = storage.registry_store().set_delegate_run_base(
+            run_id,
+            base.as_str(),
+            &routing,
+            unix_ms(),
+        ) {
+            if let Err(removal) = child_worktree::remove(&child_path) {
+                tracing::warn!(
+                    target: "ajax_web",
+                    path = %child_path.display(),
+                    error = %removal,
+                    "failed to remove delegate child worktree after base update failed"
+                );
+            }
+            return Err(store_error(error));
+        }
+    }
     Ok(child_path)
+}
+
+fn apply_previous_result(
+    storage: &SessionStorage,
+    parent_worktree: &Path,
+    child_path: &Path,
+    run: &DelegateRun,
+) -> Result<(), String> {
+    let Some(previous_id) = run.parent_run_id.as_deref() else {
+        return Ok(());
+    };
+    let previous = match storage.registry_store().delegate_run(previous_id) {
+        Ok(Some(previous)) => previous,
+        Ok(None) => return Ok(()),
+        Err(error) => return Err(store_error(error)),
+    };
+    if previous.task_handle != run.task_handle {
+        return Ok(());
+    }
+    let Some(base) = previous.base_commit.as_deref() else {
+        return Ok(());
+    };
+    if !child_worktree::has_result(parent_worktree, previous_id)
+        .map_err(|error| error.to_string())?
+    {
+        return Err(format!("the earlier result of {previous_id} is gone"));
+    }
+    let patch = child_worktree::diff_result(parent_worktree, base, previous_id)
+        .map_err(|error| error.to_string())?;
+    match child_worktree::apply(child_path, &patch).map_err(|error| error.to_string())? {
+        ApplyOutcome::Conflict { files } => Err(format!(
+            "the earlier result no longer applies: {}",
+            files.join(", ")
+        )),
+        ApplyOutcome::Applied { .. } => Ok(()),
+    }
 }
 
 pub(crate) fn active_worktree_keys(
@@ -124,7 +206,43 @@ pub(super) async fn save_ended(
             return None;
         }
     };
-    if !is_worktree(&run) || !run.state.is_terminal() {
+    if !run.state.is_terminal() {
+        return None;
+    }
+    if !is_worktree(&run) {
+        if let Some(base) = run.base_commit.clone() {
+            let not_seeded = super::native::Native::from_routing(&run.routing_json).not_seeded;
+            let parent_worktree = parent_worktree.to_path_buf();
+            let run_id_owned = run_id.to_string();
+            let saved = tokio::task::spawn_blocking(move || {
+                child_worktree::save_shared_result(
+                    &parent_worktree,
+                    &base,
+                    &not_seeded,
+                    &run_id_owned,
+                )
+            })
+            .await;
+            match saved {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(
+                        target: "ajax_web",
+                        run_id,
+                        error = %error,
+                        "failed to save shared delegate run result"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "ajax_web",
+                        run_id,
+                        error = %error,
+                        "delegate run shared result save task failed"
+                    );
+                }
+            }
+        }
         return None;
     }
     let worktree_path = run.worktree_path.as_deref()?;

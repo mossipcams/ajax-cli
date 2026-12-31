@@ -179,6 +179,22 @@ impl TaskSessionDirectory {
             .count()
     }
 
+    pub(crate) fn prompt_pending_for_client_message_id(
+        &self,
+        handle: &str,
+        client_message_id: &str,
+    ) -> Option<bool> {
+        let ledger = crate::adapters::web_session_store::prompt_ledger::try_load(
+            &self.storage.registry_store(),
+            &self.storage.state_dir,
+            handle,
+        )
+        .ok()?;
+        Some(ledger.entry(client_message_id).is_some_and(|entry| {
+            matches!(entry.phase, PromptPhase::Queued | PromptPhase::Dispatching)
+        }))
+    }
+
     pub(crate) fn last_prompt_interrupted(&self, handle: &str) -> bool {
         crate::adapters::web_session_store::prompt_ledger::try_load(
             &self.storage.registry_store(),

@@ -1,29 +1,52 @@
 use super::super::headless_dispatch::wait_idle;
+use super::deliver;
 use super::fan_in;
 use super::plan;
-use super::{
-    store_error, unix_ms, ParentTask, SessionEventEnvelope, SessionServerEvent,
-    TaskSessionDirectory, QUEUE,
-};
-use ajax_core::registry::{DelegateRun, DelegateRunState};
+use super::{store_error, unix_ms, ParentTask, SessionEventEnvelope, TaskSessionDirectory, QUEUE};
+use ajax_core::registry::{DelegateAccess, DelegateRun, DelegateRunState};
 use std::{sync::Arc, time::Duration};
 
 pub(super) async fn drive(
     directory: Arc<TaskSessionDirectory>,
     parent: ParentTask,
-    run: DelegateRun,
+    mut run: DelegateRun,
 ) {
-    let prompt = run
-        .artifacts_json
-        .parse::<serde_json::Value>()
-        .ok()
-        .and_then(|value| {
-            value
-                .get("prompt")
-                .and_then(|prompt| prompt.as_str())
-                .map(str::to_string)
-        })
-        .unwrap_or_default();
+    let prompt = deliver::prompt_text(&run);
+    let mut native = super::native::Native::from_routing(&run.routing_json);
+    let managed = native.auto || native.kind().is_some();
+    if managed {
+        if super::routes::is_local(&run.model) {
+            if let Err(error) = super::route_health::local_server_settled().await {
+                super::settle::handle_failure(
+                    &directory,
+                    &parent,
+                    &run,
+                    &native,
+                    super::routes::RouteFailure::ServerDown,
+                    &error,
+                    false,
+                )
+                .await;
+                return;
+            }
+        }
+        if native.auto {
+            let route_id = super::routes::route_id(&run.harness, &run.model);
+            if let Some(reason) = super::route_health::down_reason(&route_id) {
+                super::settle::handle_failure(
+                    &directory,
+                    &parent,
+                    &run,
+                    &native,
+                    super::routes::RouteFailure::Unavailable,
+                    &reason,
+                    false,
+                )
+                .await;
+                return;
+            }
+        }
+    }
     let child_worktree =
         match super::isolation::prepare(&directory, &parent.worktree_path, &run).await {
             Ok(path) => path,
@@ -33,10 +56,46 @@ pub(super) async fn drive(
                 return;
             }
         };
+    if let Ok(Some(updated)) = directory.storage.registry_store().delegate_run(&run.run_id) {
+        run = updated;
+        native = super::native::Native::from_routing(&run.routing_json);
+    }
+    if native.kind().is_some()
+        && run.access == DelegateAccess::Write
+        && run.isolation == super::isolation::SHARED
+        && run.base_commit.is_none()
+    {
+        if let Some((commit, skipped)) = seeded_base(&parent.worktree_path).await {
+            native.not_seeded = skipped;
+            let routing = native.store(&run.routing_json);
+            let _ = directory.storage.registry_store().set_delegate_run_base(
+                &run.run_id,
+                &commit,
+                &routing,
+                unix_ms(),
+            );
+            if let Ok(Some(updated)) = directory.storage.registry_store().delegate_run(&run.run_id)
+            {
+                run = updated;
+                native = super::native::Native::from_routing(&run.routing_json);
+            }
+        }
+    }
     if !still_running(&directory, &run.run_id) {
         finish(&directory, &parent, &run).await;
         return;
     }
+    let review_diff = if native.kind() == Some(super::work_order::Kind::Review) {
+        Some(deliver::review_diff(&directory, &parent, &native).await)
+    } else {
+        None
+    };
+    if let Some(Err(error)) = review_diff {
+        fail(&directory, &run, &prompt, &error);
+        finish(&directory, &parent, &run).await;
+        return;
+    }
+    let review_diff_ok = review_diff.and_then(Result::ok);
     if let Err(error) = directory
         .acquire(
             &run.session_handle,
@@ -46,22 +105,42 @@ pub(super) async fn drive(
         )
         .await
     {
-        fail(&directory, &run, &prompt, &error);
-        finish(&directory, &parent, &run).await;
+        if managed && native.auto {
+            super::settle::handle_failure(
+                &directory,
+                &parent,
+                &run,
+                &native,
+                super::routes::RouteFailure::Unavailable,
+                &error,
+                false,
+            )
+            .await;
+        } else {
+            fail(&directory, &run, &prompt, &error);
+            finish(&directory, &parent, &run).await;
+        }
         return;
     }
     if !still_running(&directory, &run.run_id) {
         finish(&directory, &parent, &run).await;
         return;
     }
-    if !prompt_already_delivered(&directory, &run.session_handle) {
+    let before_state = if native.kind().is_some() {
+        Some(super::settle::capture_git_state(&parent.worktree_path).await)
+    } else {
+        None
+    };
+    let (text, prompt_id, already) = deliver::build_prompt(
+        &directory,
+        &run,
+        &native,
+        &prompt,
+        review_diff_ok.as_deref(),
+    );
+    if !already {
         if let Err(error) = directory
-            .submit_prompt_with_id(
-                &run.session_handle,
-                run.run_id.clone(),
-                prompt.clone(),
-                Vec::new(),
-            )
+            .submit_prompt_with_id(&run.session_handle, prompt_id.clone(), text, Vec::new())
             .await
         {
             fail(&directory, &run, &prompt, &error);
@@ -74,48 +153,95 @@ pub(super) async fn drive(
             return;
         }
     }
-    let outcome = match run.deadline_unix_ms {
-        Some(deadline) => {
-            let remaining_ms = deadline.saturating_sub(unix_ms()).max(0) as u64;
-            match tokio::time::timeout(
-                Duration::from_millis(remaining_ms),
-                wait_idle(
+    let outcome = wait_turn(&directory, &run, managed).await;
+    match outcome {
+        WaitOutcome::Budget => {
+            stop_child(&directory, &run).await;
+            fail(&directory, &run, &prompt, "budget exceeded");
+            finish(&directory, &parent, &run).await;
+            return;
+        }
+        WaitOutcome::ServerDown(error) => {
+            stop_child(&directory, &run).await;
+            if managed {
+                super::settle::handle_failure(
                     &directory,
-                    &run.session_handle,
-                    &run.model,
-                    Duration::from_secs(3 * 3600),
-                ),
-            )
-            .await
-            {
-                Ok(outcome) => outcome,
-                Err(_) => {
-                    stop_child(&directory, &run).await;
-                    fail(&directory, &run, &prompt, "budget exceeded");
-                    finish(&directory, &parent, &run).await;
-                    return;
-                }
+                    &parent,
+                    &run,
+                    &native,
+                    super::routes::RouteFailure::ServerDown,
+                    &error,
+                    true,
+                )
+                .await;
+            } else {
+                fail(&directory, &run, &prompt, &error);
+                finish(&directory, &parent, &run).await;
             }
+            return;
         }
-        None => {
-            wait_idle(
-                &directory,
-                &run.session_handle,
-                &run.model,
-                Duration::from_secs(3 * 3600),
-            )
-            .await
+        WaitOutcome::Idle(Err(error)) => {
+            stop_child(&directory, &run).await;
+            if managed {
+                if let Some(failure) = classify_failure(&run, &error).await {
+                    super::settle::handle_failure(
+                        &directory, &parent, &run, &native, failure, &error, true,
+                    )
+                    .await;
+                } else {
+                    fail(&directory, &run, &prompt, &error);
+                    finish(&directory, &parent, &run).await;
+                }
+            } else {
+                fail(&directory, &run, &prompt, &error);
+                finish(&directory, &parent, &run).await;
+            }
+            return;
         }
-    };
-    if let Err(error) = outcome {
-        stop_child(&directory, &run).await;
-        fail(&directory, &run, &prompt, &error);
-        finish(&directory, &parent, &run).await;
-        return;
+        WaitOutcome::Idle(Ok(())) => {}
     }
     let page = directory.retained_transcript_page(&run.session_handle, None, Some(400));
     let interrupted = directory.last_prompt_interrupted(&run.session_handle);
     let (state, artifacts) = turn_outcome(&page.events, interrupted, &prompt);
+    if state == DelegateRunState::Failed && managed {
+        let error_text = artifacts
+            .get("error")
+            .and_then(|value| value.as_str())
+            .unwrap_or("the child's turn ended before it finished")
+            .to_string();
+        if let Some(failure) = classify_failure(&run, &error_text).await {
+            super::settle::handle_failure(
+                &directory,
+                &parent,
+                &run,
+                &native,
+                failure,
+                &error_text,
+                true,
+            )
+            .await;
+            return;
+        }
+    } else if state != DelegateRunState::Failed {
+        super::route_health::mark_up(&super::routes::route_id(&run.harness, &run.model));
+    }
+    let artifacts = match before_state {
+        Some(before) => {
+            let after = super::settle::capture_git_state(&parent.worktree_path).await;
+            super::settle::enrich_artifacts(
+                &parent,
+                &run,
+                &native,
+                &child_worktree,
+                before,
+                after,
+                artifacts,
+                state,
+            )
+            .await
+        }
+        None => artifacts,
+    };
     let updated = directory
         .storage
         .registry_store()
@@ -130,10 +256,112 @@ pub(super) async fn drive(
     finish(&directory, &parent, &run).await;
 }
 
-async fn finish(directory: &Arc<TaskSessionDirectory>, parent: &ParentTask, run: &DelegateRun) {
+enum WaitOutcome {
+    Idle(Result<(), String>),
+    ServerDown(String),
+    Budget,
+}
+
+async fn wait_turn(
+    directory: &Arc<TaskSessionDirectory>,
+    run: &DelegateRun,
+    managed: bool,
+) -> WaitOutcome {
+    let local = managed && super::routes::is_local(&run.model);
+    let wait = async {
+        if local {
+            tokio::select! {
+                outcome = wait_idle(directory, &run.session_handle, &run.model, Duration::from_secs(3 * 3600)) => {
+                    WaitOutcome::Idle(outcome)
+                }
+                error = server_watchdog() => WaitOutcome::ServerDown(error),
+            }
+        } else {
+            WaitOutcome::Idle(
+                wait_idle(
+                    directory,
+                    &run.session_handle,
+                    &run.model,
+                    Duration::from_secs(3 * 3600),
+                )
+                .await,
+            )
+        }
+    };
+    match run.deadline_unix_ms {
+        Some(deadline) => {
+            let remaining_ms = deadline.saturating_sub(unix_ms()).max(0) as u64;
+            match tokio::time::timeout(Duration::from_millis(remaining_ms), wait).await {
+                Ok(outcome) => outcome,
+                Err(_) => WaitOutcome::Budget,
+            }
+        }
+        None => wait.await,
+    }
+}
+
+async fn server_watchdog() -> String {
+    let interval = watchdog_interval();
+    let mut consecutive = 0;
+    loop {
+        tokio::time::sleep(interval).await;
+        match super::route_health::local_server().await {
+            Ok(()) => consecutive = 0,
+            Err(error) => {
+                consecutive += 1;
+                if consecutive >= 2 {
+                    return error;
+                }
+            }
+        }
+    }
+}
+
+fn watchdog_interval() -> Duration {
+    #[cfg(test)]
+    {
+        Duration::from_millis(50)
+    }
+    #[cfg(not(test))]
+    {
+        Duration::from_secs(60)
+    }
+}
+
+async fn classify_failure(run: &DelegateRun, error: &str) -> Option<super::routes::RouteFailure> {
+    if super::routes::is_local(&run.model) && super::route_health::local_server().await.is_err() {
+        return Some(super::routes::RouteFailure::ServerDown);
+    }
+    super::routes::classify(error)
+}
+
+async fn seeded_base(path: &std::path::Path) -> Option<(String, Vec<String>)> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        ajax_core::commands::child_worktree::seeded_base_commit(&path)
+            .ok()
+            .map(|seeded| (seeded.commit, seeded.skipped))
+    })
+    .await
+    .unwrap_or_default()
+}
+
+pub(super) async fn finish(
+    directory: &Arc<TaskSessionDirectory>,
+    parent: &ParentTask,
+    run: &DelegateRun,
+) {
     directory.close_session(&run.session_handle).await;
+    let shared = !super::super::delegate_run_store::is_worktree(run);
+    if shared {
+        super::isolation::save_ended(directory, &parent.worktree_path, &run.run_id).await;
+    }
     start_next(directory, parent);
-    let saved = super::isolation::save_ended(directory, &parent.worktree_path, &run.run_id).await;
+    let saved = if shared {
+        None
+    } else {
+        super::isolation::save_ended(directory, &parent.worktree_path, &run.run_id).await
+    };
     fan_in::notify_group_done(directory, &parent.handle, run.group_id.as_deref()).await;
     if let Some(child_path) = saved {
         super::isolation::teardown(&parent.handle, child_path);
@@ -152,7 +380,7 @@ pub(super) fn start_next(directory: &Arc<TaskSessionDirectory>, parent: &ParentT
         return;
     };
     for next_id in plan::plan_starts(&runs) {
-        let Some(next) = runs.iter().find(|run| run.run_id == next_id).cloned() else {
+        let Some(mut next) = runs.iter().find(|run| run.run_id == next_id).cloned() else {
             continue;
         };
         let start_ms = unix_ms();
@@ -169,6 +397,8 @@ pub(super) fn start_next(directory: &Arc<TaskSessionDirectory>, parent: &ParentT
             )
             .is_ok_and(|changed| changed)
         {
+            next.state = DelegateRunState::Running;
+            next.deadline_unix_ms = deadline_unix_ms;
             super::groups::mark_running(directory, next.group_id.as_deref());
             tokio::spawn(drive(Arc::clone(directory), parent.clone(), next));
         }
@@ -178,7 +408,7 @@ pub(super) fn start_next(directory: &Arc<TaskSessionDirectory>, parent: &ParentT
 pub(super) async fn stop_child(directory: &Arc<TaskSessionDirectory>, run: &DelegateRun) {
     let _ = directory.cancel(&run.session_handle, false).await;
 }
-fn fail(directory: &TaskSessionDirectory, run: &DelegateRun, prompt: &str, error: &str) {
+pub(super) fn fail(directory: &TaskSessionDirectory, run: &DelegateRun, prompt: &str, error: &str) {
     let _ = directory
         .storage
         .registry_store()
@@ -200,25 +430,12 @@ pub(super) fn running_deadline_unix_ms(
     Some(start_unix_ms.saturating_add(budget_seconds.saturating_mul(1_000) as i64))
 }
 
-fn still_running(directory: &TaskSessionDirectory, run_id: &str) -> bool {
+pub(super) fn still_running(directory: &TaskSessionDirectory, run_id: &str) -> bool {
     match directory.storage.registry_store().delegate_run(run_id) {
         Ok(Some(row)) => row.state == DelegateRunState::Running,
         Ok(None) => false,
         Err(_) => true,
     }
-}
-
-fn prompt_already_delivered(directory: &TaskSessionDirectory, session_handle: &str) -> bool {
-    if directory.unfinished_prompt_count(session_handle) > 0 {
-        return true;
-    }
-    let page = directory.retained_transcript_page(session_handle, None, Some(400));
-    page.events.iter().any(|envelope| {
-        matches!(
-            &envelope.payload,
-            SessionServerEvent::Message { role, .. } if role == "user"
-        )
-    })
 }
 
 fn turn_outcome(
@@ -252,18 +469,18 @@ fn last_turn_text(events: &[SessionEventEnvelope]) -> (String, Option<String>, O
     let mut last_note = None;
     for envelope in events.iter().rev() {
         match &envelope.payload {
-            SessionServerEvent::Message { role, text, .. } if role == "user" => break,
-            SessionServerEvent::Message { role, text, .. }
+            super::SessionServerEvent::Message { role, text, .. } if role == "user" => break,
+            super::SessionServerEvent::Message { role, text, .. }
                 if !text.is_empty() && (role == "assistant" || role == "agent") =>
             {
                 messages.push(text.clone());
             }
-            SessionServerEvent::Message { role, text, .. }
+            super::SessionServerEvent::Message { role, text, .. }
                 if !text.is_empty() && role == "note" && last_note.is_none() =>
             {
                 last_note = Some(text.clone());
             }
-            SessionServerEvent::Error { message } if last_error.is_none() => {
+            super::SessionServerEvent::Error { message } if last_error.is_none() => {
                 last_error = Some(message.clone());
             }
             _ => {}
@@ -276,3 +493,7 @@ fn last_turn_text(events: &[SessionEventEnvelope]) -> (String, Option<String>, O
 #[cfg(test)]
 #[path = "execute_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "fallback_tests.rs"]
+mod fallback_tests;
