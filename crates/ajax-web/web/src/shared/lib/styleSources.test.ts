@@ -59,9 +59,7 @@ describe("styleSources helpers", () => {
 
   it("extracts manifest @import statements in cascade order", () => {
     expect(stylesheetImportStatements(readStylesManifest(webSrcRoot))).toEqual([
-      '@import "./styles/konsta.css" layer(base);',
       '@import "tailwindcss/utilities" layer(utilities);',
-      '@import "konsta/theme.css";',
       '@import "./styles/foundation.css";',
       '@import "./styles/app-shell.css";',
       '@import "./styles/settings.css";',
@@ -124,9 +122,7 @@ describe("styleSources helpers", () => {
       jsEntries: ["/src/app/main.tsx"],
       cssEntries: ["../styles.css"],
       cssImports: [
-        '@import "./styles/konsta.css" layer(base);',
         '@import "tailwindcss/utilities" layer(utilities);',
-        '@import "konsta/theme.css";',
         '@import "./styles/foundation.css";',
         '@import "./styles/app-shell.css";',
         '@import "./styles/settings.css";',

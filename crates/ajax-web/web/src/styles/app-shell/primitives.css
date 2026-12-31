@@ -2,8 +2,11 @@
 .empty {
   margin: 72px 0;
   text-align: center;
-  color: var(--ink-muted);
-  font-size: var(--text-body-sm);
+  color: var(--ink-faint);
+  font-size: var(--text-label);
+  font-weight: 500;
+  letter-spacing: var(--tracking-display);
+  text-transform: uppercase;
 }
 
 [data-testid="task-load-error"] {
@@ -23,7 +26,7 @@
 }
 
 /* ACTION BUTTONS (ActionBar + TaskCard "Open") ---------------------------- */
-.action:where(:not(.k-button)) {
+.action {
   flex: 0 0 auto;
   background: transparent;
   border: 1px solid var(--rule-strong);
@@ -38,20 +41,87 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .action:where(:not(.k-button)):hover {
+  .action:hover {
     border-color: var(--ink-soft);
   }
 }
 
-.action:where(:not(.k-button)):focus-visible {
+.action:focus-visible {
   border-color: var(--ink-soft);
   outline: none;
 }
 
-.action:where(:not(.k-button)):active:not(:disabled) {
+.action:active:not(:disabled) {
   transform: scale(0.97);
 }
 
+.action.primary {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .action.primary:hover {
+    background: var(--ink-bright);
+    border-color: var(--ink-bright);
+  }
+}
+
+.action.primary:focus-visible {
+  background: var(--ink-bright);
+  border-color: var(--ink-bright);
+}
+
+.action.remediation-action {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.action.remediation-action.primary {
+  background: var(--warn);
+  border-color: var(--warn);
+  color: var(--paper);
+}
+
+.action[data-destructive="true"] {
+  color: var(--danger);
+  border-color: var(--danger-deep);
+  background: transparent;
+}
+
+/* If primary is ever combined with destructive, danger wins over accent fill. */
+.action.primary[data-destructive="true"] {
+  background: transparent;
+  border-color: var(--danger-deep);
+  color: var(--danger);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .action[data-destructive="true"]:hover {
+    background: var(--danger);
+    border-color: var(--danger-bright);
+    color: var(--paper);
+  }
+}
+
+.action[data-destructive="true"]:focus-visible {
+  background: var(--danger);
+  border-color: var(--danger-bright);
+  color: var(--paper);
+}
+
+.action.confirming {
+  background: var(--danger);
+  border-color: var(--danger-bright);
+  color: var(--paper);
+  animation: nudge 140ms ease;
+}
+
+.action.is-running {
+  color: var(--ink-muted);
+  cursor: progress;
+}
 
 /* PILL BUTTONS (connection / result / sheet / settings / pane) ------------ */
 .pill {
@@ -118,7 +188,10 @@
   border-color: var(--danger-bright);
 }
 
-.action:where(:not(.k-button)):disabled,
+.action:disabled,
+.action.primary:disabled,
+.action.primary[data-destructive="true"]:disabled,
+.action[data-destructive="true"]:disabled,
 .pill:disabled,
 .pill.is-primary:disabled,
 .pill.is-danger:disabled {

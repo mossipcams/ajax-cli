@@ -5,9 +5,36 @@
 .tasks .tone-error   { --tone: #d99a94; --tone-bg: rgba(217, 154, 148, 0.13); }
 .tasks .tone-done    { --tone: #9ec7aa; --tone-bg: rgba(158, 199, 170, 0.12); }
 
+/* One soft panel holds the whole list. */
+.tasks {
+  margin-top: 8px;
+  background: var(--paper-tint);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  padding: 2px 0;
+}
+
+.task-list {
+  display: grid;
+  border-radius: var(--radius);
+}
+
+/* Rows sit flush in the panel; hairline separators inset from the edges. */
 .task-row-wrap {
   position: relative;
   overflow: hidden;
+  background: var(--paper-tint);
+}
+
+.task-row-wrap + .task-row-wrap::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  z-index: 2;
+  pointer-events: none;
 }
 
 /* Mail-style reveal: the action sits behind the full-width row; swipe left to expose. */
@@ -31,11 +58,24 @@
   pointer-events: none;
 }
 
+.task-row-reveal .action {
+  min-height: 44px;
+  padding: 6px 12px;
+  white-space: nowrap;
+}
+
 .task-row {
   position: relative;
   z-index: 1;
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 10px 16px 13px;
   background: var(--paper-tint);
-  transition: transform 220ms var(--ease);
+  border: none;
+  color: var(--ink);
+  text-align: left;
+  transition: background var(--dur-hover) ease, transform 220ms var(--ease);
   touch-action: pan-y;
 }
 
@@ -61,11 +101,80 @@
   pointer-events: none;
 }
 
+.task-row-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.task-row-line-meta {
+  gap: 6px;
+}
+
+/* Title is what the operator recognises; the handle lives in the meta line. */
+.task-row-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--text-body);
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.task-row-time {
+  flex: none;
+  font-size: var(--text-label);
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 /* Meta line: status · handle, separated by CSS pseudo-elements. */
+.task-row-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  font-size: var(--text-body-sm);
+  color: var(--ink-muted);
+}
+
 .task-row-meta > * + *::before {
   content: "·";
   margin-right: 6px;
   color: var(--ink-faint);
+}
+
+.task-row-handle {
+  font-family: inherit;
+  font-size: var(--text-body-sm);
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+/* Clean status text, no pill box, no uppercase. Neutral by default; only rows
+   that need the operator (waiting / error) carry their hue into the text. */
+.task-row-status {
+  flex: none;
+  font-size: var(--text-label);
+  font-weight: 500;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.task-row.tone-waiting .task-row-status,
+.task-row.tone-error .task-row-status {
+  color: var(--tone);
 }
 
 /* Tiny round status marker, hollow when idle (see .status-dot.tone-idle). */
@@ -83,26 +192,119 @@
   box-shadow: inset 0 0 0 2px var(--ink-faint);
 }
 
-/* Clean status text, no pill box, no uppercase. Neutral by default; only rows
-   that need the operator (waiting / error) carry their hue into the text. */
-.task-row.tone-waiting .task-row-status,
-.task-row.tone-error .task-row-status {
-  color: var(--tone);
-}
-
-.tasks .delegated-run-state {
-  color: var(--ink-muted);
+.task-row-meta .task-row-status {
   font-size: var(--text-body-sm);
+  font-weight: 400;
 }
 
-.tasks .delegated-run-state.tone-waiting,
-.tasks .delegated-run-state.tone-error {
-  color: var(--tone);
+.task-row-reply {
+  margin: 0;
+  font-size: var(--text-body-sm);
+  line-height: 1.4;
+  color: var(--ink-soft);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
-/* Inline row actions are small tonal Konsta buttons; the row body stays the main tap target. */
+/* Inline row actions are soft outlined chips; the row body stays the main tap target. */
 .task-row-actions {
   flex: none;
   display: flex;
   gap: 6px;
+}
+
+.task-row-actions .action,
+.task-row-actions .action.primary {
+  position: relative;
+  min-height: 0;
+  padding: 5px 12px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: var(--text-label);
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 1.2;
+}
+
+/* Bump the tap target to ~44px without shifting layout. */
+.task-row-actions .action::after {
+  content: "";
+  position: absolute;
+  inset: -9px -3px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .task-row-actions .action:hover {
+    background: var(--paper-raised);
+    color: var(--ink);
+    border-color: var(--rule);
+  }
+}
+
+.task-row-actions .action:focus-visible {
+  background: var(--paper-raised);
+  color: var(--ink);
+  border-color: var(--rule);
+}
+
+/* Waiting / error rows carry their hue into the primary quick action. */
+.task-row-wrap.tone-waiting .task-row-actions .action:first-child,
+.task-row-wrap.tone-error .task-row-actions .action:first-child {
+  background: var(--tone-bg);
+  color: var(--tone);
+}
+
+.task-delegate-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 16px 10px 34px;
+}
+
+.task-delegate-item {
+  margin: 0;
+}
+
+.tasks .task-delegate-row {
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  padding: 6px 0;
+  min-height: 36px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.task-delegate-item:first-child .task-delegate-row {
+  border-top: none;
+  padding-top: 0;
+}
+
+.tasks .task-delegate-row .delegated-run-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  color: var(--ink);
+}
+
+.tasks .task-delegate-row .delegated-run-line {
+  min-width: 0;
+}
+
+.tasks .task-delegate-row .delegated-run-state {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 40%;
+  color: var(--ink-muted);
+}
+
+.tasks .task-delegate-row .delegated-run-state.tone-waiting,
+.tasks .task-delegate-row .delegated-run-state.tone-error {
+  color: var(--tone);
 }
