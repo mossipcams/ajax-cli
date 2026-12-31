@@ -264,18 +264,29 @@ Mostly flat. Depth comes from the Soft Charcoal paper steps (`--soft-charcoal` �
 Square-shouldered and calm: 6px corners on every operator control, sparse hairline chrome, status by tone. Round shapes appear only for status dots.
 
 ### Shape
-- **Default radius:** `--radius-sm` (6px) for buttons, chips, task rows, panels, inputs and stat tiles.
+- **Default radius:** `--radius-sm` (6px) for buttons, chips, panels, inputs and stat tiles.
 - **Sheet top corners:** `--radius` (10px), and only there. Nothing else exceeds 6px.
 - **Round:** status dots only. No pill (`999px`) buttons or chips, and no 20px panels.
+- **Dashboard exception:** The dashboard uses Konsta UI's iOS shapes. Its list has 24px inset corners, and its buttons are fully rounded. The 6px rule covers every other screen.
 
 ### Buttons
-- **Shape:** 6px radius (`--radius-sm`); primary tap target min-height `44px`.
-- **Primary (`.action.primary` / `.pill.is-primary`):** Ink fill, Soft Charcoal text; hover → Ink Bright.
-- **Secondary (`.action` / `.pill`):** Transparent + Rule Strong border; hover strengthens border to Ink Soft.
-- **Remediation:** Attention Amber stroke (or fill when primary).
-- **Destructive:** Fault Rose text/border; confirm state fills Fault Rose and nudges once. Drop uses a short pre-commit Undo window before the API runs.
-- **Focus:** Border shift; no heavy glow rings.
-- **Disabled:** transparent fill, Rule border, Ink Faint text, full opacity. A disabled control reads as unavailable, not as faded.
+
+**Konsta `Button`** — used only by the dashboard, its header, bottom bar and connection bar, and `ActionBar`.
+- **Shape:** Fully rounded. Primary tap target min-height `44px`.
+- **Primary:** Ink fill, Soft Charcoal text; hover → Ink Bright.
+- **Other actions:** Tonal.
+- **Destructive:** Tonal Fault Rose. A first tap on a destructive `ActionBar` action does not run it; it opens a pending confirmation (Confirm / Cancel) and the button stays tonal until Confirm runs the action. Drop uses a short pre-commit Undo window before the API runs.
+- **Remediation:** Attention Amber.
+- **Row actions:** Small tonal, in the row's `--tone`.
+- **Disabled:** Konsta's muted fill (`bg-black/10`, dark `bg-white/10`) and muted text (`text-black/30`, dark `text-white/30`), no border.
+
+**`.pill` and plain `.action`** — used by other screens and sheets, not Konsta.
+- **Shape:** 6px radius.
+- **Primary:** `.pill.is-primary` takes an Ink fill with Soft Charcoal text; hover → Ink Bright.
+- **Other actions:** Transparent with a Rule Strong border, strengthening to Ink Soft on hover.
+- **Disabled:** Transparent fill, Rule border, Ink Faint text, full opacity. A disabled control reads as unavailable, not as faded.
+
+- **Focus:** Konsta buttons and links show a 2px Accent outline on keyboard focus (`foundation.css`). Other controls shift their border instead; no heavy glow rings.
 
 ### Chips / Status
 - **Status dot:** 9px circle filled with `--tone`, 7px in the dashboard list; running pulses (respects reduced motion). The only round element.
@@ -305,13 +316,15 @@ A task looks the same on every screen: the dashboard row, the chat head, the ter
 - **Error:** Fault Rose text below the field; keep the control itself calm.
 
 ### Navigation
-- **Top chrome:** Sticky, blurred Soft Charcoal, hairline bottom rule; Ajax wordmark, status line and a settings control.
-- **Bottom nav:** Two-column fixed bar. **New** is the filled, sole new-task CTA; the current page is a raised neutral (`--paper-raised`, no border, Ink text).
+- **Header:** Konsta `Navbar`. The title and status line stack at left. Settings sits at right.
+- **Bottom bar:** Konsta `Toolbar` with two `Button`s.
+- **Opacity:** Both stay opaque. Neither uses `backdrop-filter` (#836).
 - **Connection recovery:** Retry is the sole primary; Reload / diagnostics / health are secondary.
 - **Mobile:** Safe-area padding mandatory; keyboard-open and terminal-expanded modes collapse chrome so the active pane owns the band.
 
 ### Dashboard task list
-- One soft panel (`--paper-tint`, no border, 6px radius) with faint hairline separators between rows. No shadow, no card per task.
+- Konsta `List` (strong, inset) with one `ListItem` per task. Delegates are a nested `List`. Faint hairline separators sit between rows. No shadow, no card per task.
+- Titles are 17px at weight 400.
 - One unlabelled list: no group or section headings. Rows in core's `needs-you` and `review` attention bands list first, then the rest.
 - Ordering reads each row's `attention` band, not its status tone. Order inside each band is the task list's own order; the browser adds no ranking policy.
 - Row timestamps use Ink Muted.
@@ -354,7 +367,7 @@ On the terminal route (`#/t/<handle>`), the header Details sheet and footer Task
 ### Don't:
 - **Don't** ship generic SaaS dashboards: card grids, metric strips, soft purple/indigo chrome, or hero-metric templates. Stat tiles are for live operational numbers only.
 - **Don't** build overbuilt IDE shells: too many panels and tabs fighting the conversation.
-- **Don't** use pill shapes or corners above 6px, except the 10px sheet top corners. No `999px` buttons or chips.
+- **Don't** use pill shapes or corners above 6px, except the 10px sheet top corners and the dashboard's Konsta UI iOS shapes. No `999px` buttons or chips.
 - **Don't** use side-stripe borders (`border-left` / `border-right` > 1px) as status accents — use the tone system.
 - **Don't** use gradient text, glass cards as decoration, or hero-metric templates.
 - **Don't** make the terminal the default task view, or put a snapshot viewer in its place. Chat is the default; the terminal is a tab.

@@ -481,6 +481,7 @@ mod tests {
                 PathBuf::from("web/src/styles/chat.css"),
                 PathBuf::from("web/src/styles/diff-review.css"),
                 PathBuf::from("web/src/styles/foundation.css"),
+                PathBuf::from("web/src/styles/konsta.css"),
                 PathBuf::from("web/src/styles/settings.css"),
                 PathBuf::from("web/src/styles/task/detail.css"),
                 PathBuf::from("web/src/styles/task/list.css"),
@@ -493,7 +494,7 @@ mod tests {
                 PathBuf::from("web/src/styles/terminal.css"),
                 PathBuf::from("web/src/styles.css"),
             ],
-            "T3 extraction keeps one JS manifest plus owned foundation, shell, settings, chat, task-workspace, app-shell continuation, task, terminal, shell-layout, and diff-review modules"
+            "T3 extraction keeps one JS manifest plus owned foundation, konsta base reset, shell, settings, chat, task-workspace, app-shell continuation, task, terminal, shell-layout, and diff-review modules"
         );
     }
 

@@ -1,7 +1,18 @@
 import { useEffect, useRef, useState } from "react";
+import { Button } from "konsta/react";
 import type { ConnectionState } from "@/shared/lib/types";
 
 export const ERROR_HOLD_MS = 4000;
+
+const FILL_COLORS = {
+  fillBgIos: "bg-ink active:bg-ink-soft",
+  fillTextIos: "text-paper",
+} as const;
+
+const TONAL_COLORS = {
+  tonalBgIos: "bg-ink/10 active:bg-ink/20",
+  tonalTextIos: "text-ink",
+} as const;
 
 const HOLDABLE_ERROR_STATES: readonly ConnectionState[] = [
   "disconnected",
@@ -54,9 +65,17 @@ export default function ConnectionStatus({
     return (
       <div className="connection-status" data-testid="connection-status" data-state={displayed}>
         <div className="connection-actions" aria-label="Connection actions">
-          <button type="button" className="is-primary" onClick={() => onSignIn?.()}>
+          <Button
+            inline
+            small
+            rounded
+            type="button"
+            className="is-primary min-h-11"
+            onClick={() => onSignIn?.()}
+            colors={FILL_COLORS}
+          >
             Sign-in expired. Tap to sign in.
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -66,7 +85,10 @@ export default function ConnectionStatus({
     <div className="connection-status" data-testid="connection-status" data-state={displayed}>
       <span className="connection-label">{label}</span>
       <div className="connection-actions" aria-label="Connection actions">
-        <button
+        <Button
+          inline
+          small
+          rounded
           type="button"
           className="is-primary"
           onClick={() => {
@@ -77,10 +99,15 @@ export default function ConnectionStatus({
               retryLatchRef.current = false;
             });
           }}
+          colors={FILL_COLORS}
         >
           Retry
-        </button>
-        <button
+        </Button>
+        <Button
+          inline
+          small
+          rounded
+          tonal
           type="button"
           onClick={() => {
             if (reloadLatchRef.current) return;
@@ -90,20 +117,46 @@ export default function ConnectionStatus({
               reloadLatchRef.current = false;
             });
           }}
+          colors={TONAL_COLORS}
         >
           Reload
-        </button>
+        </Button>
         {displayed === "stale session" && onSignIn ? (
-          <button type="button" onClick={() => onSignIn()}>
+          <Button
+            inline
+            small
+            rounded
+            tonal
+            type="button"
+            onClick={() => onSignIn()}
+            colors={TONAL_COLORS}
+          >
             Sign in
-          </button>
+          </Button>
         ) : null}
-        <button type="button" onClick={() => onCopyDiagnostics?.()}>
+        <Button
+          inline
+          small
+          rounded
+          tonal
+          type="button"
+          onClick={() => onCopyDiagnostics?.()}
+          colors={TONAL_COLORS}
+        >
           Copy diagnostics
-        </button>
-        <a href={healthHref} target="_blank" rel="noreferrer">
+        </Button>
+        <Button
+          inline
+          small
+          rounded
+          tonal
+          href={healthHref}
+          {...{ target: "_blank", rel: "noreferrer" }}
+          role="link"
+          colors={TONAL_COLORS}
+        >
           Open health URL
-        </a>
+        </Button>
       </div>
     </div>
   );

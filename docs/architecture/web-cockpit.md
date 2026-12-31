@@ -1135,6 +1135,13 @@ chunk (`terminal.js`), and one deterministic stylesheet artifact
 `web/src/styles.css` — the ordered manifest and Tailwind `@theme inline`
 bridge — which `@import`s owned modules under `web/src/styles/`; Vite bundles
 that graph into the sole shipped CSS file. The manifest is not a second asset.
+Dashboard files import `konsta/react` components directly. Ajax keeps no
+wrapper components. `App.tsx` mounts `KonstaProvider` with the `ios` theme.
+`app.html` carries `dark k-ios`. `styles/konsta.css` is the scoped base
+reset, loaded in the base layer. `foundation.css` lists `@source` files per
+Konsta component in use, so using a new component means adding its Classes
+and Colors files. Do not import `konsta/react/theme.css` because it scans
+every component.
 `ajax-web::runtime` owns HTTP transport wiring, local TLS setup, and shell asset
 delivery.
 `ajax-web::adapters::browser_session` owns browser-session token persistence,
@@ -1678,10 +1685,13 @@ must render this field and must never re-derive it from `status`,
 action support-state records are absent. Raw live, lifecycle, pane, and runtime
 values may remain detail diagnostics, but browser JavaScript must not derive or
 override headline status from them. The browser may style the first returned
-action as prominent; it does not receive or invent a separate `primary_action`
-contract. Dashboard task rows (`features/task/TaskList.tsx`,
-`styles/task/list.css`) keep the `drop` action behind the full-width
-row (with `Repair` excluded from Web Cockpit actions); left swipe exposes `Drop` at `--task-row-reveal-width` (158px) via
+action as prominent; it does not
+receive or invent a separate `primary_action` contract. Dashboard task rows
+(`features/task/TaskList.tsx`, `styles/task/list.css`) are Konsta
+`ListItem`s. `.task-row-wrap` is its `li`, and `.task-row` is its content
+element. They keep the `drop` action behind the full-width row (with
+`Repair` excluded from Web Cockpit actions); left swipe exposes `Drop` at
+`--task-row-reveal-width` (158px) via
 `useSwipeReveal` on `.task-row-wrap` (touchstart inside `.task-row-reveal` is
 ignored). Swipe right on the wrap closes a revealed row (offset returns to 0);
 only one row may be revealed at a time; a settled reveal auto-hides after 10s

@@ -10,73 +10,23 @@
   border-bottom: 1px solid var(--rule);
 }
 
-header {
-  width: min(var(--shell), 100%);
-  margin: 0 auto;
-  padding: 14px 20px 12px;
+/* iOS restores backdrop-filter GPU layers as a black tile after app-switch (#836). */
+.cockpit-chrome *, .bottom-nav * {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
-header .bar {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-  min-height: 30px;
-}
-
-header .bar h1 {
-  margin: 0;
-  font-size: var(--text-title);
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  text-transform: none;
-  color: #e2e2e4;
-  flex: none;
+.cockpit-chrome .connection-status {
+  padding-inline: 20px;
 }
 
 .status-line {
   margin: 0;
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: var(--text-body-sm);
-  color: #8a8a8e;
+  color: var(--ink-muted);
   font-feature-settings: "tnum";
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.settings-link {
-  flex: none;
-  position: relative;
-  border: none;
-  background: rgba(255, 255, 255, 0.06);
-  border-radius: var(--radius-sm);
-  padding: 6px 14px;
-  font-size: var(--text-body-sm);
-  font-weight: 400;
-  letter-spacing: normal;
-  text-transform: none;
-  color: #c9c9cc;
-  transition: background var(--dur-hover) ease, color var(--dur-hover) ease;
-}
-
-.settings-link::after {
-  content: "";
-  position: absolute;
-  inset: -7px 0;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .settings-link:hover {
-    background: rgba(255, 255, 255, 0.1);
-    color: #e4e4e6;
-  }
-}
-
-.settings-link:focus-visible {
-  background: rgba(255, 255, 255, 0.1);
-  color: #e4e4e6;
-  outline: none;
 }
 
 .settings-link-dot {
@@ -142,62 +92,6 @@ header .bar h1 {
   flex-wrap: wrap;
   gap: 6px;
 }
-
-.connection-actions button,
-.connection-actions a {
-  min-height: 28px;
-  padding: 4px 10px;
-  border: 1px solid var(--rule-strong);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--ink-soft);
-  font: inherit;
-  font-size: var(--text-label);
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-decoration: none;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .connection-actions button:hover,
-  .connection-actions a:hover {
-    border-color: var(--ink-soft);
-    color: var(--ink);
-  }
-}
-
-.connection-actions button:focus-visible,
-.connection-actions a:focus-visible {
-  border-color: var(--ink-soft);
-  color: var(--ink);
-  outline: none;
-}
-
-.connection-actions button.is-primary {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--paper);
-}
-
-.connection-status[data-state="sign-in expired"] button {
-  min-height: 44px;
-  padding-inline: 16px;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .connection-actions button.is-primary:hover {
-    background: var(--ink-bright);
-    border-color: var(--ink-bright);
-    color: var(--paper);
-  }
-}
-
-.connection-actions button.is-primary:focus-visible {
-  background: var(--ink-bright);
-  border-color: var(--ink-bright);
-  color: var(--paper);
-}
-
 /* RESULT PANEL ------------------------------------------------------------ */
 .result-panel {
   /* Overlay toast — thumb-reachable above bottom nav (body clears 72px). Out of

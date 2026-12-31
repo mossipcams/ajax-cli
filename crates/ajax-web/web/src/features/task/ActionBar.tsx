@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { Button } from "konsta/react";
 import type { BrowserCockpitView, WebAction } from "@/shared/lib/types";
 import {
   beginInteraction,
@@ -34,6 +35,7 @@ interface Props {
   pendingConfirmAction?: string | null;
   onCancelPendingConfirm?: () => void;
   git?: DropConfirmGit;
+  compact?: boolean;
 }
 
 const REMEDIATION = new Set([
@@ -61,6 +63,56 @@ function actionClassName(
   return classes.join(" ");
 }
 
+function actionButtonProps(action: WebAction, index: number, runningAction: string | null, compact: boolean) {
+  const baseClassName = actionClassName(action, index, runningAction);
+  if (compact) {
+    return {
+      small: true,
+      rounded: true,
+      tonal: true,
+      className: `${baseClassName} overflow-visible w-auto shrink-0 px-3.5 after:absolute after:-inset-x-1 after:-inset-y-2.5 after:content-['']`,
+      colors: { tonalBgIos: "bg-(--tone-bg)", tonalTextIos: "text-(--tone)" },
+    };
+  }
+  const className = `${baseClassName} min-h-11 w-auto px-4`;
+  if (action.destructive) {
+    return {
+      rounded: true,
+      tonal: true,
+      className,
+      colors: { tonalBgIos: "bg-danger/15 active:bg-danger/25", tonalTextIos: "text-danger" },
+    };
+  }
+  if (REMEDIATION.has(action.action)) {
+    if (index === 0) {
+      return {
+        rounded: true,
+        className,
+        colors: { fillBgIos: "bg-warn active:bg-warn/80", fillTextIos: "text-paper" },
+      };
+    }
+    return {
+      rounded: true,
+      tonal: true,
+      className,
+      colors: { tonalBgIos: "bg-warn/15", tonalTextIos: "text-warn" },
+    };
+  }
+  if (index === 0) {
+    return {
+      rounded: true,
+      className,
+      colors: { fillBgIos: "bg-ink active:bg-ink-soft", fillTextIos: "text-paper" },
+    };
+  }
+  return {
+    rounded: true,
+    tonal: true,
+    className,
+    colors: { tonalBgIos: "bg-ink/10 active:bg-ink/20", tonalTextIos: "text-ink" },
+  };
+}
+
 export default function ActionBar({
   actions,
   handle,
@@ -71,6 +123,7 @@ export default function ActionBar({
   pendingConfirmAction = null,
   onCancelPendingConfirm,
   git = null,
+  compact = false,
 }: Props) {
   const [runningAction, setRunningAction] = useState<string | null>(null);
   const mountedRef = useRef(true);
@@ -150,10 +203,11 @@ export default function ActionBar({
   return (
     <div className="action-row" style={actionRowStyle}>
       {actions.map((action, index) => (
-        <button
+        <Button
           key={action.action}
           type="button"
-          className={actionClassName(action, index, runningAction)}
+          inline
+          {...actionButtonProps(action, index, runningAction, compact)}
           data-action={action.action}
           data-task={handle}
           {...(action.destructive ? { "data-destructive": "true" } : {})}
@@ -161,7 +215,7 @@ export default function ActionBar({
           onClick={() => handleClick(action)}
         >
           {label(action)}
-        </button>
+        </Button>
       ))}
     </div>
   );
