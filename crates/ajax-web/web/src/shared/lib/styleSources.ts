@@ -4,10 +4,10 @@ import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 export const BASELINE = {
-  sourceStylesCssBytes: 145_149,
-  builtAppCssBytes: 163_448,
-  builtAppCssGzipBytes: 26_392,
-  classSelectorLines: 833,
+  sourceStylesCssBytes: 151_798,
+  builtAppCssBytes: 126_188,
+  builtAppCssGzipBytes: 20_868,
+  classSelectorLines: 891,
   hasSelectors: 26,
 } as const;
 
@@ -15,7 +15,6 @@ export const STYLES_MANIFEST_REL = "styles.css";
 
 export const STYLES_SOURCE_MODULE_RELS = [
   "styles.css",
-  "styles/konsta.css",
   "styles/foundation.css",
   "styles/app-shell.css",
   "styles/settings.css",
@@ -58,7 +57,6 @@ export const STYLES_SOURCE_MODULE_RELS = [
 export const STYLES_CSS_DIRECT_TEST_READERS = [] as const;
 
 export const LOCKED_MAJOR_SECTIONS = [
-  "KONSTA BASE RESET",
   "Base element resets",
   "TOP CHROME — sticky header stack with iOS safe-area",
   "CONNECTION STATUS — only shouts when something is wrong",
@@ -186,7 +184,7 @@ function expandLocalStylesheetImports(
 
   while ((match = importRe.exec(css)) !== null) {
     expanded += css.slice(lastIndex, match.index);
-    const importPath = match[1].match(/^\s*["']([^"']+)["']/)?.[1] ?? "";
+    const importPath = match[1].trim().replace(/^["']|["']$/g, "");
     if (importPath.startsWith("./")) {
       expanded += expandLocalStylesheetImports(
         join(cssDir, importPath.slice(2)),
@@ -229,7 +227,7 @@ export function resolveStylesModuleRel(
 }
 
 const STYLES_FEATURE_GROUPS = {
-  foundation: new Set(["styles/konsta.css", "styles/foundation.css"]),
+  foundation: new Set(["styles/foundation.css"]),
   settings: new Set(["styles/settings.css"]),
   session: new Set([
     "styles/chat.css",

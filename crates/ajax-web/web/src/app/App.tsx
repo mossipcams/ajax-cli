@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Block, Button, KonstaProvider, Link, Navbar, Toolbar } from "konsta/react";
 import {
   dashboardHash,
   parseRoute,
@@ -42,7 +41,6 @@ import Skeleton from "@/shared/ui/Skeleton";
 import AppViewport from "./AppViewport";
 import AppShell from "./AppShell";
 import RouteScroll, { readRouteScrollOffset } from "./RouteScroll";
-import { isListRoute, routeStillOnDroppedTask, surfaceKey } from "./routeSurface";
 import PageUnderlay from "./routes/PageUnderlay";
 import WorkspaceStack from "./routes/WorkspaceStack";
 import TaskWorkspaceRoute from "./routes/TaskWorkspaceRoute";
@@ -90,14 +88,41 @@ type PendingConfirmState = {
   interactionId: string;
 };
 
+function routeStillOnDroppedTask(
+  current: ReturnType<typeof parseRoute>,
+  handle: string,
+): boolean {
+  return (
+    (current.kind === "task" || current.kind === "diff" || current.kind === "session") &&
+    current.handle === handle
+  );
+}
+
+function isListRoute(route: Route): boolean {
+  return route.kind === "dashboard" || route.kind === "project";
+}
+
+function surfaceKey(activeRoute: Route): string {
+  if (activeRoute.kind === "task" && activeRoute.handle) {
+    return `surface-task-${activeRoute.handle}`;
+  }
+  if (activeRoute.kind === "session") {
+    return activeRoute.handle ? `surface-session-${activeRoute.handle}` : "surface-session-new";
+  }
+  if (activeRoute.kind === "diff" && activeRoute.handle) {
+    return `surface-diff-${activeRoute.handle}`;
+  }
+  if (activeRoute.kind === "project" && activeRoute.project) {
+    return `surface-project-${activeRoute.project}`;
+  }
+  return `surface-${activeRoute.kind}`;
+}
 
 export default function App() {
   return (
-    <KonstaProvider theme="ios" dark>
-      <PageStackProvider>
-        <AppContent />
-      </PageStackProvider>
-    </KonstaProvider>
+    <PageStackProvider>
+      <AppContent />
+    </PageStackProvider>
   );
 }
 
@@ -748,7 +773,7 @@ function AppContent() {
               onCancelPendingConfirm={cancelPendingConfirm}
             />
           ) : cockpit.status === "error" ? (
-            <Block className="empty">Could not load tasks — {cockpit.error.message}</Block>
+            <p className="empty">Could not load tasks — {cockpit.error.message}</p>
           ) : (
             <Skeleton testid="dashboard-skeleton" rows={4} />
           )}
@@ -813,33 +838,15 @@ function AppContent() {
   );
   const chrome = (
     <div className="cockpit-chrome">
-      <Navbar
-        component="header"
-        centerTitle={false}
-        className="relative pt-1.5 pb-1.5"
-        bgClassName="hidden"
-        innerClassName="mx-auto max-w-(--shell) px-5!"
-        titleClassName="min-w-0 flex-1 mx-0!"
-        rightClassName="backdrop-blur-none shadow-none! bg-white/5"
-        title={
-          <h1 className="m-0 flex items-center gap-2 text-[17px] font-semibold leading-tight text-ink">
-            {selectedProject ?? "Ajax"}
-            <span
-              className={`live-dot${connection === "connected" ? " is-live" : ""}`}
-              aria-hidden="true"
-            />
-          </h1>
-        }
-        subtitle={
+      <header>
+        <div className="bar">
+          <h1>{selectedProject ?? "Ajax"}</h1>
           <p className="status-line" aria-live="polite">
             {statusText}
           </p>
-        }
-        right={
-          <Link
-            component="button"
+          <button
+            className="settings-link"
             type="button"
-            className="settings-link relative text-[15px]"
             data-health={healthBad ? "bad" : undefined}
             aria-label={healthBad ? "Settings, health issue" : undefined}
             onClick={() => go(settingsHash())}
@@ -852,68 +859,46 @@ function AppContent() {
                 aria-hidden="true"
               />
             ) : null}
-          </Link>
-        }
-      />
-      {connectionStatus}
+          </button>
+          <span
+            className={`live-dot${connection === "connected" ? " is-live" : ""}`}
+            aria-hidden="true"
+          />
+        </div>
+        {connectionStatus}
+      </header>
 
       <div className="page-lead">
-        <Button
-          tonal
-          rounded
+        <button
           className="update-banner"
           data-testid="update-banner"
           type="button"
           hidden={!updateAvailable}
           onClick={reloadUpdateBanner}
-          colors={{
-            tonalBgIos: "bg-paper-raised active:bg-paper-high",
-            tonalTextIos: "text-ink",
-          }}
         >
           Update ready — tap to reload
-        </Button>
+        </button>
       </div>
     </div>
   );
 
   const bottomNav = (
-    <Toolbar
-      component="nav"
-      className="bottom-nav"
-      aria-label="Mobile navigation"
-      bgClassName="hidden"
-      innerClassName="w-full"
-    >
-      <Button
-        large
-        rounded
-        clear
+    <nav className="bottom-nav" aria-label="Mobile navigation">
+      <button
         type="button"
         data-bottom-action="train"
         onClick={() => setTrainingOpen(true)}
-        colors={{
-          textIos: "text-ink-muted",
-          clearBgIos: "bg-transparent active:bg-white/10",
-        }}
       >
         Local
-      </Button>
-      <Button
-        large
-        rounded
-        tonal
+      </button>
+      <button
         type="button"
         data-bottom-action="new-task"
         onClick={() => setSheetOpen(true)}
-        colors={{
-          tonalBgIos: "bg-[rgba(255,255,255,0.1)] active:bg-white/15",
-          tonalTextIos: "text-ink",
-        }}
       >
         New
-      </Button>
-    </Toolbar>
+      </button>
+    </nav>
   );
   const sessionKnown = detail.data?.qualified_handle === route.handle && (cockpit.data !== null || detail.data?.session_capable === false);
   const isChatWorkspace =

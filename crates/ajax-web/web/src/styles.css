@@ -1,9 +1,7 @@
 /* Ajax Cockpit — global stylesheet manifest.
    Ordered @import cascade into feature-owned modules; one built app.css artifact.
    Tailwind utilities arrive preflight-free via the token bridge below. */
-@import "./styles/konsta.css" layer(base);
 @import "tailwindcss/utilities" layer(utilities);
-@import "konsta/theme.css";
 @import "./styles/foundation.css";
 @import "./styles/app-shell.css";
 @import "./styles/settings.css";
@@ -15,47 +13,12 @@
 @import "./styles/diff-review.css";
 
 /* TAILWIND THEME ---------------------------------------------------------- */
-/* The only Tailwind scale values Konsta's classes need. Tailwind's own theme
-   stays off, so a new Konsta component may need a token added here. */
-@theme {
-  --color-white: #fff;
-  --color-black: #000;
-  --spacing: 0.25rem;
-  --text-xs: 0.75rem;
-  --text-xs--line-height: calc(1 / 0.75);
-  --text-sm: 0.875rem;
-  --text-sm--line-height: calc(1.25 / 0.875);
-  --text-xl: 1.25rem;
-  --text-xl--line-height: calc(1.75 / 1.25);
-  --font-weight-normal: 400;
-  --font-weight-medium: 500;
-  --font-weight-semibold: 600;
-  --font-weight-bold: 700;
-  --leading-tight: 1.25;
-  --radius-lg: 0.5rem;
-  --radius-2xl: 1rem;
-  --radius-3xl: 1.5rem;
-  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
-  --blur-lg: 16px;
-  --default-transition-duration: 150ms;
-  --default-transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
-}
-
 /* Token bridge for Tailwind v4 utilities. Maps Tailwind's --color-* namespace
    onto the existing Ajax custom properties so utility classes (bg-*, text-*,
    border-*) reuse the design tokens above — never duplicates hex values, and
    keeps the utilities layer preflight-free. */
 @theme inline {
   --color-paper: var(--paper);
-  --color-paper-tint: var(--paper-tint);
-  --color-paper-raised: var(--paper-raised);
-  --color-paper-high: var(--paper-high);
-  --color-ink-soft: var(--ink-soft);
-  --color-ink-muted: var(--ink-muted);
-  --color-primary: var(--ink);
-  --color-ios-primary-shade: var(--ink-soft);
-  --color-ios-dark-surface: var(--paper);
-  --color-ios-dark-surface-1: var(--paper-tint);
   --color-ink: var(--ink);
   --color-accent: var(--accent);
   --color-warn: var(--warn);
