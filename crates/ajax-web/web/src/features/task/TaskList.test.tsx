@@ -175,6 +175,15 @@ function stubAnimate() {
   };
 }
 
+const filterCockpit: BrowserCockpitView = {
+  ...cockpit,
+  cards: [
+    { id: "web/x", qualified_handle: "web/x", repo: "web", title: "X", status: "running", attention: "active", last_activity_unix_secs: 0, actions: [] },
+    { id: "api/w", qualified_handle: "api/w", repo: "api", title: "W", status: "waiting", attention: "needs-you", last_activity_unix_secs: 0, actions: [] },
+    { id: "api/i", qualified_handle: "api/i", repo: "api", title: "I", status: "idle", attention: "idle", last_activity_unix_secs: 0, actions: [] },
+  ],
+};
+
 describe("TaskList", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -400,7 +409,7 @@ describe("TaskList", () => {
     expect(wrap).toHaveClass("is-revealed-wrap");
   });
 
-  it("renders one unified task list without filters or Active/Idle split", () => {
+  it("renders one unified task list without an Active/Idle split", () => {
     render(<TaskList cockpit={cockpit} />);
     const tasks = screen.getByRole("region", { name: "Tasks" });
     expect(within(tasks).queryByRole("group")).toBeNull();
@@ -410,6 +419,50 @@ describe("TaskList", () => {
     expect(within(tasks).getByRole("button", { name: /api\/c/ })).toBeInTheDocument();
     expect(screen.queryByRole("navigation")).toBeNull();
     expect(screen.queryByRole("button", { name: "All" })).toBeNull();
+  });
+
+  it("filters the list with live counts and says so when nothing matches", () => {
+    const { rerender } = render(<TaskList cockpit={filterCockpit} />);
+    const option = (name: string) => screen.getByRole("radio", { name });
+    expect(option("All 3")).toBeChecked();
+
+    fireEvent.click(option("Needs you 1"));
+    expect(screen.getByTestId("task-row-wrap-api/w")).toBeInTheDocument();
+    expect(screen.queryByTestId("task-row-wrap-web/x")).toBeNull();
+
+    fireEvent.click(option("Running 1"));
+    expect(screen.getByTestId("task-row-wrap-web/x")).toBeInTheDocument();
+    expect(screen.queryByTestId("task-row-wrap-api/w")).toBeNull();
+
+    rerender(<TaskList cockpit={{ ...filterCockpit, cards: filterCockpit.cards.slice(1) }} />);
+    expect(screen.getByText("Nothing is running.")).toBeInTheDocument();
+  });
+
+  it("shows every task and no filter when only one task is left", () => {
+    const { rerender } = render(<TaskList cockpit={filterCockpit} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Running 1" }));
+    rerender(<TaskList cockpit={{ ...filterCockpit, cards: [filterCockpit.cards[1]] }} />);
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getByTestId("task-row-wrap-api/w")).toBeInTheDocument();
+  });
+
+  it("offers Drop from the row menu and arms the confirm without opening the task", () => {
+    const onOpenTask = vi.fn();
+    const onResult = vi.fn();
+    render(<TaskList cockpit={cockpit} onOpenTask={onOpenTask} onResult={onResult} />);
+    const wrap = screen.getByTestId("task-row-wrap-web/a");
+    fireEvent.click(within(wrap).getByRole("button", { name: "More actions" }));
+    expect(screen.getByRole("menuitem", { name: "Fix CI" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Drop" }));
+    expect(onResult).toHaveBeenCalledWith(
+      expect.stringContaining("web/a"),
+      null,
+      false,
+      expect.objectContaining({
+        pendingConfirm: expect.objectContaining({ handle: "web/a" }),
+      }),
+    );
+    expect(onOpenTask).not.toHaveBeenCalled();
   });
 
   it("shows the concrete status_explanation on active rows (Option A)", () => {
@@ -598,16 +651,13 @@ describe("TaskList", () => {
   });
 
   it("styles rows, list shell, and swipe reveal layout from CSS", () => {
-    const statusRule = stylesSource.match(/\.task-row-status\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(statusRule).toMatch(/font-size:\s*var\(--text-label\)/);
-    expect(statusRule).toMatch(/font-weight:\s*500/);
-    expect(statusRule).toMatch(/color:\s*var\(--ink-muted\)/);
-    expect(statusRule).not.toMatch(/var\(--tone/);
-    expect(statusRule).not.toMatch(/text-transform/);
-
-    const toneStatusRule =
-      stylesSource.match(/\.task-row\.tone-waiting \.task-row-status,\s*\.task-row\.tone-error \.task-row-status\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(toneStatusRule).toMatch(/color:\s*var\(--tone\)/);
+    render(<TaskList cockpit={cockpit} />);
+    const badge = screen.getByTestId("task-status-web/a");
+    expect(badge).toHaveTextContent("CI failed");
+    expect(badge.style.getPropertyValue("--badge-color")).toBe("var(--tone)");
+    expect(badge.style.fontSize).toBe("var(--mantine-font-size-xs)");
+    expect(badge.style.fontWeight).toBe("500");
+    expect(badge.style.textTransform).toBe("none");
 
     const listRule = stylesSource.match(/\.task-list\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(listRule).toMatch(/border-radius:\s*var\(--radius\)/);

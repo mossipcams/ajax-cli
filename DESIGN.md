@@ -275,15 +275,16 @@ The dashboard (task list, header, bottom bar, connection bar, update banner, loa
 - **Secondary:** On the dashboard, Mantine's `default` variant: Soft Charcoal Raised fill with a Rule Strong border. Elsewhere (`.action` / `.pill`), transparent with a Rule Strong border.
 - **Remediation:** Attention Amber tint, or a solid Attention Amber fill when it is the first action.
 - **Destructive:** Fault Rose text on a faint Fault Rose tint. The confirm step and the short Undo window appear in the result panel before the API runs.
-- **Dashboard row actions:** compact and neutral, with a tap area of about 44px. Only the first action on a waiting or error row takes the row's `--tone`.
+- **Dashboard row actions:** compact and neutral with a border, with a tap area of about 44px.
 - **Focus:** Border shift; no heavy glow rings.
 - **Disabled:** transparent fill, Rule border, Ink Faint text, full opacity. A disabled control reads as unavailable, not as faded.
 
 ### Chips / Status
-- **Status dot:** 9px circle filled with `--tone`, 7px in the dashboard list; running pulses (respects reduced motion). The only round element.
+- **Status dot:** 9px circle filled with `--tone`; running pulses (respects reduced motion). The only round element.
+- **Status badge:** dashboard cards show status as a sentence-case badge with `--tone` text on a faint `--tone` tint, 6px corners. Badges carry the colour; buttons stay neutral, so the two never look alike.
 - **Tone classes:** `tone-running|waiting|idle|error|ready|attention|danger|done|success|muted` set `--tone` / `--tone-bg` only.
 - **Filter chips:** 6px radius, transparent with a Rule border. The selected chip takes Soft Charcoal High fill, Ink Bright text and a Rule Strong border.
-- **Needs you:** Attention ordering (needs-you rows list first), plus tone on the status dot and on waiting/error label text — never a thick left stripe on the row.
+- **Needs you:** Attention ordering (needs-you rows list first), plus tone on the status badge — never a thick left stripe on the row.
 
 ### Panels / Containers
 - **Corner Style:** 6px (`--radius-sm`) for panels, rows and insets. Not pill, not 20px.
@@ -298,7 +299,7 @@ The dashboard (task list, header, bottom bar, connection bar, update banner, loa
 A task looks the same on every screen: the dashboard row, the chat head, the terminal header and the task details sheet all show the same three pieces.
 - **Title:** sans. `--text-body` at weight 400 in lists, `--text-heading` at weight 600 as the page title. Never mono, never uppercase.
 - **List tones:** the dashboard list softens `--tone` to pastels, scoped to `.tasks`.
-- **Status:** a dot in `--tone` plus a sentence-case label (`Running`, `Needs input`, `Error`, `Done`). The label is neutral (Ink Muted) and takes `--tone` only for waiting and error. No glyph-and-uppercase variant.
+- **Status:** a dot in `--tone` plus a sentence-case label (`Running`, `Needs input`, `Error`, `Done`). Dashboard cards use the status badge instead. The label is neutral (Ink Muted) and takes `--tone` only for waiting and error. No glyph-and-uppercase variant.
 - **Back:** neutral Ink text, sans, not uppercase. The same treatment on every screen, never blue and never tinted by status.
 
 ### Inputs / Fields
@@ -307,13 +308,15 @@ A task looks the same on every screen: the dashboard row, the chat head, the ter
 - **Error:** Fault Rose text below the field; keep the control itself calm.
 
 ### Navigation
-- **Top chrome:** Sticky, blurred Soft Charcoal, hairline bottom rule; Ajax wordmark, status line and a settings control.
+- **Top chrome:** Sticky, blurred Soft Charcoal, hairline bottom rule; Ajax wordmark, status line and a gear icon for Settings. The status line is hidden visually on the dashboard while the filter shows the same counts.
 - **Bottom nav:** Two-column fixed bar. **New** is the filled, sole new-task CTA; the current page is a raised neutral (`--paper-raised`, no border, Ink text).
 - **Connection recovery:** Retry is the sole primary; Reload / diagnostics / health are secondary.
 - **Mobile:** Safe-area padding mandatory; keyboard-open and terminal-expanded modes collapse chrome so the active pane owns the band.
 
 ### Dashboard task list
-- One soft panel (`--paper-tint`, no border, 6px radius) with faint hairline separators between rows. No shadow, no card per task.
+- One card per task: `--paper-tint` fill, 1px Rule border, 6px radius, 8px apart. No shadow.
+- A filter above the list switches between All, Needs you and Running, each with a live count. It is hidden when there are fewer than two tasks. Needs you means core's `needs-you` and `review` bands.
+- Each card shows at most one action button, neutral with a border. The "⋯" menu holds every row action, including Drop. Swiping left still reveals Drop.
 - One unlabelled list: no group or section headings. Rows in core's `needs-you` and `review` attention bands list first, then the rest.
 - Ordering reads each row's `attention` band, not its status tone. Order inside each band is the task list's own order; the browser adds no ranking policy.
 - Row timestamps use Ink Muted.

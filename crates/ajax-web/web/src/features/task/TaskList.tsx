@@ -23,7 +23,7 @@ import { dropConfirmGitFromCard } from "./actionConfirmMessage";
 import { useRowFlip } from "./useRowFlip";
 import type { PendingConfirmRequest } from "./ActionBar";
 import { useSwipeReveal } from "@/shared/hooks/useSwipeReveal";
-import { Group, NavLink, Paper, Stack, Text } from "@mantine/core";
+import { Badge, Group, NavLink, Paper, SegmentedControl, Stack, Text } from "@mantine/core";
 import {
   REVEAL_AUTO_HIDE_MS,
   SWIPE_REVEAL_WIDTH,
@@ -66,6 +66,18 @@ interface ActionProps {
   pendingConfirmAction?: string | null;
   onCancelPendingConfirm?: () => void;
 }
+
+function asksOperator(card: BrowserTaskCard): boolean {
+  return card.attention === "needs-you" || card.attention === "review";
+}
+
+const FILTERS = {
+  all: { label: "All", match: () => true },
+  "needs-you": { label: "Needs you", match: asksOperator },
+  running: { label: "Running", match: (card: BrowserTaskCard) => card.status === "running" },
+};
+
+type Filter = keyof typeof FILTERS;
 
 function TaskDelegateRow({ delegate }: { delegate: BrowserCockpitDelegate }) {
   const label = cockpitDelegateLabel(delegate);
@@ -155,6 +167,7 @@ const TaskRow = memo(function TaskRow({
         action.action !== "merge-pr",
   );
   const revealAction = visibleActions.find((action) => action.action === "drop");
+  const menuActions = revealAction ? [...inlineActions, revealAction] : inlineActions;
   const [dragging, setDragging] = useState(false);
 
   useSwipeReveal(wrapRef, revealAction && !leaving
@@ -218,7 +231,10 @@ const TaskRow = memo(function TaskRow({
   const delegateListLabel = card.title || card.qualified_handle;
 
   return (
-    <div
+    <Paper
+      withBorder
+      radius="sm"
+      bg="dark.8"
       ref={wrapRef}
       role="listitem"
       className={[
@@ -297,14 +313,42 @@ const TaskRow = memo(function TaskRow({
               {relativeTime(time, nowSecs)}
             </Text>
           ) : null}
+          {menuActions.length > 0 ? (
+            <div className="task-row-actions">
+              <ActionBar
+                menu
+                actions={menuActions}
+                handle={card.qualified_handle}
+                onCockpit={onCockpit}
+                onResult={onResult}
+                onMutated={onMutated}
+                pendingConfirmAction={pendingConfirmAction}
+                onCancelPendingConfirm={onCancelPendingConfirm}
+                git={rowGit}
+              />
+            </div>
+          ) : null}
         </Group>
-        <Group className="task-row-line task-row-line-meta" gap={6} wrap="nowrap" miw={0}>
-          <span className={`status-dot task-row-marker tone-${tone}`} aria-hidden="true" />
-          <Group component="span" className="task-row-meta" gap={6} wrap="nowrap" flex={1} miw={0}>
+        <Group className="task-row-line task-row-line-meta" gap="xs" wrap="nowrap" miw={0}>
+          <Group component="span" className="task-row-meta" gap="xs" wrap="nowrap" flex={1} miw={0}>
             {statusInfo.label ? (
-              <Text span className="task-row-status">
+              <Badge
+                component="span"
+                classNames={{ label: "task-row-status" }}
+                data-testid={`task-status-${card.qualified_handle}`}
+                flex="none"
+                variant="light"
+                color="var(--tone)"
+                radius="sm"
+                size="lg"
+                px={8}
+                fz="xs"
+                fw={500}
+                tt="none"
+                lts={0}
+              >
                 {statusInfo.label}
-              </Text>
+              </Badge>
             ) : null}
             {card.title ? (
               <Text span truncate size="sm" c="dark.2" className="task-row-handle" miw={0}>
@@ -316,7 +360,7 @@ const TaskRow = memo(function TaskRow({
             <div className="task-row-actions">
               <ActionBar
                 compact
-                actions={inlineActions}
+                actions={inlineActions.slice(0, 1)}
                 handle={card.qualified_handle}
                 onCockpit={onCockpit}
                 onResult={onResult}
@@ -347,7 +391,7 @@ const TaskRow = memo(function TaskRow({
           ))}
         </Stack>
       ) : null}
-    </div>
+    </Paper>
   );
 });
 
@@ -367,6 +411,7 @@ export default function TaskList({
   const [nowSecs, setNowSecs] = useState(() => Math.floor(Date.now() / 1000));
   const [stableOrder, setStableOrder] = useState<string[]>([]);
   const [pointerHeld, setPointerHeld] = useState(false);
+  const [filter, setFilter] = useState<Filter>("all");
   const autoHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const revealedHandleRef = useRef<string | null>(null);
 
@@ -561,12 +606,15 @@ export default function TaskList({
     };
   }, [pointerHeld]);
 
+  const scoped = useMemo(
+    () => filterByProject(cockpit.cards, selectedProject),
+    [cockpit.cards, selectedProject],
+  );
+  const activeFilter = scoped.length > 1 ? filter : "all";
+
   const calm = useMemo(
-    () =>
-      sortCards(filterByProject(cockpit.cards, selectedProject), stableOrder, {
-        freeze: interacting,
-      }),
-    [cockpit.cards, selectedProject, stableOrder, interacting],
+    () => sortCards(scoped.filter(FILTERS[activeFilter].match), stableOrder, { freeze: interacting }),
+    [scoped, activeFilter, stableOrder, interacting],
   );
 
   useEffect(() => {
@@ -602,8 +650,7 @@ export default function TaskList({
     const needs: BrowserTaskCard[] = [];
     const others: BrowserTaskCard[] = [];
     for (const card of combined) {
-      const isRunning = statusMeta(card.status).tone === "running";
-      if (!isRunning && (card.attention === "needs-you" || card.attention === "review")) {
+      if (statusMeta(card.status).tone !== "running" && asksOperator(card)) {
         needs.push(card);
       } else {
         others.push(card);
@@ -642,26 +689,47 @@ export default function TaskList({
 
   return (
     <>
-      {combined.length > 0 ? (
-        <Paper
-          component="section"
-          className="tasks"
+      {scoped.length > 1 ? (
+        <SegmentedControl
+          fullWidth
+          size="sm"
           radius="sm"
           mt="xs"
-          bg="dark.8"
-          aria-label="Tasks"
-          onPointerDown={() => setPointerHeld(true)}
-        >
-          <Stack className="task-list" gap={0} ref={listRef} role="list">
+          withItemsBorders={false}
+          styles={{ label: { paddingBlock: 8 } }}
+          aria-label="Filter tasks"
+          value={activeFilter}
+          onChange={(value) => setFilter(value as Filter)}
+          data={(Object.keys(FILTERS) as Filter[]).map((value) => ({
+            value,
+            label: (
+              <>
+                {FILTERS[value].label}{" "}
+                <Text span inherit c="dark.2">
+                  {scoped.filter(FILTERS[value].match).length}
+                </Text>
+              </>
+            ),
+          }))}
+        />
+      ) : null}
+
+      {combined.length > 0 ? (
+        <section className="tasks" aria-label="Tasks" onPointerDown={() => setPointerHeld(true)}>
+          <Stack className="task-list" gap="xs" mt="xs" ref={listRef} role="list">
             {needsYou.map(renderRow)}
             {otherTasks.map(renderRow)}
           </Stack>
-        </Paper>
+        </section>
       ) : null}
 
       {combined.length === 0 ? (
         <Text className="empty">
-          {selectedProject && !projectKnown
+          {activeFilter !== "all"
+            ? activeFilter === "running"
+              ? "Nothing is running."
+              : "Nothing needs you."
+            : selectedProject && !projectKnown
             ? `Project ${selectedProject} doesn't exist.`
             : selectedProject
               ? `No tasks in ${selectedProject} yet — start one below.`
