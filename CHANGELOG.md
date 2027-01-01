@@ -2,6 +2,47 @@
 
 All notable Ajax CLI changes should be recorded here.
 
+## [0.64.0](https://github.com/mossipcams/ajax-cli/compare/ajax-cli-v0.63.0...ajax-cli-v0.64.0) (2027-01-01)
+
+
+### Features
+
+* **web:** claude sign in from settings ([#1879](https://github.com/mossipcams/ajax-cli/issues/1879)) ([51f9a57](https://github.com/mossipcams/ajax-cli/commit/51f9a57b72397fd405ad75c363472f69078ed806))
+* **web:** move dashboard to konsta ui ([#1920](https://github.com/mossipcams/ajax-cli/issues/1920)) ([12a75f0](https://github.com/mossipcams/ajax-cli/commit/12a75f01b2bbcdfcf1652d5599dd2d4efe366907))
+* **web:** move dashboard to mantine ([#1923](https://github.com/mossipcams/ajax-cli/issues/1923)) ([e410ce2](https://github.com/mossipcams/ajax-cli/commit/e410ce216fc55c45d15caefbf94d880f5d0b81b8))
+* **web:** native model routing ([#1919](https://github.com/mossipcams/ajax-cli/issues/1919)) ([b9b5260](https://github.com/mossipcams/ajax-cli/commit/b9b526006704e19b8fb49678c26bd9020251cdc8))
+* **web:** new task message and create pr after turns ([#1881](https://github.com/mossipcams/ajax-cli/issues/1881)) ([27d86f5](https://github.com/mossipcams/ajax-cli/commit/27d86f592d295fcd4a366b77cae5552707ec3d14))
+* **web:** show last reply on dashboard ([#1883](https://github.com/mossipcams/ajax-cli/issues/1883)) ([ef64cc1](https://github.com/mossipcams/ajax-cli/commit/ef64cc1db4948c93c81940f1940031805ab6e3b4))
+* **web:** show tasks as dashboard cards ([#1924](https://github.com/mossipcams/ajax-cli/issues/1924)) ([ea60e58](https://github.com/mossipcams/ajax-cli/commit/ea60e58c4fdcfdc01129c7297c8f59f88e40fbaf))
+
+
+### Bug Fixes
+
+* **chat:** resend a message cut off by a restart ([#1892](https://github.com/mossipcams/ajax-cli/issues/1892)) ([f437529](https://github.com/mossipcams/ajax-cli/commit/f4375292e0eaff06e80e4f979840587479994a5e))
+* **core:** false apply conflict and service stop ([#1874](https://github.com/mossipcams/ajax-cli/issues/1874)) ([0faa889](https://github.com/mossipcams/ajax-cli/commit/0faa8890cbbeee1ca5cbef627e1b2159dba1c083))
+* **core:** hung commands stuck tidy and early chat end ([#1871](https://github.com/mossipcams/ajax-cli/issues/1871)) ([fe29a06](https://github.com/mossipcams/ajax-cli/commit/fe29a06b7dea7b8742dc149c0e8ba296bd3cc9a8))
+* **delegates:** parallel agents failing to start ([#1882](https://github.com/mossipcams/ajax-cli/issues/1882)) ([9e77a92](https://github.com/mossipcams/ajax-cli/commit/9e77a92d04d548a770fc7d4e120e0dcb5b2a6a10))
+* **delegates:** raise swarm limits ([#1864](https://github.com/mossipcams/ajax-cli/issues/1864)) ([712b6bf](https://github.com/mossipcams/ajax-cli/commit/712b6bfa856ddb8f1547196e7e3d30592744b504))
+* **delegates:** start builders from a clean branch ([#1890](https://github.com/mossipcams/ajax-cli/issues/1890)) ([c84d3bf](https://github.com/mossipcams/ajax-cli/commit/c84d3bf5f98b4c4a77a5b652b46a6dc2a0a5dcb0))
+* **diff:** treat logs and tool folders as noise ([#1893](https://github.com/mossipcams/ajax-cli/issues/1893)) ([bd19c89](https://github.com/mossipcams/ajax-cli/commit/bd19c89ffc01b50adee054331fd6929c913c7e38))
+* **tasks:** keep a task live after its pr merges ([#1894](https://github.com/mossipcams/ajax-cli/issues/1894)) ([e36f6ba](https://github.com/mossipcams/ajax-cli/commit/e36f6baba8cc01ade71695e67c3119841b9b8099))
+* **web:** count second viewer ([#1914](https://github.com/mossipcams/ajax-cli/issues/1914)) ([35650a2](https://github.com/mossipcams/ajax-cli/commit/35650a2e918cf3f64734a44d23f25b2c5b29b129))
+* **web:** deepseek before cursor ([#1922](https://github.com/mossipcams/ajax-cli/issues/1922)) ([ab7f086](https://github.com/mossipcams/ajax-cli/commit/ab7f0865cc823bc664c878e8a155226a3419d2f7))
+* **web:** drop finished runs from task details ([#1891](https://github.com/mossipcams/ajax-cli/issues/1891)) ([6f7e3d5](https://github.com/mossipcams/ajax-cli/commit/6f7e3d56880e0166b7878554f7d5c100423c2e0d))
+* **web:** keep failed starts and act on subagents ([#1900](https://github.com/mossipcams/ajax-cli/issues/1900)) ([7a3beb2](https://github.com/mossipcams/ajax-cli/commit/7a3beb217d27dac437263950fd8b41c57e06647f))
+* **web:** rebuild chat reading position ([#1907](https://github.com/mossipcams/ajax-cli/issues/1907)) ([ec7defd](https://github.com/mossipcams/ajax-cli/commit/ec7defddece40004e6efc3fe07aea80a946b6c3c))
+* **web:** rebuild page navigation motion ([#1905](https://github.com/mossipcams/ajax-cli/issues/1905)) ([0dfe833](https://github.com/mossipcams/ajax-cli/commit/0dfe833cd9a658c9699ee240d5515517fd6739c9))
+* **web:** report crashes after harness switch or clear ([#1910](https://github.com/mossipcams/ajax-cli/issues/1910)) ([913a496](https://github.com/mossipcams/ajax-cli/commit/913a496af863f300a103d6285e79cf941f6883b2))
+* **web:** show expired claude host login in settings ([#1877](https://github.com/mossipcams/ajax-cli/issues/1877)) ([3f13336](https://github.com/mossipcams/ajax-cli/commit/3f13336e5eeee40f82594ae84dad9d93ea1bb77e))
+* **web:** show live and finished subagents ([#1896](https://github.com/mossipcams/ajax-cli/issues/1896)) ([53e8086](https://github.com/mossipcams/ajax-cli/commit/53e808616d88fbe09fd22c102b59ab3cc8757740))
+* **web:** start new pi tasks on the local model ([#1904](https://github.com/mossipcams/ajax-cli/issues/1904)) ([63ac886](https://github.com/mossipcams/ajax-cli/commit/63ac8862fc08ce457dcb798f3e8dc0f4c0ecf858))
+
+
+### Code Refactoring
+
+* **web:** break session import loop ([#1911](https://github.com/mossipcams/ajax-cli/issues/1911)) ([f598ade](https://github.com/mossipcams/ajax-cli/commit/f598adec0cf86736ecadcd33d9c89320424ac214))
+* **web:** hide session lifecycle fields ([#1913](https://github.com/mossipcams/ajax-cli/issues/1913)) ([2d23484](https://github.com/mossipcams/ajax-cli/commit/2d234843281c78a62c44181254550bece48e94c9))
+
 ## [0.63.0](https://github.com/mossipcams/ajax-cli/compare/ajax-cli-v0.62.2...ajax-cli-v0.63.0) (2026-12-24)
 
 
