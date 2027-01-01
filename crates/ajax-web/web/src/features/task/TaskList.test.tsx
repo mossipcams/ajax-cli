@@ -437,8 +437,8 @@ describe("TaskList", () => {
     expect(within(rowA).getByText("CI failed")).toHaveClass("task-row-status");
     const rowC = screen.getByRole("button", { name: /api\/c/ });
     expect(within(rowC).queryByText("Fixed the failing test and updated the docs.")).toBeNull();
-    const replyRule = stylesSource.match(/\.task-row-reply\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(replyRule).toMatch(/-webkit-line-clamp:\s*2/);
+    expect(reply).toHaveAttribute("data-line-clamp", "true");
+    expect(reply.style.getPropertyValue("--text-line-clamp")).toBe("2");
   });
 
   it("falls back to Working/Waiting/Error labels and hides the label for idle rows", () => {

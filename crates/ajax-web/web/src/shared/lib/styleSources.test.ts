@@ -60,6 +60,7 @@ describe("styleSources helpers", () => {
   it("extracts manifest @import statements in cascade order", () => {
     expect(stylesheetImportStatements(readStylesManifest(webSrcRoot))).toEqual([
       '@import "tailwindcss/utilities" layer(utilities);',
+      '@import "./styles/mantine.css";',
       '@import "./styles/foundation.css";',
       '@import "./styles/app-shell.css";',
       '@import "./styles/settings.css";',
@@ -123,6 +124,7 @@ describe("styleSources helpers", () => {
       cssEntries: ["../styles.css"],
       cssImports: [
         '@import "tailwindcss/utilities" layer(utilities);',
+        '@import "./styles/mantine.css";',
         '@import "./styles/foundation.css";',
         '@import "./styles/app-shell.css";',
         '@import "./styles/settings.css";',

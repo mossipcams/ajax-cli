@@ -29,6 +29,7 @@ const webSrcRoot = join(webRoot, "src");
 const builtAppCssPath = join(webRoot, "dist/app.css");
 const manifestImportRows = [
   ['@import "tailwindcss/utilities" layer(utilities);', null],
+  ['@import "./styles/mantine.css";', "styles/mantine.css"],
   ['@import "./styles/foundation.css";', "styles/foundation.css"],
   ['@import "./styles/app-shell.css";', "styles/app-shell.css"],
   ['@import "./styles/settings.css";', "styles/settings.css"],
