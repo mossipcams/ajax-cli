@@ -28,7 +28,7 @@ header {
 .settings-link::after {
   content: "";
   position: absolute;
-  inset: -7px 0;
+  inset: -7px;
 }
 
 .settings-link-dot {

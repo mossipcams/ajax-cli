@@ -20,10 +20,9 @@ function renameAppHtml() {
       if (existsSync(appJs)) {
         writeFileSync(
           appJs,
-          readFileSync(appJs, "utf8").replaceAll(
-            "import(`./terminal.js`)",
-            'import("./terminal.js")',
-          ),
+          readFileSync(appJs, "utf8")
+            .replaceAll("import(`./terminal.js`)", 'import("./terminal.js")')
+            .replaceAll("/input|select|textarea|", "/select|input|textarea|"),
         );
       }
       renameSync(from, to);

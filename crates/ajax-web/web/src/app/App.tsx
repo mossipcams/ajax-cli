@@ -1,4 +1,5 @@
 import {
+  ActionIcon,
   Button,
   Group,
   MantineProvider,
@@ -6,6 +7,7 @@ import {
   Stack,
   Text,
   Title,
+  VisuallyHidden,
 } from "@mantine/core";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -223,6 +225,7 @@ function AppContent() {
       .then(() => (needsYouCount > 0 ? navigator.setAppBadge(needsYouCount) : navigator.clearAppBadge()))
       .catch(() => undefined);
   }, [needsYouCount]);
+  const countsInFilter = isListRoute(route) && (scopedCards?.length ?? 0) > 1;
   const statusText = (() => {
     if (needsYouCount === null) return cockpit.status === "error" ? "— unavailable" : "— loading";
     const cards = scopedCards ?? [];
@@ -855,16 +858,20 @@ function AppContent() {
   const chrome = (
     <div className="cockpit-chrome">
       <header>
-        <Group className="bar" gap="sm" align="baseline" wrap="nowrap" mih={30}>
+        <Group className="bar" gap="sm" wrap="nowrap" mih={30}>
           <Title order={1} size="lg" fw={600} lts="-0.01em" flex="none">{selectedProject ?? "Ajax"}</Title>
-          <Text className="status-line" size="sm" c="dark.3" truncate flex={1} miw={0} aria-live="polite">
+          <Text className="status-line" size="sm" c="dark.3" truncate flex={1} miw={0} aria-live="polite" opacity={countsInFilter ? 0 : undefined}>
             {statusText}
           </Text>
-          <Button className="settings-link" type="button" variant="default" bd="none" c="dark.1" h={32} px={14} fz="sm" fw={400} flex="none"
+          <ActionIcon className="settings-link" type="button" variant="subtle" color="var(--ink-soft)" size={32}
             data-health={healthBad ? "bad" : undefined}
             aria-label={healthBad ? "Settings, health issue" : undefined} onClick={() => go(settingsHash())}
           >
-            Settings
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-2.8 1.17V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-2.9-1.08l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 3.09 14H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.17-2.8l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 2.8-1.17V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 2.8 1.17l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 20.91 10H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+            <VisuallyHidden>Settings</VisuallyHidden>
             {healthBad ? (
               <span
                 className="settings-link-dot"
@@ -872,7 +879,7 @@ function AppContent() {
                 aria-hidden="true"
               />
             ) : null}
-          </Button>
+          </ActionIcon>
           <span
             className={`live-dot${connection === "connected" ? " is-live" : ""}`}
             aria-hidden="true"

@@ -1686,8 +1686,10 @@ row (with `Repair` excluded from Web Cockpit actions); left swipe exposes `Drop`
 ignored). Swipe right on the wrap closes a revealed row (offset returns to 0);
 only one row may be revealed at a time; a settled reveal auto-hides after 10s
 unless that row has a pending confirmation (Drop confirm). The resting row
-shows status, attention, relative time and the last reply only — not Fix
-CI/Drop/Repair chips.
+shows status, relative time, the last reply, at most one inline action and a
+"⋯" menu. The menu (`ActionBar` with `menu`) holds every row action including
+`Drop`, with the same confirm flow. The All / Needs you / Running filter above
+the list is view state only; Needs you reads `attention`.
 Confirmation taps use `.task-row.is-revealed { pointer-events: none }` so the
 revealed `ActionBar` receives the hit. Close animations honor
 `prefers-reduced-motion` via the global motion stylesheet. Drop and other

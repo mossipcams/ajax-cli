@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button, Group, type ButtonProps } from "@mantine/core";
+import { ActionIcon, Button, Group, Menu, type ButtonProps } from "@mantine/core";
 import type { BrowserCockpitView, WebAction } from "@/shared/lib/types";
 import {
   beginInteraction,
@@ -36,6 +36,7 @@ interface Props {
   onCancelPendingConfirm?: () => void;
   git?: DropConfirmGit;
   compact?: boolean;
+  menu?: boolean;
 }
 
 const REMEDIATION = new Set([
@@ -47,7 +48,7 @@ const REMEDIATION = new Set([
 
 function actionButtonProps(action: WebAction, index: number, compact = false): ButtonProps {
   if (compact) {
-    return { size: "compact-sm", variant: "light", color: index === 0 ? "var(--action-tone)" : "var(--ink-soft)", fw: 500 };
+    return { size: "compact-sm", variant: "default", fw: 500 };
   }
   if (action.destructive) {
     return { size: "sm", variant: "light", color: "var(--danger)" };
@@ -87,6 +88,7 @@ export default function ActionBar({
   onCancelPendingConfirm,
   git = null,
   compact = false,
+  menu = false,
 }: Props) {
   const [runningAction, setRunningAction] = useState<string | null>(null);
   const mountedRef = useRef(true);
@@ -162,6 +164,40 @@ export default function ActionBar({
     interactionRef.current = interactionId;
     void run(action, false);
   };
+
+  if (menu) {
+    return (
+      <Menu position="bottom-end" width={180}>
+        <Menu.Target>
+          <ActionIcon className="action-menu" variant="subtle" color="var(--ink-soft)" size={28} aria-label="More actions">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+              <circle cx="5" cy="12" r="1.75" />
+              <circle cx="12" cy="12" r="1.75" />
+              <circle cx="19" cy="12" r="1.75" />
+            </svg>
+          </ActionIcon>
+        </Menu.Target>
+        <Menu.Dropdown
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()}
+        >
+          {actions.map((action) => (
+            <Menu.Item
+              key={action.action}
+              h={44}
+              color={action.destructive ? "var(--danger)" : undefined}
+              data-action={action.action}
+              data-task={handle}
+              disabled={runningAction !== null}
+              onClick={() => handleClick(action)}
+            >
+              {label(action)}
+            </Menu.Item>
+          ))}
+        </Menu.Dropdown>
+      </Menu>
+    );
+  }
 
   return (
     <Group gap="xs" className="action-row">

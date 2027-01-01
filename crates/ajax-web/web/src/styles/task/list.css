@@ -5,32 +5,15 @@
 .tasks .tone-error   { --tone: #d99a94; --tone-bg: rgba(217, 154, 148, 0.13); }
 .tasks .tone-done    { --tone: #9ec7aa; --tone-bg: rgba(158, 199, 170, 0.12); }
 
-/* One soft panel holds the whole list. */
-.tasks {
-  overflow: hidden;
-  padding: 2px 0;
-}
-
 .task-list {
   border-radius: var(--radius);
 }
 
-/* Rows sit flush in the panel; hairline separators inset from the edges. */
+/* Each task is its own bordered card. */
 .task-row-wrap {
   position: relative;
   overflow: hidden;
-  background: var(--paper-tint);
-}
-
-.task-row-wrap + .task-row-wrap::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 16px;
-  right: 16px;
-  border-top: 1px solid rgba(255, 255, 255, 0.05);
-  z-index: 2;
-  pointer-events: none;
+  border-color: var(--rule);
 }
 
 /* Mail-style reveal: the action sits behind the full-width row; swipe left to expose. */
@@ -58,9 +41,9 @@
   position: relative;
   z-index: 1;
   display: grid;
-  gap: 4px;
+  gap: 8px;
   width: 100%;
-  padding: 10px 16px 13px;
+  padding: 10px 12px 12px;
   background: var(--paper-tint);
   border: none;
   color: var(--ink);
@@ -96,7 +79,7 @@
   white-space: nowrap;
 }
 
-/* Meta line: status · handle, separated by CSS pseudo-elements. */
+/* Meta line: status badge, then handle. */
 .task-row-meta {
   overflow: hidden;
   font-size: var(--text-body-sm);
@@ -104,45 +87,10 @@
   white-space: nowrap;
 }
 
-.task-row-meta > * + *::before {
-  content: "·";
-  margin-right: 6px;
-  color: var(--ink-faint);
-}
-
-/* Clean status text, no pill box, no uppercase. Neutral by default; only rows
-   that need the operator (waiting / error) carry their hue into the text. */
-.task-row-status {
-  flex: none;
-  font-size: var(--text-label);
-  font-weight: 500;
-  color: var(--ink-muted);
-  white-space: nowrap;
-}
-
-.task-row.tone-waiting .task-row-status,
-.task-row.tone-error .task-row-status {
-  color: var(--tone);
-}
-
-/* Tiny round status marker, hollow when idle (see .status-dot.tone-idle). */
-.task-row-marker.status-dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  margin-right: 1px;
-}
-
-/* Idle rows rest as a hollow dot instead of a filled one. Must follow .task-row-marker. */
+/* Idle rows rest as a hollow dot instead of a filled one. */
 .status-dot.tone-idle {
   background: transparent;
   box-shadow: inset 0 0 0 2px var(--ink-faint);
-}
-
-.task-row-meta .task-row-status {
-  font-size: var(--text-body-sm);
-  font-weight: 400;
 }
 
 .task-row-reply {
@@ -154,31 +102,32 @@
   flex: none;
   display: flex;
   gap: 6px;
-  --action-tone: var(--ink-soft);
 }
 
-.task-row-wrap.tone-waiting .task-row-actions,
-.task-row-wrap.tone-error .task-row-actions {
-  --action-tone: var(--tone);
-}
-
-.task-row-actions .action {
+.task-row-actions .action,
+.task-row-actions .action-menu {
   position: relative;
   overflow: visible;
   min-height: 0;
 }
 
 /* Bump the tap target to ~44px without shifting layout. */
-.task-row-actions .action::after {
+.task-row-actions .action::after,
+.task-row-actions .action-menu::after {
   content: "";
   position: absolute;
-  inset: -9px -3px;
+  inset: -10px -3px;
+}
+
+/* Stop short of the row action directly below. */
+.task-row-actions .action-menu::after {
+  inset: -10px -10px 0;
 }
 
 .task-delegate-list {
   list-style: none;
   margin: 0;
-  padding: 0 16px 10px 34px;
+  padding: 0 12px 8px;
 }
 
 .task-delegate-item {
