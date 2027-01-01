@@ -27,6 +27,9 @@
 
 /* ACTION BUTTONS (ActionBar + TaskCard "Open") ---------------------------- */
 .action {
+  min-height: 44px;
+}
+.action:where(:not(.mantine-Button-root)) {
   flex: 0 0 auto;
   background: transparent;
   border: 1px solid var(--rule-strong);
@@ -36,92 +39,24 @@
   font-weight: 600;
   letter-spacing: 0.04em;
   padding: 10px 16px;
-  min-height: 44px;
   transition: border-color var(--dur-hover) ease, color var(--dur-hover) ease, background var(--dur-hover) ease, transform var(--dur-press) var(--ease-spring);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .action:hover {
+  .action:where(:not(.mantine-Button-root)):hover {
     border-color: var(--ink-soft);
   }
 }
 
-.action:focus-visible {
+.action:where(:not(.mantine-Button-root)):focus-visible {
   border-color: var(--ink-soft);
   outline: none;
 }
 
-.action:active:not(:disabled) {
+.action:where(:not(.mantine-Button-root)):active:not(:disabled) {
   transform: scale(0.97);
 }
 
-.action.primary {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--paper);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .action.primary:hover {
-    background: var(--ink-bright);
-    border-color: var(--ink-bright);
-  }
-}
-
-.action.primary:focus-visible {
-  background: var(--ink-bright);
-  border-color: var(--ink-bright);
-}
-
-.action.remediation-action {
-  border-color: var(--warn);
-  color: var(--warn);
-}
-
-.action.remediation-action.primary {
-  background: var(--warn);
-  border-color: var(--warn);
-  color: var(--paper);
-}
-
-.action[data-destructive="true"] {
-  color: var(--danger);
-  border-color: var(--danger-deep);
-  background: transparent;
-}
-
-/* If primary is ever combined with destructive, danger wins over accent fill. */
-.action.primary[data-destructive="true"] {
-  background: transparent;
-  border-color: var(--danger-deep);
-  color: var(--danger);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .action[data-destructive="true"]:hover {
-    background: var(--danger);
-    border-color: var(--danger-bright);
-    color: var(--paper);
-  }
-}
-
-.action[data-destructive="true"]:focus-visible {
-  background: var(--danger);
-  border-color: var(--danger-bright);
-  color: var(--paper);
-}
-
-.action.confirming {
-  background: var(--danger);
-  border-color: var(--danger-bright);
-  color: var(--paper);
-  animation: nudge 140ms ease;
-}
-
-.action.is-running {
-  color: var(--ink-muted);
-  cursor: progress;
-}
 
 /* PILL BUTTONS (connection / result / sheet / settings / pane) ------------ */
 .pill {
@@ -188,10 +123,7 @@
   border-color: var(--danger-bright);
 }
 
-.action:disabled,
-.action.primary:disabled,
-.action.primary[data-destructive="true"]:disabled,
-.action[data-destructive="true"]:disabled,
+.action:where(:not(.mantine-Button-root)):disabled,
 .pill:disabled,
 .pill.is-primary:disabled,
 .pill.is-danger:disabled {

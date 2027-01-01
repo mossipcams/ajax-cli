@@ -5,9 +5,6 @@
   right: 0;
   bottom: 0;
   z-index: 20;
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 8px;
   width: min(var(--shell), 100%);
   margin: 0 auto;
   /* Hugs the bottom edge: no safe-area-inset-bottom pad. In standalone PWA the
@@ -19,51 +16,6 @@
      app-switch (#836). */
   background: var(--paper);
   box-shadow: none;
-}
-
-.bottom-nav button {
-  min-height: 44px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: #a9a9ad;
-  font-size: var(--text-body);
-  font-weight: 500;
-  letter-spacing: normal;
-  transition: background var(--dur-hover) ease, color var(--dur-hover) ease;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .bottom-nav button:hover {
-    background: var(--paper-raised);
-    color: var(--ink);
-  }
-}
-
-.bottom-nav button:focus-visible {
-  background: var(--paper-raised);
-  color: var(--ink);
-  outline: none;
-}
-
-.bottom-nav button[data-bottom-action="new-task"] {
-  background: rgba(255, 255, 255, 0.1);
-  border-color: transparent;
-  color: #ececee;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .bottom-nav button[data-bottom-action="new-task"]:hover {
-    background: rgba(255, 255, 255, 0.14);
-    border-color: transparent;
-    color: #f5f5f5;
-  }
-}
-
-.bottom-nav button[data-bottom-action="new-task"]:focus-visible {
-  background: rgba(255, 255, 255, 0.14);
-  border-color: transparent;
-  color: #f5f5f5;
 }
 
 .bottom-nav button[aria-current="page"] {

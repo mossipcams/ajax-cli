@@ -1134,7 +1134,7 @@ chunk (`terminal.js`), and one deterministic stylesheet artifact
 (`dist/app.css`) from that directory. Source CSS is authored as
 `web/src/styles.css` — the ordered manifest and Tailwind `@theme inline`
 bridge — which `@import`s owned modules under `web/src/styles/`; Vite bundles
-that graph into the sole shipped CSS file. The manifest is not a second asset.
+that graph into the sole shipped CSS file. `styles/mantine.css` imports only the Mantine component stylesheets in use, ahead of `foundation.css`, so Ajax's own rules win; `web/src/app/theme.ts` maps Ajax's tokens onto Mantine's theme. The manifest is not a second asset.
 `ajax-web::runtime` owns HTTP transport wiring, local TLS setup, and shell asset
 delivery.
 `ajax-web::adapters::browser_session` owns browser-session token persistence,

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Button, Group, Text } from "@mantine/core";
 import type { ConnectionState } from "@/shared/lib/types";
 
 export const ERROR_HOLD_MS = 4000;
@@ -52,22 +53,27 @@ export default function ConnectionStatus({
 
   if (state === "sign-in expired") {
     return (
-      <div className="connection-status" data-testid="connection-status" data-state={displayed}>
-        <div className="connection-actions" aria-label="Connection actions">
-          <button type="button" className="is-primary" onClick={() => onSignIn?.()}>
+      <Group className="connection-status" gap="xs" data-testid="connection-status" data-state={displayed}>
+        <Group className="connection-actions" gap={6} flex="1 1 100%" aria-label="Connection actions">
+          <Button type="button" size="sm" h={44} variant="filled" color="ink" className="is-primary" onClick={() => onSignIn?.()}>
             Sign-in expired. Tap to sign in.
-          </button>
-        </div>
-      </div>
+          </Button>
+        </Group>
+      </Group>
     );
   }
 
   return (
-    <div className="connection-status" data-testid="connection-status" data-state={displayed}>
-      <span className="connection-label">{label}</span>
-      <div className="connection-actions" aria-label="Connection actions">
-        <button
+    <Group className="connection-status" gap="xs" data-testid="connection-status" data-state={displayed}>
+      <Text span className="connection-label" size="xs" fw={600} c="danger">
+        {label}
+      </Text>
+      <Group className="connection-actions" gap={6} flex="1 1 100%" aria-label="Connection actions">
+        <Button
           type="button"
+          size="xs"
+          variant="filled"
+          color="ink"
           className="is-primary"
           onClick={() => {
             if (retryLatchRef.current) return;
@@ -79,9 +85,11 @@ export default function ConnectionStatus({
           }}
         >
           Retry
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
+          size="xs"
+          variant="default"
           onClick={() => {
             if (reloadLatchRef.current) return;
             reloadLatchRef.current = true;
@@ -92,19 +100,19 @@ export default function ConnectionStatus({
           }}
         >
           Reload
-        </button>
+        </Button>
         {displayed === "stale session" && onSignIn ? (
-          <button type="button" onClick={() => onSignIn()}>
+          <Button type="button" size="xs" variant="default" onClick={() => onSignIn()}>
             Sign in
-          </button>
+          </Button>
         ) : null}
-        <button type="button" onClick={() => onCopyDiagnostics?.()}>
+        <Button type="button" size="xs" variant="default" onClick={() => onCopyDiagnostics?.()}>
           Copy diagnostics
-        </button>
-        <a href={healthHref} target="_blank" rel="noreferrer">
+        </Button>
+        <Button component="a" size="xs" variant="default" href={healthHref} target="_blank" rel="noreferrer">
           Open health URL
-        </a>
-      </div>
-    </div>
+        </Button>
+      </Group>
+    </Group>
   );
 }

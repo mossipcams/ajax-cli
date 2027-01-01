@@ -68,14 +68,14 @@ describe("ActionBar", () => {
 
   it("renders only returned actions, first as primary", () => {
     render(<ActionBar actions={[review, drop]} handle="web/x" />);
-    expect(screen.getByText("Review").classList.contains("primary")).toBe(true);
-    expect(screen.getByText("Drop").classList.contains("primary")).toBe(false);
+    expect(screen.getByRole("button", { name: "Review" }).classList.contains("primary")).toBe(true);
+    expect(screen.getByRole("button", { name: "Drop" }).classList.contains("primary")).toBe(false);
     expect(screen.getAllByRole("button")).toHaveLength(2);
   });
 
   it("does not mark a sole Drop action as primary", () => {
     render(<ActionBar actions={[drop]} handle="web/x" />);
-    const btn = screen.getByText("Drop");
+    const btn = screen.getByRole("button", { name: "Drop" });
     expect(btn.classList.contains("primary")).toBe(false);
     expect(btn.getAttribute("data-destructive")).toBe("true");
   });
@@ -83,7 +83,7 @@ describe("ActionBar", () => {
   it("arms shell confirm on first destructive tap", () => {
     const onResult = vi.fn();
     render(<ActionBar actions={[drop]} handle="web/x" onResult={onResult} />);
-    fireEvent.click(screen.getByText("Drop"));
+    fireEvent.click(screen.getByRole("button", { name: "Drop" }));
     expect(onResult).toHaveBeenCalledWith(
       "Confirm Drop for web/x?",
       null,
@@ -108,7 +108,7 @@ describe("ActionBar", () => {
         onResult={onResult}
       />,
     );
-    fireEvent.click(screen.getByText("Drop"));
+    fireEvent.click(screen.getByRole("button", { name: "Drop" }));
     expect(onResult).toHaveBeenCalledWith(
       "Drop demo/x? 1 unpushed commit will be deleted.",
       null,
@@ -121,7 +121,7 @@ describe("ActionBar", () => {
     const spy = vi.spyOn(api, "postOperation").mockResolvedValue({ ok: true, response: {} });
     const onResult = vi.fn();
     render(<ActionBar actions={[drop]} handle="web/x" onResult={onResult} />);
-    fireEvent.click(screen.getByText("Drop"));
+    fireEvent.click(screen.getByRole("button", { name: "Drop" }));
     confirmFromShell(onResult, { onResult });
     expect(spy).not.toHaveBeenCalled();
     await advanceDropUndo();
@@ -137,7 +137,7 @@ describe("ActionBar", () => {
     render(
       <ActionBar actions={[drop]} handle="web/x" onResult={onResult} onDismiss={onDismiss} />,
     );
-    fireEvent.click(screen.getByText("Drop"));
+    fireEvent.click(screen.getByRole("button", { name: "Drop" }));
     confirmFromShell(onResult, { onResult, onDismiss });
     expect(spy).not.toHaveBeenCalled();
     expect(onResult).toHaveBeenCalledWith(
@@ -162,7 +162,7 @@ describe("ActionBar", () => {
         onCancelPendingConfirm={onCancelPendingConfirm}
       />,
     );
-    fireEvent.click(screen.getByText("Review"));
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
     expect(onCancelPendingConfirm).toHaveBeenCalledOnce();
     await vi.runAllTimersAsync();
     expect(spy).not.toHaveBeenCalled();
@@ -171,7 +171,7 @@ describe("ActionBar", () => {
   it("arms Drop confirm only once under same-turn double click", () => {
     const onResult = vi.fn();
     render(<ActionBar actions={[drop]} handle="web/x" onResult={onResult} />);
-    const button = screen.getByText("Drop");
+    const button = screen.getByRole("button", { name: "Drop" });
     button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     expect(onResult).toHaveBeenCalledOnce();
@@ -180,7 +180,7 @@ describe("ActionBar", () => {
   it("posts immediate actions only once under same-turn double click", async () => {
     const spy = vi.spyOn(api, "postOperation").mockResolvedValue({ ok: true, response: {} });
     render(<ActionBar actions={[review]} handle="web/x" />);
-    const button = screen.getByText("Review");
+    const button = screen.getByRole("button", { name: "Review" });
     button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await vi.runAllTimersAsync();
@@ -199,7 +199,7 @@ describe("ActionBar", () => {
         onCancelPendingConfirm={onCancelPendingConfirm}
       />,
     );
-    fireEvent.click(screen.getByText("Drop"));
+    fireEvent.click(screen.getByRole("button", { name: "Drop" }));
     expect(onCancelPendingConfirm).not.toHaveBeenCalled();
     expect(onResult).not.toHaveBeenCalled();
   });
@@ -208,13 +208,13 @@ describe("ActionBar", () => {
     ["shell confirm", () => {
       const onResult = vi.fn();
       const { unmount } = render(<ActionBar actions={[drop]} handle="web/x" onResult={onResult} />);
-      fireEvent.click(screen.getByText("Drop"));
+      fireEvent.click(screen.getByRole("button", { name: "Drop" }));
       return { unmount };
     }],
     ["armed Drop undo", () => {
       const onResult = vi.fn();
       const { unmount } = render(<ActionBar actions={[drop]} handle="web/x" onResult={onResult} />);
-      fireEvent.click(screen.getByText("Drop"));
+      fireEvent.click(screen.getByRole("button", { name: "Drop" }));
       confirmFromShell(onResult, { onResult });
       return { unmount };
     }],
@@ -233,7 +233,7 @@ describe("ActionBar", () => {
     const completeSpy = vi.spyOn(telemetry, "endTapToOperationComplete");
     const onResult = vi.fn();
     const { unmount } = render(<ActionBar actions={[drop]} handle="web/x" onResult={onResult} />);
-    fireEvent.click(screen.getByText("Drop"));
+    fireEvent.click(screen.getByRole("button", { name: "Drop" }));
     confirmFromShell(onResult, { onResult });
     unmount();
     await advanceDropUndo();
@@ -250,7 +250,7 @@ describe("ActionBar", () => {
     const { unmount } = render(
       <ActionBar actions={[drop]} handle="web/x" onResult={onResult} onDismiss={onDismiss} />,
     );
-    fireEvent.click(screen.getByText("Drop"));
+    fireEvent.click(screen.getByRole("button", { name: "Drop" }));
     confirmFromShell(onResult, { onResult, onDismiss, isMounted: () => false });
     unmount();
     await advanceDropUndo();
@@ -268,7 +268,7 @@ describe("ActionBar", () => {
     render(
       <ActionBar actions={[drop]} handle="web/x" onResult={onResult} onDismiss={onDismiss} />,
     );
-    fireEvent.click(screen.getByText("Drop"));
+    fireEvent.click(screen.getByRole("button", { name: "Drop" }));
     confirmFromShell(onResult, { onResult, onDismiss });
     const undoCall = onResult.mock.calls.find(
       (call) => call[0] === "Dropping web/x…",
@@ -288,7 +288,7 @@ describe("ActionBar", () => {
     const beginSpy = vi.spyOn(telemetry, "beginInteraction");
     const onResult = vi.fn();
     render(<ActionBar actions={[drop]} handle="web/x" onResult={onResult} />);
-    fireEvent.click(screen.getByText("Drop"));
+    fireEvent.click(screen.getByRole("button", { name: "Drop" }));
     expect(beginSpy).toHaveBeenCalledTimes(1);
     confirmFromShell(onResult, { onResult });
     expect(beginSpy).toHaveBeenCalledTimes(1);
@@ -309,7 +309,7 @@ describe("ActionBar", () => {
         onDismiss={onDismiss}
       />,
     );
-    fireEvent.click(screen.getByText("Drop"));
+    fireEvent.click(screen.getByRole("button", { name: "Drop" }));
     confirmFromShell(onResult, { onResult, onDismiss });
     await vi.runAllTimersAsync();
     expect(onDismiss).toHaveBeenCalledOnce();
@@ -323,7 +323,7 @@ describe("ActionBar", () => {
     render(
       <ActionBar actions={[review]} handle="web/x" onMutated={onMutated} onDismiss={onDismiss} />,
     );
-    fireEvent.click(screen.getByText("Review"));
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
     await vi.runAllTimersAsync();
     expect(onMutated).toHaveBeenCalledOnce();
     expect(onDismiss).not.toHaveBeenCalled();
@@ -339,7 +339,7 @@ describe("ActionBar", () => {
     vi.spyOn(api, "postOperation").mockResolvedValue({ ok: true, response: { cockpit } });
     const onCockpit = vi.fn();
     render(<ActionBar actions={[review]} handle="web/x" onCockpit={onCockpit} />);
-    fireEvent.click(screen.getByText("Review"));
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
     await vi.runAllTimersAsync();
     expect(onCockpit).toHaveBeenCalledWith(cockpit);
   });
@@ -348,7 +348,7 @@ describe("ActionBar", () => {
     const spy = vi.spyOn(api, "postOperation").mockResolvedValue({ ok: true, response: {} });
     const onResult = vi.fn();
     render(<ActionBar actions={[repair]} handle="web/x" onResult={onResult} />);
-    fireEvent.click(screen.getByText("Repair"));
+    fireEvent.click(screen.getByRole("button", { name: "Repair" }));
     expect(spy).not.toHaveBeenCalled();
     confirmFromShell(onResult, { onResult });
     await vi.runAllTimersAsync();
@@ -371,7 +371,7 @@ describe("ActionBar", () => {
     }));
     render(<ActionBar actions={verbs} handle="web/x" />);
     for (const verb of verbs) {
-      expect(screen.getByText(verb.label).className).toContain("remediation-action");
+      expect(screen.getByRole("button", { name: verb.label }).className).toContain("remediation-action");
     }
   });
 
@@ -385,7 +385,7 @@ describe("ActionBar", () => {
       confirmation_required: true,
     };
     render(<ActionBar actions={[mergePr]} handle="web/x" onResult={onResult} />);
-    fireEvent.click(screen.getByText("Merge PR"));
+    fireEvent.click(screen.getByRole("button", { name: "Merge PR" }));
     expect(spy).not.toHaveBeenCalled();
     expect(onResult).toHaveBeenLastCalledWith(
       "Confirm Merge PR for web/x?",
@@ -404,7 +404,7 @@ describe("ActionBar", () => {
     });
     const onResult = vi.fn();
     render(<ActionBar actions={[review]} handle="web/x" onResult={onResult} />);
-    fireEvent.click(screen.getByText("Review"));
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
     await vi.runAllTimersAsync();
     expect(onResult).not.toHaveBeenCalled();
   });
@@ -412,7 +412,7 @@ describe("ActionBar", () => {
   it("marks ordinary actions unconfirmed and runs them immediately", async () => {
     const spy = vi.spyOn(api, "postOperation").mockResolvedValue({ ok: true, response: {} });
     render(<ActionBar actions={[review]} handle="web/x" />);
-    fireEvent.click(screen.getByText("Review"));
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
     await vi.runAllTimersAsync();
     expect(spy).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
@@ -438,7 +438,7 @@ describe("ActionBar", () => {
     const completeSpy = vi.spyOn(telemetry, "endTapToOperationComplete");
     const onResult = vi.fn();
     render(<ActionBar actions={[review]} handle="web/x" onResult={onResult} />);
-    fireEvent.click(screen.getByText("Review"));
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
     await vi.runAllTimersAsync();
     expect(onResult).toHaveBeenCalledWith(
       "Use tmux for this step — open the terminal",

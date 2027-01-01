@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Button, Group, type ButtonProps } from "@mantine/core";
 import type { BrowserCockpitView, WebAction } from "@/shared/lib/types";
 import {
   beginInteraction,
@@ -34,6 +35,7 @@ interface Props {
   pendingConfirmAction?: string | null;
   onCancelPendingConfirm?: () => void;
   git?: DropConfirmGit;
+  compact?: boolean;
 }
 
 const REMEDIATION = new Set([
@@ -43,11 +45,24 @@ const REMEDIATION = new Set([
   "merge-pr",
 ]);
 
-const actionRowStyle: CSSProperties = {
-  display: "flex",
-  flexWrap: "wrap",
-  gap: "8px",
-};
+function actionButtonProps(action: WebAction, index: number, compact = false): ButtonProps {
+  if (compact) {
+    return { size: "compact-sm", variant: "light", color: index === 0 ? "var(--action-tone)" : "var(--ink-soft)", fw: 500 };
+  }
+  if (action.destructive) {
+    return { size: "sm", variant: "light", color: "var(--danger)" };
+  }
+  if (REMEDIATION.has(action.action) && index === 0) {
+    return { size: "sm", variant: "filled", color: "warn" };
+  }
+  if (REMEDIATION.has(action.action)) {
+    return { size: "sm", variant: "light", color: "var(--warn)" };
+  }
+  if (index === 0) {
+    return { size: "sm", variant: "filled", color: "ink" };
+  }
+  return { size: "sm", variant: "default" };
+}
 
 function actionClassName(
   action: WebAction,
@@ -71,6 +86,7 @@ export default function ActionBar({
   pendingConfirmAction = null,
   onCancelPendingConfirm,
   git = null,
+  compact = false,
 }: Props) {
   const [runningAction, setRunningAction] = useState<string | null>(null);
   const mountedRef = useRef(true);
@@ -148,11 +164,12 @@ export default function ActionBar({
   };
 
   return (
-    <div className="action-row" style={actionRowStyle}>
+    <Group gap="xs" className="action-row">
       {actions.map((action, index) => (
-        <button
+        <Button
           key={action.action}
           type="button"
+          {...actionButtonProps(action, index, compact)}
           className={actionClassName(action, index, runningAction)}
           data-action={action.action}
           data-task={handle}
@@ -161,8 +178,8 @@ export default function ActionBar({
           onClick={() => handleClick(action)}
         >
           {label(action)}
-        </button>
+        </Button>
       ))}
-    </div>
+    </Group>
   );
 }

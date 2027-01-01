@@ -1,3 +1,12 @@
+import {
+  Button,
+  Group,
+  MantineProvider,
+  Skeleton as MantineSkeleton,
+  Stack,
+  Text,
+  Title,
+} from "@mantine/core";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   dashboardHash,
@@ -65,6 +74,7 @@ import {
   isNavigationPending,
   markNavigationStart,
 } from "@/shared/lib/telemetry";
+import { theme } from "./theme";
 import { checkHealth, navigateToSignIn } from "@/shared/lib/api";
 import { reloadCockpitDocument } from "@/shared/lib/reloadCockpitDocument";
 import { filterByProject } from "@/shared/lib/state";
@@ -120,9 +130,11 @@ function surfaceKey(activeRoute: Route): string {
 
 export default function App() {
   return (
-    <PageStackProvider>
-      <AppContent />
-    </PageStackProvider>
+    <MantineProvider theme={theme} forceColorScheme="dark" deduplicateCssVariables={false}>
+      <PageStackProvider>
+        <AppContent />
+      </PageStackProvider>
+    </MantineProvider>
   );
 }
 
@@ -773,9 +785,13 @@ function AppContent() {
               onCancelPendingConfirm={cancelPendingConfirm}
             />
           ) : cockpit.status === "error" ? (
-            <p className="empty">Could not load tasks — {cockpit.error.message}</p>
+            <Text className="empty">Could not load tasks — {cockpit.error.message}</Text>
           ) : (
-            <Skeleton testid="dashboard-skeleton" rows={4} />
+            <Stack gap="sm" mt="md" data-testid="dashboard-skeleton" aria-hidden="true">
+              {[0, 1, 2, 3].map((row) => (
+                <MantineSkeleton key={row} h={56} radius="sm" opacity={0.4} data-testid="skeleton-row" />
+              ))}
+            </Stack>
           )}
         </div>
       </section>
@@ -839,17 +855,14 @@ function AppContent() {
   const chrome = (
     <div className="cockpit-chrome">
       <header>
-        <div className="bar">
-          <h1>{selectedProject ?? "Ajax"}</h1>
-          <p className="status-line" aria-live="polite">
+        <Group className="bar" gap="sm" align="baseline" wrap="nowrap" mih={30}>
+          <Title order={1} size="lg" fw={600} lts="-0.01em" flex="none">{selectedProject ?? "Ajax"}</Title>
+          <Text className="status-line" size="sm" c="dark.3" truncate flex={1} miw={0} aria-live="polite">
             {statusText}
-          </p>
-          <button
-            className="settings-link"
-            type="button"
+          </Text>
+          <Button className="settings-link" type="button" variant="default" bd="none" c="dark.1" h={32} px={14} fz="sm" fw={400} flex="none"
             data-health={healthBad ? "bad" : undefined}
-            aria-label={healthBad ? "Settings, health issue" : undefined}
-            onClick={() => go(settingsHash())}
+            aria-label={healthBad ? "Settings, health issue" : undefined} onClick={() => go(settingsHash())}
           >
             Settings
             {healthBad ? (
@@ -859,46 +872,34 @@ function AppContent() {
                 aria-hidden="true"
               />
             ) : null}
-          </button>
+          </Button>
           <span
             className={`live-dot${connection === "connected" ? " is-live" : ""}`}
             aria-hidden="true"
           />
-        </div>
+        </Group>
         {connectionStatus}
       </header>
 
       <div className="page-lead">
-        <button
-          className="update-banner"
-          data-testid="update-banner"
-          type="button"
-          hidden={!updateAvailable}
-          onClick={reloadUpdateBanner}
+        <Button className="update-banner" data-testid="update-banner" type="button" variant="default" fullWidth h={44} justify="space-between"
+          hidden={!updateAvailable} onClick={reloadUpdateBanner}
         >
           Update ready — tap to reload
-        </button>
+        </Button>
       </div>
     </div>
   );
 
   const bottomNav = (
-    <nav className="bottom-nav" aria-label="Mobile navigation">
-      <button
-        type="button"
-        data-bottom-action="train"
-        onClick={() => setTrainingOpen(true)}
-      >
+    <Group component="nav" className="bottom-nav" grow gap="xs" wrap="nowrap" aria-label="Mobile navigation">
+      <Button type="button" h={44} fz="md" fw={500} variant="subtle" color="#fff" c="dark.2" data-bottom-action="train" onClick={() => setTrainingOpen(true)}>
         Local
-      </button>
-      <button
-        type="button"
-        data-bottom-action="new-task"
-        onClick={() => setSheetOpen(true)}
-      >
+      </Button>
+      <Button type="button" h={44} fz="md" fw={500} variant="light" color="#fff" c="ink" data-bottom-action="new-task" onClick={() => setSheetOpen(true)}>
         New
-      </button>
-    </nav>
+      </Button>
+    </Group>
   );
   const sessionKnown = detail.data?.qualified_handle === route.handle && (cockpit.data !== null || detail.data?.session_capable === false);
   const isChatWorkspace =

@@ -2,6 +2,7 @@
    Ordered @import cascade into feature-owned modules; one built app.css artifact.
    Tailwind utilities arrive preflight-free via the token bridge below. */
 @import "tailwindcss/utilities" layer(utilities);
+@import "./styles/mantine.css";
 @import "./styles/foundation.css";
 @import "./styles/app-shell.css";
 @import "./styles/settings.css";

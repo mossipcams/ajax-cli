@@ -11,42 +11,13 @@
 }
 
 .update-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
   margin: 10px 0 12px;
-  padding: 11px 16px;
-  background: var(--paper-raised);
-  border: 1px solid var(--rule-strong);
-  border-radius: var(--radius-sm);
-  color: var(--ink);
-  font-size: var(--text-label);
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-align: left;
-  transition: background var(--dur-hover) ease, border-color var(--dur-hover) ease;
 }
 
-.update-banner::after {
+.update-banner .mantine-Button-inner::after {
   content: "⟳";
   flex: none;
   font-size: 16px;
   line-height: 1;
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .update-banner:hover {
-    background: var(--paper-high);
-    border-color: var(--ink-soft);
-    color: var(--ink);
-  }
-}
-
-.update-banner:focus-visible {
-  background: var(--paper-high);
-  border-color: var(--ink-soft);
-  color: var(--ink);
-  outline: none;
-}

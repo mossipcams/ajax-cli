@@ -23,6 +23,7 @@ import { dropConfirmGitFromCard } from "./actionConfirmMessage";
 import { useRowFlip } from "./useRowFlip";
 import type { PendingConfirmRequest } from "./ActionBar";
 import { useSwipeReveal } from "@/shared/hooks/useSwipeReveal";
+import { Group, NavLink, Paper, Stack, Text } from "@mantine/core";
 import {
   REVEAL_AUTO_HIDE_MS,
   SWIPE_REVEAL_WIDTH,
@@ -73,25 +74,41 @@ function TaskDelegateRow({ delegate }: { delegate: BrowserCockpitDelegate }) {
 
   return (
     <li className="task-delegate-item">
-      <a
-        className="delegated-run-row task-delegate-row"
+      <NavLink
+        component="a"
+        noWrap
+        className="task-delegate-row"
+        px={0}
+        py={6}
+        mih={36}
         data-testid={`task-delegate-row-${delegate.run_id}`}
         href={sessionHash(delegate.session_handle)}
         aria-label={`${label}, ${stateLabel}`}
         onClick={(event) => event.stopPropagation()}
-      >
-        <span
-          className={`status-dot tone-${tone}`}
-          data-testid={`task-delegate-dot-${delegate.run_id}`}
-          aria-hidden="true"
-        />
-        <span className="delegated-run-main">
-          <span className="delegated-run-line">
-            <span className="delegated-run-title">{label}</span>
-            <span className={`delegated-run-state${stateTone}`}>{stateLabel}</span>
-          </span>
-        </span>
-      </a>
+        leftSection={
+          <span
+            className={`status-dot tone-${tone}`}
+            data-testid={`task-delegate-dot-${delegate.run_id}`}
+            aria-hidden="true"
+          />
+        }
+        label={
+          <Text span inherit className="delegated-run-title">
+            {label}
+          </Text>
+        }
+        rightSection={
+          <Text
+            span
+            size="xs"
+            c={stateTone ? "var(--tone)" : "dark.2"}
+            truncate
+            className={`delegated-run-state${stateTone}`}
+          >
+            {stateLabel}
+          </Text>
+        }
+      />
     </li>
   );
 }
@@ -262,25 +279,43 @@ const TaskRow = memo(function TaskRow({
           handleTap();
         }}
       >
-        <div className="task-row-line">
-          <span className="task-row-title">{card.title || card.qualified_handle}</span>
+        <Group className="task-row-line" gap={10} wrap="nowrap" miw={0}>
+          <Text
+            span
+            truncate
+            className="task-row-title"
+            size="md"
+            lh={1.35}
+            lts="-0.01em"
+            flex={1}
+            miw={0}
+          >
+            {card.title || card.qualified_handle}
+          </Text>
           {time ? (
-            <span className="task-row-time">{relativeTime(time, nowSecs)}</span>
+            <Text span className="task-row-time" size="xs" c="dark.2" flex="none">
+              {relativeTime(time, nowSecs)}
+            </Text>
           ) : null}
-        </div>
-        <div className="task-row-line task-row-line-meta">
+        </Group>
+        <Group className="task-row-line task-row-line-meta" gap={6} wrap="nowrap" miw={0}>
           <span className={`status-dot task-row-marker tone-${tone}`} aria-hidden="true" />
-          <span className="task-row-meta">
+          <Group component="span" className="task-row-meta" gap={6} wrap="nowrap" flex={1} miw={0}>
             {statusInfo.label ? (
-              <span className="task-row-status">{statusInfo.label}</span>
+              <Text span className="task-row-status">
+                {statusInfo.label}
+              </Text>
             ) : null}
             {card.title ? (
-              <span className="task-row-handle">{card.qualified_handle}</span>
+              <Text span truncate size="sm" c="dark.2" className="task-row-handle" miw={0}>
+                {card.qualified_handle}
+              </Text>
             ) : null}
-          </span>
+          </Group>
           {inlineActions.length > 0 ? (
             <div className="task-row-actions">
               <ActionBar
+                compact
                 actions={inlineActions}
                 handle={card.qualified_handle}
                 onCockpit={onCockpit}
@@ -292,11 +327,17 @@ const TaskRow = memo(function TaskRow({
               />
             </div>
           ) : null}
-        </div>
-        {card.last_reply ? <p className="task-row-reply">{card.last_reply}</p> : null}
+        </Group>
+        {card.last_reply ? (
+          <Text className="task-row-reply" size="sm" lh={1.4} c="dark.1" lineClamp={2}>
+            {card.last_reply}
+          </Text>
+        ) : null}
       </div>
       {delegates.length > 0 ? (
-        <ul
+        <Stack
+          component="ul"
+          gap={0}
           className="task-delegate-list"
           data-testid={`task-delegate-list-${card.qualified_handle}`}
           aria-label={`Delegates for ${delegateListLabel}`}
@@ -304,7 +345,7 @@ const TaskRow = memo(function TaskRow({
           {delegates.map((delegate) => (
             <TaskDelegateRow key={delegate.run_id} delegate={delegate} />
           ))}
-        </ul>
+        </Stack>
       ) : null}
     </div>
   );
@@ -602,26 +643,30 @@ export default function TaskList({
   return (
     <>
       {combined.length > 0 ? (
-        <section
+        <Paper
+          component="section"
           className="tasks"
+          radius="sm"
+          mt="xs"
+          bg="dark.8"
           aria-label="Tasks"
           onPointerDown={() => setPointerHeld(true)}
         >
-          <div className="task-list" ref={listRef} role="list">
+          <Stack className="task-list" gap={0} ref={listRef} role="list">
             {needsYou.map(renderRow)}
             {otherTasks.map(renderRow)}
-          </div>
-        </section>
+          </Stack>
+        </Paper>
       ) : null}
 
       {combined.length === 0 ? (
-        <p className="empty">
+        <Text className="empty">
           {selectedProject && !projectKnown
             ? `Project ${selectedProject} doesn't exist.`
             : selectedProject
               ? `No tasks in ${selectedProject} yet — start one below.`
               : "All quiet — start a new task below."}
-        </p>
+        </Text>
       ) : null}
     </>
   );

@@ -203,7 +203,6 @@
   .interact-panel .action-row {
     flex: none;
     flex-wrap: nowrap;
-    gap: 4px;
     overflow-x: auto;
     scrollbar-width: none;
     /* Inset the scrollport so stadium caps and confirming nudge (±2px) are not
@@ -217,6 +216,7 @@
   }
 
   .interact-panel .action {
+    height: 28px;
     min-height: 28px;
     min-width: 0;
     /* Horizontal pad ≥ half min-height so labels clear the stadium curve ends

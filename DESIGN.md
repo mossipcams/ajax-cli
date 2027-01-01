@@ -127,7 +127,7 @@ components:
     padding: "10px 16px"
     height: "44px"
   button-destructive:
-    backgroundColor: "transparent"
+    backgroundColor: "rgba(235, 130, 123, 0.1)"
     textColor: "{colors.fault-rose}"
     rounded: "{rounded.sm}"
     padding: "10px 16px"
@@ -262,6 +262,7 @@ Mostly flat. Depth comes from the Soft Charcoal paper steps (`--soft-charcoal` â
 ## 5. Components
 
 Square-shouldered and calm: 6px corners on every operator control, sparse hairline chrome, status by tone. Round shapes appear only for status dots.
+The dashboard (task list, header, bottom bar, connection bar, update banner, loading and empty states) and `ActionBar` use Mantine components directly. `web/src/app/theme.ts` maps the tokens in this file onto Mantine's theme, so a colour, radius or type size is still defined once, in `foundation.css`. Use Mantine props before adding CSS, and do not wrap or re-export Mantine components. Other pages still use the `.action` and `.pill` classes.
 
 ### Shape
 - **Default radius:** `--radius-sm` (6px) for buttons, chips, task rows, panels, inputs and stat tiles.
@@ -270,10 +271,11 @@ Square-shouldered and calm: 6px corners on every operator control, sparse hairli
 
 ### Buttons
 - **Shape:** 6px radius (`--radius-sm`); primary tap target min-height `44px`.
-- **Primary (`.action.primary` / `.pill.is-primary`):** Ink fill, Soft Charcoal text; hover â†’ Ink Bright.
-- **Secondary (`.action` / `.pill`):** Transparent + Rule Strong border; hover strengthens border to Ink Soft.
-- **Remediation:** Attention Amber stroke (or fill when primary).
-- **Destructive:** Fault Rose text/border; confirm state fills Fault Rose and nudges once. Drop uses a short pre-commit Undo window before the API runs.
+- **Primary (`ActionBar` first action, `.pill.is-primary`):** Ink fill, Soft Charcoal text.
+- **Secondary:** On the dashboard, Mantine's `default` variant: Soft Charcoal Raised fill with a Rule Strong border. Elsewhere (`.action` / `.pill`), transparent with a Rule Strong border.
+- **Remediation:** Attention Amber tint, or a solid Attention Amber fill when it is the first action.
+- **Destructive:** Fault Rose text on a faint Fault Rose tint. The confirm step and the short Undo window appear in the result panel before the API runs.
+- **Dashboard row actions:** compact and neutral, with a tap area of about 44px. Only the first action on a waiting or error row takes the row's `--tone`.
 - **Focus:** Border shift; no heavy glow rings.
 - **Disabled:** transparent fill, Rule border, Ink Faint text, full opacity. A disabled control reads as unavailable, not as faded.
 
