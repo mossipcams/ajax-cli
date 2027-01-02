@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod command;
+pub mod container_reaper;
 pub mod docker_sandbox;
 pub mod environment;
 pub mod git;
@@ -7,6 +8,8 @@ pub mod github;
 pub mod process;
 pub mod sandbox;
 pub mod sbx;
+pub mod sbx_host;
+mod sbx_route;
 pub mod task_sandbox;
 pub mod tmux;
 pub mod trusted_git;

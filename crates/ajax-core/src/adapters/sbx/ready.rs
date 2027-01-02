@@ -135,7 +135,7 @@ pub(super) fn failure_detail(result: io::Result<Output>) -> Option<String> {
     }
 }
 
-fn sandbox_exists(
+pub(super) fn sandbox_exists(
     sbx: &Path,
     name: &str,
     run: &impl Fn(&Path, &[&str]) -> io::Result<Output>,
