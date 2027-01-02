@@ -242,6 +242,11 @@ PTY paste. The ACP child negotiates stable ACP protocol v1; the browser
   or delivery authority.
 - Do not add a public-internet product path unless the security model is
   explicitly changed.
+- **Task sandboxes** — new tasks get a record at `~/.config/ajax/sbx/<task key>` and run in
+  their own `sbx` VM. `docker_command` checks the record first, so every agent launch
+  enters the sandbox, and `ProcessCommandRunner` routes git, Check and tmux windows whose
+  folder belongs to a recorded task. A recorded task never launches on the host. Code lives
+  in `ajax-core` `adapters::sbx`, `adapters::sbx_host` and `adapters::sbx_route`.
 - Agent processes launched by Ajax run in a `docker run` container on OrbStack.
   Launch fails closed when docker is unreachable or the `ajax-agent` image is not
   built; a successful readiness check and each task's volume setup are remembered

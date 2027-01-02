@@ -304,6 +304,58 @@ most every 5 minutes per task.
 before creating the task worktree so new branches base on current remote `main`
 (or your configured default branch).
 
+### Task sandboxes
+
+New tasks each run in their own [Docker Sandbox](https://docs.docker.com/ai/sandboxes/)
+(`sbx`), a small Linux VM. The main agent, its subagents, Check, the Terminal tab and
+Test in dev all run inside it. Tasks created before this keep using the container
+described in the next section.
+
+- **Files.** The sandbox works on its own clone. The Mac's repository is read-only
+  there, and the task's folder on the Mac stays empty. Ajax copies commits to the Mac
+  after each turn. Dropping a task is refused while it has uncommitted or uncopied work.
+- **Failures.** If a sandbox cannot start, the task shows the error. It never runs on
+  the Mac instead.
+- **Size.** Set it in the Ajax config: `[sandbox]` with `cpus` (default 2) and `memory`
+  (default `"4g"`).
+- **Network.** Only the hosts agents need are open. `ajax delegate spawn --isolation
+  sandbox` runs a subagent in a second sandbox for browsing or untrusted code: no GitHub,
+  plus the hosts listed in `[sandbox] browse_hosts`.
+- **Opting out.** `AJAX_SANDBOX=off`, or the **Docker sandbox** switch before a task has
+  started in a sandbox, runs agents directly on the Mac.
+
+Set up once:
+
+1. Install `sbx`, sign in, and run `sbx policy init deny-all`. The first web server start
+   builds the image, which needs about 12 GB of free space.
+2. Give `sbx` the sign-ins. Keys stay on the Mac; a sandbox only sees stand-ins.
+
+```bash
+# Claude: reuse the sign-in from Settings > Agents
+sbx secret set-custom --host api.anthropic.com --env CLAUDE_CODE_OAUTH_TOKEN \
+  --placeholder sk-ant-oat01-ajax-sandbox-placeholder \
+  --command "/usr/bin/plutil -extract claudeAiOauth.accessToken raw -o - $HOME/.claude/.credentials.json"
+# GitHub
+sbx secret set github --command "$(command -v gh) auth token"
+# Codex
+sbx secret set openai --oauth
+# Pi: OpenCode, and a local model on this Mac
+sbx secret set-custom --host opencode.ai --env OPENCODE_API_KEY \
+  --placeholder ajax-sandbox-opencode-placeholder \
+  --command "/usr/bin/plutil -extract opencode-go.key raw -o - $HOME/.pi/agent/auth.json"
+sbx settings set secret.allowPlaintextHTTP localhost
+sbx secret set-custom --host host.docker.internal --host localhost \
+  --placeholder ajax-sandbox-local-placeholder \
+  --command "/usr/bin/plutil -extract local.key raw -o - $HOME/.pi/agent/auth.json"
+# Cursor: paste a key from the Cursor dashboard on stdin
+sbx secret set-custom --host api2.cursor.sh --host api3.cursor.sh --env CURSOR_API_KEY \
+  --placeholder ajax-sandbox-cursor-placeholder --value-stdin
+```
+
+The Claude sign-in above is renewed when Claude runs in a container task. Without any, run
+`claude setup-token` and store that token instead. MCP servers are not available inside a
+task sandbox.
+
 ### Agent sandbox (Docker)
 
 Every Ajax-launched agent runs in a `docker run` container on OrbStack unless one

@@ -53,6 +53,7 @@ impl IsolatedAjaxHome {
             .env("AJAX_CONFIG", &self.config_file)
             .env("AJAX_STATE", &self.state_file)
             .env("AJAX_PROFILE", "stable")
+            .env("AJAX_SANDBOX", "off")
             .env_remove("AJAX_HOME")
             .env_remove("AJAX_WORKTREE_ROOT")
             .env_remove("TMUX");

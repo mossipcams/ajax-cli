@@ -141,6 +141,7 @@ fn load_context_with_loader(
     let mut context =
         CommandContext::with_runtime_paths(config, registry, paths.runtime_paths.clone());
     context.sandbox_home = std::env::var_os("HOME").map(PathBuf::from);
+    context.sandbox_new_tasks = ajax_core::adapters::sandbox::sandbox_enabled();
     Ok(context)
 }
 

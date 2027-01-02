@@ -191,6 +191,8 @@ fn start_task_with_checkpoint_inner<R: Registry>(
         ));
     }
 
+    context.sandbox_new_tasks = crate::adapters::program::sandbox_on();
+
     let model = match request
         .model
         .as_deref()

@@ -27,6 +27,35 @@ const PI_ACP: &str = "pi-acp";
 const STDERR_TAIL_LINES: usize = 12;
 
 static BUILD_STARTED: AtomicBool = AtomicBool::new(false);
+static TEMPLATE_STARTED: AtomicBool = AtomicBool::new(false);
+
+struct BuildStartedGuard;
+
+impl Drop for BuildStartedGuard {
+    fn drop(&mut self) {
+        BUILD_STARTED.store(false, Ordering::SeqCst);
+    }
+}
+
+struct TemplateStartedGuard;
+
+impl Drop for TemplateStartedGuard {
+    fn drop(&mut self) {
+        TEMPLATE_STARTED.store(false, Ordering::SeqCst);
+    }
+}
+
+fn run_sandbox_image_sequence(image: impl FnOnce(), after: impl FnOnce(), template: impl FnOnce()) {
+    if !BUILD_STARTED.swap(true, Ordering::SeqCst) {
+        let _guard = BuildStartedGuard;
+        image();
+    }
+    after();
+    if !TEMPLATE_STARTED.swap(true, Ordering::SeqCst) {
+        let _guard = TemplateStartedGuard;
+        template();
+    }
+}
 
 struct ImagePlan<'a> {
     pub(crate) tag: &'a str,
@@ -43,18 +72,23 @@ pub fn ensure_image_in_background() {
 }
 
 pub fn ensure_image_then(after: impl FnOnce() + Send + 'static) {
-    if !sandbox_enabled() || BUILD_STARTED.swap(true, Ordering::SeqCst) {
+    if !sandbox_enabled() {
         return;
     }
     let spawned = thread::Builder::new()
         .name("ajax-sandbox-image".to_string())
         .spawn(move || {
-            build_missing_image();
-            BUILD_STARTED.store(false, Ordering::SeqCst);
-            after();
+            run_sandbox_image_sequence(build_missing_image, after, || {
+                if let Err(error) = sbx_template::ensure_sbx_template() {
+                    tracing::warn!(
+                        target: "ajax_web",
+                        error = %error,
+                        "sandbox template build failed"
+                    );
+                }
+            });
         });
     if let Err(error) = spawned {
-        BUILD_STARTED.store(false, Ordering::SeqCst);
         tracing::warn!(target: "ajax_web", error = %error, "sandbox image build thread did not start");
     }
 }
@@ -805,5 +839,49 @@ mod tests {
         assert!(pins.iter().all(|pin| pin
             .rsplit_once('@')
             .is_some_and(|(_, v)| parse_version(v).is_some())));
+    }
+
+    fn reset_sequence_flags() {
+        BUILD_STARTED.store(false, Ordering::SeqCst);
+        TEMPLATE_STARTED.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn sandbox_image_sequence_runs_image_then_after_then_template() {
+        reset_sequence_flags();
+        let order = RefCell::new(Vec::new());
+        run_sandbox_image_sequence(
+            || order.borrow_mut().push("image"),
+            || order.borrow_mut().push("after"),
+            || order.borrow_mut().push("template"),
+        );
+        assert_eq!(*order.borrow(), ["image", "after", "template"]);
+        assert!(!BUILD_STARTED.load(Ordering::SeqCst));
+        assert!(!TEMPLATE_STARTED.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn sandbox_image_sequence_runs_after_when_template_step_fails_internally() {
+        reset_sequence_flags();
+        let order = RefCell::new(Vec::new());
+        run_sandbox_image_sequence(
+            || order.borrow_mut().push("image"),
+            || order.borrow_mut().push("after"),
+            || {
+                order.borrow_mut().push("template");
+                let _ = Err::<(), &str>("template failed");
+            },
+        );
+        assert_eq!(*order.borrow(), ["image", "after", "template"]);
+    }
+
+    #[test]
+    fn sandbox_image_sequence_skips_template_when_another_thread_builds_it() {
+        reset_sequence_flags();
+        TEMPLATE_STARTED.store(true, Ordering::SeqCst);
+        let template_ran = Cell::new(false);
+        run_sandbox_image_sequence(|| {}, || {}, || template_ran.set(true));
+        assert!(!template_ran.get());
+        TEMPLATE_STARTED.store(false, Ordering::SeqCst);
     }
 }

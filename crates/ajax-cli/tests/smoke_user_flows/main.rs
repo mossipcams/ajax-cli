@@ -157,6 +157,7 @@ command = 'printf checked-api >> "$AJAX_SMOKE_COMMAND_LOG"'
             .env("AJAX_STATE", &self.state_file)
             .env("AJAX_PROFILE", "dev")
             .env("AJAX_HOME", &self.root)
+            .env("AJAX_SANDBOX", "off")
             .env_remove("AJAX_WORKTREE_ROOT")
             .env("AJAX_SMOKE_COMMAND_LOG", &self.command_log)
             .env("AJAX_SMOKE_SUBSTRATE_DIR", &self.substrate_dir)
