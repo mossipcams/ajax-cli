@@ -6,6 +6,7 @@ use crate::{
     registry::Registry,
 };
 
+use super::drop_sandbox::remove_task_sandbox;
 use crate::task_operations::drop_task::{
     complete_drop_task_operation, drop_cleanup_resource_is_already_missing, DropTaskCompletion,
 };
@@ -53,6 +54,19 @@ pub fn execute_sweep_cleanup_operation<R: Registry>(
         }
         if plan.requires_confirmation && !confirmed {
             return Err((CommandError::ConfirmationRequired, state_changed));
+        }
+
+        let worktree = context
+            .registry
+            .list_tasks()
+            .into_iter()
+            .find(|task| task.qualified_handle() == *candidate)
+            .map(|task| task.worktree_path.clone())
+            .ok_or_else(|| (CommandError::TaskNotFound(candidate.clone()), state_changed))?;
+        match remove_task_sandbox(context.sandbox_home.as_deref(), &worktree, runner) {
+            Ok(()) => {}
+            Err(CommandError::PlanBlocked(_)) => continue,
+            Err(error) => return Err((error, state_changed)),
         }
 
         for command in &plan.commands {

@@ -1,19 +1,27 @@
 use super::{
-    is_agent_send_keys_command, is_git_worktree_add_command, is_router_symlinks_seed_command,
-    is_task_window_new_session_command, mark_new_task_provisioning_step_completed, new_task_plan,
-    new_task_plan_with_observation, record_new_task, router_symlinks_seed_command,
-    start_provisioning_step_for_command, task_from_new_request, NewTaskRequest,
-    StartPlanObservation, StartProvisioningStep, DEFAULT_TASK_WINDOW_NAME,
+    is_agent_send_keys_command, is_create_task_branch_command, is_git_worktree_add_command,
+    is_router_symlinks_seed_command, is_task_window_new_session_command,
+    mark_new_task_provisioning_step_completed, new_task_plan, new_task_plan_with_observation,
+    record_new_task, router_symlinks_seed_command, start_provisioning_step_for_command,
+    task_from_new_request, NewTaskRequest, StartPlanObservation, StartProvisioningStep,
+    DEFAULT_TASK_WINDOW_NAME,
 };
 use crate::{
-    adapters::{CommandSpec, GitAdapter},
-    commands::{CommandContext, CommandError, CommandPlan},
+    adapters::{
+        docker_sandbox::task_key,
+        sbx::{sandbox_name, task as sbx_task},
+        task_sandbox, CommandOutput, CommandRunError, CommandRunner, CommandSpec, GitAdapter,
+    },
+    commands::{
+        create_sandbox_task_folder, execute_plan, CommandContext, CommandError, CommandPlan,
+    },
     config::{Config, ManagedRepo, RuntimePathRequest, WorktreePlacement},
     models::{AgentClient, AgentRuntimeStatus, LifecycleStatus, SideFlag, Task, TaskId},
     registry::{InMemoryRegistry, Registry},
 };
 use rstest::rstest;
 use std::{
+    fs,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -81,6 +89,94 @@ fn expected_worktree_add() -> CommandSpec {
         "ajax/fix-login",
         "origin/main",
     )
+}
+
+fn expected_create_branch() -> CommandSpec {
+    GitAdapter::new("git").create_branch("/repo/web", "ajax/fix-login", "origin/main")
+}
+
+fn scratch_home(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/new-task-sandbox-tests")
+        .join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn sandbox_context(bootstrap: Option<&str>) -> CommandContext<InMemoryRegistry> {
+    let mut context = CommandContext::new(context_config(bootstrap), InMemoryRegistry::default());
+    context.sandbox_home = Some(scratch_home("context-home"));
+    context.sandbox_new_tasks = true;
+    context
+}
+
+fn sandbox_integration_context(
+    bootstrap: Option<&str>,
+    name: &str,
+) -> (CommandContext<InMemoryRegistry>, PathBuf, PathBuf) {
+    let root = scratch_home(name);
+    let home = scratch_home(&format!("{name}-home"));
+    let repo_path = root.join("web");
+    fs::create_dir_all(&repo_path).unwrap();
+    let mut repo = ManagedRepo::new("web", repo_path.display().to_string(), "main");
+    repo.bootstrap = bootstrap.map(str::to_string);
+    let mut context = CommandContext::new(
+        Config {
+            repos: vec![repo],
+            ..Config::default()
+        },
+        InMemoryRegistry::default(),
+    );
+    context.sandbox_home = Some(home.clone());
+    context.sandbox_new_tasks = true;
+    (context, home, root)
+}
+
+fn plan_command_text(plan: &CommandPlan) -> String {
+    plan.commands
+        .iter()
+        .flat_map(|command| {
+            std::iter::once(command.program.as_str()).chain(command.args.iter().map(String::as_str))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn assert_plan_has_no_setup_leaks(plan: &CommandPlan) {
+    let text = plan_command_text(plan);
+    assert!(
+        !text.contains("husky"),
+        "plan must not run husky on mac: {text}"
+    );
+    assert!(
+        !text.contains("npm install"),
+        "plan must not run bootstrap on mac: {text}"
+    );
+    assert!(
+        !text.contains("install-symlinks"),
+        "plan must not seed router symlinks in sandbox mode: {text}"
+    );
+}
+
+struct FailCreateBranchRunner;
+
+impl CommandRunner for FailCreateBranchRunner {
+    fn run(&mut self, command: &CommandSpec) -> Result<CommandOutput, CommandRunError> {
+        if is_create_task_branch_command(command) {
+            return Err(CommandRunError::NonZeroExit {
+                program: command.program.clone(),
+                status_code: 1,
+                stderr: "branch failed".to_string(),
+                cwd: command.cwd.clone(),
+            });
+        }
+        Ok(CommandOutput {
+            status_code: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+        })
+    }
 }
 
 #[rstest]
@@ -578,4 +674,220 @@ fn new_task_plan_blocks_when_registry_claims_worktree_path_or_branch(
         "expected claiming handle: {message}"
     );
     assert!(message.contains(expected_claim), "message: {message}");
+}
+
+#[test]
+fn sandbox_off_plan_is_unchanged_when_sandbox_new_tasks_is_false() {
+    let legacy = new_task_plan(&context(), request("codex")).unwrap();
+    let mut disabled = sandbox_context(None);
+    disabled.sandbox_new_tasks = false;
+    let plan = new_task_plan(&disabled, request("codex")).unwrap();
+    assert_eq!(plan.commands, legacy.commands);
+}
+
+#[test]
+fn sandbox_off_when_home_missing_even_if_flag_set() {
+    let legacy = new_task_plan(&context(), request("codex")).unwrap();
+    let mut disabled = context();
+    disabled.sandbox_new_tasks = true;
+    let plan = new_task_plan(&disabled, request("codex")).unwrap();
+    assert_eq!(plan.commands, legacy.commands);
+}
+
+#[rstest]
+#[case(None, false, 3)]
+#[case(Some("npm install"), false, 3)]
+#[case(None, true, 1)]
+#[case(Some("npm install"), true, 1)]
+fn sandbox_new_task_plan_commands(
+    #[case] bootstrap: Option<&str>,
+    #[case] provisioned: bool,
+    #[case] expected_commands: usize,
+) {
+    let bootstrap_script = bootstrap.is_some().then_some("npm install");
+    let context = sandbox_context(bootstrap_script);
+    let mut req = request("codex");
+    if provisioned {
+        req = provisioned_request("codex");
+    }
+    let observation = StartPlanObservation {
+        origin_fetch_age: Some(Duration::from_secs(30)),
+        target_branch_exists: false,
+    };
+    let plan = new_task_plan_with_observation(&context, req, &observation).unwrap();
+
+    assert_eq!(plan.commands.len(), expected_commands);
+    assert!(plan.commands.iter().any(is_create_task_branch_command));
+    assert!(!plan.commands.iter().any(is_git_worktree_add_command));
+    assert!(!plan.commands.iter().any(is_router_symlinks_seed_command));
+    assert_plan_has_no_setup_leaks(&plan);
+    assert_eq!(plan.commands[0], expected_create_branch());
+    if !provisioned {
+        assert!(plan.commands.iter().any(is_task_window_new_session_command));
+        let launch = agent_send_keys_line(&plan);
+        assert!(!launch.contains("husky"));
+        assert!(launch.starts_with("ajax-cli __agent-runtime --task-id web/fix-login"));
+    }
+}
+
+#[test]
+fn sandboxed_plan_uses_mac_shell_for_agent_window_and_exits_with_agent() {
+    let observation = StartPlanObservation {
+        origin_fetch_age: Some(Duration::from_secs(30)),
+        target_branch_exists: false,
+    };
+    let plan =
+        new_task_plan_with_observation(&sandbox_context(None), request("codex"), &observation)
+            .unwrap();
+    assert_eq!(plan.commands.len(), 3);
+    assert_eq!(plan.commands[0], expected_create_branch());
+    assert_eq!(
+        plan.commands[1],
+        CommandSpec::new(
+            "tmux",
+            [
+                "new-session",
+                "-d",
+                "-s",
+                "ajax-web-fix-login",
+                "-n",
+                DEFAULT_TASK_WINDOW_NAME,
+                "-c",
+                "/repo/web__worktrees/ajax-fix-login",
+                "sh",
+                "-c",
+                "exec \"${SHELL:-/bin/sh}\" -l"
+            ]
+        )
+    );
+    let launch = agent_send_keys_line(&plan);
+    assert!(launch.starts_with("ajax-cli __agent-runtime --task-id web/fix-login"));
+    assert!(launch.ends_with("; exit"), "{launch}");
+    assert!(is_task_window_new_session_command(&plan.commands[1]));
+    assert!(is_agent_send_keys_command(&plan.commands[2]));
+}
+
+#[test]
+fn sandbox_off_plan_has_no_mac_shell_command_or_exit_suffix() {
+    let plan = new_task_plan(&context(), request("codex")).unwrap();
+    let session = plan
+        .commands
+        .iter()
+        .find(|command| is_task_window_new_session_command(command))
+        .unwrap();
+    assert_eq!(
+        session.args,
+        vec![
+            "new-session",
+            "-d",
+            "-s",
+            "ajax-web-fix-login",
+            "-n",
+            DEFAULT_TASK_WINDOW_NAME,
+            "-c",
+            "/repo/web__worktrees/ajax-fix-login"
+        ]
+    );
+    assert!(!agent_send_keys_line(&plan).ends_with("; exit"));
+}
+
+#[test]
+fn sandbox_new_task_plan_fetches_when_origin_is_stale() {
+    let context = sandbox_context(None);
+    let observation = StartPlanObservation {
+        origin_fetch_age: None,
+        target_branch_exists: false,
+    };
+    let plan = new_task_plan_with_observation(&context, request("codex"), &observation).unwrap();
+
+    assert_eq!(plan.commands.len(), 4);
+    assert_eq!(
+        plan.commands[0],
+        GitAdapter::new("git").fetch_origin_branch("/repo/web", "main")
+    );
+    assert_eq!(plan.commands[1], expected_create_branch());
+    assert_plan_has_no_setup_leaks(&plan);
+}
+
+#[test]
+fn sandbox_started_task_has_empty_folder_and_record() {
+    let (mut context, home, root) =
+        sandbox_integration_context(Some("npm install"), "started-record");
+    let req = request("codex");
+    let task = record_new_task(&mut context, &req).unwrap();
+    create_sandbox_task_folder(&context, &task).unwrap();
+
+    assert!(task.worktree_path.is_dir());
+    assert_eq!(fs::read_dir(&task.worktree_path).unwrap().count(), 0);
+    let record = sbx_task::load(&home, &task.worktree_path)
+        .unwrap()
+        .expect("sandbox record");
+    assert_eq!(record.sandbox, sandbox_name(&task_key(&task.worktree_path)));
+    assert_eq!(record.main_checkout, root.join("web"));
+    assert_eq!(record.branch, "ajax/fix-login");
+    assert_eq!(
+        record.setup.as_deref(),
+        Some(
+            "if [ -f package.json ] && [ -f .husky/pre-commit ]; then npm exec --yes husky; fi; npm install"
+        )
+    );
+}
+
+#[test]
+fn sandbox_start_removes_old_opt_out_marker() {
+    let (mut context, home, _root) = sandbox_integration_context(None, "marker-removed");
+    let req = request("codex");
+    let task = record_new_task(&mut context, &req).unwrap();
+    task_sandbox::set_task_sandbox_from(Some(&home), &task.worktree_path, false).unwrap();
+    assert!(!task_sandbox::task_sandbox_from(Some(&home), None, &task.worktree_path).enabled);
+
+    create_sandbox_task_folder(&context, &task).unwrap();
+
+    assert!(task_sandbox::task_sandbox_from(Some(&home), None, &task.worktree_path).enabled);
+}
+
+#[test]
+fn sandbox_failing_create_branch_leaves_no_folder_or_record() {
+    let home = scratch_home("branch-failed");
+    let context = CommandContext::new(context_config(None), InMemoryRegistry::default());
+    let mut context = context;
+    context.sandbox_home = Some(home.clone());
+    context.sandbox_new_tasks = true;
+    let req = request("codex");
+    let task = task_from_new_request(&context, &req).unwrap();
+    let worktree = task.worktree_path.clone();
+    let observation = StartPlanObservation {
+        origin_fetch_age: Some(Duration::from_secs(30)),
+        target_branch_exists: false,
+    };
+    let plan = new_task_plan_with_observation(&context, req, &observation).unwrap();
+
+    assert!(!worktree.exists());
+    let error = execute_plan(&plan, true, &mut FailCreateBranchRunner).unwrap_err();
+    assert!(matches!(error, CommandError::CommandRun(_)));
+    assert!(!worktree.exists());
+    assert_eq!(sbx_task::load(&home, &worktree).unwrap(), None);
+}
+
+#[test]
+fn sandbox_failing_save_removes_folder_and_returns_error() {
+    let (context, home, _root) = sandbox_integration_context(None, "save-failed");
+    let blocker = home.join(".config/ajax/sbx");
+    fs::create_dir_all(blocker.parent().unwrap()).unwrap();
+    fs::write(&blocker, "not a directory").unwrap();
+
+    let req = request("codex");
+    let task = task_from_new_request(&context, &req).unwrap();
+    let worktree = task.worktree_path.clone();
+
+    let error = create_sandbox_task_folder(&context, &task).unwrap_err();
+    let CommandError::CommandRun(CommandRunError::SpawnFailed(message)) = error else {
+        panic!("expected spawn failed, got {error:?}");
+    };
+    assert!(
+        message.contains("sandbox task could not be recorded:"),
+        "{message}"
+    );
+    assert!(!worktree.exists());
+    assert!(sbx_task::load(&home, &worktree).ok().flatten().is_none());
 }

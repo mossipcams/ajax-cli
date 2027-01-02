@@ -130,6 +130,13 @@ pub fn execute_drop_task_operation<R: Registry>(
         }
         None => false,
     };
+    if !preserve_main_checkout {
+        super::drop_sandbox::remove_task_sandbox(
+            context.sandbox_home.as_deref(),
+            &task_snapshot.worktree_path,
+            runner,
+        )?;
+    }
     commands::mark_task_removing(context, qualified_handle)?;
     record_observed_absent_drop_receipts(context, qualified_handle, &operation.observation)?;
     let mut outputs = Vec::new();
@@ -731,5 +738,207 @@ mod worktree_guard_tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+pub(super) mod drop_sandbox_harness {
+    use super::super::drop_sandbox::{reset_test_sbx_path_asked, set_test_sbx_path_override};
+    use crate::adapters::{CommandOutput, CommandRunError, CommandRunner, CommandSpec};
+    use crate::config::SandboxConfig;
+    use crate::{
+        adapters::sbx::task::SbxTask,
+        commands::CommandContext,
+        config::{Config, ManagedRepo},
+        models::{AgentClient, GitStatus, LifecycleStatus, Task},
+        registry::{InMemoryRegistry, Registry},
+    };
+    use std::collections::{HashMap, VecDeque};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    pub const FAKE_SBX: &str = "/fake/bin/sbx";
+    pub const DIRTY_INSPECT: &str = "dirty\tlocal.txt\nend\n";
+    pub const CLEAN_INSPECT: &str = "end\n";
+
+    pub fn ok(stdout: &str) -> CommandOutput {
+        CommandOutput {
+            status_code: 0,
+            stdout: stdout.to_string(),
+            stderr: String::new(),
+        }
+    }
+
+    pub fn scratch_dir(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/task-operations-sbx-drop-tests")
+            .join(name);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    pub fn sbx_record(sandbox: &str) -> SbxTask {
+        SbxTask {
+            sandbox: sandbox.to_string(),
+            main_checkout: PathBuf::from("/repo/web"),
+            branch: "ajax/fix-login".to_string(),
+            resources: SandboxConfig {
+                cpus: 2,
+                memory: "4g".to_string(),
+                browse_hosts: Vec::new(),
+            },
+            setup: None,
+        }
+    }
+
+    pub fn cleanable(
+        id: &str,
+        handle: &str,
+        title: &str,
+        branch: &str,
+        worktree: PathBuf,
+        tmux: &str,
+    ) -> Task {
+        let mut t = Task::new(
+            crate::models::TaskId::new(id),
+            "web",
+            handle,
+            title,
+            branch,
+            "main",
+            worktree.display().to_string(),
+            tmux,
+            "task",
+            AgentClient::Codex,
+        );
+        t.lifecycle_status = LifecycleStatus::Cleanable;
+        t.git_status = Some(GitStatus {
+            worktree_exists: true,
+            branch_exists: true,
+            current_branch: Some(branch.to_string()),
+            dirty: false,
+            ahead: 0,
+            behind: 0,
+            merged: true,
+            untracked_files: 0,
+            unpushed_commits: 0,
+            conflicted: false,
+            last_commit: None,
+        });
+        t
+    }
+
+    pub fn context(home: PathBuf, worktree: PathBuf) -> CommandContext<InMemoryRegistry> {
+        let mut ctx = CommandContext::new(
+            Config {
+                repos: vec![ManagedRepo::new("web", "/repo/web", "main")],
+                ..Config::default()
+            },
+            InMemoryRegistry::default(),
+        );
+        ctx.sandbox_home = Some(home);
+        ctx.registry
+            .create_task(cleanable(
+                "web/fix-login",
+                "fix-login",
+                "Fix login",
+                "ajax/fix-login",
+                worktree,
+                "ajax-web-fix-login",
+            ))
+            .unwrap();
+        ctx
+    }
+
+    pub fn present_observation() -> Vec<CommandOutput> {
+        vec![
+            ok("ajax-web-fix-login\n"),
+            ok("worktree /repo/web__worktrees/ajax-fix-login\nbranch refs/heads/ajax/fix-login\n\n"),
+            ok("ajax/fix-login\n"),
+            ok("origin/ajax/fix-login\n"),
+        ]
+    }
+
+    fn sandbox_argv_name(args: &[String]) -> Option<String> {
+        let i = args.iter().position(|a| a == "exec")?;
+        let mut it = args.iter().skip(i + 1);
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "-i" | "-t" | "-w" | "--no-input" => {}
+                "-e" | "--env-file" => {
+                    let _ = it.next();
+                }
+                _ if a.starts_with('-') => {}
+                n => return Some(n.to_string()),
+            }
+        }
+        None
+    }
+
+    pub fn sandbox_cmd(c: &CommandSpec) -> bool {
+        c.program == FAKE_SBX
+            || c.program.ends_with("git")
+                && c.args.iter().any(|a| a == "for-each-ref" || a == "fetch")
+    }
+
+    pub struct Harness {
+        pub commands: Vec<CommandSpec>,
+        names: Vec<String>,
+        inspect: HashMap<String, &'static str>,
+        queue: VecDeque<CommandOutput>,
+    }
+
+    impl Harness {
+        pub fn new(names: Vec<String>, inspect: HashMap<String, &'static str>) -> Self {
+            Self {
+                commands: Vec::new(),
+                names,
+                inspect,
+                queue: VecDeque::new(),
+            }
+        }
+        pub fn queue(&mut self, outs: impl IntoIterator<Item = CommandOutput>) {
+            self.queue.extend(outs);
+        }
+    }
+
+    impl CommandRunner for Harness {
+        fn run(&mut self, c: &CommandSpec) -> Result<CommandOutput, CommandRunError> {
+            self.commands.push(c.clone());
+            if c.program == FAKE_SBX {
+                if c.args.iter().any(|a| a == "ls") {
+                    let json = self
+                        .names
+                        .iter()
+                        .map(|n| format!(r#"{{"name":"{n}"}}"#))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    return Ok(ok(&format!("[{json}]")));
+                }
+                if c.args.iter().any(|a| a == "exec") {
+                    let name = sandbox_argv_name(&c.args).unwrap_or_default();
+                    return Ok(ok(self
+                        .inspect
+                        .get(&name)
+                        .copied()
+                        .unwrap_or(CLEAN_INSPECT)));
+                }
+                if c.args.iter().any(|a| a == "rm") {
+                    return Ok(ok(""));
+                }
+            }
+            if sandbox_cmd(c) {
+                return Ok(ok(""));
+            }
+            Ok(self.queue.pop_front().unwrap_or_else(|| ok("")))
+        }
+    }
+
+    pub fn with_fake_sbx(f: impl FnOnce()) {
+        reset_test_sbx_path_asked();
+        set_test_sbx_path_override(Some(PathBuf::from(FAKE_SBX)));
+        f();
+        set_test_sbx_path_override(None);
     }
 }
