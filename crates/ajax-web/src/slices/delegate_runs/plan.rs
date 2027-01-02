@@ -1,8 +1,18 @@
-use super::isolation::WORKTREE as ISOLATION_WORKTREE;
+use crate::slices::web_session::delegate_run_store::has_own_worktree;
 use ajax_core::registry::{DelegateAccess, DelegateRun, DelegateRunState};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
-const PER_PARENT_CAP: usize = 5;
+const SANDBOX_SUBAGENT_CAP: usize = 3;
+pub(crate) const DEFAULT_SUBAGENT_CAP: usize = 5;
+
+pub(crate) fn cap_for(worktree: &Path) -> usize {
+    if crate::adapters::sbx_program::sbx_task_for(worktree).is_some() {
+        SANDBOX_SUBAGENT_CAP
+    } else {
+        DEFAULT_SUBAGENT_CAP
+    }
+}
+
 pub(super) const LOCAL_CAP: usize = 3;
 
 struct Lanes {
@@ -40,7 +50,7 @@ impl Queued {
             created_unix_ms: run.created_unix_ms,
             run_id: run.run_id.clone(),
             access: run.access,
-            isolated: run.isolation == ISOLATION_WORKTREE,
+            isolated: has_own_worktree(&run.isolation),
             scope: run_scope(run),
             local: run.model.starts_with("local/"),
         }
@@ -62,7 +72,7 @@ fn scopes_overlap(left: &[String], right: &[String]) -> bool {
     })
 }
 
-pub(crate) fn plan_starts(runs: &[DelegateRun]) -> Vec<String> {
+pub(crate) fn plan_starts(runs: &[DelegateRun], per_parent_cap: usize) -> Vec<String> {
     let mut by_task: BTreeMap<&str, Lanes> = BTreeMap::new();
     for run in runs {
         match run.state {
@@ -75,7 +85,7 @@ pub(crate) fn plan_starts(runs: &[DelegateRun]) -> Vec<String> {
                     lanes.local_running += 1;
                 }
                 if run.access == DelegateAccess::Write {
-                    if run.isolation == ISOLATION_WORKTREE {
+                    if has_own_worktree(&run.isolation) {
                         lanes.isolated_writes.push(run_scope(run));
                     } else {
                         lanes.write_running = true;
@@ -102,7 +112,7 @@ pub(crate) fn plan_starts(runs: &[DelegateRun]) -> Vec<String> {
                 .then_with(|| a.run_id.cmp(&b.run_id))
         });
         for queued in lanes.queued {
-            if lanes.running >= PER_PARENT_CAP {
+            if lanes.running >= per_parent_cap {
                 break;
             }
             if queued.local && lanes.local_running >= LOCAL_CAP {

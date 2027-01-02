@@ -1533,8 +1533,11 @@ agent decides what to delegate and whether to accept it.
   `--access {read-only,write}` (default write on the server when omitted),
   `--budget SECONDS` (1–86400, stored in the `budget_seconds` column and converted
   to `deadline_unix_ms` at start; a smaller value still gives at least 45 minutes for runs on the
-  local model with a kind, and for automatic runs), `--isolation {shared,worktree}` (anything else is
-  HTTP 400 `invalid isolation`), and `--group G` (1–64 characters of `[A-Za-z0-9._-]`,
+  local model with a kind, and for automatic runs), `--isolation {shared,worktree,sandbox}` (`sandbox` =
+  the child's own Docker Sandbox, only for parents that run in one; same apply flow as
+  `worktree`; counts toward the cap of three subagents per sandbox task; no GitHub; extra
+  network hosts only from the operator's `[sandbox] browse_hosts`; anything else is HTTP 400
+  `invalid isolation`), and `--group G` (1–64 characters of `[A-Za-z0-9._-]`,
   HTTP 400 otherwise). `apply RUN` prints the run JSON. Output is compact and never
   repeats the prompt; waiting prints one line. Exit codes: 0 completed (apply: applied), 1 failed/cancelled,
   conflict or HTTP error,

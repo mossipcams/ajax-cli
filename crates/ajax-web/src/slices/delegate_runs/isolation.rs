@@ -2,8 +2,8 @@
 pub(crate) use super::super::delegate_run_store::cleanup_handle_worktrees;
 #[cfg(test)]
 pub(super) use super::super::delegate_run_store::REMOVED_KEYS;
-pub(crate) use super::super::delegate_run_store::WORKTREE;
 use super::super::delegate_run_store::{is_worktree, remove_all, worktree_paths};
+pub(crate) use super::super::delegate_run_store::{SANDBOX, WORKTREE};
 use super::super::SessionStorage;
 use super::{store_error, unix_ms, TaskSessionDirectory};
 use ajax_core::{
@@ -17,6 +17,7 @@ pub(crate) fn parse(requested: &str) -> Option<&'static str> {
     match requested {
         SHARED => Some(SHARED),
         WORKTREE => Some(WORKTREE),
+        SANDBOX => Some(SANDBOX),
         _ => None,
     }
 }
@@ -68,8 +69,11 @@ fn create_child_worktree(
             .as_str()
             .to_string()
     };
-    let create_result =
-        child_worktree::create(parent_worktree, &child_path, &branch, base.as_str());
+    let create_result = if run.isolation == SANDBOX {
+        child_worktree::create_separate(parent_worktree, &child_path, &branch, base.as_str())
+    } else {
+        child_worktree::create(parent_worktree, &child_path, &branch, base.as_str())
+    };
     if let Err(error) = create_result {
         return Err(error.to_string());
     }
@@ -351,3 +355,7 @@ pub(super) fn sweep_dropped_results(storage: &SessionStorage, parents: &[super::
         }
     }
 }
+
+#[cfg(test)]
+#[path = "isolation_tests.rs"]
+mod isolation_tests;

@@ -28,6 +28,9 @@ three on the local model. The rest wait in the queue, which is normal.
 To commit or open a pull request, use `--kind implement --isolation shared` and
 ask for it in the prompt.
 
+Use `--isolation sandbox` for browsing or for running untrusted code. The child gets its
+own sandbox, without GitHub.
+
 ## What Ajax decides
 
 - **Model.** Local first, then `deepseek` when the local server is down or failing,

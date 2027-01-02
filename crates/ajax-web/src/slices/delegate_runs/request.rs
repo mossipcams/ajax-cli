@@ -388,6 +388,9 @@ mod tests {
             serde_json::json!({ "harness": "cursor", "prompt": "ping", "isolation": "worktree" });
         assert_eq!(parse_spawn(&body).unwrap().isolation, "worktree");
         let body =
+            serde_json::json!({ "harness": "cursor", "prompt": "ping", "isolation": "sandbox" });
+        assert_eq!(parse_spawn(&body).unwrap().isolation, "sandbox");
+        let body =
             serde_json::json!({ "harness": "cursor", "prompt": "ping", "isolation": "isolated" });
         assert_eq!(rejected(body), SpawnError::new("invalid isolation"));
         let body = serde_json::json!({ "harness": "cursor", "prompt": "ping", "isolation": null });

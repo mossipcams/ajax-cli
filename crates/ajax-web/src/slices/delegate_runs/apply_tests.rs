@@ -203,6 +203,30 @@ fn apply_lands_the_child_change_in_the_parent_working_tree() {
 }
 
 #[test]
+fn apply_accepts_a_completed_sandbox_isolated_run() {
+    let _serial = serial();
+    let fixture = Fixture::new("sandbox-applied");
+    let (child, base) = fixture.child_worktree("child");
+    fs::write(child.join("tracked.txt"), "alpha\nSANDBOX\ngamma\n").unwrap();
+    let directory = BlockingSessionDirectory::new(fixture.state());
+    let mut run = fixture.run("run-sandbox", &child, &base);
+    run.isolation = super::super::isolation::SANDBOX.to_string();
+    insert_for_test(directory.inner(), &run);
+
+    let applied = directory
+        .runtime_handle()
+        .block_on(apply_checked(
+            directory.inner(),
+            &fixture.parent_task(),
+            "run-sandbox",
+            false,
+        ))
+        .expect("sandbox isolation should be eligible for apply");
+
+    assert_eq!(applied.apply_state.as_deref(), Some("applied"));
+}
+
+#[test]
 fn conflict_records_the_files_and_leaves_the_parent_untouched() {
     let _serial = serial();
     let fixture = Fixture::new("conflict");

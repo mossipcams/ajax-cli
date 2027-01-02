@@ -3,14 +3,11 @@ use super::{
     TaskSessionDirectory,
 };
 use ajax_core::{
+    adapters::{CommandRunner, CommandSpec, ProcessCommandRunner},
     commands::child_worktree,
     registry::{DelegateAccess, DelegateRun, DelegateRunState},
 };
-use std::{
-    path::Path,
-    process::{Command, Output},
-    sync::Arc,
-};
+use std::{path::Path, sync::Arc};
 
 pub(super) async fn handle_failure(
     directory: &Arc<TaskSessionDirectory>,
@@ -119,33 +116,27 @@ async fn history_kept(path: &Path, before: &report::GitState, after: &report::Gi
     };
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let mut command = Command::new("git");
-        ajax_core::adapters::clear_ambient_git_env(&mut command);
-        let status = command
-            .args(["merge-base", "--is-ancestor", &before_head, &after_head])
-            .current_dir(&path)
-            .output()
-            .map(|output: Output| output.status.success())
-            .unwrap_or(false);
-        status
+        run_git(
+            &path,
+            &["merge-base", "--is-ancestor", &before_head, &after_head],
+        )
+        .is_some()
     })
     .await
     .unwrap_or(false)
 }
 
+fn run_git(path: &Path, args: &[&str]) -> Option<String> {
+    let mut command = CommandSpec::new("git", ["-C", &path.display().to_string()]);
+    command.args.extend(args.iter().map(|arg| arg.to_string()));
+    let output = ProcessCommandRunner.run(&command).ok()?;
+    (output.status_code == 0).then_some(output.stdout)
+}
+
 fn git_output(path: &Path, args: &[&str]) -> Option<String> {
-    let mut command = Command::new("git");
-    ajax_core::adapters::clear_ambient_git_env(&mut command);
-    let output = command.args(args).current_dir(path).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if value.is_empty() {
-        None
-    } else {
-        Some(value)
-    }
+    run_git(path, args)
+        .map(|stdout| stdout.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -222,7 +213,7 @@ async fn changed_files(
     let Some(base) = run.base_commit.clone() else {
         return Vec::new();
     };
-    let result = if run.isolation == isolation::WORKTREE {
+    let result = if super::has_own_worktree(&run.isolation) {
         let child = child_worktree_path.to_path_buf();
         tokio::task::spawn_blocking(move || child_worktree::changed_files(&child, &base)).await
     } else if run.isolation == isolation::SHARED {
