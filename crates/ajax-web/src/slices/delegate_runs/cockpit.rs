@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ajax_core::registry::{DelegateRun, DelegateRunState};
 
 use super::super::SessionStorage;
+use crate::slices::web_session::delegate_run_store::has_own_worktree;
 
 const FINISH_WINDOW_MS: i64 = 10 * 60 * 1000;
 
@@ -43,7 +44,7 @@ fn listed_in_details(run: &DelegateRun, now_unix_ms: i64) -> bool {
     run_visible(run, now_unix_ms)
         || run.apply_state.as_deref() == Some("conflict")
         || (run.state == DelegateRunState::Completed
-            && run.isolation == "worktree"
+            && has_own_worktree(&run.isolation)
             && run.base_commit.is_some()
             && matches!(run.apply_state.as_deref(), None | Some("pending")))
 }

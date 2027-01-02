@@ -2,6 +2,7 @@ use super::{
     native::Native, report, status, store_error, unix_ms, ParentTask, TaskSessionDirectory,
 };
 use crate::slices::push::{notify, PushMessage};
+use crate::slices::web_session::delegate_run_store::has_own_worktree;
 use ajax_core::commands::child_worktree::{self, ApplyOutcome};
 use ajax_core::registry::{DelegateRun, DelegateRunState};
 use std::{
@@ -11,7 +12,6 @@ use std::{
 };
 use tokio::sync::Mutex as AsyncMutex;
 
-const WORKTREE_ISOLATION: &str = "worktree";
 const APPLY_PENDING: &str = "pending";
 const APPLY_APPLIED: &str = "applied";
 const APPLY_CONFLICT: &str = "conflict";
@@ -220,7 +220,7 @@ fn eligible(run: &DelegateRun) -> Result<(PathBuf, String), String> {
             run.state.as_str()
         ));
     }
-    if run.isolation != WORKTREE_ISOLATION {
+    if !has_own_worktree(&run.isolation) {
         return Err(format!(
             "delegate run {} uses {} isolation; apply needs a worktree run",
             run.run_id, run.isolation

@@ -21,7 +21,7 @@ pub(crate) async fn retry(
     let _guard = queue.lock().await;
     let run = load_run(directory, parent, run_id)?;
     validate_retry(&run, findings)?;
-    if run.isolation == isolation::WORKTREE
+    if super::has_own_worktree(&run.isolation)
         && run.base_commit.is_some()
         && !ensure_saved_result(directory, &parent.worktree_path, run_id).await?
     {
@@ -51,7 +51,7 @@ pub(crate) async fn discard(
     let _guard = queue.lock().await;
     let run = load_run(directory, parent, run_id)?;
     validate_discard(&run)?;
-    if run.isolation == isolation::WORKTREE {
+    if super::has_own_worktree(&run.isolation) {
         if run.base_commit.is_some() {
             let _ = ensure_saved_result(directory, &parent.worktree_path, run_id).await?;
         }
@@ -292,11 +292,7 @@ fn retry_request(
         routing,
         report_path: run.report_path.clone(),
         access: run.access,
-        isolation: if run.isolation == isolation::WORKTREE {
-            isolation::WORKTREE
-        } else {
-            isolation::SHARED
-        },
+        isolation: isolation::parse(&run.isolation).unwrap_or(isolation::SHARED),
         budget_seconds: run.budget_seconds.map(u64::from),
         group_id: run.group_id.clone(),
     })

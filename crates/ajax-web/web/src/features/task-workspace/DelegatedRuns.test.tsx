@@ -314,6 +314,19 @@ describe("DelegatedRuns", () => {
     expect(cancelSpy).toHaveBeenCalledTimes(1);
   });
 
+  it("applies a completed sandbox run with a pending apply state", async () => {
+    const fetchSpy = vi.spyOn(api, "fetchTaskRuns").mockResolvedValue([
+      run({ run_id: "run-sbx", state: "completed", isolation: "sandbox", apply_state: "pending", artifacts: { prompt: "Sandbox work" }, created_unix_ms: 100 }),
+    ]);
+    vi.spyOn(api, "fetchFinishedTaskRuns").mockResolvedValue([]);
+    const applySpy = vi.spyOn(api, "applyTaskRun").mockResolvedValue(run({ run_id: "run-sbx", state: "completed", isolation: "sandbox", apply_state: "applied" }));
+    render(<DelegatedRuns handle="web/fix-login" />);
+    const button = await screen.findByRole("button", { name: /Apply changes.*Sandbox work/ });
+    fireEvent.click(button);
+    await waitFor(() => expect(applySpy).toHaveBeenCalledWith("web/fix-login", "run-sbx"));
+    await waitFor(() => expect(fetchSpy.mock.calls.length).toBeGreaterThan(1));
+  });
+
   it("applies a completed worktree run with a pending apply state", async () => {
     const fetchSpy = vi.spyOn(api, "fetchTaskRuns").mockResolvedValue([
       run({ run_id: "run-done", state: "completed", isolation: "worktree", apply_state: "pending", artifacts: { prompt: "Done work" }, created_unix_ms: 100 }),

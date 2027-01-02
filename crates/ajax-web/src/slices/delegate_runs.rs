@@ -60,6 +60,7 @@ mod deliver;
 mod groups;
 #[path = "delegate_runs/isolation.rs"]
 pub(crate) mod isolation;
+pub(crate) use super::delegate_run_store::has_own_worktree;
 #[path = "delegate_runs/report.rs"]
 mod report;
 #[path = "delegate_runs/routes.rs"]
@@ -135,7 +136,7 @@ pub(crate) async fn spawn(
     };
     let mut planned = runs;
     planned.push(run.clone());
-    if plan::plan_starts(&planned)
+    if plan::plan_starts(&planned, plan::cap_for(&parent.worktree_path))
         .iter()
         .any(|id| id == &run.run_id)
     {
@@ -296,7 +297,7 @@ pub(crate) fn resume(directory: &Arc<TaskSessionDirectory>, parents: Vec<ParentT
         start_next(directory, &parent);
         let ended_ids: Vec<String> = runs
             .iter()
-            .filter(|run| run.state.is_terminal() && run.isolation == isolation::WORKTREE)
+            .filter(|run| run.state.is_terminal() && has_own_worktree(&run.isolation))
             .map(|run| run.run_id.clone())
             .collect();
         if !ended_ids.is_empty() {

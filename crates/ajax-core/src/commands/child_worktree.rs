@@ -1,4 +1,4 @@
-use crate::adapters::{clear_ambient_git_env, trusted_git, CommandRunError};
+use crate::adapters::CommandRunError;
 use std::error::Error;
 use std::ffi::OsString;
 use std::fmt;
@@ -6,10 +6,22 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
+mod place;
+mod seed;
+mod separate;
+
+use crate::adapters::sbx::task;
+use place::Place;
+
+pub(crate) use seed::is_likely_secret;
+pub use seed::seeded_base_commit;
+pub use separate::create_separate;
+
+#[cfg(test)]
 static SCRATCH_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static WORKTREE_ADMIN: Mutex<()> = Mutex::new(());
 
@@ -82,8 +94,11 @@ impl From<io::Error> for ChildWorktreeError {
 
 struct ScratchFile {
     path: PathBuf,
+    worktree: PathBuf,
+    place: Place,
 }
 
+#[cfg(test)]
 fn scratch_temp_path(prefix: &str, nanos: u128) -> PathBuf {
     let sequence = SCRATCH_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!(
@@ -93,17 +108,22 @@ fn scratch_temp_path(prefix: &str, nanos: u128) -> PathBuf {
 }
 
 impl ScratchFile {
-    fn empty(prefix: &str) -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos());
-        let path = scratch_temp_path(prefix, nanos);
-        Self { path }
+    fn empty(prefix: &str, worktree: &Path, place: &Place) -> Self {
+        Self {
+            path: place.scratch_path(prefix),
+            worktree: worktree.to_path_buf(),
+            place: place.clone(),
+        }
     }
 
-    fn written(prefix: &str, bytes: &[u8]) -> Result<Self, ChildWorktreeError> {
-        let scratch = Self::empty(prefix);
-        fs::write(&scratch.path, bytes)?;
+    fn written(
+        prefix: &str,
+        bytes: &[u8],
+        worktree: &Path,
+        place: &Place,
+    ) -> Result<Self, ChildWorktreeError> {
+        let scratch = Self::empty(prefix, worktree, place);
+        place.write_bytes(&scratch.path, bytes, worktree)?;
         Ok(scratch)
     }
 
@@ -114,17 +134,19 @@ impl ScratchFile {
 
 impl Drop for ScratchFile {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        let _ = self.place.remove_file(&self.path, &self.worktree);
     }
 }
 
 pub fn base_commit(parent_worktree: &Path) -> Result<TrackedOnlyBaseCommit, ChildWorktreeError> {
-    let index = ScratchFile::empty("child-worktree-base-index");
-    populate_scratch_index_from_parent(parent_worktree, index.path())?;
-    refresh_scratch_index(parent_worktree, index.path())?;
-    Ok(TrackedOnlyBaseCommit(stash_create_or_head(
+    let place = Place::of(parent_worktree)?;
+    let index = ScratchFile::empty("child-worktree-base-index", parent_worktree, &place);
+    populate_scratch_index_from_parent(parent_worktree, index.path(), &place)?;
+    refresh_scratch_index(parent_worktree, index.path(), &place)?;
+    Ok(TrackedOnlyBaseCommit(seed::stash_create_or_head(
         parent_worktree,
         index.path(),
+        &place,
     )?))
 }
 
@@ -134,150 +156,22 @@ pub struct SeededBase {
     pub skipped: Vec<String>,
 }
 
-pub fn seeded_base_commit(worktree: &Path) -> Result<SeededBase, ChildWorktreeError> {
-    let index = ScratchFile::empty("child-worktree-seeded-base-index");
-    populate_scratch_index_from_parent(worktree, index.path())?;
-    refresh_scratch_index(worktree, index.path())?;
-    let (addable, skipped) = seedable_untracked(worktree, index.path())?;
-    add_paths_to_scratch_index(worktree, index.path(), &addable, false)?;
-    let commit = stash_create_or_head(worktree, index.path())?;
-    Ok(SeededBase { commit, skipped })
-}
-
-fn seedable_untracked(
-    worktree: &Path,
-    index: &Path,
-) -> Result<(Vec<String>, Vec<String>), ChildWorktreeError> {
-    let listed = run_staged(
-        worktree,
-        [
-            "ls-files".into(),
-            "--others".into(),
-            "--exclude-standard".into(),
-            "-z".into(),
-        ],
-        index,
-    )?;
-    let mut skipped = Vec::new();
-    let mut addable = Vec::new();
-    for path in String::from_utf8_lossy(&listed).split('\0') {
-        if path.is_empty() {
-            continue;
-        }
-        if is_likely_secret(path) {
-            skipped.push(path.to_string());
-            continue;
-        }
-        let metadata = fs::symlink_metadata(worktree.join(path));
-        match metadata {
-            Ok(metadata) if metadata.is_file() && metadata.len() <= 5 * 1024 * 1024 => {
-                addable.push(path.to_string());
-            }
-            _ => skipped.push(path.to_string()),
-        }
-    }
-    Ok((addable, skipped))
-}
-
-fn stash_create_or_head(worktree: &Path, index: &Path) -> Result<String, ChildWorktreeError> {
-    let stashed = run_staged(worktree, ["stash".into(), "create".into()], index)?;
-    let stashed = String::from_utf8_lossy(&stashed).trim().to_string();
-    if stashed.is_empty() {
-        let head = run_text(worktree, ["rev-parse".into(), "HEAD".into()])?;
-        return Ok(head.trim().to_string());
-    }
-    Ok(stashed)
-}
-
-pub(crate) fn is_likely_secret(path: &str) -> bool {
-    let Some(name) = Path::new(path)
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-    else {
-        return false;
-    };
-    let name = name.to_ascii_lowercase();
-    if matches!(
-        name.as_str(),
-        ".env.example" | ".env.sample" | ".env.template"
-    ) {
-        return false;
-    }
-    if name == ".env" || name.ends_with(".env") {
-        return true;
-    }
-    if name.ends_with(".tfvars") {
-        return true;
-    }
-    if matches!(
-        name.as_str(),
-        "token.json" | "secrets.json" | "secrets.yaml" | "secrets.yml" | "secrets.toml"
-    ) {
-        return true;
-    }
-    if name.starts_with("service-account") && name.ends_with(".json") {
-        return true;
-    }
-    if name.starts_with(".env.") {
-        return true;
-    }
-    if matches!(
-        name.as_str(),
-        ".npmrc"
-            | ".netrc"
-            | ".pypirc"
-            | "credentials"
-            | "credentials.json"
-            | "auth.json"
-            | "id_rsa"
-            | "id_ed25519"
-            | "id_ecdsa"
-            | "id_dsa"
-    ) {
-        return true;
-    }
-    [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"]
-        .iter()
-        .any(|suffix| name.ends_with(suffix))
-}
-
-fn add_paths_to_scratch_index(
-    worktree: &Path,
-    index: &Path,
-    paths: &[String],
-    force: bool,
-) -> Result<(), ChildWorktreeError> {
-    if paths.is_empty() {
-        return Ok(());
-    }
-    let mut joined = paths.join("\0");
-    joined.push('\0');
-    let scratch = ScratchFile::written("child-worktree-pathspecs", joined.as_bytes())?;
-    let mut args: Vec<OsString> = vec!["add".into()];
-    if force {
-        args.push("--force".into());
-    }
-    args.push(OsString::from(format!(
-        "--pathspec-from-file={}",
-        scratch.path().display()
-    )));
-    args.push("--pathspec-file-nul".into());
-    let mut command = git(worktree, args);
-    command.env("GIT_INDEX_FILE", index);
-    command.env("GIT_LITERAL_PATHSPECS", "1");
-    run_successful(command, worktree)?;
-    Ok(())
-}
-
 pub fn changed_files(worktree: &Path, base: &str) -> Result<Vec<String>, ChildWorktreeError> {
-    let index = ScratchFile::empty("child-worktree-changed-index");
+    let place = Place::of(worktree)?;
+    let index = ScratchFile::empty("child-worktree-changed-index", worktree, &place);
     run_staged(
         worktree,
         ["read-tree".into(), OsString::from(base)],
         index.path(),
+        &place,
     )?;
-    run_staged(worktree, ["add".into(), "--all".into()], index.path())?;
-    staged_changed_files(worktree, base, index.path())
+    run_staged(
+        worktree,
+        ["add".into(), "--all".into()],
+        index.path(),
+        &place,
+    )?;
+    staged_changed_files(worktree, base, index.path(), &place)
 }
 
 pub fn shared_changed_files(
@@ -285,15 +179,17 @@ pub fn shared_changed_files(
     base: &str,
     skipped: &[String],
 ) -> Result<Vec<String>, ChildWorktreeError> {
-    let index = ScratchFile::empty("child-worktree-changed-index");
-    stage_shared(worktree, base, skipped, index.path())?;
-    staged_changed_files(worktree, base, index.path())
+    let place = Place::of(worktree)?;
+    let index = ScratchFile::empty("child-worktree-changed-index", worktree, &place);
+    stage_shared(worktree, base, skipped, index.path(), &place)?;
+    staged_changed_files(worktree, base, index.path(), &place)
 }
 
 fn staged_changed_files(
     worktree: &Path,
     base: &str,
     index: &Path,
+    place: &Place,
 ) -> Result<Vec<String>, ChildWorktreeError> {
     let listed = run_staged(
         worktree,
@@ -306,6 +202,7 @@ fn staged_changed_files(
             OsString::from(base),
         ],
         index,
+        place,
     )?;
     Ok(String::from_utf8_lossy(&listed)
         .split('\0')
@@ -319,23 +216,30 @@ fn stage_shared(
     base: &str,
     skipped: &[String],
     index: &Path,
+    place: &Place,
 ) -> Result<(), ChildWorktreeError> {
-    run_staged(worktree, ["read-tree".into(), OsString::from(base)], index)?;
-    run_staged(worktree, ["add".into(), "--update".into()], index)?;
-    let (addable, _) = seedable_untracked(worktree, index)?;
+    run_staged(
+        worktree,
+        ["read-tree".into(), OsString::from(base)],
+        index,
+        place,
+    )?;
+    run_staged(worktree, ["add".into(), "--update".into()], index, place)?;
+    let (addable, _) = seed::seedable_untracked(worktree, index, place)?;
     let addable: Vec<String> = addable
         .into_iter()
         .filter(|path| !skipped.iter().any(|candidate| candidate == path))
         .collect();
-    add_paths_to_scratch_index(worktree, index, &addable, false)
+    seed::add_paths_to_scratch_index(worktree, index, &addable, false, place)
 }
 
 pub fn revert(worktree: &Path, patch: &[u8]) -> Result<bool, ChildWorktreeError> {
     if patch.is_empty() {
         return Ok(true);
     }
-    let scratch = ScratchFile::written("child-worktree-revert", patch)?;
-    let check = run(git(
+    let place = Place::of(worktree)?;
+    let scratch = ScratchFile::written("child-worktree-revert", patch, worktree, &place)?;
+    let check = run(place.git(
         worktree,
         [
             "apply".into(),
@@ -343,27 +247,33 @@ pub fn revert(worktree: &Path, patch: &[u8]) -> Result<bool, ChildWorktreeError>
             "--check".into(),
             path_argument(scratch.path()),
         ],
+        &[],
     ))?;
     if !check.status.success() {
         return Ok(false);
     }
-    let applied = run(git(
+    let applied = run(place.git(
         worktree,
         [
             "apply".into(),
             "--reverse".into(),
             path_argument(scratch.path()),
         ],
+        &[],
     ))?;
     ensure_success(&applied, worktree)?;
     Ok(true)
 }
 
 pub fn branch_base(worktree: &Path) -> String {
+    let Ok(place) = Place::of(worktree) else {
+        return "HEAD".to_string();
+    };
     for refs in ["origin/HEAD", "origin/main"] {
-        if let Ok(output) = run(git(
+        if let Ok(output) = run(place.git(
             worktree,
             ["merge-base".into(), "HEAD".into(), OsString::from(refs)],
+            &[],
         )) {
             if output.status.success() {
                 let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -382,35 +292,59 @@ pub fn create(
     branch: &str,
     base: &str,
 ) -> Result<(), ChildWorktreeError> {
-    let _guard = WORKTREE_ADMIN
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    run_successful(
-        git(
+    let place = Place::of(parent_worktree)?;
+    let sandbox = place.is_sandbox();
+    {
+        let _guard = WORKTREE_ADMIN
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_successful(
+            place.git(
+                parent_worktree,
+                [
+                    "worktree".into(),
+                    "add".into(),
+                    "-b".into(),
+                    OsString::from(branch),
+                    path_argument(child_path),
+                    OsString::from(base),
+                ],
+                &[],
+            ),
             parent_worktree,
-            [
-                "worktree".into(),
-                "add".into(),
-                "-b".into(),
-                OsString::from(branch),
-                path_argument(child_path),
-                OsString::from(base),
-            ],
-        ),
-        parent_worktree,
-    )?;
+        )?;
+    }
+    if sandbox && !child_path.exists() {
+        match fs::create_dir(child_path) {
+            Ok(()) => {}
+            Err(error) => {
+                let _guard = WORKTREE_ADMIN
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let _ = place.sandbox_worktree_cleanup(parent_worktree, child_path, branch);
+                return Err(ChildWorktreeError::Io(error));
+            }
+        }
+    }
     Ok(())
 }
 
 pub fn diff(child_path: &Path, base: &str) -> Result<Vec<u8>, ChildWorktreeError> {
-    let index = ScratchFile::empty("child-worktree-index");
+    let place = Place::of(child_path)?;
+    let index = ScratchFile::empty("child-worktree-index", child_path, &place);
     run_staged(
         child_path,
         ["read-tree".into(), OsString::from(base)],
         index.path(),
+        &place,
     )?;
-    run_staged(child_path, ["add".into(), "--all".into()], index.path())?;
-    cached_diff_against_base(child_path, base, index.path())
+    run_staged(
+        child_path,
+        ["add".into(), "--all".into()],
+        index.path(),
+        &place,
+    )?;
+    cached_diff_against_base(child_path, base, index.path(), &place)
 }
 
 pub fn shared_diff(
@@ -418,20 +352,22 @@ pub fn shared_diff(
     base: &str,
     skipped: &[String],
 ) -> Result<Vec<u8>, ChildWorktreeError> {
-    let index = ScratchFile::empty("child-worktree-shared-diff-index");
-    stage_shared(worktree, base, skipped, index.path())?;
-    cached_diff_against_base(worktree, base, index.path())
+    let place = Place::of(worktree)?;
+    let index = ScratchFile::empty("child-worktree-shared-diff-index", worktree, &place);
+    stage_shared(worktree, base, skipped, index.path(), &place)?;
+    cached_diff_against_base(worktree, base, index.path(), &place)
 }
 
 fn cached_diff_against_base(
     worktree: &Path,
     base: &str,
     index: &Path,
+    place: &Place,
 ) -> Result<Vec<u8>, ChildWorktreeError> {
     let mut args: Vec<OsString> = vec!["diff".into(), "--cached".into()];
     args.extend(diff_flags());
     args.push(OsString::from(base));
-    run_staged(worktree, args, index)
+    run_staged(worktree, args, index, place)
 }
 
 fn diff_flags() -> Vec<OsString> {
@@ -449,14 +385,22 @@ fn result_ref(run_id: &str) -> String {
 }
 
 pub fn save_result(child_path: &Path, base: &str, run_id: &str) -> Result<(), ChildWorktreeError> {
-    let index = ScratchFile::empty(&format!("child-worktree-save-{run_id}"));
+    let place = Place::of(child_path)?;
+    let index = ScratchFile::empty(&format!("child-worktree-save-{run_id}"), child_path, &place);
     run_staged(
         child_path,
         ["read-tree".into(), OsString::from(base)],
         index.path(),
+        &place,
     )?;
-    run_staged(child_path, ["add".into(), "--all".into()], index.path())?;
-    commit_staged_result(child_path, base, run_id, index.path())
+    run_staged(
+        child_path,
+        ["add".into(), "--all".into()],
+        index.path(),
+        &place,
+    )?;
+    commit_staged_result(child_path, base, run_id, index.path(), &place)?;
+    separate::copy_result_to_parent_if_separate(child_path, base, run_id, &place)
 }
 
 pub fn save_shared_result(
@@ -465,9 +409,10 @@ pub fn save_shared_result(
     skipped: &[String],
     run_id: &str,
 ) -> Result<(), ChildWorktreeError> {
-    let index = ScratchFile::empty(&format!("child-worktree-save-{run_id}"));
-    stage_shared(worktree, base, skipped, index.path())?;
-    commit_staged_result(worktree, base, run_id, index.path())
+    let place = Place::of(worktree)?;
+    let index = ScratchFile::empty(&format!("child-worktree-save-{run_id}"), worktree, &place);
+    stage_shared(worktree, base, skipped, index.path(), &place)?;
+    commit_staged_result(worktree, base, run_id, index.path(), &place)
 }
 
 fn commit_staged_result(
@@ -475,34 +420,41 @@ fn commit_staged_result(
     base: &str,
     run_id: &str,
     index: &Path,
+    place: &Place,
 ) -> Result<(), ChildWorktreeError> {
-    let tree = run_staged(worktree, ["write-tree".into()], index)?;
+    let tree = run_staged(worktree, ["write-tree".into()], index, place)?;
     let tree = String::from_utf8_lossy(&tree).trim().to_string();
-    let mut command = git(
+    let author = [
+        ("GIT_AUTHOR_NAME", "ajax"),
+        ("GIT_AUTHOR_EMAIL", "ajax@localhost"),
+        ("GIT_COMMITTER_NAME", "ajax"),
+        ("GIT_COMMITTER_EMAIL", "ajax@localhost"),
+    ];
+    let commit = run_successful(
+        place.git(
+            worktree,
+            [
+                "commit-tree".into(),
+                OsString::from(tree),
+                "-p".into(),
+                OsString::from(base),
+                "-m".into(),
+                format!("ajax delegate {run_id}").into(),
+            ],
+            &author,
+        ),
         worktree,
-        [
-            "commit-tree".into(),
-            OsString::from(tree),
-            "-p".into(),
-            OsString::from(base),
-            "-m".into(),
-            format!("ajax delegate {run_id}").into(),
-        ],
-    );
-    command.env("GIT_AUTHOR_NAME", "ajax");
-    command.env("GIT_AUTHOR_EMAIL", "ajax@localhost");
-    command.env("GIT_COMMITTER_NAME", "ajax");
-    command.env("GIT_COMMITTER_EMAIL", "ajax@localhost");
-    let commit = run_successful(command, worktree)?;
+    )?;
     let commit = String::from_utf8_lossy(&commit).trim().to_string();
     run_successful(
-        git(
+        place.git(
             worktree,
             [
                 "update-ref".into(),
                 OsString::from(result_ref(run_id)),
                 OsString::from(commit),
             ],
+            &[],
         ),
         worktree,
     )?;
@@ -510,6 +462,7 @@ fn commit_staged_result(
 }
 
 pub fn has_result(repo: &Path, run_id: &str) -> Result<bool, ChildWorktreeError> {
+    let place = Place::of(repo)?;
     let refs = run_text(
         repo,
         [
@@ -517,16 +470,18 @@ pub fn has_result(repo: &Path, run_id: &str) -> Result<bool, ChildWorktreeError>
             "--format=%(refname)".into(),
             OsString::from(result_ref(run_id)),
         ],
+        &place,
     )?;
     Ok(refs.lines().any(|line| line == result_ref(run_id)))
 }
 
 pub fn diff_result(repo: &Path, base: &str, run_id: &str) -> Result<Vec<u8>, ChildWorktreeError> {
+    let place = Place::of(repo)?;
     let mut args: Vec<OsString> = vec!["diff".into()];
     args.extend(diff_flags());
     args.push(OsString::from(base));
     args.push(OsString::from(result_ref(run_id)));
-    run_successful(git(repo, args), repo)
+    run_successful(place.git(repo, args, &[]), repo)
 }
 
 pub fn result_files(
@@ -534,8 +489,9 @@ pub fn result_files(
     base: &str,
     run_id: &str,
 ) -> Result<Vec<String>, ChildWorktreeError> {
+    let place = Place::of(repo)?;
     let listed = run_successful(
-        git(
+        place.git(
             repo,
             [
                 "diff".into(),
@@ -545,6 +501,7 @@ pub fn result_files(
                 OsString::from(base),
                 OsString::from(result_ref(run_id)),
             ],
+            &[],
         ),
         repo,
     )?;
@@ -556,14 +513,16 @@ pub fn result_files(
 }
 
 pub fn delete_result(repo: &Path, run_id: &str) -> Result<(), ChildWorktreeError> {
+    let place = Place::of(repo)?;
     run_successful(
-        git(
+        place.git(
             repo,
             [
                 "update-ref".into(),
                 "-d".into(),
                 OsString::from(result_ref(run_id)),
             ],
+            &[],
         ),
         repo,
     )?;
@@ -571,6 +530,7 @@ pub fn delete_result(repo: &Path, run_id: &str) -> Result<(), ChildWorktreeError
 }
 
 pub fn result_run_ids(repo: &Path) -> Result<Vec<String>, ChildWorktreeError> {
+    let place = Place::of(repo)?;
     let refs = run_text(
         repo,
         [
@@ -578,6 +538,7 @@ pub fn result_run_ids(repo: &Path) -> Result<Vec<String>, ChildWorktreeError> {
             "--format=%(refname)".into(),
             OsString::from(RESULT_REF_PREFIX),
         ],
+        &place,
     )?;
     Ok(refs
         .lines()
@@ -590,28 +551,35 @@ pub fn apply(parent_worktree: &Path, patch: &[u8]) -> Result<ApplyOutcome, Child
     if patch.is_empty() {
         return Ok(ApplyOutcome::Applied { files: Vec::new() });
     }
-    let index = ScratchFile::empty("child-worktree-apply-index");
-    populate_scratch_index_from_parent(parent_worktree, index.path())?;
+    let place = Place::of(parent_worktree)?;
+    let index = ScratchFile::empty("child-worktree-apply-index", parent_worktree, &place);
+    populate_scratch_index_from_parent(parent_worktree, index.path(), &place)?;
     run_staged(
         parent_worktree,
         ["add".into(), "--update".into()],
         index.path(),
+        &place,
     )?;
-    let untracked_patched: Vec<String> = patched_files(patch)
+    let patched = patched_files(patch);
+    let sizes = place.regular_file_sizes(parent_worktree, &patched)?;
+    let untracked_patched: Vec<String> = patched
         .into_iter()
-        .filter(|path| {
-            fs::symlink_metadata(parent_worktree.join(path))
-                .map(|metadata| metadata.is_file())
-                .unwrap_or(false)
-        })
+        .filter(|path| sizes.contains_key(path))
         .collect();
-    add_paths_to_scratch_index(parent_worktree, index.path(), &untracked_patched, true)?;
-    let scratch = ScratchFile::written("child-worktree-apply", patch)?;
+    seed::add_paths_to_scratch_index(
+        parent_worktree,
+        index.path(),
+        &untracked_patched,
+        true,
+        &place,
+    )?;
+    let scratch = ScratchFile::written("child-worktree-apply", patch, parent_worktree, &place)?;
     let check = run(apply_command(
         parent_worktree,
         index.path(),
         scratch.path(),
         true,
+        &place,
     ))?;
     let report = output_text(&check);
     if check.status.success() && !report.contains("with conflicts") {
@@ -620,13 +588,14 @@ pub fn apply(parent_worktree: &Path, patch: &[u8]) -> Result<ApplyOutcome, Child
             index.path(),
             scratch.path(),
             false,
+            &place,
         ))?;
         ensure_success(&applied, parent_worktree)?;
         return Ok(ApplyOutcome::Applied {
             files: patched_files(patch),
         });
     }
-    if already_applied(parent_worktree, scratch.path())? {
+    if already_applied(parent_worktree, scratch.path(), &place)? {
         return Ok(ApplyOutcome::Applied {
             files: patched_files(patch),
         });
@@ -637,10 +606,28 @@ pub fn apply(parent_worktree: &Path, patch: &[u8]) -> Result<ApplyOutcome, Child
 }
 
 pub fn remove(child_path: &Path) -> Result<(), ChildWorktreeError> {
+    if let Ok(home) = place::home_dir() {
+        match task::load(&home, child_path) {
+            Ok(Some(child_task)) => {
+                return separate::remove_separate(child_path, &child_task, &home);
+            }
+            Ok(None) => {}
+            Err(message) => {
+                return Err(ChildWorktreeError::Io(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    message,
+                )));
+            }
+        }
+    }
     if !child_path.exists() {
         return Ok(());
     }
-    let branch = run(git(
+    let place = Place::of(child_path)?;
+    if place.is_sandbox() {
+        return remove_sandbox(child_path, &place);
+    }
+    let branch = run(place.git(
         child_path,
         [
             "symbolic-ref".into(),
@@ -648,6 +635,7 @@ pub fn remove(child_path: &Path) -> Result<(), ChildWorktreeError> {
             "--short".into(),
             "HEAD".into(),
         ],
+        &[],
     ))
     .ok()
     .filter(|output| output.status.success())
@@ -660,6 +648,7 @@ pub fn remove(child_path: &Path) -> Result<(), ChildWorktreeError> {
             "--path-format=absolute".into(),
             "--git-common-dir".into(),
         ],
+        &place,
     )?;
     let common = PathBuf::from(common.trim());
     {
@@ -667,7 +656,7 @@ pub fn remove(child_path: &Path) -> Result<(), ChildWorktreeError> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         run_successful(
-            git(
+            place.git(
                 child_path,
                 [
                     "worktree".into(),
@@ -675,19 +664,24 @@ pub fn remove(child_path: &Path) -> Result<(), ChildWorktreeError> {
                     "--force".into(),
                     path_argument(child_path),
                 ],
+                &[],
             ),
             child_path,
         )?;
         if common.is_dir() {
-            run_successful(git(&common, ["worktree".into(), "prune".into()]), &common)?;
+            run_successful(
+                place.git(&common, ["worktree".into(), "prune".into()], &[]),
+                &common,
+            )?;
         }
     }
     if let Some(branch) = branch {
         if branch.starts_with(BRANCH_PREFIX) {
             run_successful(
-                git(
+                place.git(
                     &common,
                     ["branch".into(), "-D".into(), OsString::from(branch)],
+                    &[],
                 ),
                 &common,
             )?;
@@ -696,9 +690,50 @@ pub fn remove(child_path: &Path) -> Result<(), ChildWorktreeError> {
     Ok(())
 }
 
+fn delegate_branch_from_child(child_path: &Path) -> Option<String> {
+    let name = child_path.file_name()?.to_str()?;
+    let (_, run_id) = name.rsplit_once(DIR_SUFFIX)?;
+    if run_id.is_empty() {
+        return None;
+    }
+    Some(format!("{BRANCH_PREFIX}{run_id}"))
+}
+
+fn remove_sandbox(child_path: &Path, place: &Place) -> Result<(), ChildWorktreeError> {
+    if let (Some(name), Some(sbx)) = (place.sandbox_name(), place.sbx_path()) {
+        use crate::adapters::sbx::leftovers::kill_stale_argv;
+        let argv = kill_stale_argv(name, child_path, "-");
+        let _ = Command::new(sbx).args(argv).output();
+    }
+    let parent = parent_worktree(child_path).ok_or_else(|| {
+        ChildWorktreeError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "sandbox child path has no parent worktree",
+        ))
+    })?;
+    let branch = delegate_branch_from_child(child_path).ok_or_else(|| {
+        ChildWorktreeError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "sandbox child path has no delegate run id",
+        ))
+    })?;
+    {
+        let _guard = WORKTREE_ADMIN
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        place.sandbox_worktree_cleanup(&parent, child_path, &branch)?;
+    }
+    match fs::remove_dir(child_path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(ChildWorktreeError::Io(error)),
+    }
+}
+
 fn populate_scratch_index_from_parent(
     parent_worktree: &Path,
     scratch_index: &Path,
+    place: &Place,
 ) -> Result<(), ChildWorktreeError> {
     let real_index = run_text(
         parent_worktree,
@@ -708,29 +743,20 @@ fn populate_scratch_index_from_parent(
             "--git-path".into(),
             "index".into(),
         ],
+        place,
     )?;
     let real_index = PathBuf::from(real_index.trim());
-    if real_index.exists() {
-        let modified = fs::metadata(&real_index)?.modified()?;
-        fs::copy(&real_index, scratch_index)?;
-        let scratch = fs::OpenOptions::new().write(true).open(scratch_index)?;
-        scratch.set_modified(modified)?;
+    if place.path_exists(&real_index, parent_worktree)? {
+        place.copy_preserving_mtime(&real_index, scratch_index, parent_worktree)?;
     } else {
         run_staged(
             parent_worktree,
             ["read-tree".into(), "HEAD".into()],
             scratch_index,
+            place,
         )?;
     }
     Ok(())
-}
-
-fn git(worktree: &Path, args: impl IntoIterator<Item = OsString>) -> Command {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(worktree).args(args);
-    clear_ambient_git_env(&mut command);
-    trusted_git::harden(&mut command, worktree);
-    command
 }
 
 fn path_argument(path: &Path) -> OsString {
@@ -741,36 +767,67 @@ fn run_staged(
     worktree: &Path,
     args: impl IntoIterator<Item = OsString>,
     index: &Path,
+    place: &Place,
 ) -> Result<Vec<u8>, ChildWorktreeError> {
-    let mut command = git(worktree, args);
-    command.env("GIT_INDEX_FILE", index);
-    run_successful(command, worktree)
+    let index_env: &str = index.to_str().ok_or_else(|| {
+        ChildWorktreeError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "scratch index path is not valid UTF-8",
+        ))
+    })?;
+    run_successful(
+        place.git(worktree, args, &[("GIT_INDEX_FILE", index_env)]),
+        worktree,
+    )
 }
 
-fn refresh_scratch_index(worktree: &Path, index: &Path) -> Result<(), ChildWorktreeError> {
-    let mut command = git(
+fn refresh_scratch_index(
+    worktree: &Path,
+    index: &Path,
+    place: &Place,
+) -> Result<(), ChildWorktreeError> {
+    let index_env: &str = index.to_str().ok_or_else(|| {
+        ChildWorktreeError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "scratch index path is not valid UTF-8",
+        ))
+    })?;
+    let _ = run(place.git(
         worktree,
         ["update-index".into(), "-q".into(), "--refresh".into()],
-    );
-    command.env("GIT_INDEX_FILE", index);
-    let _ = run(command)?;
+        &[("GIT_INDEX_FILE", index_env)],
+    ))?;
     Ok(())
 }
 
-fn apply_command(worktree: &Path, index: &Path, patch: &Path, check: bool) -> Command {
+fn apply_command(
+    worktree: &Path,
+    index: &Path,
+    patch: &Path,
+    check: bool,
+    place: &Place,
+) -> Command {
     let mut args: Vec<OsString> = vec!["apply".into(), "--3way".into()];
     if check {
         args.push("--check".into());
     }
     args.push(path_argument(patch));
-    let mut command = git(worktree, args);
-    command.env("GIT_INDEX_FILE", index);
-    command.env("LC_ALL", "C");
-    command
+    let index_env = index
+        .to_str()
+        .expect("scratch index path is not valid UTF-8");
+    place.git(
+        worktree,
+        args,
+        &[("GIT_INDEX_FILE", index_env), ("LC_ALL", "C")],
+    )
 }
 
-fn already_applied(worktree: &Path, patch: &Path) -> Result<bool, ChildWorktreeError> {
-    let reverse = run(git(
+fn already_applied(
+    worktree: &Path,
+    patch: &Path,
+    place: &Place,
+) -> Result<bool, ChildWorktreeError> {
+    let reverse = run(place.git(
         worktree,
         [
             "apply".into(),
@@ -778,6 +835,7 @@ fn already_applied(worktree: &Path, patch: &Path) -> Result<bool, ChildWorktreeE
             "--reverse".into(),
             path_argument(patch),
         ],
+        &[],
     ))?;
     Ok(reverse.status.success())
 }
@@ -825,8 +883,9 @@ fn run_successful(command: Command, worktree: &Path) -> Result<Vec<u8>, ChildWor
 fn run_text(
     worktree: &Path,
     args: impl IntoIterator<Item = OsString>,
+    place: &Place,
 ) -> Result<String, ChildWorktreeError> {
-    let stdout = run_successful(git(worktree, args), worktree)?;
+    let stdout = run_successful(place.git(worktree, args, &[]), worktree)?;
     Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
 
@@ -882,3 +941,11 @@ mod tests;
 #[cfg(test)]
 #[path = "child_worktree_seed_tests.rs"]
 mod seed_tests;
+
+#[cfg(test)]
+#[path = "child_worktree/sandbox_tests.rs"]
+mod sandbox_tests;
+
+#[cfg(test)]
+#[path = "child_worktree/separate_tests.rs"]
+mod separate_tests;

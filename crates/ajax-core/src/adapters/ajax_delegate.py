@@ -4,7 +4,7 @@
 Usage:
   ajax delegate spawn [--harness H] [--model M] (--prompt TEXT | --prompt-file PATH)
                      [--scope PATH]... [--routing JSON] [--report PATH]
-                     [--access {read-only,write}] [--isolation {shared,worktree}]
+                     [--access {read-only,write}] [--isolation {shared,worktree,sandbox}]
                      [--budget SECONDS] [--group G] [--kind K] [--review RUN]
                      [--wait] [--timeout SECONDS] [--message-out PATH] [--full]
   ajax delegate retry RUN (--prompt TEXT | --prompt-file PATH) [--model M]
@@ -205,7 +205,7 @@ def build_parser():
     spawn.add_argument("--routing")
     spawn.add_argument("--report")
     spawn.add_argument("--access", choices=["read-only", "write"])
-    spawn.add_argument("--isolation", choices=["shared", "worktree"])
+    spawn.add_argument("--isolation", choices=["shared", "worktree", "sandbox"])
     spawn.add_argument("--budget", type=int)
     spawn.add_argument("--group")
     spawn.add_argument("--kind", choices=["investigate", "research", "implement", "test", "review"])
@@ -341,6 +341,8 @@ def self_test():
     assert "isolation" not in body
     args.isolation = "worktree"
     assert build_spawn(args)["isolation"] == "worktree"
+    args.isolation = "sandbox"
+    assert build_spawn(args)["isolation"] == "sandbox"
     args.isolation = None
     args.group = "g1"
     body = build_spawn(args)

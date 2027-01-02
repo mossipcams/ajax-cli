@@ -19,7 +19,7 @@ function RunRow({ node, run, handle }: { node: SwarmNodeView; run?: TaskRunView;
   const canCancel = run?.state === "queued" || run?.state === "running";
   const canApply =
     run?.state === "completed" &&
-    run.isolation === "worktree" &&
+    (run.isolation === "worktree" || run.isolation === "sandbox") &&
     run.access !== "read-only" &&
     (run.apply_state === "pending" || run.apply_state === "conflict" || run.apply_state == null);
   const conflictFiles = run?.artifacts?.apply?.conflict_files ?? [];

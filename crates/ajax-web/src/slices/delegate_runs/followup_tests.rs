@@ -397,7 +397,10 @@ fn busy_local_model_queues_a_fourth_child() {
         .registry_store()
         .delegate_runs_for_task(HANDLE)
         .unwrap();
-    assert_eq!(plan::plan_starts(&runs), Vec::<String>::new());
+    assert_eq!(
+        plan::plan_starts(&runs, plan::DEFAULT_SUBAGENT_CAP),
+        Vec::<String>::new()
+    );
     let value = directory
         .runtime_handle()
         .block_on(delegate_routes(directory.inner(), &repo.parent_task()));

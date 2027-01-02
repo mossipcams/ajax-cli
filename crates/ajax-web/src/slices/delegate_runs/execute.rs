@@ -379,7 +379,7 @@ pub(super) fn start_next(directory: &Arc<TaskSessionDirectory>, parent: &ParentT
     else {
         return;
     };
-    for next_id in plan::plan_starts(&runs) {
+    for next_id in plan::plan_starts(&runs, plan::cap_for(&parent.worktree_path)) {
         let Some(mut next) = runs.iter().find(|run| run.run_id == next_id).cloned() else {
             continue;
         };

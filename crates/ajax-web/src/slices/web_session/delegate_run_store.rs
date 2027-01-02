@@ -33,9 +33,14 @@ pub(super) fn has_active_runs(storage: &SessionStorage, parent_handle: &str) -> 
 }
 
 pub(crate) const WORKTREE: &str = "worktree";
+pub(crate) const SANDBOX: &str = "sandbox";
+
+pub(crate) fn has_own_worktree(isolation: &str) -> bool {
+    isolation == WORKTREE || isolation == SANDBOX
+}
 
 pub(super) fn is_worktree(run: &DelegateRun) -> bool {
-    run.isolation == WORKTREE
+    has_own_worktree(&run.isolation)
 }
 
 pub(super) async fn cleanup_task_worktrees(storage: &SessionStorage, task_handle: &str) {
