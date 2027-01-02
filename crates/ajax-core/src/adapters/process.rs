@@ -8,6 +8,8 @@ use std::{
 };
 
 use super::command::{CommandMode, CommandOutput, CommandRunError, CommandRunner, CommandSpec};
+use super::sbx::resolve_sbx;
+use super::sbx_route;
 use super::trusted_git;
 
 pub const AMBIENT_GIT_ENV_VARS: &[&str] = &[
@@ -31,37 +33,87 @@ pub struct ProcessCommandRunner;
 impl CommandRunner for ProcessCommandRunner {
     fn run(&mut self, command: &CommandSpec) -> Result<CommandOutput, CommandRunError> {
         let started = Instant::now();
-        let mut process = Command::new(&command.program);
-        process.args(&command.args);
-        if let Some(cwd) = &command.cwd {
+        let (effective, sandbox) = match route_command(command) {
+            Ok(routed) => routed,
+            Err(message) => return Err(CommandRunError::SpawnFailed(message)),
+        };
+        let mut process = Command::new(&effective.program);
+        process.args(&effective.args);
+        if let Some(cwd) = &effective.cwd {
             process.current_dir(cwd);
         }
-        if command_invokes_git(command) {
-            clear_ambient_git_env(&mut process);
-            trusted_git::disable_hooks(&mut process);
-        }
-        if command.program == "git" {
-            trusted_git::harden(&mut process, &git_target_dir(command));
-        }
-        let outcome = match command.mode {
+        apply_git_env(command, sandbox, &mut process);
+        let mut outcome = match effective.mode {
             CommandMode::Capture => run_capture(process, command),
             CommandMode::InheritStdio => run_inherit_stdio(process),
         };
-        let elapsed = started.elapsed();
-
-        tracing::debug!(
-            target: "ajax_core",
-            program = %command.program,
-            elapsed_ms = elapsed.as_millis(),
-            status = ?outcome.as_ref().map(|output| output.status_code),
-            "cmd"
-        );
-
-        if timing_logging_enabled() {
-            eprintln!("{}", timing_log_line(command, elapsed));
+        if let Ok(output) = &mut outcome {
+            if let Some(target) = command_target_path(command) {
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                if let Err(message) =
+                    sbx_route::add_sandbox_worktrees(home.as_deref(), command, &target, output)
+                {
+                    return Err(CommandRunError::SpawnFailed(message));
+                }
+            }
         }
-
+        let elapsed = started.elapsed();
+        log_command_run(command, elapsed, &outcome);
         outcome
+    }
+}
+
+fn route_command(command: &CommandSpec) -> Result<(CommandSpec, bool), String> {
+    if sbx_route::is_tmux_command(command) {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        return Ok(
+            sbx_route::route_terminal_window(home.as_deref(), command, resolve_sbx)?
+                .unwrap_or_else(|| (command.clone(), false)),
+        );
+    }
+    let Some(target) = command_target_path(command) else {
+        return Ok((command.clone(), false));
+    };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let routed = sbx_route::route(home.as_deref(), command, &target, resolve_sbx)?;
+    Ok(routed.unwrap_or_else(|| (command.clone(), false)))
+}
+
+fn command_target_path(command: &CommandSpec) -> Option<PathBuf> {
+    if command.program == "git" {
+        Some(git_target_dir(command))
+    } else {
+        command.cwd.clone()
+    }
+}
+
+fn apply_git_env(original: &CommandSpec, sandbox: bool, process: &mut Command) {
+    if command_invokes_git(original) {
+        clear_ambient_git_env(process);
+        if sandbox {
+            return;
+        }
+        trusted_git::disable_hooks(process);
+    }
+    if !sandbox && original.program == "git" {
+        trusted_git::harden(process, &git_target_dir(original));
+    }
+}
+
+fn log_command_run(
+    command: &CommandSpec,
+    elapsed: Duration,
+    outcome: &Result<CommandOutput, CommandRunError>,
+) {
+    tracing::debug!(
+        target: "ajax_core",
+        program = %command.program,
+        elapsed_ms = elapsed.as_millis(),
+        status = ?outcome.as_ref().map(|output| output.status_code),
+        "cmd"
+    );
+    if timing_logging_enabled() {
+        eprintln!("{}", timing_log_line(command, elapsed));
     }
 }
 

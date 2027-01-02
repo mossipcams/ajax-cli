@@ -11,7 +11,7 @@ use super::task::SbxTask;
 use super::{exec_argv, SandboxExec};
 use crate::adapters::docker_sandbox::CODEX_SANDBOX_OVERRIDE;
 
-pub(super) use super::ready::failure_detail;
+pub(super) use super::ready::{failure_detail, sandbox_exists};
 
 pub struct SbxLaunch<'a> {
     pub task: &'a SbxTask,

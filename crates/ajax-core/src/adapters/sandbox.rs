@@ -19,8 +19,11 @@ use super::docker_sandbox::{
     agent_cpuset, check_ready_once, clone_parent_volumes, docker_argv, ensure_task_volumes_once,
     image_tag, resolve_docker, stable_hash, task_key, DockerLaunch,
 };
+use super::sbx_host::sbx_command_for_host;
 use super::trusted_git::{self, TrustedGit};
 use crate::commands::child_worktree;
+
+pub use super::container_reaper::ContainerReaper;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct GitGrants {
@@ -152,33 +155,6 @@ fn run_docker(docker: &Path, args: &[&str]) -> io::Result<Output> {
         .output()
 }
 
-/// Force-removes the launched container when dropped so killing the `docker run` client never leaves the agent running.
-pub struct ContainerReaper {
-    docker: PathBuf,
-    name: String,
-}
-
-impl ContainerReaper {
-    pub fn for_launch(docker: &Path, argv: &[String]) -> Option<Self> {
-        let index = argv.iter().position(|arg| arg == "--name")?;
-        Some(Self {
-            docker: docker.to_path_buf(),
-            name: argv.get(index + 1)?.clone(),
-        })
-    }
-}
-
-impl Drop for ContainerReaper {
-    fn drop(&mut self) {
-        let _ = Command::new(&self.docker)
-            .args(["rm", "-f", &self.name])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-}
-
 pub fn ssh_agent_relay(socket: &Path) -> Option<String> {
     if !socket.exists() {
         return None;
@@ -255,6 +231,18 @@ pub fn docker_command(
     tty: bool,
     worktree_read_only: bool,
 ) -> Result<(PathBuf, Vec<String>), String> {
+    if let Some(command) = sbx_command_for_host(
+        host,
+        program,
+        args,
+        cwd,
+        env,
+        tty,
+        worktree_read_only,
+        &launch_instance(),
+    )? {
+        return Ok(command);
+    }
     let docker = (host.resolve)()?;
     let image = image_tag();
     check_ready_once(&docker, &host.server, &image, |docker_args| {
@@ -324,7 +312,7 @@ pub fn docker_command(
     Ok((docker, argv))
 }
 
-fn apply_child_cargo_limits(env: &mut Vec<(String, String)>) {
+pub(crate) fn apply_child_cargo_limits(env: &mut Vec<(String, String)>) {
     for (key, value) in [("CARGO_BUILD_JOBS", "2"), ("CARGO_INCREMENTAL", "0")] {
         if !env.iter().any(|(existing, _)| existing == key) {
             env.push((key.to_string(), value.to_string()));
@@ -906,36 +894,6 @@ mod tests {
         let dir = scratch("relay-missing");
 
         assert_eq!(ssh_agent_relay(&dir.join("agent.sock")), None);
-    }
-
-    #[test]
-    fn container_reaper_for_launch_reads_the_name_flag() {
-        let argv = ["run", "--rm", "--name", "ajax-k-1", "img"]
-            .into_iter()
-            .map(String::from)
-            .collect::<Vec<_>>();
-        let reaper = ContainerReaper::for_launch(Path::new("/ajax-test-docker-missing"), &argv)
-            .expect("reaper from launch argv");
-        assert_eq!(reaper.docker, PathBuf::from("/ajax-test-docker-missing"));
-        assert_eq!(reaper.name, "ajax-k-1");
-
-        let no_name = ["run", "img"]
-            .into_iter()
-            .map(String::from)
-            .collect::<Vec<_>>();
-        assert!(
-            ContainerReaper::for_launch(Path::new("/ajax-test-docker-missing"), &no_name).is_none()
-        );
-
-        let trailing_name = ["run", "--name"]
-            .into_iter()
-            .map(String::from)
-            .collect::<Vec<_>>();
-        assert!(ContainerReaper::for_launch(
-            Path::new("/ajax-test-docker-missing"),
-            &trailing_name
-        )
-        .is_none());
     }
 
     #[test]

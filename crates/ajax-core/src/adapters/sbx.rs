@@ -4,8 +4,10 @@ pub mod leftovers;
 pub mod network;
 pub mod read_only;
 pub mod ready;
+pub mod removal;
 pub mod run;
 pub mod settings;
+pub mod shell;
 pub mod task;
 pub mod template;
 

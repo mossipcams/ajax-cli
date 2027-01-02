@@ -94,6 +94,10 @@ impl GitAdapter {
             .with_timeout(GIT_FETCH_TIMEOUT)
     }
 
+    pub fn create_branch(&self, repo_path: &str, branch: &str, start_point: &str) -> CommandSpec {
+        self.repo_command(repo_path, &["branch", "--no-track", branch, start_point])
+    }
+
     pub fn add_worktree(
         &self,
         repo_path: &str,
