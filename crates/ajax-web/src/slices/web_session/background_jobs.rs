@@ -99,6 +99,23 @@ pub(super) fn read_background(
     let Some(pid) = pid else {
         return Some(false);
     };
+    if let Some(worktree) = worktree {
+        if let Some(task) = crate::adapters::sbx_program::sbx_task_for(worktree) {
+            let argv = ajax_core::adapters::sbx::leftovers::processes_argv(&task.sandbox, worktree);
+            let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+            return match crate::adapters::sbx_program::sbx_run(
+                &refs,
+                program::SANDBOX_PROBE_TIMEOUT,
+            ) {
+                Ok(output) if output.status.success() => {
+                    let listing = String::from_utf8_lossy(&output.stdout);
+                    let table = process_tree::parse_top(&listing);
+                    Some(has_container_background_shell(&table))
+                }
+                _ => None,
+            };
+        }
+    }
     let server = worktree.map_or_else(
         program::sandbox_docker_server,
         program::sandbox_docker_server_for,
@@ -107,4 +124,121 @@ pub(super) fn read_background(
         return probe(Some(pid), max_age);
     };
     probe_containers(&server, &worktree.map(task_key)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapters::sbx_program;
+    use ajax_core::adapters::sbx::task;
+    use ajax_core::config::SandboxConfig;
+    use std::cell::RefCell;
+    use std::fs;
+    use std::os::unix::process::ExitStatusExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{ExitStatus, Output};
+    use std::time::Duration;
+
+    thread_local! {
+        static FAKE_STDOUT: RefCell<&'static str> = const { RefCell::new("") };
+        static FAKE_SUCCESS: RefCell<bool> = const { RefCell::new(true) };
+        static FAIL_RUN: RefCell<bool> = const { RefCell::new(false) };
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/background-sbx-tests")
+            .join(name);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn sample_task(sandbox: &str) -> task::SbxTask {
+        task::SbxTask {
+            sandbox: sandbox.to_string(),
+            main_checkout: PathBuf::from("/main"),
+            branch: "ajax/fix".to_string(),
+            resources: SandboxConfig {
+                cpus: 4,
+                memory: "8g".to_string(),
+                browse_hosts: Vec::new(),
+            },
+            setup: None,
+        }
+    }
+
+    fn output(stdout: &str, code: i32) -> Output {
+        Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        }
+    }
+
+    fn fake_run(_: &Path, _: &[&str]) -> std::io::Result<Output> {
+        if FAIL_RUN.with(|flag| *flag.borrow()) {
+            return Err(std::io::Error::other("sbx down"));
+        }
+        let stdout = FAKE_STDOUT.with(|text| *text.borrow());
+        let code = if FAKE_SUCCESS.with(|success| *success.borrow()) {
+            0
+        } else {
+            1
+        };
+        Ok(output(stdout, code))
+    }
+
+    fn with_fake_processes<R>(stdout: &'static str, success: bool, run: impl FnOnce() -> R) -> R {
+        FAKE_STDOUT.with(|text| *text.borrow_mut() = stdout);
+        FAKE_SUCCESS.with(|flag| *flag.borrow_mut() = success);
+        FAIL_RUN.with(|flag| *flag.borrow_mut() = false);
+        sbx_program::with_test_sandbox_run(fake_run, run)
+    }
+
+    #[test]
+    fn read_background_from_sbx_process_list_is_true_when_a_shell_is_running() {
+        let home = scratch("sbx-true");
+        let worktree = Path::new("/work/ajax-bg");
+        task::save(&home, worktree, &sample_task("ajax-bg")).unwrap();
+        sbx_program::with_test_sandbox_home(&home, false, || {
+            with_fake_processes("101 5 tini\n102 101 bash\n", true, || {
+                assert_eq!(
+                    read_background(Some(1), Some(worktree), Duration::ZERO),
+                    Some(true)
+                );
+            });
+        });
+    }
+
+    #[test]
+    fn read_background_from_sbx_process_list_is_false_when_no_shell_is_running() {
+        let home = scratch("sbx-false");
+        let worktree = Path::new("/work/ajax-bg-none");
+        task::save(&home, worktree, &sample_task("ajax-bg-none")).unwrap();
+        sbx_program::with_test_sandbox_home(&home, false, || {
+            with_fake_processes("101 5 tini\n102 101 sleep\n", true, || {
+                assert_eq!(
+                    read_background(Some(1), Some(worktree), Duration::ZERO),
+                    Some(false)
+                );
+            });
+        });
+    }
+
+    #[test]
+    fn read_background_from_sbx_process_list_is_none_when_the_probe_fails() {
+        let home = scratch("sbx-none");
+        let worktree = Path::new("/work/ajax-bg-fail");
+        task::save(&home, worktree, &sample_task("ajax-bg-fail")).unwrap();
+        sbx_program::with_test_sandbox_home(&home, false, || {
+            FAIL_RUN.with(|flag| *flag.borrow_mut() = true);
+            sbx_program::with_test_sandbox_run(fake_run, || {
+                assert_eq!(
+                    read_background(Some(1), Some(worktree), Duration::ZERO),
+                    None
+                );
+            });
+        });
+    }
 }

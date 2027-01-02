@@ -215,6 +215,9 @@ impl TaskSessionState {
             self.background.record_turn_end(read, Instant::now());
             read
         };
+        let turn_ended = events
+            .iter()
+            .any(|event| matches!(event, SessionServerEvent::TurnEnd { .. }));
         for event in events {
             self.evidence
                 .should_skip_duplicate_spawn_error(self.generation, event);
@@ -223,6 +226,11 @@ impl TaskSessionState {
                 event,
                 &mut read_level,
             );
+        }
+        if turn_ended {
+            if let Some(worktree) = worktree {
+                crate::adapters::sbx_program::commits::schedule_fetch_commits(worktree);
+            }
         }
     }
 

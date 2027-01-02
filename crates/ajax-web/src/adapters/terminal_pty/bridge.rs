@@ -256,7 +256,7 @@ pub async fn bridge_task_terminal_socket(
     if !plan.worktree_path.as_os_str().is_empty() && plan.worktree_path.exists() {
         let has_base = base_session_probe_command(&plan.tmux_session);
         if !matches!(run_tmux_command(&has_base).await, Ok(out) if out.status.success()) {
-            let create_base = TmuxCommand::new([
+            let mut create_base = TmuxCommand::new([
                 "new-session",
                 "-d",
                 "-s",
@@ -266,6 +266,18 @@ pub async fn bridge_task_terminal_socket(
                 "-c",
                 &plan.worktree_path.display().to_string(),
             ]);
+            let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
+                send_error_and_close(&mut socket, "HOME is not set".to_string()).await;
+                return;
+            };
+            match ajax_core::adapters::sbx::shell::terminal_shell_args(&home, &plan.worktree_path) {
+                Ok(Some(words)) => create_base.args.extend(words),
+                Ok(None) => {}
+                Err(error) => {
+                    send_error_and_close(&mut socket, error).await;
+                    return;
+                }
+            }
             let _ = run_tmux_command(&create_base).await;
         }
     }

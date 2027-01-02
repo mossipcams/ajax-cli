@@ -145,7 +145,7 @@ mod tests {
         "training",
         "web_session",
     ];
-    const ADAPTERS: [&str; 17] = [
+    const ADAPTERS: [&str; 18] = [
         "assets",
         "browser_session",
         "claude_login_flow",
@@ -155,6 +155,7 @@ mod tests {
         "http",
         "program",
         "sandbox_image",
+        "sbx_program",
         "server",
         "session_shim",
         "skills",
