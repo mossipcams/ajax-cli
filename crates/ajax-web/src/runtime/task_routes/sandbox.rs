@@ -60,6 +60,19 @@ fn write_reply(
     if task_sandbox_from(home, env_value, worktree).locked_by_env {
         return SandboxReply::error(409, LOCKED_BY_ENV);
     }
+    if !enabled {
+        if let Some(home) = home {
+            if !matches!(
+                ajax_core::adapters::sbx::task::load(home, worktree),
+                Ok(None)
+            ) {
+                return SandboxReply::error(
+                    409,
+                    "This task's files are only in its Docker Sandbox, so the sandbox can't be turned off for it. Finish or drop this task and start a new one with the sandbox off.",
+                );
+            }
+        }
+    }
     match set_task_sandbox_from(home, worktree, enabled) {
         Ok(()) => read_reply(home, env_value, worktree),
         Err(error) => SandboxReply::error(500, error.to_string()),
@@ -259,6 +272,43 @@ mod tests {
         );
         assert!(parse_request(br#"{"enabled": false}"#).is_ok_and(|enabled| !enabled));
         assert!(parse_request(b"{ \"enabled\" : true }\n").is_ok_and(|enabled| enabled));
+    }
+
+    #[test]
+    fn post_off_refuses_when_sbx_task_record_exists() {
+        let home = scratch_home("sbx-record");
+        let worktree = fix_login_worktree();
+        ajax_core::adapters::sbx::task::save(
+            &home,
+            &worktree,
+            &ajax_core::adapters::sbx::task::SbxTask {
+                sandbox: "ajax-fix-login".to_string(),
+                main_checkout: PathBuf::from("/repo/web"),
+                branch: "ajax/fix-login".to_string(),
+                resources: ajax_core::config::SandboxConfig {
+                    cpus: 2,
+                    memory: "4g".to_string(),
+                    browse_hosts: Vec::new(),
+                },
+                setup: None,
+            },
+        )
+        .unwrap();
+
+        let reply = write_reply(Some(&home), None, &worktree, false);
+
+        assert_eq!(reply.status, 409);
+        assert!(reply.body["error"]
+            .as_str()
+            .is_some_and(|error| { error.contains("files are only in its Docker Sandbox") }));
+        assert_eq!(
+            read_reply(Some(&home), None, &worktree).body["enabled"],
+            true
+        );
+        let marker = home
+            .join(".config/ajax/unsandboxed")
+            .join(ajax_core::adapters::docker_sandbox::task_key(&worktree));
+        assert!(!marker.exists());
     }
 
     #[test]

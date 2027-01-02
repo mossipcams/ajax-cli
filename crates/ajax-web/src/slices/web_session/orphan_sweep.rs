@@ -5,6 +5,7 @@ use super::shim_adoption::adoptable;
 use super::startup_recovery::RecoveryResult;
 use crate::adapters::program;
 use ajax_core::adapters::docker_sandbox::{parse_ps, ps_argv, rm_argv, task_key};
+use ajax_core::adapters::sbx::leftovers::kill_stale_argv;
 use ajax_core::registry::{ExecutionCommit, Registry, RunUpdate, SqliteRegistryStore};
 use std::io;
 use std::path::Path;
@@ -45,9 +46,6 @@ fn remove_finalised_containers(store: &SqliteRegistryStore, boot_id: &str, handl
     if handles.is_empty() {
         return;
     }
-    let Some(server) = program::sandbox_docker_server() else {
-        return;
-    };
     let registry = match store.load_tasks_only() {
         Ok(registry) => registry,
         Err(error) => {
@@ -55,6 +53,7 @@ fn remove_finalised_containers(store: &SqliteRegistryStore, boot_id: &str, handl
             return;
         }
     };
+    let server = program::sandbox_docker_server();
     for handle in handles {
         let Some(task) = registry
             .list_tasks()
@@ -63,8 +62,34 @@ fn remove_finalised_containers(store: &SqliteRegistryStore, boot_id: &str, handl
         else {
             continue;
         };
-        let key = task_key(&task.worktree_path);
-        remove_task_containers(&program::sandbox_docker_run, &server, boot_id, &key);
+        let worktree = &task.worktree_path;
+        if kill_recorded_sbx_leftovers(worktree, boot_id) {
+            continue;
+        }
+        let Some(server) = server.as_deref() else {
+            continue;
+        };
+        let key = task_key(worktree);
+        remove_task_containers(&program::sandbox_docker_run, server, boot_id, &key);
+    }
+}
+
+fn kill_recorded_sbx_leftovers(worktree: &Path, boot_id: &str) -> bool {
+    let Some(sbx_task) = crate::adapters::sbx_program::sbx_task_for(worktree) else {
+        return false;
+    };
+    let argv = kill_stale_argv(&sbx_task.sandbox, worktree, boot_id);
+    let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+    match crate::adapters::sbx_program::sbx_run(&refs, Duration::from_secs(30)) {
+        Ok(output) if output.status.success() => true,
+        Ok(_) | Err(_) => {
+            tracing::warn!(
+                target: "ajax_web",
+                worktree = %worktree.display(),
+                "orphan sweep: failed to kill stale sbx processes"
+            );
+            true
+        }
     }
 }
 
@@ -337,5 +362,61 @@ mod tests {
 
         assert_eq!(calls.len(), 1);
         assert!(removed(&calls).is_empty());
+    }
+
+    #[test]
+    fn recorded_sbx_task_kill_runs_without_docker_server() {
+        use crate::adapters::sbx_program;
+        use ajax_core::adapters::sbx::task;
+        use ajax_core::config::SandboxConfig;
+        use std::cell::RefCell;
+        use std::fs;
+        use std::path::PathBuf;
+
+        fn scratch(name: &str) -> PathBuf {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/orphan-sbx-tests")
+                .join(name);
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        let home = scratch("kill-recorded");
+        let worktree = Path::new("/work/ajax-recorded");
+        let boot_id = "live-boot";
+        let sample = task::SbxTask {
+            sandbox: "ajax-recorded".to_string(),
+            main_checkout: PathBuf::from("/main"),
+            branch: "ajax/fix".to_string(),
+            resources: SandboxConfig {
+                cpus: 4,
+                memory: "8g".to_string(),
+                browse_hosts: Vec::new(),
+            },
+            setup: None,
+        };
+        task::save(&home, worktree, &sample).unwrap();
+        let expected_text = kill_stale_argv("ajax-recorded", worktree, boot_id).join(" ");
+        thread_local! {
+            static CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+        fn recording_run(_: &Path, args: &[&str]) -> io::Result<Output> {
+            CALLS.with(|calls| calls.borrow_mut().push(args.join(" ")));
+            Ok(output("", 0))
+        }
+
+        sbx_program::with_test_sandbox_home(&home, false, || {
+            sbx_program::with_test_sandbox_run(recording_run, || {
+                assert!(super::kill_recorded_sbx_leftovers(worktree, boot_id));
+            });
+        });
+        CALLS.with(|calls| assert_eq!(&*calls.borrow(), &vec![expected_text]));
+        sbx_program::with_test_sandbox_home(&home, false, || {
+            assert!(!super::kill_recorded_sbx_leftovers(
+                Path::new("/work/unrecorded"),
+                boot_id
+            ));
+        });
     }
 }

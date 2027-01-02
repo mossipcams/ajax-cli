@@ -7,6 +7,7 @@ pub mod health;
 pub mod http;
 pub mod program;
 pub mod sandbox_image;
+pub(crate) mod sbx_program;
 pub mod server;
 pub mod session_shim;
 pub mod skills;

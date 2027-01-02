@@ -138,11 +138,10 @@ fn load_context_with_loader(
         InMemoryRegistry::default()
     };
 
-    Ok(CommandContext::with_runtime_paths(
-        config,
-        registry,
-        paths.runtime_paths.clone(),
-    ))
+    let mut context =
+        CommandContext::with_runtime_paths(config, registry, paths.runtime_paths.clone());
+    context.sandbox_home = std::env::var_os("HOME").map(PathBuf::from);
+    Ok(context)
 }
 
 fn reject_legacy_json_state(path: &std::path::Path) -> Result<(), CliError> {

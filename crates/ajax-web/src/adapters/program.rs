@@ -10,6 +10,7 @@ use std::{
 
 use ajax_core::adapters::{
     sandbox::{docker_command, sandbox_enabled, DockerHost},
+    sbx::task::refuse_host_launch,
     task_sandbox,
 };
 
@@ -165,9 +166,9 @@ pub(crate) fn sandbox_docker_run(args: &[&str]) -> io::Result<Output> {
     (host.run)(&docker, args)
 }
 
-const SANDBOX_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const SANDBOX_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-fn output_with_timeout(mut command: Command, timeout: Duration) -> io::Result<Output> {
+pub(crate) fn output_with_timeout(mut command: Command, timeout: Duration) -> io::Result<Output> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -230,6 +231,10 @@ fn sandbox_id(slot: &OnceLock<String>) -> String {
     slot.get().map_or("unset", String::as_str).to_string()
 }
 
+pub(crate) fn sandbox_docker_host(worktree: Option<&Path>) -> DockerHost {
+    sandbox_context(worktree).1
+}
+
 fn harness_launch(
     enabled: bool,
     host: &DockerHost,
@@ -238,6 +243,9 @@ fn harness_launch(
     cwd: &Path,
     env: &[(String, String)],
 ) -> io::Result<Command> {
+    if !enabled {
+        refuse_host_launch(host.home.as_deref(), cwd).map_err(io::Error::other)?;
+    }
     let program = if enabled {
         PathBuf::from(program)
     } else {
@@ -273,6 +281,7 @@ fn sandbox_launch(
     env: &[(String, String)],
 ) -> Result<(PathBuf, Vec<String>), String> {
     if !enabled {
+        refuse_host_launch(host.home.as_deref(), cwd)?;
         return Ok((program.to_path_buf(), args.to_vec()));
     }
     let mut merged = env.to_vec();
@@ -321,6 +330,11 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     static TEST_UNSANDBOXED: std::cell::RefCell<Vec<PathBuf>> =
         const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn test_sandbox_mut<R>(run: impl FnOnce(&mut Option<(bool, DockerHost)>) -> R) -> R {
+    TEST_SANDBOX.with(|slot| run(&mut slot.borrow_mut()))
 }
 
 #[cfg(test)]

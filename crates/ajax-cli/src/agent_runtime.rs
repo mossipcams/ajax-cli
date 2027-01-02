@@ -11,6 +11,7 @@ use std::{
 };
 
 use ajax_core::adapters::sandbox::{docker_command, sandbox_enabled, ContainerReaper, DockerHost};
+use ajax_core::adapters::sbx::task::refuse_host_launch;
 use ajax_core::canonical_agent_event::CanonicalEventKind;
 use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler, SigSet, Signal};
 use serde::{Deserialize, Serialize};
@@ -200,6 +201,7 @@ fn agent_command(
 ) -> Result<(String, Vec<String>, Option<ContainerReaper>), String> {
     let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
     if !sandbox.enabled {
+        refuse_host_launch(sandbox.host.home.as_deref(), cwd)?;
         return Ok((program.to_string(), args, None));
     }
     let env = [
@@ -640,6 +642,55 @@ mod tests {
         assert!(argv.ends_with(&["claude".to_string(), "--resume".to_string()]));
 
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn recorded_sbx_task_refuses_agent_launch_when_the_sandbox_is_off() {
+        use ajax_core::adapters::sbx::task::{self, SbxTask};
+        use ajax_core::config::SandboxConfig;
+
+        let home = sandbox_test_base("sbx-refuse");
+        let worktree = home.join("worktree");
+        fs::create_dir_all(&worktree).unwrap();
+        let previous_dir = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&worktree).unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let sample = SbxTask {
+            sandbox: "ajax-refuse".to_string(),
+            main_checkout: PathBuf::from("/main"),
+            branch: "ajax/fix".to_string(),
+            resources: SandboxConfig {
+                cpus: 4,
+                memory: "8g".to_string(),
+                browse_hosts: Vec::new(),
+            },
+            setup: None,
+        };
+        task::save(&home, &cwd, &sample).unwrap();
+        let root = home.join("agent-runtime");
+        let marker = home.join("agent-spawned");
+        let host = DockerHost {
+            home: Some(home.clone()),
+            ..docker_host(|| panic!("docker must not resolve"), None)
+        };
+
+        let error = run_agent_runtime_sandboxed(
+            "web/fix-login",
+            &root,
+            "/bin/sh",
+            &["-c", &format!("touch {}", marker.display())],
+            Duration::from_millis(5),
+            SandboxInputs {
+                enabled: false,
+                host,
+            },
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("Docker Sandbox"));
+        assert!(!marker.exists());
+        let _ = std::env::set_current_dir(previous_dir);
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
