@@ -9,6 +9,7 @@ mod new_task;
 mod open;
 mod orphan_gc;
 mod projection;
+mod sandbox_task;
 mod set_session_model;
 mod swap_agent;
 mod task_state;
@@ -26,19 +27,20 @@ pub use diff::diff_task_plan;
 pub use doctor::{doctor, doctor_with_environment};
 pub use merge::{mark_task_merge_failed, mark_task_merged, merge_task_plan};
 pub use new_task::{
-    concise_start_failure_message, is_agent_send_keys_command, is_git_worktree_add_command,
-    is_router_symlinks_seed_command, is_task_window_new_session_command,
-    mark_new_task_provisioning_failed, mark_new_task_provisioning_failed_with_message,
-    mark_new_task_provisioning_step_completed, mark_new_task_step_completed, new_task_plan,
-    new_task_plan_with_observation, record_new_task, start_failure_message_from_error,
-    start_provisioning_step_for_command, start_task_identity, task_from_new_request,
-    NewTaskRequest, StartPlanObservation, StartProvisioningStep,
+    concise_start_failure_message, is_agent_send_keys_command, is_create_task_branch_command,
+    is_git_worktree_add_command, is_router_symlinks_seed_command,
+    is_task_window_new_session_command, mark_new_task_provisioning_failed,
+    mark_new_task_provisioning_failed_with_message, mark_new_task_provisioning_step_completed,
+    mark_new_task_step_completed, new_task_plan, new_task_plan_with_observation, record_new_task,
+    start_failure_message_from_error, start_provisioning_step_for_command, start_task_identity,
+    task_from_new_request, NewTaskRequest, StartPlanObservation, StartProvisioningStep,
 };
 pub use open::{mark_task_opened, mark_task_opened_at, open_task_plan};
 pub use orphan_gc::{
     append_orphan_gc_to_plan, classify_orphans, collect_orphan_gc_commands, orphan_gc_commands,
     OrphanGcMode, OrphanGcTarget,
 };
+pub use sandbox_task::create_sandbox_task_folder;
 pub use set_session_model::set_task_session_model;
 pub use swap_agent::swap_task_agent;
 pub use task_window::{

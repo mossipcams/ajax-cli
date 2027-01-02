@@ -63,6 +63,14 @@ pub fn execute_start_task_operation_with_checkpoint<R: Registry>(
             if let Some(step) = commands::start_provisioning_step_for_command(
                 plan.commands.get(index).expect("command index"),
             ) {
+                if step == StartProvisioningStep::WorktreeCreated {
+                    let recorded = context
+                        .registry
+                        .get_task(&task.id)
+                        .cloned()
+                        .unwrap_or(task.clone());
+                    commands::create_sandbox_task_folder(context, &recorded)?;
+                }
                 commands::mark_new_task_provisioning_step_completed(context, &task.id, step)?;
                 context
                     .registry

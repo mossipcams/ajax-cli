@@ -3,12 +3,15 @@ use crate::{
     registry::RegistryError,
 };
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 #[derive(Clone)]
 pub struct CommandContext<R> {
     pub config: crate::config::Config,
     pub registry: R,
     pub runtime_paths: crate::config::RuntimePaths,
+    pub sandbox_home: Option<PathBuf>,
+    pub sandbox_new_tasks: bool,
 }
 
 impl<R> CommandContext<R> {
@@ -17,6 +20,8 @@ impl<R> CommandContext<R> {
             config,
             registry,
             runtime_paths: crate::config::RuntimePathRequest::new("").resolve(),
+            sandbox_home: None,
+            sandbox_new_tasks: false,
         }
     }
 
@@ -29,7 +34,13 @@ impl<R> CommandContext<R> {
             config,
             registry,
             runtime_paths,
+            sandbox_home: None,
+            sandbox_new_tasks: false,
         }
+    }
+
+    pub fn starts_tasks_in_sandbox(&self) -> bool {
+        self.sandbox_new_tasks && self.sandbox_home.is_some()
     }
 }
 

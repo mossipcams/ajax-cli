@@ -1,6 +1,8 @@
 pub mod credentials;
 pub mod launch;
 pub mod leftovers;
+#[cfg(test)]
+mod live_tests;
 pub mod network;
 pub mod read_only;
 pub mod ready;

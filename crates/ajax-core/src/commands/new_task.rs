@@ -186,26 +186,54 @@ pub fn new_task_plan_with_observation<R: Registry>(
         plan.commands
             .push(git.fetch_origin_branch(&repo_path, &repo.default_branch));
     }
-    plan.commands.push(git.add_worktree(
-        &repo_path,
-        &worktree_path_string,
-        &branch,
-        &format!("origin/{}", repo.default_branch),
-    ));
-    if is_task_bootstrap_script(repo.bootstrap.as_deref()) {
+    let start_point = format!("origin/{}", repo.default_branch);
+    if context.starts_tasks_in_sandbox() {
         plan.commands
-            .push(router_symlinks_seed_command(&worktree_path_string));
+            .push(git.create_branch(&repo_path, &branch, &start_point));
+    } else {
+        plan.commands.push(git.add_worktree(
+            &repo_path,
+            &worktree_path_string,
+            &branch,
+            &start_point,
+        ));
+        if is_task_bootstrap_script(repo.bootstrap.as_deref()) {
+            plan.commands
+                .push(router_symlinks_seed_command(&worktree_path_string));
+        }
     }
     let skip_tmux_and_agent =
         request.skip_interactive_agent && acp_launch_for_agent(selected_agent).is_some();
     if !skip_tmux_and_agent {
-        plan.commands.push(tmux.new_detached_task_session(
-            &tmux_session,
-            DEFAULT_TASK_WINDOW_NAME,
-            &worktree_path_string,
-        ));
-        let agent_launch_line =
-            fold_setup_into_agent_launch(repo.bootstrap.as_deref(), &command_line(&launch));
+        if context.starts_tasks_in_sandbox() {
+            plan.commands.push(CommandSpec::new(
+                "tmux",
+                [
+                    "new-session",
+                    "-d",
+                    "-s",
+                    &tmux_session,
+                    "-n",
+                    DEFAULT_TASK_WINDOW_NAME,
+                    "-c",
+                    &worktree_path_string,
+                    "sh",
+                    "-c",
+                    "exec \"${SHELL:-/bin/sh}\" -l",
+                ],
+            ));
+        } else {
+            plan.commands.push(tmux.new_detached_task_session(
+                &tmux_session,
+                DEFAULT_TASK_WINDOW_NAME,
+                &worktree_path_string,
+            ));
+        }
+        let agent_launch_line = if context.starts_tasks_in_sandbox() {
+            format!("{}; exit", command_line(&launch))
+        } else {
+            fold_setup_into_agent_launch(repo.bootstrap.as_deref(), &command_line(&launch))
+        };
         plan.commands.push(tmux.send_agent_command(
             &tmux_session,
             DEFAULT_TASK_WINDOW_NAME,
@@ -453,6 +481,14 @@ pub fn is_git_worktree_add_command(command: &CommandSpec) -> bool {
             .any(|window| window == ["worktree", "add"])
 }
 
+pub fn is_create_task_branch_command(command: &CommandSpec) -> bool {
+    command.program == "git"
+        && command
+            .args
+            .windows(2)
+            .any(|window| window == ["branch", "--no-track"])
+}
+
 pub fn is_task_window_new_session_command(command: &CommandSpec) -> bool {
     command.program == "tmux" && command.args.first().is_some_and(|arg| arg == "new-session")
 }
@@ -482,7 +518,7 @@ fn router_symlinks_seed_command(worktree_path: &str) -> CommandSpec {
 }
 
 pub fn start_provisioning_step_for_command(command: &CommandSpec) -> Option<StartProvisioningStep> {
-    if is_git_worktree_add_command(command) {
+    if is_git_worktree_add_command(command) || is_create_task_branch_command(command) {
         Some(StartProvisioningStep::WorktreeCreated)
     } else if is_task_window_new_session_command(command) {
         Some(StartProvisioningStep::TaskSessionCreated)
