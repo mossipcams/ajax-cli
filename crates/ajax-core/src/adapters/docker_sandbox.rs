@@ -20,7 +20,7 @@ pub const DELEGATE_CLIENT: &str = include_str!("ajax_delegate.py");
 
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0100_0000_01b3;
-const CODEX_SANDBOX_OVERRIDE: [&str; 2] = ["-c", "sandbox_mode=\"danger-full-access\""];
+pub(crate) const CODEX_SANDBOX_OVERRIDE: [&str; 2] = ["-c", "sandbox_mode=\"danger-full-access\""];
 const SHARED_HARNESS_HOMES: [&str; 3] = [".claude", ".codex", ".cursor"];
 const GH_CONFIG: &str = ".config/gh";
 const READ_ONLY_TOOLING: [&str; 9] = [
