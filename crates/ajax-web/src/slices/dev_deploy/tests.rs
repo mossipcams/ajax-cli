@@ -79,6 +79,7 @@ fn slot_rejects_concurrent_begin() {
         worktree_path: PathBuf::from("/tmp/one"),
         commit_sha: "abc".into(),
         dirty: true,
+        sandbox: None,
     };
     slot.begin(&source).unwrap();
     assert_eq!(slot.status().phase, DevDeployPhase::Building);
@@ -95,6 +96,7 @@ fn slot_state_transitions_and_failure_preserve_prior_occupant_fields() {
         worktree_path: PathBuf::from("/tmp/one"),
         commit_sha: "deadbeef".into(),
         dirty: true,
+        sandbox: None,
     };
     slot.begin(&source).unwrap();
     slot.set_restarting();
@@ -126,6 +128,7 @@ fn global_lock_allows_only_one_active_deployment() {
         worktree_path: PathBuf::from("/tmp/one"),
         commit_sha: "abc".into(),
         dirty: false,
+        sandbox: None,
     };
 
     {
@@ -266,6 +269,7 @@ fn issue_1035_run_test_in_dev_job_invokes_worktree_restart_with_dev_profile() {
         worktree_path: worktree.clone(),
         commit_sha: "abc123".into(),
         dirty: false,
+        sandbox: None,
     };
     let slot = Arc::new(Mutex::new(DevDeploySlot::default()));
     slot.lock().unwrap().begin(&source).unwrap();
@@ -304,4 +308,282 @@ fn short_sha_parsing_trims_commit_subject() {
         short_sha_from_last_commit("abc1234 Fix login").as_deref(),
         Some("abc1234")
     );
+}
+
+#[test]
+fn resolve_accepts_recorded_sbx_task_with_empty_host_worktree() {
+    use crate::adapters::sbx_program::with_test_sandbox_home;
+    use ajax_core::adapters::sbx::task;
+    use ajax_core::config::SandboxConfig;
+    use std::process::{Command, Stdio};
+
+    let root = std::env::temp_dir().join(format!("ajax-dev-sbx-accept-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let main = root.join("main");
+    let worktree = root.join("worktree");
+    let home = root.join("home");
+    fs::create_dir_all(&main).unwrap();
+    fs::create_dir_all(&worktree).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    Command::new("git")
+        .args(["-C", main.to_str().unwrap(), "init", "-b", "main"])
+        .stdin(Stdio::null())
+        .status()
+        .unwrap();
+    Command::new("git")
+        .args([
+            "-C",
+            main.to_str().unwrap(),
+            "checkout",
+            "-b",
+            "feat/test-in-dev",
+        ])
+        .stdin(Stdio::null())
+        .status()
+        .unwrap();
+    fs::write(main.join("README.md"), "x").unwrap();
+    Command::new("git")
+        .args(["-C", main.to_str().unwrap(), "add", "README.md"])
+        .status()
+        .unwrap();
+    Command::new("git")
+        .args([
+            "-C",
+            main.to_str().unwrap(),
+            "config",
+            "user.email",
+            "a@b.c",
+        ])
+        .status()
+        .unwrap();
+    Command::new("git")
+        .args(["-C", main.to_str().unwrap(), "config", "user.name", "a"])
+        .status()
+        .unwrap();
+    Command::new("git")
+        .args(["-C", main.to_str().unwrap(), "commit", "-m", "init"])
+        .status()
+        .unwrap();
+    let mut task_model = ajax_task(worktree.clone());
+    task_model.branch = "feat/test-in-dev".into();
+    task::save(
+        &home,
+        &worktree,
+        &task::SbxTask {
+            sandbox: "ajax-sbx-host".into(),
+            main_checkout: main.clone(),
+            branch: "feat/test-in-dev".into(),
+            resources: SandboxConfig {
+                cpus: 2,
+                memory: "4g".into(),
+                browse_hosts: Vec::new(),
+            },
+            setup: None,
+        },
+    )
+    .unwrap();
+    with_test_sandbox_home(&home, false, || {
+        let context = context_with(vec![task_model], main.clone());
+        let resolved = resolve_ajax_dev_deploy_source(&context, "ajax-cli/test-in-dev").unwrap();
+        assert_eq!(resolved.sandbox.as_deref(), Some("ajax-sbx-host"));
+        assert_eq!(resolved.worktree_path, worktree);
+        assert_ne!(resolved.commit_sha, "unknown");
+        assert!(!resolved.dirty);
+    });
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn resolve_sandbox_source_does_not_run_sbx_commands() {
+    use crate::adapters::sbx_program::{with_test_sandbox_home, with_test_sandbox_run};
+    use ajax_core::adapters::sbx::task;
+    use ajax_core::config::SandboxConfig;
+    use std::cell::RefCell;
+    use std::io;
+    use std::os::unix::process::ExitStatusExt;
+    use std::path::Path;
+    use std::process::{ExitStatus, Output};
+
+    let root = std::env::temp_dir().join(format!("ajax-dev-sbx-no-run-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let main = root.join("main");
+    let worktree = root.join("worktree");
+    let home = root.join("home");
+    fs::create_dir_all(&main).unwrap();
+    fs::create_dir_all(&worktree).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    task::save(
+        &home,
+        &worktree,
+        &task::SbxTask {
+            sandbox: "ajax-sbx-host".into(),
+            main_checkout: main.clone(),
+            branch: "feat/test-in-dev".into(),
+            resources: SandboxConfig {
+                cpus: 2,
+                memory: "4g".into(),
+                browse_hosts: Vec::new(),
+            },
+            setup: None,
+        },
+    )
+    .unwrap();
+    thread_local! {
+        static SBX_CALLS: RefCell<usize> = const { RefCell::new(0) };
+    }
+    fn counting_run(_: &Path, _: &[&str]) -> io::Result<Output> {
+        SBX_CALLS.with(|calls| *calls.borrow_mut() += 1);
+        Ok(Output {
+            status: ExitStatus::from_raw(0),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        })
+    }
+    let mut task_model = ajax_task(worktree.clone());
+    task_model.branch = "feat/test-in-dev".into();
+    task_model.git_status = Some(GitStatus {
+        worktree_exists: true,
+        branch_exists: true,
+        current_branch: Some("feat/test-in-dev".into()),
+        dirty: true,
+        ahead: 0,
+        behind: 0,
+        merged: false,
+        untracked_files: 0,
+        unpushed_commits: 0,
+        conflicted: false,
+        last_commit: Some("abc123 message".into()),
+    });
+    with_test_sandbox_home(&home, false, || {
+        with_test_sandbox_run(counting_run, || {
+            SBX_CALLS.with(|calls| *calls.borrow_mut() = 0);
+            let context = context_with(vec![task_model], main.clone());
+            let resolved =
+                resolve_ajax_dev_deploy_source(&context, "ajax-cli/test-in-dev").unwrap();
+            assert_eq!(resolved.sandbox.as_deref(), Some("ajax-sbx-host"));
+            assert!(resolved.dirty);
+            assert_eq!(SBX_CALLS.with(|calls| *calls.borrow()), 0);
+        });
+    });
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn resolve_rejects_recorded_task_when_main_checkout_is_another_repo() {
+    use crate::adapters::sbx_program::with_test_sandbox_home;
+    use ajax_core::adapters::sbx::task;
+    use ajax_core::config::SandboxConfig;
+
+    let root = std::env::temp_dir().join(format!("ajax-dev-sbx-reject-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let main = root.join("main");
+    let other = root.join("other-main");
+    let worktree = root.join("worktree");
+    let home = root.join("home");
+    fs::create_dir_all(&main).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    fs::create_dir_all(&worktree).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    task::save(
+        &home,
+        &worktree,
+        &task::SbxTask {
+            sandbox: "ajax-sbx-host".into(),
+            main_checkout: other.clone(),
+            branch: "feat/test-in-dev".into(),
+            resources: SandboxConfig {
+                cpus: 2,
+                memory: "4g".into(),
+                browse_hosts: Vec::new(),
+            },
+            setup: None,
+        },
+    )
+    .unwrap();
+    let task_model = ajax_task(worktree.clone());
+    with_test_sandbox_home(&home, false, || {
+        let context = context_with(vec![task_model], main);
+        let err = resolve_ajax_dev_deploy_source(&context, "ajax-cli/test-in-dev").unwrap_err();
+        assert!(matches!(err, DevDeployError::WorktreeNotManaged { .. }));
+    });
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn host_run_test_in_dev_job_releases_sandbox_port_before_restart_script() {
+    use crate::adapters::sbx_program::{with_test_sandbox_home, with_test_sandbox_run};
+    use std::cell::RefCell;
+    use std::io;
+    use std::os::unix::process::ExitStatusExt;
+    use std::path::Path;
+    use std::process::{ExitStatus, Output};
+    let root = std::env::temp_dir().join(format!("ajax-dev-host-release-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let home = root.join("home");
+    let worktree = root.join("worktree");
+    fs::create_dir_all(home.join(".config/ajax")).unwrap();
+    fs::create_dir_all(&worktree).unwrap();
+    fs::write(
+        home.join(".config/ajax/sbx-dev-port"),
+        r#"{"sandbox":"ajax-held","run":"held-run"}"#,
+    )
+    .unwrap();
+    let args_file = root.join("args.txt");
+    let script = root.join("mock-restart.sh");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+            args_file.display()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    thread_local! {
+        static ORDER: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+    fn recording_run(_: &Path, args: &[&str]) -> io::Result<Output> {
+        let label = if args
+            .first()
+            .is_some_and(|part| *part == "--no-input" && args.contains(&"port"))
+        {
+            "release"
+        } else {
+            "other"
+        };
+        ORDER.with(|order| order.borrow_mut().push(label));
+        Ok(Output {
+            status: ExitStatus::from_raw(0),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        })
+    }
+    let source = DevDeploySource {
+        task_handle: "ajax-cli/demo".into(),
+        title: "Demo".into(),
+        branch: "feat/demo".into(),
+        worktree_path: worktree.clone(),
+        commit_sha: "abc123".into(),
+        dirty: false,
+        sandbox: None,
+    };
+    let slot = Arc::new(Mutex::new(DevDeploySlot::default()));
+    slot.lock().unwrap().begin(&source).unwrap();
+    with_test_sandbox_home(&home, false, || {
+        with_test_sandbox_run(recording_run, || {
+            run_test_in_dev_job(Arc::clone(&slot), script.clone(), source, worktree);
+        });
+    });
+    let order = ORDER.with(|order| order.borrow().clone());
+    assert_eq!(order.first(), Some(&"release"));
+    assert!(args_file.is_file());
+    let args = fs::read_to_string(&args_file).unwrap();
+    assert!(args.contains("--worktree"));
+    assert!(!home.join(".config/ajax/sbx-dev-port").exists());
+    let _ = fs::remove_dir_all(&root);
 }

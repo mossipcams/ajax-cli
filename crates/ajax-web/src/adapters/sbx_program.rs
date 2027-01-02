@@ -1,6 +1,6 @@
 use std::io;
 use std::path::Path;
-use std::process::Output;
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use ajax_core::adapters::sbx::{resolve_sbx, task};
@@ -34,6 +34,56 @@ pub(crate) fn sbx_run(args: &[&str], timeout: Duration) -> io::Result<Output> {
     let mut command = std::process::Command::new(&executable);
     command.args(args);
     program::output_with_timeout(command, timeout)
+}
+
+pub(crate) fn sandbox_dev_web_argv(sandbox: &str, workdir: &Path, run: &str) -> Vec<String> {
+    use ajax_core::adapters::sbx::run::RUN_ENV;
+    use ajax_core::adapters::sbx::{exec_argv, SandboxExec};
+    let args = vec![
+        "--profile".to_string(),
+        "dev".to_string(),
+        "web".to_string(),
+        "--host".to_string(),
+        "0.0.0.0".to_string(),
+        "--port".to_string(),
+        "8788".to_string(),
+    ];
+    let env = vec![(RUN_ENV.to_string(), run.to_string())];
+    exec_argv(&SandboxExec {
+        name: sandbox,
+        tty: false,
+        workdir: Some(workdir),
+        env: &env,
+        env_file: None,
+        program: "target/debug/ajax-cli",
+        args: &args,
+    })
+}
+
+pub(crate) fn sandbox_long_running_command(argv: &[String]) -> io::Result<Command> {
+    #[cfg(test)]
+    if let Some(result) = program::test_sandbox_mut(|slot| {
+        slot.as_ref().map(|(_, host)| {
+            let docker = (host.resolve)().map_err(io::Error::other)?;
+            let mut command = Command::new(docker);
+            command
+                .args(argv)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            Ok(command)
+        })
+    }) {
+        return result;
+    }
+    let executable = resolve_sbx().map_err(io::Error::other)?;
+    let mut command = Command::new(executable);
+    command
+        .args(argv)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    Ok(command)
 }
 
 #[cfg(test)]
