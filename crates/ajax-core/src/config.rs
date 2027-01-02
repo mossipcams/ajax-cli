@@ -1,6 +1,6 @@
 use std::{error::Error, fmt, path::PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{de, Deserialize, Serialize};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorktreePlacement {
@@ -208,6 +208,8 @@ pub struct Config {
     pub test_commands: Vec<TestCommand>,
     #[serde(default)]
     pub stt: SttConfig,
+    #[serde(default)]
+    pub sandbox: SandboxConfig,
 }
 
 impl Config {
@@ -320,6 +322,92 @@ impl Default for SttConfig {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxConfig {
+    #[serde(
+        default = "default_sandbox_cpus",
+        deserialize_with = "deserialize_sandbox_cpus"
+    )]
+    pub cpus: u32,
+    #[serde(
+        default = "default_sandbox_memory",
+        deserialize_with = "deserialize_sandbox_memory"
+    )]
+    pub memory: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_sandbox_browse_hosts"
+    )]
+    pub browse_hosts: Vec<String>,
+}
+
+fn default_sandbox_cpus() -> u32 {
+    2
+}
+
+fn default_sandbox_memory() -> String {
+    "4g".to_string()
+}
+
+fn deserialize_sandbox_cpus<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: de::Deserializer<'de>,
+{
+    let value = u32::deserialize(deserializer)?;
+    if value < 1 {
+        return Err(de::Error::custom(
+            "sandbox.cpus must be at least 1 (for example, 2)",
+        ));
+    }
+    Ok(value)
+}
+
+fn deserialize_sandbox_memory<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: de::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    let valid = value
+        .strip_suffix(['m', 'g', 'M', 'G'])
+        .is_some_and(|digits| {
+            digits.bytes().all(|b| b.is_ascii_digit())
+                && digits.parse::<u64>().is_ok_and(|number| number != 0)
+        });
+    if !valid {
+        return Err(de::Error::custom(
+            "sandbox.memory must be a non-zero number followed by one of m, g, M, G (for example, \"4g\")",
+        ));
+    }
+    Ok(value)
+}
+
+fn deserialize_sandbox_browse_hosts<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: de::Deserializer<'de>,
+{
+    let values = Vec::<String>::deserialize(deserializer)?;
+    for value in &values {
+        if value.is_empty() || value.chars().any(char::is_whitespace) {
+            return Err(de::Error::custom(
+                "sandbox.browse_hosts entries must be non-empty and must not contain whitespace",
+            ));
+        }
+    }
+    Ok(values)
+}
+
+impl Default for SandboxConfig {
+    fn default() -> Self {
+        Self {
+            cpus: default_sandbox_cpus(),
+            memory: default_sandbox_memory(),
+            browse_hosts: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct TestCommand {
     pub repo: String,
     pub command: String,
@@ -338,7 +426,7 @@ impl TestCommand {
 mod tests {
     use super::{
         Config, ConfigParseError, ConfigPaths, ManagedRepo, RuntimePathField, RuntimePathRequest,
-        RuntimePathSource, SttConfig, TestCommand, WorktreePlacement,
+        RuntimePathSource, SandboxConfig, SttConfig, TestCommand, WorktreePlacement,
     };
     use proptest::prelude::*;
     use std::path::Path;
@@ -508,6 +596,7 @@ mod tests {
             repos: vec![ManagedRepo::new("web", "/Users/matt/projects/web", "main")],
             test_commands: vec![TestCommand::new("web", "cargo test")],
             stt: SttConfig::default(),
+            sandbox: SandboxConfig::default(),
         };
 
         assert_eq!(config.repos[0].name, "web");
@@ -552,6 +641,90 @@ mod tests {
                 finalization_timeout_ms: 7_000,
             }
         );
+    }
+
+    #[test]
+    fn sandbox_defaults_without_sandbox_block() {
+        let config = Config::from_toml_str("").unwrap();
+
+        assert_eq!(config.sandbox, SandboxConfig::default());
+        assert_eq!(config.sandbox.cpus, 2);
+        assert_eq!(config.sandbox.memory, "4g");
+        assert!(config.sandbox.browse_hosts.is_empty());
+    }
+
+    #[test]
+    fn sandbox_configuration_loads_from_toml() {
+        let config = Config::from_toml_str("[sandbox]\ncpus = 4\nmemory = \"8g\"").unwrap();
+
+        assert_eq!(
+            config.sandbox,
+            SandboxConfig {
+                cpus: 4,
+                memory: "8g".to_string(),
+                browse_hosts: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn sandbox_browse_hosts_loads_from_toml() {
+        let config = Config::from_toml_str("[sandbox]\nbrowse_hosts = [\"example.com\"]").unwrap();
+
+        assert_eq!(config.sandbox.browse_hosts, vec!["example.com".to_string()]);
+    }
+
+    #[test]
+    fn sandbox_browse_hosts_rejects_invalid_entries() {
+        for input in [
+            "[sandbox]\nbrowse_hosts = [\"\"]",
+            "[sandbox]\nbrowse_hosts = [\"a b\"]",
+        ] {
+            let error = Config::from_toml_str(input).unwrap_err();
+            assert!(
+                error.to_string().contains("sandbox.browse_hosts"),
+                "expected sandbox.browse_hosts in error, got {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn sandbox_partial_configuration_keeps_other_default() {
+        let by_cpus = Config::from_toml_str("[sandbox]\ncpus = 3").unwrap();
+        assert_eq!(by_cpus.sandbox.cpus, 3);
+        assert_eq!(by_cpus.sandbox.memory, "4g");
+
+        let by_memory = Config::from_toml_str("[sandbox]\nmemory = \"512m\"").unwrap();
+        assert_eq!(by_memory.sandbox.cpus, 2);
+        assert_eq!(by_memory.sandbox.memory, "512m");
+    }
+
+    #[test]
+    fn sandbox_rejects_invalid_cpus_and_memory() {
+        let cases = [
+            ("[sandbox]\ncpus = 0", "sandbox.cpus"),
+            ("[sandbox]\nmemory = \"\"", "sandbox.memory"),
+            ("[sandbox]\nmemory = \"4\"", "sandbox.memory"),
+            ("[sandbox]\nmemory = \"g\"", "sandbox.memory"),
+            ("[sandbox]\nmemory = \"0g\"", "sandbox.memory"),
+            ("[sandbox]\nmemory = \"4gb\"", "sandbox.memory"),
+            ("[sandbox]\nmemory = \"-4g\"", "sandbox.memory"),
+            ("[sandbox]\nmemory = \"4é\"", "sandbox.memory"),
+        ];
+        for (input, field) in cases {
+            let error = Config::from_toml_str(input).unwrap_err();
+            assert!(
+                error.to_string().contains(field),
+                "expected {field} in error, got {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn sandbox_rejects_unknown_key() {
+        let error = Config::from_toml_str("[sandbox]\nunknown = 1").unwrap_err();
+
+        assert!(error.to_string().contains("unknown field"));
     }
 
     #[test]
