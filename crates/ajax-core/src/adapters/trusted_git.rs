@@ -164,6 +164,7 @@ mod tests {
             .join(name);
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("../.git"), "gitdir: /nonexistent/test-scratch\n").unwrap();
         dir
     }
 
