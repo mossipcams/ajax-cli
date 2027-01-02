@@ -1,5 +1,10 @@
+use crate::adapters::sbx_program;
 use ajax_core::{commands::CommandContext, config::ManagedRepo, models::Task, registry::Registry};
 use serde::{Deserialize, Serialize};
+
+pub(crate) mod sandbox;
+#[cfg(test)]
+mod sandbox_tests;
 use std::{
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
@@ -59,6 +64,7 @@ pub struct DevDeploySource {
     pub worktree_path: PathBuf,
     pub commit_sha: String,
     pub dirty: bool,
+    pub sandbox: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -202,6 +208,31 @@ pub fn resolve_ajax_dev_deploy_source<R: Registry>(
         .iter()
         .find(|repo| repo.name == AJAX_SELF_REPO)
         .ok_or(DevDeployError::RepoNotConfigured)?;
+
+    if let Some(record) = sbx_program::sbx_task_for(&task.worktree_path) {
+        if !paths_match(&record.main_checkout, &managed.path) {
+            let worktrees_root = legacy_worktrees_root(&managed.path);
+            let root = worktrees_root.display().to_string();
+            let configured = managed.path.display().to_string();
+            return Err(DevDeployError::WorktreeNotManaged {
+                path: task.worktree_path.clone(),
+                reason: format!(
+                    "sandbox main checkout does not match configured {configured} (outside {root})"
+                ),
+            });
+        }
+        let (commit_sha, dirty) = sandbox_source_revision(&task, &record);
+        return Ok(DevDeploySource {
+            task_handle: task.qualified_handle(),
+            title: task.title.clone(),
+            branch: task.branch.clone(),
+            worktree_path: task.worktree_path,
+            commit_sha,
+            dirty,
+            sandbox: Some(record.sandbox),
+        });
+    }
+
     validate_managed_ajax_worktree(managed, &task)?;
 
     let (commit_sha, dirty) = source_revision(&task);
@@ -212,7 +243,30 @@ pub fn resolve_ajax_dev_deploy_source<R: Registry>(
         worktree_path: task.worktree_path,
         commit_sha,
         dirty,
+        sandbox: None,
     })
+}
+
+fn paths_match(left: &Path, right: &Path) -> bool {
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
+}
+
+fn sandbox_source_revision(
+    task: &Task,
+    record: &ajax_core::adapters::sbx::task::SbxTask,
+) -> (String, bool) {
+    let sha = git_output(
+        &record.main_checkout,
+        &["rev-parse", "--short=12", record.branch.as_str()],
+    )
+    .map(|raw| raw.trim().to_string())
+    .filter(|sha| !sha.is_empty())
+    .unwrap_or_else(|| "unknown".to_string());
+    let dirty = task.git_status.as_ref().is_some_and(|git| git.dirty);
+    (sha, dirty)
 }
 
 fn validate_managed_ajax_worktree(
@@ -325,6 +379,11 @@ pub(crate) fn run_test_in_dev_job(
     source: DevDeploySource,
     worktree: PathBuf,
 ) {
+    let host = crate::adapters::program::sandbox_docker_host(Some(&worktree));
+    if let Some(home) = host.home.as_deref() {
+        sandbox::release_dev_port(home, &sandbox::SandboxDevOps::production());
+    }
+
     let mut child = match Command::new(script)
         .args(test_in_dev_command_args(&worktree))
         .stdout(Stdio::piped())

@@ -707,14 +707,20 @@ fn handle_dev_deploy_start<C, B>(state: &WebAppState<C, B>, body: &[u8]) -> Resp
         }
     };
 
-    let script = match dev_deploy::resolve_restart_script(&source.worktree_path) {
-        Ok(script) => script,
-        Err(error) => {
-            return json_response_or_error(
-                500,
-                serde_json::json!({ "ok": false, "error": error.to_string() }),
-            );
-        }
+    let script = if source.sandbox.is_some() {
+        None
+    } else {
+        Some(
+            match dev_deploy::resolve_restart_script(&source.worktree_path) {
+                Ok(script) => script,
+                Err(error) => {
+                    return json_response_or_error(
+                        500,
+                        serde_json::json!({ "ok": false, "error": error.to_string() }),
+                    );
+                }
+            },
+        )
     };
 
     {
@@ -733,10 +739,12 @@ fn handle_dev_deploy_start<C, B>(state: &WebAppState<C, B>, body: &[u8]) -> Resp
     }
 
     let slot = Arc::clone(&state.dev_deploy);
-    let worktree = source.worktree_path.clone();
-    thread::spawn(move || {
-        dev_deploy::run_test_in_dev_job(slot, script, source, worktree);
-    });
+    if let Some(script) = script {
+        let worktree = source.worktree_path.clone();
+        thread::spawn(move || dev_deploy::run_test_in_dev_job(slot, script, source, worktree));
+    } else {
+        thread::spawn(move || dev_deploy::sandbox::run_sandbox_dev_job(slot, source));
+    }
 
     let status = dev_deploy::lock_slot(&state.dev_deploy).status();
     json_response_or_error(
