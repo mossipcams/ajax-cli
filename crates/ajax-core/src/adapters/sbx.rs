@@ -1,4 +1,5 @@
 pub mod task;
+pub mod template;
 
 use std::path::Path;
 

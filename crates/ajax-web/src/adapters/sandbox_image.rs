@@ -8,6 +8,8 @@ use std::{
     thread,
 };
 
+pub mod sbx_template;
+
 mod prune;
 
 use ajax_core::adapters::{
@@ -66,7 +68,7 @@ fn build_missing_image() {
     };
     let tag = image_tag();
     let context = env::temp_dir().join(format!("{CONTEXT_DIR}-{}", std::process::id()));
-    let harnesses = resolve_current_harnesses();
+    let harnesses = resolve_current_harnesses(default_harness_pins());
     let plan = ImagePlan {
         tag: &tag,
         uid: getuid().as_raw(),
@@ -162,9 +164,13 @@ fn is_harness_pin(token: &str) -> bool {
 }
 
 fn default_harness_pins() -> Vec<String> {
+    harness_pins(DOCKERFILE)
+}
+
+fn harness_pins(dockerfile: &str) -> Vec<String> {
     let mut pins = Vec::new();
     let mut in_arg = false;
-    for line in DOCKERFILE.lines() {
+    for line in dockerfile.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("ARG AJAX_HARNESSES=") {
             in_arg = true;
@@ -203,8 +209,7 @@ fn default_harness_pins() -> Vec<String> {
     pins
 }
 
-fn resolve_current_harnesses() -> String {
-    let pins = default_harness_pins();
+fn resolve_current_harnesses(pins: Vec<String>) -> String {
     let Some(npm) = resolve_program("npm") else {
         return pins.join(" ");
     };
