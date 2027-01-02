@@ -189,7 +189,7 @@ fn stash_create_or_head(worktree: &Path, index: &Path) -> Result<String, ChildWo
     Ok(stashed)
 }
 
-fn is_likely_secret(path: &str) -> bool {
+pub(crate) fn is_likely_secret(path: &str) -> bool {
     let Some(name) = Path::new(path)
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
